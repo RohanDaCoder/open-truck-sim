@@ -1,0 +1,482 @@
+//! The game's own truck for `ots play`, put together from the definition
+//! files of the player's install at start-up. `docs/truck-model.md` lists
+//! what is read, what is drawn and what is still missing.
+//!
+//! How a truck is assembled (SCS modding wiki, "Documentation/Engine/Units":
+//! `accessory_truck_data`, `accessory_chassis_data`, `accessory_cabin_data`,
+//! `accessory_interior_data`, `accessory_addon_data`, `accessory_wheel_data`,
+//! `accessory_rim_data`; model and locator layout from ConverterPIX, see
+//! `wts_formats::locator`):
+//! - a truck is a set of accessory units, one per slot. The slot of a unit
+//!   is its folder (`chassis`, `cabin`, `interior`, `accessory/<type>`,
+//!   `f_tire` ...). The set starts from the chosen chassis and follows every
+//!   unit's `defaults[]`; the truck's own `defaults[]` and `fallback[]` fill
+//!   the slots still empty;
+//! - chassis and cabin models are in the truck's frame. Every other model is
+//!   authored around the locator named after its slot on a model already
+//!   placed (chassis, cabin, interior or another accessory);
+//! - wheel models (tire, disc, hub, nuts) sit at the chassis' `wheel_f_*` and
+//!   `wheel_r_*` locators and carry a `left` and a `right` variant;
+//! - an addon has an `exterior_model` (seen from outside) and may have an
+//!   `interior_model` (seen from the driver's seat). The interior unit has
+//!   `model` (driver's seat; its origin is the driver's head) and
+//!   `ext_model` (the cab's inside as seen through the windows).
+//!
+//! The truck's models are not in the map cook (it follows `def/world` only),
+//! so they are cooked here, in memory, on the job system, with the same
+//! functions the cooker uses. Nothing is written to the cook cache.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use glam::{Mat3, Quat, Vec3};
+use wts_cook::blob::{path_hash, resolve_material};
+use wts_cook::mesh::{MeshInput, PieceExtra, cook_mesh_ex};
+use wts_cook::{CookedMesh, CookedTexture};
+use wts_drive::TruckSpec;
+use wts_formats::defs::units;
+use wts_formats::locator::{self, Locator};
+use wts_formats::material::Material;
+use wts_formats::model::Model;
+use wts_formats::sii::Unit;
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+use wts_render::scene::material_info;
+use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedTexture};
+
+use super::{TruckDraw, WheelDraw};
+
+/// When a part is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum When {
+    Always,
+    /// Chase view only.
+    Outside,
+    /// Driver's seat only.
+    Inside,
+}
+
+/// Where a part goes.
+#[derive(Clone, PartialEq, Debug)]
+enum Place {
+    /// The truck's frame.
+    Truck,
+    /// The locator of this name on a model placed earlier.
+    Locator(String),
+    /// Every wheel of the front (true) or rear axles.
+    Wheels(bool),
+}
+
+struct Part {
+    /// The definition file it comes from.
+    source: String,
+    pmd: String,
+    variant: String,
+    look: String,
+    place: Place,
+    when: When,
+}
+
+/// A model cooked for drawing, with what placing it needs.
+struct Cooked {
+    mesh: Arc<CookedMesh>,
+    looks: Vec<u64>,
+    variants: Vec<u64>,
+    visible: Vec<Vec<bool>>,
+    /// `materials[look][slot]`, absolute paths.
+    materials: Vec<Vec<String>>,
+    locators: Vec<Locator>,
+    triangles: usize,
+}
+
+fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
+    let stem = pmd.trim_end_matches(".pmd");
+    let pmg = vfs.read(&format!("{stem}.pmg")).with_context(|| format!("{stem}.pmg"))?;
+    let model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
+    let inputs: Vec<MeshInput<'_>> = model.pieces.iter().map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices }).collect();
+    let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+    let mesh = cook_mesh_ex(&inputs, &extras);
+    let abs = format!("/{}", pmd.trim_start_matches('/'));
+    Ok(Cooked {
+        triangles: model.pieces.iter().map(|p| p.indices.len() / 3).sum(),
+        mesh: Arc::new(mesh),
+        looks: model.desc.looks.clone(),
+        variants: model.desc.variants.clone(),
+        visible: model.desc.visible.clone(),
+        materials: model.desc.materials.iter().map(|row| row.iter().map(|m| resolve_material(&abs, m)).collect()).collect(),
+        locators: locator::parse(&pmg)?,
+    })
+}
+
+/// A texture straight from the game files, stored the way the cooker stores it by default.
+fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
+    let t = vfs.texture(tobj, 16384)?;
+    Ok(if !t.format.is_bc() && !t.rg16.is_empty() { wts_cook::texture::rg16_as_it_is(&t) } else { wts_cook::texture::as_it_is(&t) })
+}
+
+/// The slot of a definition file: its folder under the truck (the type folder
+/// for `accessory/<type>/`), or under `def/vehicle` for shared parts.
+fn slot_of(path: &str, base: &str) -> String {
+    let p = path.trim_start_matches('/');
+    let mut it = match p.strip_prefix(base) {
+        Some(rest) => rest.trim_start_matches('/').split('/'),
+        None => p.strip_prefix("def/vehicle/").unwrap_or(p).split('/'),
+    };
+    match it.next() {
+        Some("accessory") => it.next().unwrap_or("accessory").to_string(),
+        Some(first) => first.to_string(),
+        None => String::new(),
+    }
+}
+
+fn triple(text: &str) -> Option<Vec3> {
+    let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
+    Some(Vec3::new(it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?))
+}
+
+/// The accessory set: slot -> (definition file, unit), in the order taken.
+struct Set {
+    base: String,
+    order: Vec<String>,
+    units: HashMap<String, (String, Unit)>,
+}
+
+impl Set {
+    fn take(&mut self, vfs: &Vfs, path: &str, depth: u32) {
+        let path = path.trim_start_matches('/');
+        let slot = slot_of(path, &self.base);
+        if slot.is_empty() || self.units.contains_key(&slot) || depth > 16 {
+            return;
+        }
+        let Some(unit) = units(vfs, path).into_iter().find(|u| u.kind.starts_with("accessory_")) else { return };
+        let defaults: Vec<String> = unit.all("defaults").map(str::to_string).collect();
+        self.order.push(slot.clone());
+        self.units.insert(slot, (path.to_string(), unit));
+        for d in &defaults {
+            self.take(vfs, d, depth + 1);
+        }
+    }
+}
+
+fn frame(l: &Locator) -> (Vec3, Quat) {
+    (Vec3::from_array(l.position), Quat::from_array(l.rotation).normalize())
+}
+
+/// One model at one place: the chunk instance and its draws.
+struct Placed {
+    mesh: u32,
+    pos: Vec3,
+    rot: Quat,
+    when: When,
+    /// (submesh, material index).
+    draws: Vec<(u32, u32)>,
+    /// A wheel: the wheel's number in `wts-drive`'s order.
+    wheel: Option<usize>,
+    /// The cab's steering wheel.
+    steering: bool,
+}
+
+/// Reads and cooks the truck `spec` was loaded from. `chassis` is the chosen
+/// chassis file stem (the truck's fallback chassis when `None`).
+pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&str>, rest_compression: &[f32]) -> Result<TruckDraw> {
+    let t0 = Instant::now();
+    let base = format!("def/vehicle/truck/{}", spec.truck);
+    let data = units(vfs, &format!("{base}/data.sii")).into_iter().find(|u| u.kind == "accessory_truck_data").with_context(|| format!("{base}/data.sii: no accessory_truck_data"))?;
+    let fallback = |slot: &str| data.all("fallback").filter_map(|f| f.split_once('|')).find(|(s, _)| *s == slot).map(|(_, file)| file.to_string());
+    let mut set = Set { base: base.clone(), order: Vec::new(), units: HashMap::new() };
+    let chassis_file = match chassis {
+        Some(c) => format!("{c}.sii"),
+        None => fallback("chassis").context("no chassis chosen and no fallback chassis")?,
+    };
+    set.take(vfs, &format!("{base}/chassis/{chassis_file}"), 0);
+    for d in data.all("defaults") {
+        set.take(vfs, d, 0);
+    }
+    for (slot, file) in data.all("fallback").filter_map(|f| f.split_once('|')) {
+        // Wheel parts are shared by every truck; the rest is the truck's own.
+        let shared = format!("def/vehicle/{slot}/{file}");
+        let path = if vfs.contains(&shared) { shared } else { format!("{base}/{slot}/{file}") };
+        set.take(vfs, &path, 0);
+    }
+
+    // ---- the parts of the set
+    let mut parts: Vec<Part> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut paint = Vec3::ONE;
+    let mut head = None;
+    for slot in &set.order {
+        let (source, u) = &set.units[slot];
+        let key = |k: &str, d: &str| u.get(k).map_or(d, str::trim).trim_matches('"').to_string();
+        let mut add = |model_key: &str, variant: String, look: String, place: Place, when: When| {
+            if let Some(m) = u.get(model_key).map(|m| m.trim().trim_matches('"').trim_start_matches('/').to_string()).filter(|m| !m.is_empty()) {
+                parts.push(Part { source: source.clone(), pmd: m, variant, look, place, when });
+            }
+        };
+        let (variant, look) = (key("variant", "default"), key("look", "default"));
+        match (u.kind.as_str(), slot.as_str()) {
+            ("accessory_chassis_data", _) => add("model", variant, look, Place::Truck, When::Always),
+            ("accessory_cabin_data", _) => {
+                add("model", variant, look, Place::Truck, When::Outside);
+                for skipped in ["wiper_model", "windows_model"] {
+                    if u.get(skipped).is_some() {
+                        notes.push(format!("{source}: {skipped} not drawn (animated)"));
+                    }
+                }
+            }
+            ("accessory_interior_data", _) => {
+                add("model", variant.clone(), look.clone(), Place::Locator("interior".into()), When::Inside);
+                add("ext_model", key("ext_variant", &variant), key("ext_look", &look), Place::Locator("ext_interior".into()), When::Outside);
+                if u.get("animated_model").is_some() {
+                    notes.push(format!("{source}: animated_model not drawn (skinned: steering column, sticks, pedals)"));
+                }
+                head = Some(source.clone());
+            }
+            ("accessory_paint_job_data", _) => {
+                if let Some(c) = u.get("base_color").and_then(triple) {
+                    paint = c;
+                }
+                if u.get("paint_job_mask").is_some() {
+                    notes.push(format!("{source}: paint_job_mask not applied"));
+                }
+            }
+            ("accessory_wheel_data" | "accessory_rim_data", s) if s.starts_with("f_") || s.starts_with("r_") => add("model", String::new(), look, Place::Wheels(s.starts_with("f_")), When::Always),
+            _ => {
+                let (ext, int) = (u.get("exterior_model"), u.get("interior_model"));
+                let place = Place::Locator(slot.clone());
+                match (ext, int) {
+                    (Some(e), Some(i)) if e == i => add("exterior_model", variant, look, place, When::Always),
+                    _ => {
+                        add("exterior_model", variant.clone(), look.clone(), place.clone(), When::Outside);
+                        add("interior_model", variant, look, place, When::Inside);
+                    }
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        bail!("{base}: no part with a model");
+    }
+
+    // ---- every model, cooked on the jobs
+    let mut paths: Vec<String> = parts.iter().map(|p| p.pmd.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    let cooked: Vec<Result<Cooked>> = jobs.map(&paths, 1, &|p| cook(vfs, p));
+    let mut models: HashMap<&str, (u32, &Cooked)> = HashMap::new();
+    let mut meshes = Vec::new();
+    for (path, c) in paths.iter().zip(&cooked) {
+        match c {
+            Ok(c) => {
+                models.insert(path, (meshes.len() as u32, c));
+                meshes.push(SharedMesh { key: path_hash(&format!("/play/truck/{path}")), data: c.mesh.clone() });
+            }
+            Err(e) => notes.push(format!("{path}: not loaded ({e:#})")),
+        }
+    }
+    let t_models = t0.elapsed().as_secs_f64();
+
+    // ---- materials: the world's reading of the file, plus the paint colour
+    let mut materials: Vec<SharedMaterial> = Vec::new();
+    let mut material_at: HashMap<String, u32> = HashMap::new();
+    let mut texture_of: Vec<Option<String>> = Vec::new();
+    let mut effects: BTreeMap<String, u32> = BTreeMap::new();
+    let mut material = |path: &str| -> u32 {
+        if let Some(i) = material_at.get(path) {
+            return *i;
+        }
+        let info = material_info(vfs, path);
+        let effect = Material::load(vfs, path).map(|m| m.effect).unwrap_or_else(|_| "(unreadable)".into());
+        let painted = effect.contains("truckpaint");
+        let tint = if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        *effects.entry(effect).or_default() += 1;
+        let key = path_hash(&if painted { format!("{path}#paint{paint:?}") } else { path.to_string() });
+        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden });
+        texture_of.push(if info.hidden { None } else { info.texture });
+        material_at.insert(path.to_string(), materials.len() as u32 - 1);
+        materials.len() as u32 - 1
+    };
+
+    // ---- placing: chassis and cabin first, then whatever finds its locator
+    let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
+    let mut waiting: Vec<&Part> = parts.iter().collect();
+    let mut triangles = [0usize; 3];
+    for pass in 0..4 {
+        let mut next = Vec::new();
+        for part in waiting {
+            let Some(&(mesh, c)) = models.get(part.pmd.as_str()) else { continue };
+            let draws_of = |variant: &str, material: &mut dyn FnMut(&str) -> u32| -> Vec<(u32, u32)> {
+                let v = c.variants.iter().position(|&t| t == wts_formats::token(variant)).unwrap_or(0);
+                let l = c.looks.iter().position(|&t| t == wts_formats::token(&part.look)).unwrap_or(0);
+                let mut out = Vec::new();
+                for (si, s) in c.mesh.submeshes.iter().enumerate() {
+                    let shown = c.visible.get(v).and_then(|r| r.get(s.part as usize)).copied().unwrap_or(true);
+                    if let (true, Some(path)) = (shown, c.materials.get(l).and_then(|r| r.get(s.material as usize)).filter(|p| !p.is_empty())) {
+                        out.push((si as u32, material(path)));
+                    }
+                }
+                out
+            };
+            let which = match part.when {
+                When::Always => 0,
+                When::Outside => 1,
+                When::Inside => 2,
+            };
+            match &part.place {
+                Place::Wheels(front) => {
+                    if wheel_at.is_empty() {
+                        // Not placed yet: the chassis comes first.
+                        next.push(part);
+                        continue;
+                    }
+                    let mut wheel = 0;
+                    for a in &spec.axles {
+                        for side in ["left", "right"] {
+                            let (pos, rot) = wheel_at[wheel];
+                            // Front wheel parts go on the axles the chassis names `wheel_f_*`.
+                            let is_front = locators.iter().any(|(n, l)| n.starts_with("wheel_f_") && (l.0.z - a.z).abs() < 0.02);
+                            if is_front == *front {
+                                placed.push(Placed { mesh, pos, rot, when: When::Always, draws: draws_of(side, &mut material), wheel: Some(wheel), steering: false });
+                                triangles[0] += c.triangles / 2;
+                            }
+                            wheel += 1;
+                        }
+                    }
+                }
+                place => {
+                    let at = match place {
+                        Place::Truck => Some((Vec3::ZERO, Quat::IDENTITY)),
+                        Place::Locator(name) => locators.get(name).copied(),
+                        Place::Wheels(_) => None,
+                    };
+                    let Some((pos, rot)) = at else {
+                        next.push(part);
+                        continue;
+                    };
+                    for l in &c.locators {
+                        let (lp, lr) = frame(l);
+                        locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
+                    }
+                    if *place == Place::Truck && wheel_at.is_empty() {
+                        // The wheels, in the order `wts-drive` numbers them: axles front to back, left then right.
+                        for a in &spec.axles {
+                            for side in [-1.0f32, 1.0] {
+                                let want = Vec3::new(side * a.half_track, a.y, a.z);
+                                let rot = c.locators.iter().filter(|l| l.name.starts_with("wheel_")).map(frame).find(|(p, _)| (*p - want).length() < 0.05).map_or(Quat::IDENTITY, |f| f.1);
+                                wheel_at.push((want, rot));
+                            }
+                        }
+                    }
+                    placed.push(Placed { mesh, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
+                    triangles[which] += c.triangles;
+                }
+            }
+        }
+        waiting = next;
+        if waiting.is_empty() || pass == 3 {
+            break;
+        }
+    }
+    for part in &waiting {
+        let what = match &part.place {
+            Place::Locator(n) => format!("no locator '{n}' on the placed models"),
+            _ => "no place".into(),
+        };
+        notes.push(format!("{}: {} not drawn ({what})", part.source, part.pmd));
+    }
+    drop(material);
+
+    // ---- textures, read on the jobs
+    let mut tobjs: Vec<String> = texture_of.iter().flatten().cloned().collect();
+    tobjs.sort();
+    tobjs.dedup();
+    let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| texture(vfs, t));
+    let mut textures: HashMap<&str, SharedTexture> = HashMap::new();
+    let mut texture_bytes = 0usize;
+    for (path, t) in tobjs.iter().zip(loaded) {
+        match t {
+            Ok(t) => {
+                texture_bytes += t.bytes();
+                textures.insert(path, SharedTexture { key: path_hash(path), tex: Arc::new(t) });
+            }
+            Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
+        }
+    }
+    for (m, t) in materials.iter_mut().zip(&texture_of) {
+        m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
+    }
+
+    // ---- the chunk
+    let (mesh_count, material_count) = (meshes.len(), materials.len());
+    let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
+    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    for (n, a) in spec.axles.iter().enumerate() {
+        for side in 0..2 {
+            let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+            out.wheels.push(WheelDraw { parts: Vec::new(), center, steered: a.steered, rest: rest_compression.get(n * 2 + side).copied().unwrap_or(0.0) });
+        }
+    }
+    let mut draws = 0;
+    for p in &placed {
+        let basis = Mat3::from_quat(p.rot);
+        let i = chunk.instance(p.pos.to_array(), basis.to_cols_array_2d());
+        for &(submesh, material) in &p.draws {
+            draws += usize::from(chunk.draw(p.mesh, submesh, i, material));
+        }
+        match (p.wheel, p.when) {
+            _ if p.steering => out.steering_wheel = Some((i as usize, p.pos, basis)),
+            (Some(w), _) => out.wheels[w].parts.push((i as usize, basis)),
+            (None, When::Outside) => out.outside.push((i as usize, p.pos, basis)),
+            (None, When::Inside) => out.inside.push((i as usize, p.pos, basis)),
+            (None, When::Always) => {}
+        }
+    }
+
+    // ---- the driver's head: the interior model's origin, moved by the camera's head_offset
+    let camera_name = data.get("interior_camera").map_or("", str::trim).to_string();
+    let (mut offset, mut fov_h, mut pitch) = (Vec3::ZERO, 70.0f32, 0.0f32);
+    let (files, _) = vfs.list("def/camera/units");
+    let camera = files.iter().filter(|f| f.starts_with("interior")).flat_map(|f| units(vfs, &format!("def/camera/units/{f}"))).find(|u| u.name == camera_name);
+    match &camera {
+        Some(u) => {
+            offset = u.get("head_offset").and_then(triple).unwrap_or(offset);
+            fov_h = u.get("camera_fov").and_then(|v| v.trim().parse().ok()).unwrap_or(fov_h);
+            pitch = u.get("mouse_up_down_default").and_then(|v| v.trim().parse().ok()).unwrap_or(pitch);
+        }
+        None => notes.push(format!("interior camera unit '{camera_name}' not found under def/camera/units: 70 degrees, no head offset")),
+    }
+    match locators.get("interior") {
+        Some(&(p, r)) => out.eye = p + r * offset,
+        None => bail!("no 'interior' locator on the cabin: {}", head.unwrap_or_default()),
+    }
+    // `camera_fov` is taken as the horizontal angle of a 4:3 picture (the
+    // chase camera's 70 matched the game at 55 vertical at the compare spot).
+    out.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees();
+    out.pitch_down = -pitch;
+
+    println!(
+        "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
+        parts.len(),
+        set.order.len(),
+        textures.len(),
+        texture_bytes as f64 / 1048576.0,
+        placed.len(),
+        triangles[0],
+        triangles[1],
+        triangles[2],
+        paint.x,
+        paint.y,
+        paint.z,
+        t0.elapsed().as_secs_f64(),
+    );
+    println!("truck model: driver's head at {:.3}, {:.3}, {:.3}; interior camera {:.1} degrees vertical, {:.1} down", out.eye.x, out.eye.y, out.eye.z, out.fov, out.pitch_down);
+    println!("truck model: material effects: {}", effects.iter().map(|(e, n)| format!("{e} x{n}")).collect::<Vec<_>>().join(", "));
+    for n in &notes {
+        println!("truck model: {n}");
+    }
+    out.chunk = Some(chunk);
+    Ok(out)
+}
