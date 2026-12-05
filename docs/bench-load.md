@@ -4,7 +4,7 @@ Measured 2026-12-05 on branch `claude/m1-load-trace-8484bb`, release build, `wts
 Barstow spot (`bench/route-load-barstow.json`, view step 2), cooked cache and sector cache
 already built. Three runs per case. Every number below comes from these runs.
 
-**Result.** Warm: 4,258 ms (4,152 to 4,542). Cold: 4,749 ms (4,683 to 4,813). The disk is
+**Result (all timings under load: other workers' CPU and GPU jobs were running).** Warm: 4,258 ms (4,152 to 4,542). Cold: 4,749 ms (4,683 to 4,813). The disk is
 not the problem: a cold OS cache adds 491 ms (12 %). 74 % of the wall time is one stage,
 sector prepare, and inside it one job that bends curve models for a sector 5,383 m from the
 camera. The 8 sectors within 4,000 m are drawable at 2,355 ms warm, 2,721 ms cold.
@@ -31,7 +31,7 @@ windowed swapchain, an idle machine, any other start spot.
 
 ## Timeline
 
-Median of 3 runs, lowest to highest in brackets. CPU ms is summed over threads. MiB and count
+Median of 3 runs under load, lowest to highest in brackets. CPU ms is summed over threads. MiB and count
 are bytes and items the stage handled.
 
 | stage | warm wall ms | warm CPU ms | cold wall ms | cold CPU ms | MiB | count |
@@ -70,7 +70,7 @@ scope times, so they add up to more than the stage. The pipeline times are 0.0 t
 each: one compute (cull, 0.2 ms) and seven graphics pipelines. The driver's own shader cache
 was warm in every run.
 
-Milestones from process start:
+Milestones from process start, under load:
 
 | milestone | warm ms | cold ms |
 |---|---:|---:|
@@ -230,7 +230,7 @@ depth and backend first, then the CPU share they had.
 
 ## What each "first frame" idea could save at most
 
-Ceilings from the timeline above. None of these was built.
+Ceilings from the timeline above, all from timings under load. None of these was built.
 
 | idea (ledger) | most it could save, warm | cold | where the number comes from |
 |---|---:|---:|---|
