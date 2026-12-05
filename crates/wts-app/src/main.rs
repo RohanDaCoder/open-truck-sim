@@ -335,6 +335,7 @@ fn main() -> Result<()> {
         "bench" => shot::bench(&c, args),
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
+        "diff" => compare::diff(&args),
         "px" => compare::px(&args),
         _ => {
             eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
