@@ -308,7 +308,7 @@ struct Loaded {
     order: Vec<(String, String)>,
 }
 
-fn load(path: &str) -> Result<Loaded> {
+fn load(path: &str, column: usize) -> Result<Loaded> {
     let text = std::fs::read_to_string(path).with_context(|| path.to_string())?;
     let mut l = Loaded::default();
     for line in text.lines() {
@@ -321,7 +321,7 @@ fn load(path: &str) -> Result<Loaded> {
                 if !l.order.contains(&key) {
                     l.order.push(key.clone());
                 }
-                l.ms.entry(key).or_default().insert(f[3].into(), num(4));
+                l.ms.entry(key).or_default().insert(f[3].into(), num(column));
             }
             Some("count") if f.len() >= 5 => {
                 l.counts.entry((f[1].into(), f[2].into())).or_default().insert(f[3].into(), num(4));
@@ -345,9 +345,18 @@ fn pct(part: f64, whole: f64) -> String {
 pub fn report(mut args: Vec<String>) -> Result<()> {
     let tolerance: f64 = crate::take(&mut args, "--tolerance").and_then(|t| t.parse().ok()).unwrap_or(10.0);
     let floor_ms: f64 = crate::take(&mut args, "--floor-ms").and_then(|t| t.parse().ok()).unwrap_or(0.02);
-    let Some(a_path) = args.first() else { bail!("usage: wts gpu-report A.tsv [B.tsv] [--tolerance PCT] [--floor-ms MS]") };
-    let a = load(a_path)?;
-    println!("### Pass times, p50 ms ({a_path})\n");
+    // Which statistic of the frames to print and compare: min is the steadiest on a shared PC.
+    let stat = crate::take(&mut args, "--stat").unwrap_or_else(|| "p50".into());
+    let column = match stat.as_str() {
+        "p50" => 4,
+        "mean" => 5,
+        "min" => 6,
+        "p95" => 7,
+        other => bail!("--stat {other}: use p50, mean, min or p95"),
+    };
+    let Some(a_path) = args.first() else { bail!("usage: wts gpu-report A.tsv [B.tsv] [--stat p50|mean|min|p95] [--tolerance PCT] [--floor-ms MS]") };
+    let a = load(a_path, column)?;
+    println!("### Pass times, {stat} ms ({a_path})\n");
     println!("| scope | config | {} |", PassTimes::NAMES.join(" | "));
     println!("|---|---|{}", "---:|".repeat(METRICS));
     for key in &a.order {
@@ -414,9 +423,9 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
         println!("- {scope}: {key}: {value}");
     }
     let Some(b_path) = args.get(1) else { return Ok(()) };
-    let b = load(b_path)?;
+    let b = load(b_path, column)?;
     println!("\n### Repeat check: {a_path} against {b_path}\n");
-    println!("Tolerance {tolerance}% of the larger p50, or {floor_ms} ms for small values.\n");
+    println!("Tolerance {tolerance}% of the larger {stat}, or {floor_ms} ms for small values.\n");
     println!("| scope | config | gpu_total A | gpu_total B | difference | worst pass | A | B | verdict |");
     println!("|---|---|---:|---:|---:|---|---:|---:|---|");
     let (mut worst, mut failed, mut checked) = (0.0f64, 0, 0);
