@@ -87,7 +87,8 @@ Before calling any render or screenshot good:
 
 ## Git
 
-- Commit and push only when the owner asks.
+- Commit regularly (owner 12-05): a small commit at every working step and before every report.
+  Push only when the owner asks.
 - Commits use the `finalpantasy` handle and its noreply email, already set in this repo's
   git config.
 - Never put the owner's real name, email or `C:\Users\...` paths in files or commits.
