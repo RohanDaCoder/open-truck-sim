@@ -149,6 +149,18 @@ impl SectorPackage {
         DVec3::from(self.origin) + DVec3::new(f64::from(instance.local[0]), f64::from(instance.local[1]), f64::from(instance.local[2]))
     }
 
+    /// How many generated meshes the package holds. A draw whose `mesh` is
+    /// `models.len() + i` uses generated mesh `i`.
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    /// Writes generated mesh `i` into `out`, replacing what it held (its
+    /// buffers are reused). Panics when `i >= mesh_count()`.
+    pub fn decode_mesh(&self, i: usize, out: &mut CookedMesh) {
+        out.clone_from(&self.meshes[i]);
+    }
+
     /// The generated mesh a draw uses, if it is one.
     pub fn generated(&self, mesh: u32) -> Option<&CookedMesh> {
         (mesh as usize).checked_sub(self.models.len()).and_then(|i| self.meshes.get(i))
