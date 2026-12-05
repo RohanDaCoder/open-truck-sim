@@ -905,6 +905,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-bus"
+version = "0.0.1"
+dependencies = [
+ "wts-trace",
+]
+
+[[package]]
 name = "wts-cook"
 version = "0.0.1"
 dependencies = [
