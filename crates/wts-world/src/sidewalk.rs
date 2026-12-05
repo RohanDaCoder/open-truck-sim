@@ -17,8 +17,10 @@
 //!   its second node faces along (a straight strip for a fork, a kerb arc for
 //!   a crossing).
 //! - **Prefab node terrain.** `node_terrain[i].terrain_size` and `quads[i]`
-//!   of the same payload give a terrain strip that starts at the corner's outer
-//!   edge and goes outward, like a road's side terrain.
+//!   of the same payload give a terrain grid that starts at the corner's
+//!   outer edge and goes outward, rows following the corner. Its moved
+//!   vertices (`quads[i].offsets`, relative to prefab node `i`) pull the outer
+//!   row of a kerb corner into the arc's centre, so it fills the corner.
 //!
 //! Sources (public): the SCS modding wiki "Map format" pages for the item
 //! and payload fields (as parsed by Roadwright's `rw_scsmap`), and the game's
@@ -29,7 +31,7 @@
 //!
 //! Approximated: edge and variant overrides per road segment are ignored;
 //! a road side's `sidewalk` material token is not applied to the edge model;
-//! prefab node terrain is flat (no terrain profile, no moved quad vertices) and
+//! prefab node terrain has no terrain profile (unmoved vertices are flat) and
 //! is only built where the node has a corner model.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,13 +42,12 @@ use wts_formats::defs::{WorldDefs, definitions};
 use wts_formats::map::common::QuadInfo;
 use wts_formats::map::files::DataPayload;
 use wts_formats::map::kdop::node_position;
-use wts_formats::map::primitives::Coord;
 use wts_formats::map::{ItemData, Node, Token};
 use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Area, Built, Instance, ModelWant, Section, Side, basis, bend_template, dpos, dquat, terrain_mat, terrain_strip};
+use crate::build::{Area, Built, Instance, ModelWant, Side, basis, bend_template, dpos, dquat, terrain_mat};
 use crate::map::Loaded;
 
 /// What this module adds to a scene.
@@ -74,13 +75,6 @@ fn x_range(m: &Model, variant: u64, offset: f32) -> Option<(f32, f32)> {
         hi = hi.max(p[0] + offset);
     }
     (lo <= hi).then_some((lo, hi))
-}
-
-/// A synthetic map node at `p` facing `dir` (for curves we build ourselves).
-fn node_at(p: DVec3, dir: DVec3) -> Node {
-    let q = DQuat::from_rotation_arc(DVec3::NEG_Z, dir.try_normalize().unwrap_or(DVec3::NEG_Z));
-    let c = |v: f64| Coord::from_f64(v).unwrap_or_default();
-    Node { uid: 0, position: [c(p.x), c(p.y), c(p.z)], rotation: [q.w as f32, q.x as f32, q.y as f32, q.z as f32], ..Default::default() }
 }
 
 /// Everything sidewalk-like around `area`: road edges and prefab corners.
@@ -213,6 +207,81 @@ fn arms(desc: &wts_formats::ppd::Descriptor, model: Option<&Model>, variant: u64
         .collect()
 }
 
+/// `n + 1` points and travel directions along the circular arc from `p0`
+/// (heading `f0`) to `p1` (heading `f1`); a straight line when the headings
+/// agree. The arc is a cubic Bezier with the standard circle handle length
+/// (4/3) tan(theta/4) R.
+fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec3, DVec3)> {
+    let flat = |v: DVec3| DVec3::new(v.x, 0.0, v.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+    let (h0, h1) = (flat(f0), flat(f1));
+    let theta = h0.dot(h1).clamp(-1.0, 1.0).acos();
+    let chord = p0.distance(p1);
+    let h = if theta < 0.05 { chord / 3.0 } else { (4.0 / 3.0) * (theta / 4.0).tan() * chord / (2.0 * (theta / 2.0).sin()) };
+    let (c1, c2) = (p0 + h0 * h, p1 - h1 * h);
+    let n = n.max(1);
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let u = 1.0 - t;
+            let p = p0 * (u * u * u) + c1 * (3.0 * u * u * t) + c2 * (3.0 * u * t * t) + p1 * (t * t * t);
+            let d = (c1 - p0) * (3.0 * u * u) + (c2 - c1) * (6.0 * u * t) + (p1 - c2) * (3.0 * t * t);
+            (p, d.try_normalize().unwrap_or(h0))
+        })
+        .collect()
+}
+
+/// The ground right of a corner: a grid whose rows follow `arc` and whose
+/// columns run `width .. width + size` to the right of it, flat. Vertices the
+/// author moved (`quads.offsets`, world axes relative to the prefab node
+/// `node`) replace the computed ones; in stock data they pull the outer row of
+/// a kerb corner into its centre, so the strip becomes a fan that fills the
+/// whole corner. Material per cell as for road terrain.
+fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo, node: DVec3, mats: &[String], out: &mut Built) {
+    let (Some(first), true) = (mats.first(), arc.len() >= 2) else { return };
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    let along = arc.len() - 1;
+    let across = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
+    let mut pts = Vec::with_capacity((along + 1) * (across + 1));
+    for (r, (p, d)) in arc.iter().enumerate() {
+        let right = right_of(*d);
+        for c in 0..=across {
+            let mut w = *p + right * (width + size * c as f64 / across as f64);
+            if along == qy
+                && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16)
+            {
+                let moved = node + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                // Ignore records that land far off (a different encoding).
+                if moved.distance(w) < size + 40.0 {
+                    w = moved;
+                }
+            }
+            pts.push(w);
+        }
+    }
+    let cells = if qx > 0 && qy > 0 && along == qy { crate::terrain::cell_materials(&quads.quads, qx, qy) } else { Vec::new() };
+    for r in 0..along {
+        for c in 0..across {
+            let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
+            let batch = out.batches.entry(m.clone()).or_default();
+            let base = batch.pos.len() as u32;
+            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
+            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
+            let n = if n.y < 0.0 { -n } else { n };
+            for w in quad {
+                batch.pos.push((w - out.anchor).as_vec3().to_array());
+                batch.nrm.push(n.as_vec3().to_array());
+                batch.uv.push([(w.x / 8.0) as f32, (w.z / 8.0) as f32]);
+            }
+            // Both triangles facing up, whichever way the cell runs (same winding as build.rs strips).
+            if (quad[1] - quad[0]).cross(quad[2] - quad[0]).y >= 0.0 {
+                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+            } else {
+                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+            }
+        }
+    }
+}
+
 /// Width of a corner model at its first node: how far its shown pieces reach
 /// to the right within half a metre of the node.
 fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
@@ -335,7 +404,6 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;
-            if std::env::var("WTS_HOLES").is_ok() { eprintln!("corner {} at {pos:.1} k {k} s {s:.1} far {:?}", c.model, far.map(|f| f.0)); }
             // Ground beyond the corner.
             let size = w.data.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
             let Some(quads) = w.data.quads.get(i) else { continue };
@@ -345,18 +413,16 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let width = models.get(cpmd).and_then(Option::as_ref).map_or(2.3, |m| corner_width(m, c.variant.0, cp0));
             let (p0, p1) = (at + rot * (origin_l + qy * cp0), at + rot * (origin_l + qy * cp1));
             let (f0, f1) = (rot * (qy * cd0), -(rot * end_dir));
-            let (na, nb) = (node_at(p0, f0), node_at(p1, f1));
-            let chord = p0.distance(p1);
-            let length = if f0.dot(f1) < 0.99 { chord * 1.11 } else { chord };
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-            // Moved-vertex offsets are relative to a node we do not have.
-            let flat = QuadInfo { offsets: Vec::new(), normals: Vec::new(), ..quads.clone() };
+            // Rows: the stored grid's when it has one (moved vertices index it),
+            // else about one per 4 m of arc.
+            let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };
+            let node = w.p.head.node_uids.get(i).and_then(|u| map.node(*u)).map_or(p0, dpos);
             let mut built = Built { anchor: p0, batches: BTreeMap::new() };
-            terrain_strip(&na, &nb, length, width, size, Side::Right, Section { profile: None, coef: 0.0 }, &flat, &mats, &mut built);
+            corner_ground(&arc_points(p0, f0, p1, f1, rows), width, size, quads, node, &mats, &mut built);
             if !built.batches.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
-                if std::env::var("WTS_HOLES").is_ok() { eprintln!("strip p0 {p0:.1} p1 {p1:.1} f0 {f0:.2} f1 {f1:.2} w {width} size {size}"); }
             }
         }
     }
@@ -367,12 +433,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn synthetic_node_faces_its_direction() {
-        let d = DVec3::new(1.0, 0.0, 0.0);
-        let n = node_at(DVec3::new(10.0, 2.0, -5.0), d);
-        let f = DVec3::from(wts_formats::map::kdop::node_forward(&n));
-        assert!(f.distance(d) < 1e-4, "{f:?}");
-        assert!(dpos(&n).distance(DVec3::new(10.0, 2.0, -5.0)) < 0.01);
+    fn quarter_arc_stays_on_its_circle() {
+        // Heading north from the origin, turning right onto east, radius 16.8 about (16.8, 0, 0).
+        let r = 16.8;
+        let pts = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(r, 0.0, -r), DVec3::X, 8);
+        assert!(pts.len() >= 7);
+        let centre = DVec3::new(r, 0.0, 0.0);
+        for (p, d) in &pts {
+            assert!((p.distance(centre) - r).abs() < 0.01, "{p:?}");
+            // The heading is perpendicular to the radius (within a few tenths of a degree).
+            assert!(d.dot(*p - centre).abs() < 0.05 * r);
+        }
+        // Straight case: evenly spaced along the line.
+        let line = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(0.0, 0.0, -30.0), DVec3::NEG_Z, 3);
+        assert_eq!(line.len(), 4);
+        assert!(line[1].0.distance(DVec3::new(0.0, 0.0, -10.0)) < 1e-9);
+    }
+
+    #[test]
+    fn moved_outer_row_makes_a_fan() {
+        use wts_formats::map::common::{Float3, QuadVector};
+        // Two cells along a straight 8 m arc, one across; every outer vertex
+        // moved to one point 3 m right of the node, as stock kerb corners do.
+        let arc = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(0.0, 0.0, -8.0), DVec3::NEG_Z, 2);
+        let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
+        let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
+        let mut out = Built { anchor: DVec3::ZERO, batches: BTreeMap::new() };
+        corner_ground(&arc, 1.0, 5.0, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
+        let b = &out.batches["m"];
+        assert_eq!(b.idx.len(), 12);
+        // Inner vertices 1 m right of the arc, outer ones all on the moved point.
+        assert!(b.pos.iter().any(|p| (p[0] - 1.0).abs() < 1e-5 && p[2].abs() < 1e-5));
+        assert!(b.pos.iter().filter(|p| (p[0] - 3.0).abs() < 1e-5 && (p[2] + 4.0).abs() < 1e-5).count() >= 4);
+        // Every triangle faces up.
+        for t in b.idx.chunks_exact(3) {
+            let [a, b2, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(b.pos[i as usize]));
+            assert!((b2 - a).cross(c - a).y >= -1e-6, "{t:?}");
+        }
     }
 
     #[test]
