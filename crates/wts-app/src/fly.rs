@@ -477,7 +477,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| format!("out/fly/view{view_step}")));
     let no_shots = flag(&mut args, "--no-shots");
     let with_bus = flag(&mut args, "--bus");
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
     let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
