@@ -212,7 +212,7 @@ fn diag(size: Vec3) -> [[f32; 3]; 3] {
 /// The truck as boxes and cylinders in the chassis frame (+X right, +Y up,
 /// -Z forward, origin on the ground), sized from the truck's data.
 fn truck_shape(spec: &TruckSpec) -> TruckShape {
-    let material = |name: &str, tint: [f32; 3]| SharedMaterial { key: path_hash(&format!("/play/truck/{name}")), flags: 0, tint, texture: None, hidden: false };
+    let material = |name: &str, tint: [f32; 3]| SharedMaterial { key: path_hash(&format!("/play/truck/{name}")), flags: 0, tint, texture: None, hidden: false, shading: Default::default() };
     let materials = vec![material("paint", [0.55, 0.06, 0.05]), material("frame", [0.12, 0.12, 0.13]), material("glass", [0.05, 0.07, 0.09]), material("tire", [0.03, 0.03, 0.03]), material("hub", [0.6, 0.6, 0.62])];
     let meshes = vec![SharedMesh { key: path_hash("/play/truck/box"), data: Arc::new(box_mesh()) }, SharedMesh { key: path_hash("/play/truck/cylinder"), data: Arc::new(cylinder_mesh(24)) }];
     let mut chunk = SharedChunk::new(meshes, materials, 32, 32);
