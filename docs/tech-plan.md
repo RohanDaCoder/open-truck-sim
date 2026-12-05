@@ -1,4 +1,4 @@
-# Haulwright: technology plan
+# Open Truck Sim: technology plan
 
 Written 2026-12-05. Read `docs/goal.md` first; this file picks the technique, crate and milestone
 for each area it lists. Every area has one recommendation, one fallback and one measurement that
@@ -108,7 +108,7 @@ huge and camera-relative, the Hi-Z reprojection uses the previous camera offset 
 Fallback: one pass using last-frame Hi-Z with a conservative bias (visible popping of newly
 disoccluded objects for one frame; acceptable only as a debug option), or frustum-only.
 
-Proof: on the M1 500 mi fly-through, count triangles and draws submitted with and without the
+Proof: on the M1 gate-route fly-through, count triangles and draws submitted with and without the
 Hi-Z; require at least 2x fewer triangles in town scenes, and an automated "no missing object"
 test: render the same frame with culling off and compare images (must be pixel-identical in the
 vis-buffer, ignoring the pass-2 one-frame case by running a static camera).
@@ -278,7 +278,7 @@ Fallback: LZ4 (`lz4_flex` 0.14.2) for the hot working set where decode speed mat
 
 Proof: M1 fly-through logs CPU ms per streamed MB and the fraction of job time spent decoding
 (Tracy zone sums). Switch to GPU decode only if decode is above 10% of total frame-thread CPU
-time or any stall in the 500 mi route is traced to it.
+time or any stall in the gate route and city-center set is traced to it.
 
 Milestone: zstd at M0; measurement at M1; GDeflate compute decision at M1 end.
 
@@ -297,7 +297,7 @@ binding is slow on some drivers) only for the terrain/aerial colour and splat da
 Fallback: CPU-side priority from object distance and bounding size (no readback).
 
 Proof: VRAM never exceeds the budget on the route; zero full-resolution texture swaps visible in
-the 500 mi route's frame captures (compare mip level used with required mip from feedback
+the gate route and city-center set's frame captures (compare mip level used with required mip from feedback
 buffer: "wrong mip pixels < 0.5%" metric computed on the GPU).
 
 Milestone: M0 loads full textures; M1 mip streaming; M5 sparse terrain.
@@ -317,7 +317,7 @@ Recommended, all produced by the cooker:
 
 Fallback: plain per-object LOD with fade; no merged proxies.
 
-Proof: the 500 mi route at "ultra draw distance" holds the 33 ms cap; the same draw distance in
+Proof: the gate route and city-center set at "ultra draw distance" holds the 33 ms cap; the same draw distance in
 ATS has lower fps (we need ATS's numbers from `rw-runner`/`rw-bridge` first, record in `docs/bench.md`);
 count of draws and triangles per frame logged.
 
@@ -460,7 +460,7 @@ Recommended:
 Fallback: billboard cross-quads with no per-blade geometry.
 
 Proof: 200k blades near and 10k trees on screen under 3 ms at 4K; the visual defect list (floating
-trunks, popping trees at LOD swap) checked on the 500 mi route with frame differencing at LOD boundaries.
+trunks, popping trees at LOD swap) checked on the gate route and city-center set with frame differencing at LOD boundaries.
 
 Milestone: M0 SCS-style vegetation as static instanced meshes; M1 impostors; M3 wind and grass compute.
 

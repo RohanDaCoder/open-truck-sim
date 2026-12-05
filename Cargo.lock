@@ -858,12 +858,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "wts-baseline"
+name = "wts-bench"
 version = "0.0.1"
 dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "wts-formats",
+ "wts-jobs",
+ "wts-trace",
 ]
 
 [[package]]
@@ -916,6 +919,16 @@ dependencies = [
  "wts-jobs",
  "wts-trace",
  "wts-world",
+]
+
+[[package]]
+name = "wts-stream"
+version = "0.0.1"
+dependencies = [
+ "glam",
+ "wts-formats",
+ "wts-jobs",
+ "wts-trace",
 ]
 
 [[package]]

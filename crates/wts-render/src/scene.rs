@@ -37,14 +37,19 @@ struct Resolved {
 /// Loads every material and its base texture (cooked through the cache) on the jobs.
 fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Resolved> {
     wts_trace::zone!("materials");
-    jobs.map(paths, 1, &|p| match Mat::load(vfs, p) {
+    jobs.map(paths, 1, &|p| match Mat::load(vfs, p.rsplit_once('#').map_or(p.as_str(), |(path, _)| path)) {
         Ok(m) => {
+            // A `#rrggbb` suffix is a terrain colour (sRGB) multiplied into the material.
+            let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
+            let color = p.rsplit_once('#').and_then(|(_, hex)| u32::from_str_radix(hex, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
+            let d = m.diffuse();
+            let m_tint = [d[0] * color[0], d[1] * color[1], d[2] * color[2]];
             let texture = m.base_texture().and_then(|t| cache.texture(vfs, t));
             if std::env::var_os("WTS_MATDUMP").is_some() {
                 let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
                 eprintln!("mat {p} | {} | {:?} | tex {:?} {t}", m.effect, m.diffuse(), m.base_texture());
             }
-            Resolved { class: m.class(), tint: m.diffuse(), texture }
+            Resolved { class: m.class(), tint: m_tint, texture }
         }
         Err(e) => {
             if std::env::var_os("WTS_VERBOSE").is_some() {

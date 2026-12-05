@@ -1,4 +1,4 @@
-# Haulwright: the goal
+# Open Truck Sim: the goal
 
 Set by the owner on 2026-12-04. Every agent working here reads this first.
 
@@ -55,6 +55,16 @@ Decompiling is used only to answer specific questions, under the clean-room rule
   - tracing and profiling built in;
   - in-game editing;
   - full modding support.
+- **Telemetry and data API (owner 2026-12-05):** exact, lossless telemetry and game data, read
+  straight from the simulation state at its fixed tick with tick numbers and timestamps, never
+  from smoothed display values. One data bus feeds the MCP server, the CLI, a local socket API
+  and mods.
+- **Multiplayer (owner 2026-12-05):** players share one world. The simulation is deterministic
+  and split from rendering (fixed tick, state snapshots, no wall clock or thread-order
+  dependence in sim code), so networking can be added without rewriting systems.
+- **Modding hooks (owner 2026-12-05):** mods can change the game however modders want. Every
+  system exposes its data and events through the same bus and can be replaced or extended;
+  mods are not limited to swapping assets and definition files.
 - **Later:** a fishing mode.
 
 ## Performance rules (the design, not an afterthought)
@@ -90,11 +100,27 @@ own opinion.
 | # | Milestone | Done means | Checked by |
 |---|---|---|---|
 | M0 | One stock-map spot renders | Archives, sectors, models, materials and textures load. Roads, prefabs, terrain and vegetation are built the way SCS builds them. Vulkan base, job system, asset cooker and Tracy are in place | Side-by-side with an in-game ATS screenshot of the same spot and camera, taken through Roadwright's rw-runner |
-| M1 | Stream the whole map | Free camera over all of ATS, with sector streaming and 64-bit positions | A 500 mi scripted fly-through: frame-time log with no frame over 33 ms, and faster than ATS at the same spots and settings |
+| M1 | Stream the whole map | Free camera over all of ATS, with sector streaming and 64-bit positions | A scripted fly-through of the gate route (`bench/route-ats-gate.json`: the densest sectors around Barstow and the roads between them, about 49 km of map flown at 4x truck speed in under 10 minutes; owner 2026-12-05, replaces the 500 mi route): frame-time log with no frame over 33 ms, and faster than ATS at the same spots and settings |
 | M2 | Drive one truck | Stock truck and its .sii data, chase and cab cameras, wheel input, our physics | The same route driven in real ATS (rw-bridge telemetry) and in ours: speed, braking and turning traces compared |
 | M3 | Living world | Day and night, sky, weather, lights, AI traffic on the nav graph, sound | Side-by-sides and benchmark route; traffic runs an hour with no stuck or crashed cars |
 | M4 | The game | Jobs, trailers, economy, saves, UI | A full delivery played end to end |
 | M5 | Past SCS | Merged ATS, ETS2 and community maps, variable scale, globe, editor, photo mode | Drive from ATS to ETS2 through one world; benchmark holds |
+
+Benchmarks for M1 (owner 2026-12-05): the Barstow gate route is the pass or fail check. A set of the
+densest stock city centers (`bench/cities/`), one short run each, is measured in the engine and in
+the real game at the same spots. A collage mode that loads those city sectors side by side for a
+heavier-than-stock load is engine-only (no ATS comparison) and lands with the streaming work.
+
+Where the 2026-12-05 additions land:
+- Telemetry and data API: the data bus and first read-only channels (camera, frame stats,
+  streaming state) at M1 with the MCP basics; truck telemetry at M2, checked against rw-bridge
+  traces from the real game; the full surface at M3.
+- Modding hooks: the bus is the hook surface from M1 on, so each new system registers its data
+  and events as it is written. Script or plugin loading at M4. Check: a sample mod replaces one
+  system (for example the sky) without touching engine code.
+- Multiplayer: determinism and the sim/render split are rules from M2 (replay hash check). A
+  two-player session is M4. Check: two instances drive the same road and stay in sync for
+  10 minutes.
 
 ## Reuse from Roadwright (`A:\dev\roadwright`)
 
@@ -113,9 +139,8 @@ The repo is private until there is a real screenshot of the engine running. Befo
 public:
 - read SCS's EULA and modding terms;
 - check the name against SCS's trademarks;
-- pick a license;
+- license is GPLv3 with a mod exception (decided 2026-12-05);
 - set up donations (GitHub Sponsors or similar);
 - follow `~/.claude/policies/public-releases.md`.
 
-Renamed from "World Truck Sim" on 2026-12-05 (owner: "Go on all recos"): the old name sat too close to SCS's registered WORLD OF TRUCKS mark. Repo name `haulwright-truck-engine`. Crates, the `wts` binary and this folder keep their old names. Legal notes: `A:\dev\wts-re
-otes\legal-notes.md` (kept out of the repo).
+Named Open Truck Sim on 2026-12-05 (owner's pick). Earlier names: "World Truck Sim" (too close to SCS's registered WORLD OF TRUCKS mark) and, for a few hours on 2026-12-05, "Haulwright". License: GNU GPL version 3 with a mod-API exception (owner 2026-12-05: forks must stay open so their work can be merged back; no noncommercial rule). Repo name `open-truck-sim`. Crates, the `wts` binary and this folder keep their old names. Legal notes are kept out of the repo, in the `notes` folder of `A:/dev/wts-re`.

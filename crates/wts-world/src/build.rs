@@ -297,7 +297,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let cells: Vec<usize> = if qx > 0 && qy > 0 && quads.quads.len() >= (qx + 1) * (qy + 1) {
         terrain::cell_materials(&quads.quads, qx, qy)
     } else if qx > 0 && qy > 0 && quads.quads.len() >= qx * qy {
-        quads.quads[..qx * qy].iter().map(|q| (q & 0xf) as usize).collect()
+        quads.quads[..qx * qy].iter().map(|q| terrain::vertex_key(*q)).collect()
     } else {
         Vec::new()
     };
@@ -669,6 +669,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                    let mats = terrain::keyed(&mats, &rs.terrain.colors);
                     terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut out);
                 }
             }
@@ -683,6 +684,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
             for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
                 let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                let mats = terrain::keyed(&mats, &q.colors);
                 terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, &mut out);
             }
             out
@@ -690,6 +692,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
         v.extend(jobs.map(&patches, 8, &|(p, n)| {
             let mut out = Built { anchor: dpos(n), batches: BTreeMap::new() };
             let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats = terrain::keyed(&mats, &p.terrain.colors);
             patch(p, n, &mats, &mut out);
             out
         }));

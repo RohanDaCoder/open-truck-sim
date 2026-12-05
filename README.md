@@ -1,8 +1,8 @@
-# Haulwright: source-available truck sim engine for your ATS and ETS2 content
+# Open Truck Sim: an open-source truck sim engine for your ATS and ETS2 content
 
-Haulwright is a GPU-driven, fully multithreaded truck-driving game engine written in Rust. It plays the maps, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs, the way OpenMW plays Morrowind.
+Open Truck Sim is a GPU-driven, fully multithreaded truck-driving game engine written in Rust. It plays the maps, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs, the way OpenMW plays Morrowind.
 
-Keywords: source-available truck simulator, game engine, Vulkan, GPU-driven rendering, American Truck Simulator, ATS, Euro Truck Simulator 2, ETS2, map mod, real-world map, procedural, Rust.
+Keywords: open-source truck simulator, game engine, Vulkan, GPU-driven rendering, American Truck Simulator, ATS, Euro Truck Simulator 2, ETS2, map mod, real-world map, procedural, Rust.
 
 > Not affiliated with, endorsed by or sponsored by SCS Software. Bring your own legal copy of ATS or ETS2. This repository contains no game files, and the engine reads them from your install.
 
@@ -19,7 +19,7 @@ It is a reimplementation, not a recompile or a decompile. No SCS code is copied 
 
 ## Screenshots
 
-![Haulwright render of a junction, a road overpass and a few buildings in desert scenery](docs/media/engine-render-junction.png)
+![Open Truck Sim render of a junction, a road overpass and a few buildings in desert scenery](docs/media/engine-render-junction.png)
 
 *A junction rendered by the engine. White patches on the ground are known gaps where ground geometry is still missing.*
 
@@ -81,7 +81,7 @@ The project follows a clean-room rule: no decompiled code, no pseudo-code from d
 
 ## License
 
-License: [PolyForm Noncommercial 1.0.0](LICENSE). You may use, change and share it for noncommercial purposes, as long as you keep the Required Notice that links back to this repo. Selling it, or anything built from it, is reserved for the author.
+License: [GNU GPL version 3](LICENSE), with an extra permission for mods in [COPYRIGHT.md](COPYRIGHT.md). You may use, change and share it. If you release a changed version, you release its source under the same license, so improvements can be merged back here. Mods that only use the mod API can carry any license.
 
 ## Support
 

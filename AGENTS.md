@@ -1,6 +1,6 @@
-# Haulwright: rules for every agent
+# Open Truck Sim: rules for every agent
 
-Haulwright was called World Truck Sim until 2026-12-05. Crate names (`wts-*`), the `wts` binary and the folder keep the old prefix.
+Open Truck Sim was called World Truck Sim (and briefly Haulwright) until 2026-12-05. Crate names (`wts-*`), the `wts` binary and the folder keep the old prefix.
 
 Read `docs/goal.md` first. It holds the goal, the performance rules and the milestones.
 

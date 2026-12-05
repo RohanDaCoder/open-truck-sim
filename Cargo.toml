@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wts-trace", "crates/wts-jobs", "crates/wts-formats", "crates/wts-cook", "crates/wts-world", "crates/wts-render", "crates/wts-app", "crates/rw-hashfs", "crates/rw-scsmap", "crates/rw-catalog", "crates/wts-baseline"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,6 +14,7 @@ wts-formats = { path = "crates/wts-formats" }
 wts-cook = { path = "crates/wts-cook" }
 wts-render = { path = "crates/wts-render" }
 wts-world = { path = "crates/wts-world" }
+wts-stream = { path = "crates/wts-stream" }
 
 # Copied from Roadwright (same author), see docs/vendoring.md.
 rw-hashfs = { path = "crates/rw-hashfs" }
