@@ -980,11 +980,15 @@ name = "wts-world"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "glam",
+ "wts-bench",
  "wts-cook",
  "wts-formats",
  "wts-jobs",
+ "wts-stream",
  "wts-trace",
+ "xxhash-rust",
 ]
 
 [[package]]

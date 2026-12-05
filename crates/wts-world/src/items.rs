@@ -27,7 +27,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{DQuat, DVec3, Vec3};
-use wts_cook::Cache;
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::kdop::node_position;
 use wts_formats::map::{ItemData, Node};
@@ -35,7 +34,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Area, Batch, Built, Instance, ModelWant, basis, dpos, dquat, frame, hermite};
+use crate::build::{Batch, Built, Instance, ModelWant, Region, Sizes, basis, dpos, dquat, frame, hermite};
 use crate::map::Loaded;
 
 /// What the item pass found.
@@ -198,7 +197,7 @@ fn bend_curve(
 }
 
 /// Collects every building, curve, sign and far model of `area`.
-pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Items {
+pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region) -> Items {
     wts_trace::zone!("world items");
     let debug = std::env::var_os("WTS_ITEMS_DEBUG").is_some();
     let mut out = Items::default();
@@ -220,7 +219,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, m
         match &item.data {
             ItemData::Buildings(b) => {
                 let (Some(a), Some(c)) = (map.node(b.node_uids[0]), map.node(b.node_uids[1])) else { continue };
-                if area.holds(node_position(a)) || area.holds(node_position(c)) {
+                if area.holds_curve(node_position(a), node_position(c)) {
                     buildings.push(Bld { b, a, c });
                 }
             }
@@ -230,7 +229,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, m
                     if debug && curves.len() < 5 {
                         eprintln!("curve nodes {:?} mask {:#x} subs {}", m.node_uids, m.subcurve_mask, m.subcurves.len());
                     }
-                    if area.holds(node_position(a)) || area.holds(node_position(d)) {
+                    if area.holds_curve(node_position(a), node_position(d)) {
                         curves.push(Crv { c: m, a, d });
                     }
                 }
@@ -307,7 +306,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, m
         .collect();
     let paths: Vec<String> = bld_models.iter().flatten().map(|m| m.0.clone()).collect::<HashSet<_>>().into_iter().collect();
     let sizes: HashMap<String, Option<([f32; 3], [f32; 3])>> =
-        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)))).collect();
+        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| sizes(p))).collect();
     for (x, models) in buildings.iter().zip(&bld_models) {
         if models.is_empty() {
             if defs.building_schemes.contains_key(&x.b.scheme.to_string()) {

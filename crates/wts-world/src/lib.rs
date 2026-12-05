@@ -1,11 +1,20 @@
 //! The world: map sectors around a spot, built into instances and meshes.
+//!
+//! Two ways in:
+//! - [`build`]: one area around a spot, on the calling thread (`wts shot`).
+//! - [`sector`] and [`loader`]: one 4,000 m sector at a time as background
+//!   jobs, cached on disk, fed to `wts_stream::Streamer` (streaming).
 
 pub mod build;
 pub mod items;
+pub mod loader;
 pub mod map;
+pub mod sector;
 pub mod sidewalk;
 pub mod terrain;
 pub mod vegetation;
 
 pub use build::{Area, Draw, Instance, Scene, build};
+pub use loader::WorldLoader;
 pub use map::{Loaded, MapIndex, SECTOR_SIZE};
+pub use sector::{BuildInfo, SectorBuilder, SectorDraw, SectorInstance, SectorPackage};

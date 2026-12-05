@@ -73,6 +73,9 @@ pub struct Scene {
     pub materials: Vec<String>,
     pub instances: Vec<Instance>,
     pub draws: Vec<Draw>,
+    /// Meshes from this index on were generated from curves (roads, terrain,
+    /// kerbs); the ones before are cooked models.
+    pub first_generated_mesh: u32,
     pub stats: Stats,
 }
 
@@ -105,6 +108,72 @@ impl Area {
         let (dx, dz) = (p[0] - self.center[0], p[2] - self.center[2]);
         dx * dx + dz * dz <= self.radius * self.radius
     }
+}
+
+/// What a build covers, and so which items it owns.
+///
+/// - `Circle`: the whole-area build. An item is built when its anchor node
+///   (for curves: either end) lies in the circle.
+/// - `Sector`: one 4,000 m grid square, `[x0, x0 + 4000) x [z0, z0 + 4000)`.
+///   An item is owned by the one sector that holds its anchor node: the first
+///   node of a road, terrain, building row or curve, the node of a model,
+///   sign or patch, the first map node of a prefab. The owner builds the whole
+///   item, also the part that reaches over the edge, and plants every plant
+///   of its roads and terrain. The squares are half-open, so every item has
+///   exactly one owner: nothing is cut at an edge (no seam) and nothing is
+///   built twice (no duplicate).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Region {
+    Circle(Area),
+    Sector { x0: f64, z0: f64 },
+}
+
+impl From<Area> for Region {
+    fn from(a: Area) -> Self {
+        Region::Circle(a)
+    }
+}
+
+impl Region {
+    pub(crate) fn sector(x: i32, z: i32) -> Self {
+        Region::Sector { x0: f64::from(x) * crate::map::SECTOR_SIZE, z0: f64::from(z) * crate::map::SECTOR_SIZE }
+    }
+
+    /// Whether an item anchored at `p` is built.
+    pub(crate) fn holds(&self, p: [f64; 3]) -> bool {
+        match self {
+            Region::Circle(a) => a.holds(p),
+            Region::Sector { x0, z0 } => {
+                let s = crate::map::SECTOR_SIZE;
+                p[0] >= *x0 && p[0] < x0 + s && p[2] >= *z0 && p[2] < z0 + s
+            }
+        }
+    }
+
+    /// Whether an item on a curve from `a` to `b` is built.
+    pub(crate) fn holds_curve(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+        match self {
+            Region::Circle(c) => c.holds(a) || c.holds(b),
+            Region::Sector { .. } => self.holds(a),
+        }
+    }
+
+    /// The circle that also cuts single plants, if this is one.
+    pub(crate) fn circle(&self) -> Option<&Area> {
+        match self {
+            Region::Circle(a) => Some(a),
+            Region::Sector { .. } => None,
+        }
+    }
+}
+
+/// Ground texture coordinates: one repeat per 8 m of world, counted from the
+/// corner of the 4,000 m sector the mesh anchor is in. 4,000 m is a whole
+/// number of repeats, so the pattern runs on across meshes and sectors, and
+/// the values stay small (no absolute world position goes to `f32`).
+pub(crate) fn ground_uv(anchor: DVec3, w: DVec3) -> [f32; 2] {
+    let s = crate::map::SECTOR_SIZE;
+    [((w.x - (anchor.x / s).floor() * s) / 8.0) as f32, ((w.z - (anchor.z / s).floor() * s) / 8.0) as f32]
 }
 
 pub(crate) fn dpos(n: &Node) -> DVec3 {
@@ -321,7 +390,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             for w in quad {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
-                batch.uv.push([(w.x / 8.0) as f32, (w.z / 8.0) as f32]);
+                batch.uv.push(ground_uv(out.anchor, w));
             }
             // Wind both sides consistently (up-facing).
             let flip = (quad[1] - quad[0]).cross(quad[2] - quad[0]).y < 0.0;
@@ -369,7 +438,7 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
             if n.y < 0.0 {
                 n = -n;
             }
-            verts.push(((pt - out.anchor).as_vec3().to_array(), n.as_vec3().to_array(), [(pt.x / 8.0) as f32, (pt.z / 8.0) as f32]));
+            verts.push(((pt - out.anchor).as_vec3().to_array(), n.as_vec3().to_array(), ground_uv(out.anchor, pt)));
         }
     }
     // Keep triangles facing up whichever way the control grid runs.
@@ -424,10 +493,23 @@ pub(crate) struct ModelWant {
     pub(crate) instance: Instance,
 }
 
-/// Builds the scene for `area` from loaded sectors.
-pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Scene {
-    wts_trace::zone!("world build");
-    let mut scene = Scene::default();
+/// What a region holds before any model is resolved or mesh cooked: the
+/// models to place and the meshes built from curves, both in `f64` world
+/// coordinates. The whole-area [`build`] and the per-sector build
+/// ([`crate::sector`]) both start from this, so they place and bend alike.
+pub(crate) struct Gathered {
+    pub(crate) wants: Vec<ModelWant>,
+    pub(crate) builds: Vec<Built>,
+    pub(crate) stats: Stats,
+    pub(crate) missing: HashSet<String>,
+}
+
+/// Box of a cooked model (`min`, `max`), by `.pmd` path.
+pub(crate) type Sizes<'a> = &'a (dyn Fn(&str) -> Option<([f32; 3], [f32; 3])> + Sync);
+
+/// Collects and builds everything `region` owns from loaded sectors.
+pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::sidewalk::GroundDefs, map: &Loaded, region: Region, sizes: Sizes<'_>) -> Gathered {
+    let mut stats = Stats::default();
     let mut missing: HashSet<String> = HashSet::new();
     let mut wants: Vec<ModelWant> = Vec::new();
     let mut prefabs = Vec::new();
@@ -440,10 +522,10 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
             match &item.data {
                 ItemData::Model(m) => {
                     let Some(node) = map.node(m.node_uid) else { continue };
-                    if !area.holds(node_position(node)) {
+                    if !region.holds(node_position(node)) {
                         continue;
                     }
-                    *scene.stats.items.entry("Model").or_default() += 1;
+                    *stats.items.entry("Model").or_default() += 1;
                     let token = m.model.to_string();
                     let Some(lods) = defs.model_lods(&token) else {
                         missing.insert(format!("model def {token}"));
@@ -462,10 +544,10 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 }
                 ItemData::Prefab(p) => {
                     let Some(node) = p.head.node_uids.first().and_then(|u| map.node(*u)) else { continue };
-                    if !area.holds(node_position(node)) {
+                    if !region.holds(node_position(node)) {
                         continue;
                     }
-                    *scene.stats.items.entry("Prefab").or_default() += 1;
+                    *stats.items.entry("Prefab").or_default() += 1;
                     let token = p.head.model.to_string();
                     let Some(u) = defs.prefabs.get(&token) else {
                         missing.insert(format!("prefab def {token}"));
@@ -480,10 +562,10 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 }
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
-                    if !area.holds(node_position(a)) && !area.holds(node_position(b)) {
+                    if !region.holds_curve(node_position(a), node_position(b)) {
                         continue;
                     }
-                    *scene.stats.items.entry("Road").or_default() += 1;
+                    *stats.items.entry("Road").or_default() += 1;
                     let data = match map.data.get(&item.header.uid) {
                         Some(DataPayload::Road(d)) => Some(d.clone()),
                         _ => None,
@@ -492,24 +574,24 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 }
                 ItemData::Terrain(t) => {
                     let (Some(a), Some(b)) = (map.node(t.node0_uid), map.node(t.node1_uid)) else { continue };
-                    if !area.holds(node_position(a)) && !area.holds(node_position(b)) {
+                    if !region.holds_curve(node_position(a), node_position(b)) {
                         continue;
                     }
-                    *scene.stats.items.entry("Terrain").or_default() += 1;
+                    *stats.items.entry("Terrain").or_default() += 1;
                     terrains.push((t.clone(), a.clone(), b.clone()));
                 }
                 ItemData::BezierPatch(p) => {
                     let Some(n) = map.node(p.node_uid) else { continue };
-                    if !area.holds(node_position(n)) {
+                    if !region.holds(node_position(n)) {
                         continue;
                     }
-                    *scene.stats.items.entry("BezierPatch").or_default() += 1;
+                    *stats.items.entry("BezierPatch").or_default() += 1;
                     patches.push((p.clone(), n.clone()));
                 }
                 other => {
                     let anchor = other.node_uids().first().and_then(|u| map.node_pos(*u));
-                    if anchor.is_some_and(|p| area.holds(p)) {
-                        *scene.stats.items.entry(other.name()).or_default() += 1;
+                    if anchor.is_some_and(|p| region.holds(p)) {
+                        *stats.items.entry(other.name()).or_default() += 1;
                     }
                 }
             }
@@ -541,7 +623,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
-            scene.stats.prefabs += 1;
+            stats.prefabs += 1;
             // Traffic signals: item flag bit 19 shows them (SCS modding wiki, prefab item).
             // The map item's profile wins; without one, each slot names its own.
             if flags & (1 << 19) != 0 {
@@ -556,7 +638,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                         parts: Vec::new(),
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
-                    scene.stats.semaphores += 1;
+                    stats.semaphores += 1;
                 }
             }
         }
@@ -564,7 +646,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
     {
         wts_trace::zone!("world vegetation");
-        for v in crate::vegetation::scatter(defs, map, area) {
+        for v in crate::vegetation::scatter_in(defs, map, region) {
             let rot = Quat::from_rotation_y(v.yaw);
             wants.push(ModelWant {
                 pmd: v.model_pmd,
@@ -573,65 +655,24 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 parts: Vec::new(),
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
-            scene.stats.vegetation += 1;
+            stats.vegetation += 1;
         }
     }
     // Buildings, curves, signs and far models (see items.rs).
     let item_builds = {
-        let it = crate::items::collect(vfs, jobs, cache, defs, map, area);
+        let it = crate::items::collect(vfs, jobs, sizes, defs, map, region);
         wants.extend(it.wants);
         missing.extend(it.missing);
-        scene.stats.drawn = it.counts;
+        stats.drawn = it.counts;
         it.builds
     };
     // Sidewalks, kerbs and shoulders along roads; prefab corners and their ground (see sidewalk.rs).
     let sidewalk_builds = {
-        let g = crate::sidewalk::collect(vfs, jobs, defs, map, area);
+        let g = crate::sidewalk::collect(vfs, jobs, defs, ground, map, region);
         wants.extend(g.wants);
         missing.extend(g.missing);
         g.builds
     };
-    // Every model once, cooked or read from the cache, in parallel.
-    let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
-    let models: HashMap<String, Option<Arc<CookedModel>>> = {
-        wts_trace::zone!("world models");
-        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p))).collect()
-    };
-    let mut mesh_ids: HashMap<String, u32> = HashMap::new();
-    let mut mat_ids: HashMap<String, u32> = HashMap::new();
-    for w in &wants {
-        let Some(Some(m)) = models.get(&w.pmd) else {
-            missing.insert(format!("model {}", w.pmd));
-            continue;
-        };
-        let mesh = *mesh_ids.entry(w.pmd.clone()).or_insert_with(|| {
-            scene.meshes.push(m.mesh.clone());
-            scene.meshes.len() as u32 - 1
-        });
-        let instance = scene.instances.len() as u32;
-        scene.instances.push(w.instance);
-        let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
-        let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
-        // Debug (env WTS_MODEL_DEBUG=<path substring>): parts of a model, which are shown, and their materials.
-        if std::env::var("WTS_MODEL_DEBUG").is_ok_and(|k| w.pmd.contains(&k)) {
-            println!("model {} variant {} look {} wants parts {:?}", w.pmd, variant, look, w.parts);
-            for (pi, name) in m.part_names.iter().enumerate() {
-                let mats: Vec<String> = m.mesh.submeshes.iter().filter(|s| s.part as usize == pi).filter_map(|s| m.materials.get(look).and_then(|r| r.get(s.material as usize))).map(|x| format!("{x:?}")).collect();
-                println!("  part {pi} {name:?} shown {} extra {} mats {}", m.shows(variant, pi), extra.contains(&pi), mats.join(" "));
-            }
-        }
-        for (si, s) in m.mesh.submeshes.iter().enumerate() {
-            let part = s.part as usize;
-            if !(m.shows(variant, part) || extra.contains(&part)) {
-                continue;
-            }
-            let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
-            let material = scene.material(&mut mat_ids, mat);
-            scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
-        }
-        scene.stats.models += 1;
-    }
-    scene.stats.models -= scene.stats.prefabs.min(scene.stats.models);
     // Roads and terrain, one built mesh per item, built on the jobs.
     let template_paths: Vec<String> = roads
         .iter()
@@ -698,9 +739,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
         }));
         v
     };
-    scene.stats.roads = road_builds.iter().flatten().count();
-    scene.stats.terrain_strips = terrains.len();
-    scene.stats.patches = patches.len();
+    stats.roads = road_builds.iter().flatten().count();
+    stats.terrain_strips = terrains.len();
+    stats.patches = patches.len();
     for (r, ..) in &roads {
         if !defs.road_looks.contains_key(&r.road_look.to_string()) {
             missing.insert(format!("road look {}", r.road_look));
@@ -708,6 +749,56 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
     }
     // Cook the built meshes (LODs, meshlets) on the jobs.
     let builds: Vec<Built> = road_builds.into_iter().flatten().chain(terrain_builds).chain(item_builds).chain(sidewalk_builds).filter(|b| !b.batches.is_empty()).collect();
+    Gathered { wants, builds, stats, missing }
+}
+
+/// Builds the scene for `area` from loaded sectors.
+pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Scene {
+    wts_trace::zone!("world build");
+    let ground = crate::sidewalk::GroundDefs::load(vfs);
+    let Gathered { wants, builds, stats, mut missing } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)));
+    let mut scene = Scene { stats, ..Default::default() };
+    // Every model once, cooked or read from the cache, in parallel.
+    let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
+    let models: HashMap<String, Option<Arc<CookedModel>>> = {
+        wts_trace::zone!("world models");
+        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p))).collect()
+    };
+    let mut mesh_ids: HashMap<String, u32> = HashMap::new();
+    let mut mat_ids: HashMap<String, u32> = HashMap::new();
+    for w in &wants {
+        let Some(Some(m)) = models.get(&w.pmd) else {
+            missing.insert(format!("model {}", w.pmd));
+            continue;
+        };
+        let mesh = *mesh_ids.entry(w.pmd.clone()).or_insert_with(|| {
+            scene.meshes.push(m.mesh.clone());
+            scene.meshes.len() as u32 - 1
+        });
+        let instance = scene.instances.len() as u32;
+        scene.instances.push(w.instance);
+        let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
+        let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
+        // Debug (env WTS_MODEL_DEBUG=<path substring>): parts of a model, which are shown, and their materials.
+        if std::env::var("WTS_MODEL_DEBUG").is_ok_and(|k| w.pmd.contains(&k)) {
+            println!("model {} variant {} look {} wants parts {:?}", w.pmd, variant, look, w.parts);
+            for (pi, name) in m.part_names.iter().enumerate() {
+                let mats: Vec<String> = m.mesh.submeshes.iter().filter(|s| s.part as usize == pi).filter_map(|s| m.materials.get(look).and_then(|r| r.get(s.material as usize))).map(|x| format!("{x:?}")).collect();
+                println!("  part {pi} {name:?} shown {} extra {} mats {}", m.shows(variant, pi), extra.contains(&pi), mats.join(" "));
+            }
+        }
+        for (si, s) in m.mesh.submeshes.iter().enumerate() {
+            let part = s.part as usize;
+            if !(m.shows(variant, part) || extra.contains(&part)) {
+                continue;
+            }
+            let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
+            let material = scene.material(&mut mat_ids, mat);
+            scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
+        }
+        scene.stats.models += 1;
+    }
+    scene.stats.models -= scene.stats.prefabs.min(scene.stats.models);
     let cooked: Vec<(CookedMesh, Vec<String>)> = {
         wts_trace::zone!("world cook built");
         jobs.map(&builds, 1, &|b| {
@@ -721,6 +812,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
             (cook_mesh(&inputs), names)
         })
     };
+    scene.first_generated_mesh = scene.meshes.len() as u32;
     for (b, (mesh, names)) in builds.iter().zip(cooked) {
         let instance = scene.instances.len() as u32;
         scene.instances.push(Instance { position: b.anchor.to_array(), basis: IDENTITY });

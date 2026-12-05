@@ -39,11 +39,13 @@ use wts_formats::map::kdop::node_position;
 use wts_formats::map::common::{Vegetation, VegetationSphere};
 use wts_formats::map::{ItemData, Node};
 
-use crate::build::{Area, hermite};
+use crate::build::{Area, Region, hermite};
 use crate::map::Loaded;
 
 /// Safety cap on placements returned by one [`scatter`] call.
 pub const MAX_PLACEMENTS: usize = 20_000;
+/// The same cap for one whole sector ([`scatter_in`] with a sector region).
+pub(crate) const MAX_SECTOR_PLACEMENTS: usize = 400_000;
 /// Square metres of strip that hold `density` plants (fitted, see the module doc).
 pub const DENSITY_AREA: f64 = 65_000.0;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
@@ -142,7 +144,7 @@ struct Band<'a> {
     seed: u64,
 }
 
-fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Area, out: &mut Vec<Placement>, cap: usize) {
+fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
     let density = band.veg.density.to_f64();
     let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64().min(band.width));
     if density <= 0.0 || band.models.is_empty() || end <= start || curve.length() <= 0.0 {
@@ -166,8 +168,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Ar
         let (p, t) = curve.at(s);
         let right = DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X);
         let pos = p + right * (band.side * d);
-        let (dx, dz) = (pos.x - area.center[0], pos.z - area.center[2]);
-        if dx * dx + dz * dz > area.radius * area.radius {
+        if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
             continue;
         }
         let blocked = spheres.iter().any(|(c, r)| {
@@ -209,6 +210,13 @@ fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64)>) {
 /// Plants for every Road and Terrain item of `map` whose strips reach `area`.
 /// Deterministic; at most [`MAX_PLACEMENTS`] results.
 pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
+    scatter_in(defs, map, area.into())
+}
+
+/// [`scatter`] for a region. A circle takes the plants that stand inside it;
+/// a sector takes every plant of the roads and terrain it owns (see
+/// [`Region`]), also those that stand past its edge.
+pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region) -> Vec<Placement> {
     wts_trace::zone!("world vegetation");
     let mut spheres = Vec::new();
     for item in &map.items {
@@ -221,8 +229,10 @@ pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
     }
     let mut cache = HashMap::new();
     let mut out = Vec::new();
+    // A sector is sixteen square kilometres: its cap is only a guard against bad data.
+    let cap = if area.circle().is_some() { MAX_PLACEMENTS } else { MAX_SECTOR_PLACEMENTS };
     for item in &map.items {
-        if out.len() >= MAX_PLACEMENTS {
+        if out.len() >= cap {
             break;
         }
         // (nodes, sides as (+1/-1, bands), seed, base offset)
@@ -248,10 +258,13 @@ pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
             .fold(0.0, f64::max)
             + base;
         let curve = Curve::from_nodes(a, b);
-        let near = curve.pts.iter().any(|p| {
-            let (dx, dz) = (p.x - area.center[0], p.z - area.center[2]);
-            (dx * dx + dz * dz).sqrt() <= area.radius + reach
-        });
+        let near = match area.circle() {
+            Some(c) => curve.pts.iter().any(|p| {
+                let (dx, dz) = (p.x - c.center[0], p.z - c.center[2]);
+                (dx * dx + dz * dz).sqrt() <= c.radius + reach
+            }),
+            None => area.holds(node_position(a)),
+        };
         if !near {
             continue;
         }
@@ -262,7 +275,7 @@ pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
                 }
                 let models = resolve(defs, &mut cache, &veg.name.to_string());
                 let seed = mix(seed, item.header.uid, (si * 3 + bi) as u64);
-                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed }, &spheres, &area, &mut out, MAX_PLACEMENTS);
+                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed }, &spheres, &area, &mut out, cap);
             }
         }
     }
@@ -303,7 +316,7 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string(), "/b.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, width: 1e9, seed: 7 }, spheres, &area, &mut out, MAX_PLACEMENTS);
+        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, width: 1e9, seed: 7 }, spheres, &area.into(), &mut out, MAX_PLACEMENTS);
         out
     }
 
@@ -353,7 +366,7 @@ mod tests {
         assert!(run(1.0, &veg(0.0, 5.0, 15.0), &[], big()).is_empty());
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(2000.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, width: 1e9, seed: 1 }, &[], &big(), &mut out, 10);
+        place_band(&curve, &Band { veg: &veg(2000.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, width: 1e9, seed: 1 }, &[], &big().into(), &mut out, 10);
         assert!(out.is_empty());
     }
 
@@ -362,7 +375,7 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(5000.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, width: 1e9, seed: 3 }, &[], &big(), &mut out, 100);
+        place_band(&curve, &Band { veg: &veg(5000.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, width: 1e9, seed: 3 }, &[], &big().into(), &mut out, 100);
         assert_eq!(out.len(), 100);
     }
 }

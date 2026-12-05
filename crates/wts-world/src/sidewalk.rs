@@ -47,7 +47,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Area, Built, Instance, ModelWant, Side, basis, bend_template, dpos, dquat, terrain_mat};
+use crate::build::{Built, Region, ground_uv, Instance, ModelWant, Side, basis, bend_template, dpos, dquat, terrain_mat};
 use crate::map::Loaded;
 
 /// What this module adds to a scene.
@@ -77,14 +77,24 @@ fn x_range(m: &Model, variant: u64, offset: f32) -> Option<(f32, f32)> {
     (lo <= hi).then_some((lo, hi))
 }
 
+/// The `road_edge` and `prefab_corner` definitions, read once per run.
+pub(crate) struct GroundDefs {
+    pub(crate) edges: BTreeMap<String, wts_formats::sii::Unit>,
+    pub(crate) corners: BTreeMap<String, wts_formats::sii::Unit>,
+}
+
+impl GroundDefs {
+    pub(crate) fn load(vfs: &Vfs) -> Self {
+        GroundDefs { edges: definitions(vfs, "def/world", "road_edge"), corners: definitions(vfs, "def/world", "prefab_corner") }
+    }
+}
+
 /// Everything sidewalk-like around `area`: road edges and prefab corners.
-pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, map: &Loaded, area: Area) -> Ground {
+pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &GroundDefs, map: &Loaded, area: Region) -> Ground {
     wts_trace::zone!("world sidewalks");
-    let edge_defs = definitions(vfs, "def/world", "road_edge");
-    let corner_defs = definitions(vfs, "def/world", "prefab_corner");
     let mut out = Ground::default();
-    road_edges(vfs, jobs, defs, &edge_defs, map, area, &mut out);
-    prefab_corners(vfs, jobs, defs, &corner_defs, map, area, &mut out);
+    road_edges(vfs, jobs, defs, &ground.edges, map, area, &mut out);
+    prefab_corners(vfs, jobs, defs, &ground.corners, map, area, &mut out);
     out
 }
 
@@ -94,13 +104,13 @@ fn load_models(vfs: &Vfs, jobs: &Jobs, paths: HashSet<String>) -> HashMap<String
 }
 
 #[allow(clippy::too_many_arguments)]
-fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Area, out: &mut Ground) {
+fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Region, out: &mut Ground) {
     wts_trace::zone!("world road edges");
     let mut roads = Vec::new();
     for item in &map.items {
         let ItemData::Road(r) = &item.data else { continue };
         let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
-        if !area.holds(node_position(a)) && !area.holds(node_position(b)) {
+        if !area.holds_curve(node_position(a), node_position(b)) {
             continue;
         }
         let tokens = [r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left];
@@ -270,7 +280,7 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
             for w in quad {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
-                batch.uv.push([(w.x / 8.0) as f32, (w.z / 8.0) as f32]);
+                batch.uv.push(ground_uv(out.anchor, w));
             }
             // Both triangles facing up, whichever way the cell runs (same winding as build.rs strips).
             if (quad[1] - quad[0]).cross(quad[2] - quad[0]).y >= 0.0 {
@@ -298,7 +308,7 @@ fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Area, out: &mut Ground) {
+fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Region, out: &mut Ground) {
     wts_trace::zone!("world prefab corners");
     struct Want<'a> {
         p: &'a wts_formats::map::items::Prefab,

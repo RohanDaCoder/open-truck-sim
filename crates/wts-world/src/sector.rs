@@ -1,0 +1,675 @@
+//! One map sector built on its own, into a self-contained package.
+//!
+//! # Ownership at sector edges
+//!
+//! A sector is one square of the 4,000 m grid (`wts_stream::SectorId`),
+//! half-open: `[x * 4000, (x + 1) * 4000)` on X and Z. Every map item is owned
+//! by exactly one sector: the one whose square holds the item's anchor node.
+//! The anchor is the item's first node: `node0` of a road or terrain item,
+//! the first node of a building row or curve, the node of a model, sign or
+//! bezier patch, the first map node of a prefab. The owner builds the whole
+//! item, also the part that reaches over the edge (a road's far end, its
+//! terrain strips, kerbs and plants), so nothing is cut at an edge and
+//! nothing is built twice. Which file stores the item does not matter: a
+//! sector reads its own files and its eight neighbors' and takes the items
+//! whose anchor is in its square, with the nodes they name. Because of this
+//! a package's coordinates can run a little below 0 or above 4,000 m.
+//!
+//! # No state shared between sector builds
+//!
+//! A build reads shared inputs that never change (the game files, the
+//! definitions, the cooked-asset store) and writes only its own package. The
+//! two tables builds share are memos of such inputs: parsed sector files (kept
+//! only while some build still holds them) and the metadata of cooked models.
+//! Builds of different sectors can run at the same time in any order and give
+//! the same packages.
+//!
+//! # The package
+//!
+//! [`SectorPackage`] holds everything in `f32` relative to the sector origin
+//! plus the origin in `f64`; the renderer adds `wts_stream::to_render_space`.
+//! Models are named by `.pmd` path and read from the cooked store
+//! (`wts_cook::Store::mesh`); nothing is cooked again here. Meshes generated
+//! from curves (roads, terrain, kerbs, bent curve models) are cooked once and
+//! cached.
+//!
+//! # The disk cache
+//!
+//! One file per sector under `<cache>/<map>/sec<x><z>.wsec`: the whole
+//! package (generated meshes, instances with the plant placement, draws,
+//! material and model names). Its key is a hash of [`BUILDER_VERSION`], the
+//! stamps (`wts_formats::vfs::Stamp`: archive, offset and sizes, which change
+//! when the game updates the file) of the `.base`, `.aux` and `.data` files of
+//! the sector and its eight neighbors, the stamps of every file in
+//! `def/world`, and the identity of the cooked store. A second visit with the
+//! same key only reads the file.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+use glam::DVec3;
+use wts_cook::blob::MeshView;
+use wts_cook::{CookedMesh, Decoder, MeshInput, Store, cook_mesh};
+use wts_formats::defs::WorldDefs;
+use wts_formats::map::files::DataPayload;
+use wts_formats::map::kdop::node_position;
+use wts_formats::map::{Item, Node};
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+use wts_stream::SectorId;
+
+use crate::build::{Region, gather};
+use crate::map::{Loaded, SECTOR_SIZE};
+use crate::sidewalk::GroundDefs;
+
+/// Bumped whenever the build would give a different package from the same
+/// files, or the cache file layout changes.
+pub const BUILDER_VERSION: u32 = 1;
+
+const MAGIC: [u8; 4] = *b"WSEC";
+
+/// Items anchored up to this far outside the sector are read too, for the
+/// vegetation spheres they carry (they clear plants near the edge). Metres.
+const MARGIN: f64 = 600.0;
+
+/// A placed object: translation from the sector origin and the columns of
+/// rotation times scale.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct SectorInstance {
+    pub local: [f32; 3],
+    pub basis: [[f32; 3]; 3],
+}
+
+/// One submesh drawn at one instance with one material.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct SectorDraw {
+    /// Below `models.len()`: that model. Otherwise generated mesh
+    /// `mesh - models.len()`.
+    pub mesh: u32,
+    pub submesh: u32,
+    pub instance: u32,
+    pub material: u32,
+}
+
+/// How a package came to be.
+#[derive(Debug, Clone, Default)]
+pub struct BuildInfo {
+    /// Read from the disk cache instead of built.
+    pub cached: bool,
+    /// Wall time of the build or of the cache read, milliseconds.
+    pub ms: f32,
+    /// Map items this sector owns.
+    pub items: u32,
+    /// Things the build could not find (definitions, models not in the store).
+    pub missing: Vec<String>,
+}
+
+/// Everything one sector draws. No absolute `f32` world position is in here:
+/// instance translations are relative to `origin`, mesh vertices are relative
+/// to their instance.
+#[derive(Debug, Clone, Default)]
+pub struct SectorPackage {
+    pub id: SectorId,
+    /// The sector's minimum corner at height 0, world frame.
+    pub origin: [f64; 3],
+    /// `.pmd` paths of the cooked models drawn (`wts_cook::Store::mesh`).
+    pub models: Vec<String>,
+    /// Meshes generated from curves, cooked.
+    pub meshes: Vec<CookedMesh>,
+    /// `.mat` paths, indexed by [`SectorDraw::material`].
+    pub materials: Vec<String>,
+    pub instances: Vec<SectorInstance>,
+    pub draws: Vec<SectorDraw>,
+    pub info: BuildInfo,
+}
+
+fn mesh_bytes(m: &CookedMesh) -> usize {
+    use std::mem::size_of_val as s;
+    s(&m.vertices[..]) + s(&m.indices[..]) + s(&m.meshlet_vertices[..]) + s(&m.meshlet_triangles[..]) + s(&m.meshlets[..]) + s(&m.submeshes[..])
+}
+
+impl SectorPackage {
+    /// Memory the package holds, bytes.
+    pub fn bytes(&self) -> u64 {
+        use std::mem::size_of_val as s;
+        let strings: usize = self.models.iter().chain(&self.materials).map(|x| x.len() + 24).sum();
+        (self.meshes.iter().map(mesh_bytes).sum::<usize>() + s(&self.instances[..]) + s(&self.draws[..]) + strings + self.meshes.len() * std::mem::size_of::<CookedMesh>()) as u64
+    }
+
+    /// The world position of an instance (for checks and tools; the renderer
+    /// stays camera-relative).
+    pub fn world(&self, instance: &SectorInstance) -> DVec3 {
+        DVec3::from(self.origin) + DVec3::new(f64::from(instance.local[0]), f64::from(instance.local[1]), f64::from(instance.local[2]))
+    }
+
+    /// The generated mesh a draw uses, if it is one.
+    pub fn generated(&self, mesh: u32) -> Option<&CookedMesh> {
+        (mesh as usize).checked_sub(self.models.len()).and_then(|i| self.meshes.get(i))
+    }
+
+    fn to_bytes(&self, key: u128) -> Vec<u8> {
+        let mut b = Vec::with_capacity(self.bytes() as usize + 4096);
+        b.extend_from_slice(&MAGIC);
+        b.extend_from_slice(&BUILDER_VERSION.to_le_bytes());
+        b.extend_from_slice(&key.to_le_bytes());
+        b.extend_from_slice(&self.id.x.to_le_bytes());
+        b.extend_from_slice(&self.id.z.to_le_bytes());
+        b.extend_from_slice(bytemuck::cast_slice(&self.origin));
+        b.extend_from_slice(&self.info.items.to_le_bytes());
+        put_strs(&mut b, &self.models);
+        put_strs(&mut b, &self.materials);
+        put_strs(&mut b, &self.info.missing);
+        put(&mut b, &self.instances);
+        put(&mut b, &self.draws);
+        b.extend_from_slice(&(self.meshes.len() as u32).to_le_bytes());
+        for m in &self.meshes {
+            b.extend_from_slice(bytemuck::cast_slice(&m.min));
+            b.extend_from_slice(bytemuck::cast_slice(&m.max));
+            put(&mut b, &m.vertices);
+            put(&mut b, &m.indices);
+            put(&mut b, &m.meshlet_vertices);
+            put(&mut b, &m.meshlet_triangles);
+            put(&mut b, &m.meshlets);
+            put(&mut b, &m.submeshes);
+        }
+        b
+    }
+
+    /// Reads a cache file. None when it is damaged, from another builder
+    /// version, or built from other sources (`key`).
+    pub(crate) fn from_bytes(b: &[u8], key: u128) -> Option<Self> {
+        let mut r = Rd(b);
+        if r.take(4)? != MAGIC || r.u32()? != BUILDER_VERSION || r.take(16)? != key.to_le_bytes() {
+            return None;
+        }
+        let id = SectorId::new(r.u32()? as i32, r.u32()? as i32);
+        let origin: Vec<f64> = bytemuck::pod_collect_to_vec(r.take(24)?);
+        let items = r.u32()?;
+        let (models, materials, missing) = (r.strs()?, r.strs()?, r.strs()?);
+        let (instances, draws) = (r.pods()?, r.pods()?);
+        let n = r.u32()? as usize;
+        let mut meshes = Vec::with_capacity(n.min(1 << 20));
+        for _ in 0..n {
+            let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
+            let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
+            meshes.push(CookedMesh {
+                min: [min[0], min[1], min[2]],
+                max: [max[0], max[1], max[2]],
+                vertices: r.pods()?,
+                indices: r.pods()?,
+                meshlet_vertices: r.pods()?,
+                meshlet_triangles: r.pods()?,
+                meshlets: r.pods()?,
+                submeshes: r.pods()?,
+            });
+        }
+        Some(SectorPackage {
+            id,
+            origin: [origin[0], origin[1], origin[2]],
+            models,
+            meshes,
+            materials,
+            instances,
+            draws,
+            info: BuildInfo { cached: true, ms: 0.0, items, missing },
+        })
+    }
+}
+
+fn put<T: Pod>(b: &mut Vec<u8>, v: &[T]) {
+    b.extend_from_slice(&(v.len() as u64).to_le_bytes());
+    b.extend_from_slice(bytemuck::cast_slice(v));
+}
+
+fn put_strs(b: &mut Vec<u8>, v: &[String]) {
+    b.extend_from_slice(&(v.len() as u32).to_le_bytes());
+    for s in v {
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    }
+}
+
+struct Rd<'a>(&'a [u8]);
+
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (a, b) = self.0.split_at_checked(n)?;
+        self.0 = b;
+        Some(a)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn pods<T: Pod>(&mut self) -> Option<Vec<T>> {
+        let n = u64::from_le_bytes(self.take(8)?.try_into().ok()?) as usize;
+        Some(bytemuck::pod_collect_to_vec(self.take(n.checked_mul(std::mem::size_of::<T>())?)?))
+    }
+    fn strs(&mut self) -> Option<Vec<String>> {
+        let n = self.u32()? as usize;
+        let mut v = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let len = self.u32()? as usize;
+            v.push(std::str::from_utf8(self.take(len)?).ok()?.to_string());
+        }
+        Some(v)
+    }
+}
+
+/// One sector's files, parsed.
+struct Parsed {
+    items: Vec<Item>,
+    nodes: HashMap<u64, Node>,
+    data: HashMap<u64, DataPayload>,
+}
+
+/// What a draw needs to know about a cooked model, copied out of its blob.
+struct ModelInfo {
+    min: [f32; 3],
+    max: [f32; 3],
+    looks: Vec<u64>,
+    variants: Vec<u64>,
+    part_names: Vec<u64>,
+    /// `variants x parts`, row per variant; empty rows mean shown.
+    visible: Vec<bool>,
+    /// (material slot, part) of each submesh.
+    submeshes: Vec<(u32, u32)>,
+    /// Row per look.
+    materials: Vec<Vec<String>>,
+}
+
+impl ModelInfo {
+    fn from_view(v: &MeshView<'_>) -> Self {
+        let (looks, variants, part_names) = (v.looks().to_vec(), v.variants().to_vec(), v.part_names().to_vec());
+        let parts = v.header.part_count as usize;
+        let slots = v.header.material_slots as usize;
+        let rows = if slots == 0 { 0 } else { v.header.materials.count as usize / slots };
+        ModelInfo {
+            min: v.header.min,
+            max: v.header.max,
+            visible: (0..variants.len()).flat_map(|var| (0..parts).map(move |p| (var, p))).map(|(var, p)| v.shows(var, p)).collect(),
+            submeshes: v.submeshes().iter().map(|s| (s.material, s.part)).collect(),
+            materials: (0..rows).map(|l| (0..slots).map(|s| v.material(l, s).1.to_string()).collect()).collect(),
+            looks,
+            variants,
+            part_names,
+        }
+    }
+
+    fn shows(&self, variant: usize, part: usize) -> bool {
+        self.visible.get(variant * self.part_names.len() + part).copied().unwrap_or(true)
+    }
+}
+
+thread_local! {
+    static DECODER: RefCell<Option<Decoder>> = const { RefCell::new(None) };
+}
+
+struct Inner {
+    vfs: Arc<Vfs>,
+    defs: Arc<WorldDefs>,
+    ground: GroundDefs,
+    store: Arc<Store>,
+    jobs: Jobs,
+    map: String,
+    dir: PathBuf,
+    /// Hash of everything a package depends on besides the sector files.
+    salt: u64,
+    exists: HashSet<SectorId>,
+    parsed: Mutex<HashMap<SectorId, Arc<Mutex<Weak<Parsed>>>>>,
+    models: RwLock<HashMap<String, Option<Arc<ModelInfo>>>>,
+}
+
+/// Builds sector packages. Cloning gives another handle to the same builder.
+#[derive(Clone)]
+pub struct SectorBuilder {
+    inner: Arc<Inner>,
+}
+
+fn stem(id: SectorId) -> String {
+    format!("sec{:+05}{:+05}", id.x, id.z)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl SectorBuilder {
+    /// `store_index` is the cooked store's `index.wtsi` (its length and time
+    /// go into the cache key). `cache` is the folder for sector files, for
+    /// example `A:/dev/cache/wts-world`.
+    pub fn new(vfs: Arc<Vfs>, defs: Arc<WorldDefs>, store_index: &Path, jobs: &Jobs, map: &str, cache: &Path) -> Result<Self> {
+        wts_trace::zone!("sector builder open");
+        let store = Arc::new(Store::open(store_index).with_context(|| store_index.display().to_string())?);
+        let dir = cache.join(map);
+        std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+        let mut salt = Vec::new();
+        salt.extend_from_slice(&wts_cook::store::CACHE_VERSION.to_le_bytes());
+        if let Ok(m) = std::fs::metadata(store_index) {
+            salt.extend_from_slice(&m.len().to_le_bytes());
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            salt.extend_from_slice(&t.to_le_bytes());
+        }
+        let (mut files, _) = vfs.list("def/world");
+        files.sort();
+        for f in &files {
+            salt.extend_from_slice(f.as_bytes());
+            if let Some(s) = vfs.stamp(&format!("def/world/{f}")) {
+                salt.extend_from_slice(s.0.as_bytes());
+            }
+        }
+        let (names, _) = vfs.list(&format!("map/{map}"));
+        let exists = names.iter().filter(|n| n.ends_with(".base")).filter_map(|n| SectorId::parse(n)).collect();
+        let ground = GroundDefs::load(&vfs);
+        Ok(SectorBuilder {
+            inner: Arc::new(Inner {
+                vfs,
+                defs,
+                ground,
+                store,
+                jobs: jobs.clone(),
+                map: map.to_string(),
+                dir,
+                salt: xxhash_rust::xxh3::xxh3_64(&salt),
+                exists,
+                parsed: Mutex::new(HashMap::new()),
+                models: RwLock::new(HashMap::new()),
+            }),
+        })
+    }
+
+    /// Whether the map has this sector.
+    pub fn exists(&self, id: SectorId) -> bool {
+        self.inner.exists.contains(&id)
+    }
+
+    /// Every sector of the map.
+    pub fn sectors(&self) -> impl Iterator<Item = SectorId> + '_ {
+        self.inner.exists.iter().copied()
+    }
+
+    /// The cache file of a sector.
+    pub fn cache_path(&self, id: SectorId) -> PathBuf {
+        self.inner.dir.join(format!("{}.wsec", stem(id)))
+    }
+
+    /// The folder the sector files of this map are cached in.
+    pub fn cache_dir(&self) -> &Path {
+        &self.inner.dir
+    }
+
+    /// The cache key of a sector as its sources are now (see the module doc).
+    pub fn key(&self, id: SectorId) -> u128 {
+        let me = &*self.inner;
+        let mut b = Vec::with_capacity(2048);
+        b.extend_from_slice(&BUILDER_VERSION.to_le_bytes());
+        b.extend_from_slice(&me.salt.to_le_bytes());
+        b.extend_from_slice(&id.x.to_le_bytes());
+        b.extend_from_slice(&id.z.to_le_bytes());
+        for n in neighborhood(id) {
+            if !me.exists.contains(&n) {
+                b.push(0);
+                continue;
+            }
+            for ext in ["base", "aux", "data"] {
+                match me.vfs.stamp(&format!("map/{}/{}.{ext}", me.map, stem(n))) {
+                    Some(s) => b.extend_from_slice(s.0.as_bytes()),
+                    None => b.push(1),
+                }
+                b.push(b'|');
+            }
+        }
+        xxhash_rust::xxh3::xxh3_128(&b)
+    }
+
+    /// The package of a sector: read from the disk cache when its key
+    /// matches, else built and written there. Blocks; call it from a job.
+    pub fn build(&self, id: SectorId) -> Result<SectorPackage> {
+        let t = Instant::now();
+        let key = self.key(id);
+        if let Ok(bytes) = std::fs::read(self.cache_path(id)) {
+            if let Some(p) = self.decode(&bytes, key, t) {
+                return Ok(p);
+            }
+        }
+        self.build_and_store(id, key, t)
+    }
+
+    /// Turns the bytes of a cache file into a package; None when they do not
+    /// match `key`. `started` is when the load began, for [`BuildInfo::ms`].
+    pub fn decode(&self, bytes: &[u8], key: u128, started: Instant) -> Option<SectorPackage> {
+        wts_trace::span!("sector cached");
+        let mut p = SectorPackage::from_bytes(bytes, key)?;
+        p.info.ms = started.elapsed().as_secs_f32() * 1000.0;
+        Some(p)
+    }
+
+    /// Builds from the game files and writes the cache file. A failed write
+    /// is reported on stderr and the package is still returned.
+    pub fn build_and_store(&self, id: SectorId, key: u128, started: Instant) -> Result<SectorPackage> {
+        let mut p = self.build_cold(id)?;
+        p.info.ms = started.elapsed().as_secs_f32() * 1000.0;
+        if let Err(e) = self.store(&p, key) {
+            eprintln!("sector cache {}: {e:#}", self.cache_path(id).display());
+        }
+        Ok(p)
+    }
+
+    fn store(&self, p: &SectorPackage, key: u128) -> Result<()> {
+        wts_trace::span!("sector cache write");
+        let path = self.cache_path(p.id);
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&tmp, p.to_bytes(key))?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn parsed(&self, id: SectorId) -> Option<Arc<Parsed>> {
+        let me = &*self.inner;
+        if !me.exists.contains(&id) {
+            return None;
+        }
+        let slot = lock(&me.parsed).entry(id).or_default().clone();
+        let mut slot = lock(&slot);
+        if let Some(p) = slot.upgrade() {
+            return Some(p);
+        }
+        let one = match crate::map::load_one(&me.vfs, &me.map, &stem(id)) {
+            Ok(one) => one,
+            Err(e) => {
+                eprintln!("sector {}: {e:#}", stem(id));
+                return None;
+            }
+        };
+        let p = Arc::new(Parsed { items: one.items, nodes: one.nodes.into_iter().map(|n| (n.uid, n)).collect(), data: one.data.into_iter().collect() });
+        *slot = Arc::downgrade(&p);
+        Some(p)
+    }
+
+    /// The items this sector owns or needs (see [`MARGIN`]) with their nodes
+    /// and payloads, from its own files and its neighbors'.
+    fn load(&self, id: SectorId) -> Result<Loaded> {
+        wts_trace::span!("sector load");
+        let parts: Vec<Arc<Parsed>> = neighborhood(id).into_iter().filter_map(|n| self.parsed(n)).collect();
+        if !self.inner.exists.contains(&id) {
+            anyhow::bail!("map {} has no sector {}", self.inner.map, stem(id));
+        }
+        let node = |uid: u64| parts.iter().find_map(|p| p.nodes.get(&uid));
+        let o = id.origin();
+        let (lo, hi) = (-MARGIN, SECTOR_SIZE + MARGIN);
+        let mut out = Loaded { sectors: parts.len(), ..Default::default() };
+        for part in &parts {
+            for item in &part.items {
+                let uids = item.data.node_uids();
+                let Some(anchor) = uids.first().and_then(|u| node(*u)) else { continue };
+                let p = node_position(anchor);
+                let (x, z) = (p[0] - o.x, p[2] - o.z);
+                if x < lo || x >= hi || z < lo || z >= hi {
+                    continue;
+                }
+                for u in &uids {
+                    if !out.nodes.contains_key(u) {
+                        if let Some(n) = node(*u) {
+                            out.nodes.insert(*u, n.clone());
+                        }
+                    }
+                }
+                let uid = item.header.uid;
+                if let Some(d) = part.data.get(&uid).or_else(|| parts.iter().find_map(|q| q.data.get(&uid))) {
+                    out.data.insert(uid, d.clone());
+                }
+                out.items.push(item.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn model(&self, pmd: &str) -> Option<Arc<ModelInfo>> {
+        let me = &*self.inner;
+        if let Some(m) = me.models.read().unwrap_or_else(|e| e.into_inner()).get(pmd) {
+            return m.clone();
+        }
+        let info = DECODER.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.is_none() {
+                *d = Decoder::new().ok();
+            }
+            let blob = me.store.mesh(pmd, d.as_mut()?)?;
+            Some(Arc::new(ModelInfo::from_view(&MeshView::new(blob)?)))
+        });
+        me.models.write().unwrap_or_else(|e| e.into_inner()).insert(pmd.to_string(), info.clone());
+        info
+    }
+
+    /// Builds the sector from the game files, without the disk cache.
+    pub fn build_cold(&self, id: SectorId) -> Result<SectorPackage> {
+        wts_trace::span!("sector build");
+        let me = &*self.inner;
+        let map = self.load(id)?;
+        let region = Region::sector(id.x, id.z);
+        let owned = map.items.iter().filter(|i| i.data.node_uids().first().and_then(|u| map.node_pos(*u)).is_some_and(|p| region.holds(p))).count();
+        let g = gather(&me.vfs, &me.jobs, &me.defs, &me.ground, &map, region, &|p| self.model(p).map(|m| (m.min, m.max)));
+        drop(map);
+        let origin = id.origin();
+        let local = |p: DVec3| (p - origin).as_vec3().to_array();
+        let mut missing = g.missing;
+        let mut pkg = SectorPackage { id, origin: origin.to_array(), ..Default::default() };
+        // Cooked models: metadata from the store, each distinct model once.
+        let paths: Vec<&str> = g.wants.iter().map(|w| w.pmd.as_str()).collect::<HashSet<_>>().into_iter().collect();
+        let infos: HashMap<&str, Option<Arc<ModelInfo>>> = paths.iter().copied().zip(me.jobs.map(&paths, 8, &|p| self.model(p))).collect();
+        let mut model_ids: HashMap<&str, u32> = HashMap::new();
+        let mut mat_ids: HashMap<String, u32> = HashMap::new();
+        let mut material = |materials: &mut Vec<String>, path: &str| -> u32 {
+            if let Some(&i) = mat_ids.get(path) {
+                return i;
+            }
+            materials.push(path.to_string());
+            mat_ids.insert(path.to_string(), materials.len() as u32 - 1);
+            materials.len() as u32 - 1
+        };
+        for w in &g.wants {
+            let Some(Some(m)) = infos.get(w.pmd.as_str()) else {
+                missing.insert(format!("model {}", w.pmd));
+                continue;
+            };
+            let mesh = *model_ids.entry(w.pmd.as_str()).or_insert_with(|| {
+                pkg.models.push(w.pmd.clone());
+                pkg.models.len() as u32 - 1
+            });
+            let instance = pkg.instances.len() as u32;
+            pkg.instances.push(SectorInstance { local: local(DVec3::from(w.instance.position)), basis: w.instance.basis });
+            let look = m.looks.iter().position(|&l| l == w.look).unwrap_or(0);
+            let variant = m.variants.iter().position(|&v| v == w.variant).unwrap_or(0);
+            for (si, &(slot, part)) in m.submeshes.iter().enumerate() {
+                let part = part as usize;
+                let extra = m.part_names.get(part).is_some_and(|name| w.parts.contains(name));
+                if !(m.shows(variant, part) || extra) {
+                    continue;
+                }
+                let Some(mat) = m.materials.get(look).and_then(|r| r.get(slot as usize)).filter(|s| !s.is_empty()) else { continue };
+                let material = material(&mut pkg.materials, mat);
+                pkg.draws.push(SectorDraw { mesh, submesh: si as u32, instance, material });
+            }
+        }
+        // Generated meshes: cooked here, once; the disk cache keeps them.
+        let cooked: Vec<(CookedMesh, Vec<String>)> = {
+            wts_trace::span!("sector cook built");
+            me.jobs.map(&g.builds, 1, &|b| {
+                let inputs: Vec<MeshInput<'_>> =
+                    b.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
+                (cook_mesh(&inputs), b.batches.keys().cloned().collect())
+            })
+        };
+        let first_generated = pkg.models.len() as u32;
+        for (b, (mesh, names)) in g.builds.iter().zip(cooked) {
+            let instance = pkg.instances.len() as u32;
+            pkg.instances.push(SectorInstance { local: local(b.anchor), basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] });
+            let mesh_id = first_generated + pkg.meshes.len() as u32;
+            for (si, s) in mesh.submeshes.iter().enumerate() {
+                let material = material(&mut pkg.materials, &names[s.material as usize]);
+                pkg.draws.push(SectorDraw { mesh: mesh_id, submesh: si as u32, instance, material });
+            }
+            pkg.meshes.push(mesh);
+        }
+        let mut missing: Vec<String> = missing.into_iter().collect();
+        missing.sort();
+        pkg.info = BuildInfo { cached: false, ms: 0.0, items: owned as u32, missing };
+        Ok(pkg)
+    }
+}
+
+/// The sector and its eight neighbors, the sector itself first.
+fn neighborhood(id: SectorId) -> [SectorId; 9] {
+    let mut out = [id; 9];
+    let mut k = 1;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if dx != 0 || dz != 0 {
+                out[k] = SectorId::new(id.x + dx, id.z + dz);
+                k += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_round_trips_through_the_cache_layout() {
+        let mesh = CookedMesh { vertices: vec![Default::default(); 3], indices: vec![0, 1, 2], min: [-1.0, 0.0, -2.0], max: [1.0, 2.0, 3.0], ..Default::default() };
+        let p = SectorPackage {
+            id: SectorId::new(-26, 4),
+            origin: [-104_000.0, 0.0, 16_000.0],
+            models: vec!["/model/a.pmd".into()],
+            meshes: vec![mesh],
+            materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
+            instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
+            draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
+            info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()] },
+        };
+        let bytes = p.to_bytes(42);
+        let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
+        assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
+        assert_eq!((q.meshes[0].indices.clone(), q.meshes[0].vertices.len(), q.meshes[0].max), (vec![0, 1, 2], 3, [1.0, 2.0, 3.0]));
+        assert!(q.info.cached && q.info.items == 7 && q.info.missing == ["x"]);
+        assert!(SectorPackage::from_bytes(&bytes, 43).is_none(), "another key");
+        assert!(SectorPackage::from_bytes(&bytes[..bytes.len() - 1], 42).is_none(), "cut short");
+        assert_eq!(q.world(&q.instances[0]), DVec3::new(-103_999.0, 2.0, 16_003.0));
+    }
+
+    #[test]
+    fn neighbors_are_nine_distinct_sectors() {
+        let n = neighborhood(SectorId::new(0, 0));
+        assert_eq!(n[0], SectorId::new(0, 0));
+        assert_eq!(n.iter().collect::<HashSet<_>>().len(), 9);
+    }
+}
