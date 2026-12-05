@@ -232,7 +232,7 @@ fn model_info(store: &Store, dec: &mut Decoder, path: &str) -> ModelInfo {
 /// `wts_formats::material::Material::class` (effect names: SCS modding wiki,
 /// "Supported shaders").
 fn material_class(store: &Store, dec: &mut Decoder, name: &str) -> u8 {
-    let Some(view) = store.material(name, dec).and_then(MaterialView::new) else { return M_UNKNOWN };
+    let Some(view) = store.material(wts_world::terrain::split_tint(name).0, dec).and_then(MaterialView::new) else { return M_UNKNOWN };
     let e = view.effect();
     let parts: Vec<&str> = e.split('.').collect();
     if e.contains("water")

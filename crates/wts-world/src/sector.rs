@@ -147,7 +147,9 @@ pub struct SectorPackage {
     pub(crate) pieces: Vec<Arc<SourcePiece>>,
     /// What each generated mesh is.
     pub mesh_classes: Vec<MeshClass>,
-    /// `.mat` paths, indexed by [`SectorDraw::material`].
+    /// Material names, indexed by [`SectorDraw::material`]: a `.mat` path, plus
+    /// a `#rrggbb` terrain colour on painted ground. Look paths up through
+    /// [`crate::terrain::split_tint`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
     pub draws: Vec<SectorDraw>,
