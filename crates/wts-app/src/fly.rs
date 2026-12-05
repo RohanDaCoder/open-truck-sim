@@ -1,0 +1,833 @@
+//! `wts fly`: the engine flying a bench route, streaming and rendering together.
+//!
+//! ```text
+//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//!         [--at x,y,z --look yaw,pitch --fov deg]   the extra shot after the flight (default: Barstow junction, view B)
+//!         [--cook DIR] [--sector-cache DIR] [--budget-gib N] [--lookahead S]
+//!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
+//! ```
+//!
+//! The camera follows the route exactly as `wts-bench fly` defines it (eye =
+//! route point + camera height, looking at the point `look_ahead_m` further on,
+//! realtime clock: a frame advances by the wall time of the frame before).
+//! The `Streamer` asks the `wts-world` loader for sectors; every Ready package
+//! is turned into a render chunk on a job and added with
+//! `Renderer::add_chunk_shared`, and removed when the streamer unloads it.
+//!
+//! The log is a `wts-bench` frame log (`wts-bench gate LOG` reads it):
+//! `total_ms` is the wall time of the whole frame, and the system columns are
+//! - `cpu`: the frame without the wait for the GPU, ms
+//! - `gpu`: the GPU's time for the frame from timestamp queries, ms
+//! - `stream`: streamer update plus handing packages to jobs and chunks to the renderer, ms
+//! - `upload`: copying upload slices and chunk bookkeeping inside the renderer, ms (part of `cpu`)
+//! - `sectors_loaded`, `sectors_loading`: counts, not milliseconds
+//!
+//! Saving a shot is not part of any frame: it happens between two frames and
+//! the flight clock does not advance over it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use glam::{DVec3, Quat};
+use wts_bench::gate;
+use wts_bench::route::{METERS_PER_MILE, Route};
+use wts_bench::runner::{FrameLog, SystemLog};
+use wts_cook::blob::{MeshView, TextureView, path_hash};
+use wts_cook::{CookedMesh, CookedTexture, Decoder, Store};
+use wts_formats::defs::WorldDefs;
+use wts_formats::vfs::Vfs;
+use wts_jobs::io::Io;
+use wts_jobs::{Jobs, Priority};
+use wts_render::scene::material_info;
+use wts_render::{ArenaReserve, Camera, ChunkId, Garbage, MeshData, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
+use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
+use wts_world::sector::SectorPackage;
+use wts_world::{SectorBuilder, WorldLoader};
+
+use crate::shot::write_png;
+use crate::{Common, floats, take};
+
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
+const FOV: f32 = 55.0;
+/// Barstow junction, view B (docs/bench.md).
+const VIEW_B: ([f64; 3], [f64; 2]) = ([-95859.92, 28.33, 12559.27], [66.5, 19.9]);
+/// Sector load radius per view step, metres: the object distance of the step
+/// plus 1500 m, as far as the streamer's 16 km window allows.
+const LOAD_RADIUS: [f64; 5] = [2500.0, 3500.0, 5500.0, 7500.0, 8500.0];
+const UNLOAD_RADIUS: [f64; 5] = [4500.0, 5500.0, 7500.0, 9500.0, 9500.0];
+/// Scene array reserve per view step, relative to `ArenaReserve::default()`.
+const RESERVE_SCALE: [f64; 5] = [8.0, 12.0, 24.0, 40.0, 48.0];
+/// Room in the log, frames per second of flight.
+const LOG_FPS: f64 = 4000.0;
+
+fn flag(args: &mut Vec<String>, name: &str) -> bool {
+    args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some()
+}
+
+#[cfg(windows)]
+mod os {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota: [usize; 4],
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
+        fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetSystemTimeAsFileTime(now: *mut u64);
+    }
+
+    /// Peak working set of this process, bytes.
+    pub fn peak_memory_bytes() -> u64 {
+        let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+        // SAFETY: the pseudo-handle is always valid and `c` is a valid out-pointer of the stated size.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+        if ok != 0 { c.peak_working_set as u64 } else { 0 }
+    }
+
+    /// Seconds since the operating system created this process.
+    pub fn seconds_since_process_start() -> f64 {
+        let (mut created, mut exit, mut kernel, mut user, mut now) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        // SAFETY: FILETIME is two u32 with the layout of a little-endian u64; every pointer is a valid out-pointer.
+        let ok = unsafe {
+            GetSystemTimeAsFileTime(&mut now);
+            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exit, &mut kernel, &mut user)
+        };
+        if ok != 0 { now.saturating_sub(created) as f64 * 1e-7 } else { 0.0 }
+    }
+}
+
+#[cfg(not(windows))]
+mod os {
+    pub fn peak_memory_bytes() -> u64 {
+        0
+    }
+    pub fn seconds_since_process_start() -> f64 {
+        0.0
+    }
+}
+
+// ---- package -> chunk --------------------------------------------------------
+
+/// ADAPTER: the one place that reads a package's generated meshes. `wts-world`
+/// plans `SectorPackage::mesh_count()` and `decode_mesh(i, &mut CookedMesh)`;
+/// those are not on main yet, so this reads the `meshes` field. When they land,
+/// only this function and [`PackageMesh`] change.
+fn generated_meshes(pkg: &SectorPackage) -> &[CookedMesh] {
+    &pkg.meshes
+}
+
+/// A generated mesh, kept alive through its package.
+struct PackageMesh {
+    pkg: Arc<SectorPackage>,
+    index: usize,
+}
+
+impl MeshData for PackageMesh {
+    fn mesh(&self) -> &CookedMesh {
+        &generated_meshes(&self.pkg)[self.index]
+    }
+}
+
+struct MatRec {
+    flags: u32,
+    tint: [f32; 3],
+    hidden: bool,
+    texture: Option<String>,
+}
+
+/// What the chunk jobs share: the cooked store and what is already in memory.
+struct Assets {
+    vfs: Arc<Vfs>,
+    store: Store,
+    materials: Mutex<HashMap<u64, Arc<MatRec>>>,
+    /// Alive for as long as a chunk or the renderer holds them.
+    textures: Mutex<HashMap<u64, Weak<CookedTexture>>>,
+    models: Mutex<HashMap<u64, Weak<CookedMesh>>>,
+    missing_models: AtomicU32,
+    missing_textures: AtomicU32,
+}
+
+thread_local! {
+    static DECODER: std::cell::RefCell<Option<Decoder>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_decoder<R>(f: impl FnOnce(&mut Decoder) -> R) -> Option<R> {
+    DECODER.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.is_none() {
+            *d = Decoder::new().ok();
+        }
+        d.as_mut().map(f)
+    })
+}
+
+impl Assets {
+    fn model(&self, pmd: &str, key: u64) -> Option<Arc<CookedMesh>> {
+        if let Some(m) = self.models.lock().unwrap().get(&key).and_then(Weak::upgrade) {
+            return Some(m);
+        }
+        wts_trace::span!("decode model");
+        let mesh = with_decoder(|dec| {
+            let v = MeshView::new(self.store.mesh(pmd, dec)?)?;
+            Some(CookedMesh {
+                vertices: v.vertices().to_vec(),
+                indices: v.indices().to_vec(),
+                meshlet_vertices: v.meshlet_vertices().to_vec(),
+                meshlet_triangles: v.meshlet_triangles().to_vec(),
+                meshlets: v.meshlets().to_vec(),
+                submeshes: v.submeshes().to_vec(),
+                min: v.header.min,
+                max: v.header.max,
+            })
+        })
+        .flatten();
+        let Some(mesh) = mesh else {
+            self.missing_models.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let mesh = Arc::new(mesh);
+        self.models.lock().unwrap().insert(key, Arc::downgrade(&mesh));
+        Some(mesh)
+    }
+
+    fn texture(&self, tobj: &str) -> Option<SharedTexture> {
+        let key = path_hash(tobj);
+        if let Some(tex) = self.textures.lock().unwrap().get(&key).and_then(Weak::upgrade) {
+            return Some(SharedTexture { key, tex });
+        }
+        wts_trace::span!("decode texture");
+        let tex = with_decoder(|dec| {
+            let v = TextureView::new(self.store.texture(tobj, dec)?)?;
+            Some(CookedTexture {
+                width: v.header.width,
+                height: v.header.height,
+                format: v.format()?,
+                srgb: v.srgb(),
+                repeat: v.repeat(),
+                mips: (0..v.header.mip_count as usize).map(|l| v.mip(l).to_vec()).collect(),
+            })
+        })
+        .flatten();
+        let Some(tex) = tex else {
+            self.missing_textures.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let tex = Arc::new(tex);
+        self.textures.lock().unwrap().insert(key, Arc::downgrade(&tex));
+        Some(SharedTexture { key, tex })
+    }
+
+    fn material(&self, path: &str) -> SharedMaterial {
+        let key = path_hash(path);
+        let known = self.materials.lock().unwrap().get(&key).cloned();
+        let rec = known.unwrap_or_else(|| {
+            let i = material_info(&self.vfs, path);
+            let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture });
+            self.materials.lock().unwrap().insert(key, rec.clone());
+            rec
+        });
+        let texture = if rec.hidden { None } else { rec.texture.as_deref().and_then(|t| self.texture(t)) };
+        SharedMaterial { key, flags: rec.flags, tint: rec.tint, texture, hidden: rec.hidden }
+    }
+}
+
+/// One sector's package as a render chunk. Runs on a job.
+fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
+    wts_trace::span!("prepare chunk");
+    let generated = generated_meshes(pkg);
+    let mut meshes = Vec::with_capacity(pkg.models.len() + generated.len());
+    // Package mesh number -> chunk mesh number.
+    let mut map = Vec::with_capacity(pkg.models.len() + generated.len());
+    for path in &pkg.models {
+        let key = path_hash(path);
+        match assets.model(path, key) {
+            Some(mesh) => {
+                map.push(meshes.len() as u32);
+                meshes.push(SharedMesh { key, data: mesh });
+            }
+            None => map.push(u32::MAX),
+        }
+    }
+    for index in 0..generated.len() {
+        // Unique per sector and index; the same again when the sector comes back.
+        let key = path_hash(&format!("/generated/{}/{}/{index}", pkg.id.x, pkg.id.z));
+        map.push(meshes.len() as u32);
+        meshes.push(SharedMesh { key, data: Arc::new(PackageMesh { pkg: pkg.clone(), index }) });
+    }
+    let materials: Vec<SharedMaterial> = pkg.materials.iter().map(|m| assets.material(m)).collect();
+    let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len(), pkg.draws.len());
+    for i in &pkg.instances {
+        chunk.instance(i.local, i.basis);
+    }
+    for d in &pkg.draws {
+        if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
+            chunk.draw(mesh, d.submesh, d.instance, d.material);
+        }
+    }
+    chunk
+}
+
+// ---- hand-offs without allocation on the main thread ---------------------------
+
+/// A list one side fills and the other takes whole. Both sides keep their
+/// vectors, so a hand-off allocates nothing once the capacities have settled.
+struct Handoff<T> {
+    list: Mutex<Vec<T>>,
+    signal: Condvar,
+}
+
+impl<T> Handoff<T> {
+    fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Handoff { list: Mutex::new(Vec::with_capacity(capacity)), signal: Condvar::new() })
+    }
+}
+
+struct Prepared {
+    id: SectorId,
+    generation: u32,
+    chunk: SharedChunk,
+}
+
+enum Tracked {
+    /// The package is with a job, being turned into a chunk.
+    Preparing(u32),
+    Chunk(ChunkId),
+}
+
+/// Frees what the renderer and the main thread are done with, off the main thread.
+enum Trash {
+    Render(Garbage),
+    Chunk(SharedChunk),
+}
+
+struct Flight {
+    streamer: Streamer,
+    loader: WorldLoader,
+    renderer: Renderer,
+    jobs: Jobs,
+    assets: Arc<Assets>,
+    cfg: StreamConfig,
+    index: SectorIndex,
+    tracked: HashMap<SectorId, Tracked>,
+    generation: u32,
+    prepared: Arc<Handoff<Prepared>>,
+    trash: Arc<Handoff<Trash>>,
+    // Scratch, sized once.
+    fresh: Vec<SectorId>,
+    gone: Vec<SectorId>,
+    arrived: Vec<Prepared>,
+    garbage: Vec<Garbage>,
+    need: Vec<SectorId>,
+    worst_update_ms: f64,
+}
+
+impl Flight {
+    /// Sectors within the load radius of `cam`: the ones that must be drawn.
+    fn needed(&mut self, cam: WorldPos) {
+        self.need.clear();
+        let c = cam.sector();
+        let reach = (self.cfg.load_radius / SECTOR_SIZE).ceil() as i32 + 1;
+        for z in c.z - reach..=c.z + reach {
+            for x in c.x - reach..=c.x + reach {
+                let id = SectorId::new(x, z);
+                if self.index.contains(id) && id.ground_distance(cam) <= self.cfg.load_radius {
+                    self.need.push(id);
+                }
+            }
+        }
+    }
+
+    /// How many of the needed sectors are not drawn yet.
+    fn not_drawn(&mut self, cam: WorldPos) -> usize {
+        self.needed(cam);
+        self.need.iter().filter(|id| !matches!(self.tracked.get(id), Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c))).count()
+    }
+
+    /// One step of streaming: the streamer decides, fresh packages go to jobs,
+    /// finished chunks go to the renderer, unloaded sectors leave it.
+    fn stream(&mut self, cam: WorldPos, velocity: DVec3, dt: f64) -> Result<()> {
+        wts_trace::span!("fly stream");
+        let t = Instant::now();
+        self.streamer.update(cam, velocity, dt, &mut self.loader);
+        self.worst_update_ms = self.worst_update_ms.max(t.elapsed().as_secs_f64() * 1e3);
+
+        self.fresh.extend(self.loader.take_fresh());
+        for id in self.fresh.drain(..) {
+            let Some(pkg) = self.loader.package(id) else { continue };
+            // A sector that came back replaces what was there.
+            if let Some(Tracked::Chunk(old)) = self.tracked.get(&id) {
+                self.renderer.remove_chunk(*old);
+            }
+            self.generation += 1;
+            let generation = self.generation;
+            self.tracked.insert(id, Tracked::Preparing(generation));
+            let (pkg, assets, out) = (pkg.clone(), self.assets.clone(), self.prepared.clone());
+            self.jobs.spawn_at(Priority::Streaming, "fly chunk", move || {
+                let chunk = prepare(&pkg, &assets);
+                out.list.lock().unwrap().push(Prepared { id, generation, chunk });
+            });
+        }
+
+        // Sectors the streamer no longer holds leave the renderer.
+        for (id, _) in self.tracked.iter() {
+            if self.streamer.state(*id) != Some(SectorState::Ready) {
+                self.gone.push(*id);
+            }
+        }
+        for id in self.gone.drain(..) {
+            if let Some(Tracked::Chunk(c)) = self.tracked.remove(&id) {
+                self.renderer.remove_chunk(c);
+            }
+        }
+
+        // Chunks the jobs finished.
+        if let Ok(mut list) = self.prepared.list.try_lock() {
+            std::mem::swap(&mut *list, &mut self.arrived);
+        }
+        let mut stale = false;
+        for p in self.arrived.drain(..) {
+            if matches!(self.tracked.get(&p.id), Some(Tracked::Preparing(g)) if *g == p.generation) {
+                let chunk = self.renderer.add_chunk_shared(p.id, p.chunk)?;
+                self.tracked.insert(p.id, Tracked::Chunk(chunk));
+            } else if let Ok(mut t) = self.trash.list.lock() {
+                t.push(Trash::Chunk(p.chunk));
+                stale = true;
+            }
+        }
+        if stale {
+            self.trash.signal.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Spent payloads go to the thread that frees them.
+    fn empty_garbage(&mut self) {
+        self.renderer.take_garbage(&mut self.garbage);
+        if self.garbage.is_empty() {
+            return;
+        }
+        if let Ok(mut t) = self.trash.list.lock() {
+            t.extend(self.garbage.drain(..).map(Trash::Render));
+        }
+        self.trash.signal.notify_one();
+    }
+}
+
+fn camera(position: [f64; 3], yaw_deg: f64, pitch_down_deg: f64, fov: f32) -> Camera {
+    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1 }
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / 1048576.0
+}
+
+fn save_shot(jobs: &Jobs, renderer: &mut Renderer, path: PathBuf, wait: bool) -> Result<()> {
+    let rgba = renderer.read_rgba()?;
+    if wait {
+        write_png(&path, WIDTH, HEIGHT, &rgba)?;
+        println!("shot {}", path.display());
+    } else {
+        jobs.spawn_at(Priority::Background, "fly shot", move || match write_png(&path, WIDTH, HEIGHT, &rgba) {
+            Ok(()) => println!("shot {}", path.display()),
+            Err(e) => eprintln!("shot {}: {e:#}", path.display()),
+        });
+    }
+    Ok(())
+}
+
+pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
+    let main_entered = os::seconds_since_process_start();
+    let started = Instant::now();
+    let since_start = |now: Instant| main_entered + now.duration_since(started).as_secs_f64();
+
+    let route_path = PathBuf::from(take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into()));
+    let speed: Option<f64> = take(&mut args, "--speed").map(|s| s.parse()).transpose().context("--speed")?;
+    let view_step: u32 = take(&mut args, "--view").map(|s| s.parse()).transpose().context("--view")?.unwrap_or(2);
+    if view_step > 4 {
+        bail!("--view takes 0..4");
+    }
+    let log_path = PathBuf::from(take(&mut args, "--log").unwrap_or_else(|| format!("out/fly/view{view_step}.json")));
+    let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| format!("out/fly/view{view_step}")));
+    let no_shots = flag(&mut args, "--no-shots");
+    let with_bus = flag(&mut args, "--bus");
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
+    let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or(24.0);
+    let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(20.0);
+    let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
+    let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
+    let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
+    let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(590);
+    let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
+    let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
+    let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
+    if !args.is_empty() {
+        bail!("unknown arguments: {args:?}");
+    }
+    // The hard deadline: nothing below can keep the process alive past it.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(deadline));
+        eprintln!("wts fly: hard deadline of {deadline} s reached, stopping");
+        std::process::exit(3);
+    });
+
+    let mut route = Route::load(&route_path)?;
+    if let Some(s) = speed {
+        route.speed_scale = s;
+    }
+    let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let jobs = Jobs::new(c.jobs);
+    let io = Io::new(&jobs, 0);
+    let store_index = cook.join("index.wtsi");
+    let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &route.map, &sector_cache)?;
+    let index = SectorIndex::from_ids(builder.sectors());
+    let cfg = StreamConfig {
+        load_radius: LOAD_RADIUS[view_step as usize],
+        unload_radius: UNLOAD_RADIUS[view_step as usize],
+        lookahead_s: lookahead,
+        budget_bytes: (budget_gib * 1073741824.0) as u64,
+        ..StreamConfig::default()
+    };
+    let streamer = Streamer::new(&index, cfg.clone());
+    let loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
+    let assets = Arc::new(Assets {
+        vfs,
+        store: Store::open(&store_index)?,
+        materials: Mutex::new(HashMap::new()),
+        textures: Mutex::new(HashMap::new()),
+        models: Mutex::new(HashMap::new()),
+        missing_models: AtomicU32::new(0),
+        missing_textures: AtomicU32::new(0),
+    });
+    let setup_s = since_start(Instant::now());
+
+    let view = ViewDistance::from_step(view_step);
+    let d = ArenaReserve::default();
+    let scale = |n: u32| (f64::from(n) * reserve_scale).min(f64::from(u32::MAX)) as u32;
+    let reserve = ArenaReserve {
+        vertices: scale(d.vertices),
+        indices: scale(d.indices),
+        meshlets: scale(d.meshlets),
+        meshlet_vertices: scale(d.meshlet_vertices),
+        meshlet_triangles: scale(d.meshlet_triangles),
+        draws: scale(d.draws),
+        instances: scale(d.instances),
+        materials: scale(d.materials).max(64 << 10),
+    };
+    let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
+    let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
+    let renderer_s = since_start(Instant::now());
+    println!(
+        "wts fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
+        route.name,
+        route.measured_m() / 1000.0,
+        route.duration_s(),
+        route.speed_scale,
+        view_step,
+        view.name(),
+        WIDTH,
+        HEIGHT,
+        renderer.device_name(),
+        if renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+        cfg.load_radius,
+        cfg.unload_radius,
+        cfg.lookahead_s,
+        budget_gib,
+        mib(renderer.texture_budget()),
+        upload_mib,
+        jobs.worker_count(),
+    );
+
+    // Data bus: the channels are always published; the server only with --bus.
+    let bus = wts_bus::Bus::new();
+    let mut pub_camera = bus.register::<wts_bus::Camera>(wts_bus::ChannelDesc::state(wts_bus::CAMERA.0, wts_bus::CAMERA.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let mut pub_frame = bus.register::<wts_bus::FrameStats>(wts_bus::ChannelDesc::state(wts_bus::FRAME_STATS.0, wts_bus::FRAME_STATS.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let mut pub_stream = bus.register::<wts_bus::StreamState>(wts_bus::ChannelDesc::state(wts_bus::STREAM_STATE.0, wts_bus::STREAM_STATE.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let _server = if with_bus { Some(wts_bus::Server::start(&bus, wts_bus::ServerConfig::default()).context("bus server")?) } else { None };
+
+    // The thread that frees spent payloads.
+    let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
+    {
+        let trash = trash.clone();
+        std::thread::Builder::new().name("fly-free".into()).spawn(move || {
+            let mut mine: Vec<Trash> = Vec::with_capacity(1 << 16);
+            loop {
+                {
+                    let mut list = trash.list.lock().unwrap();
+                    while list.is_empty() {
+                        list = trash.signal.wait(list).unwrap();
+                    }
+                    std::mem::swap(&mut *list, &mut mine);
+                }
+                mine.clear();
+            }
+        })?;
+    }
+
+    let mut f = Flight {
+        streamer,
+        loader,
+        renderer,
+        jobs,
+        assets,
+        cfg: cfg.clone(),
+        index,
+        tracked: HashMap::with_capacity(1024),
+        generation: 0,
+        prepared: Handoff::new(256),
+        trash,
+        fresh: Vec::with_capacity(256),
+        gone: Vec::with_capacity(256),
+        arrived: Vec::with_capacity(256),
+        garbage: Vec::with_capacity(1 << 16),
+        need: Vec::with_capacity(256),
+        worst_update_ms: 0.0,
+    };
+
+    // ---- start-up: stand at the route start until everything around it is drawn
+    let (mut cursor, mut look_cursor) = (0usize, 0usize);
+    let (p0, _) = route.at(0.0, &mut cursor);
+    let eye0 = [p0[0], p0[1] + route.camera_height_m, p0[2]];
+    let start = WorldPos::new(eye0[0], eye0[1], eye0[2]);
+    f.renderer.set_camera_hint(eye0);
+    loop {
+        f.stream(start, DVec3::ZERO, 1.0 / 60.0)?;
+        f.renderer.flush_uploads()?;
+        f.empty_garbage();
+        if f.not_drawn(start) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let start_sectors = f.need.len();
+    let cached_start = f.loader.log().iter().filter(|r| r.cached).count();
+    let built_start = f.loader.log().len() - cached_start;
+    let drawn_s = since_start(Instant::now());
+    f.worst_update_ms = 0.0;
+
+    // ---- the flight
+    let length = route.measured_m();
+    let seconds = route.duration_s().min(max_seconds);
+    let capacity = ((seconds * LOG_FPS) as usize + 4096).min(8 << 20);
+    let mut total_ms: Vec<f32> = Vec::with_capacity(capacity);
+    let mut route_m: Vec<f32> = Vec::with_capacity(capacity);
+    const NAMES: [&str; 6] = ["cpu", "gpu", "stream", "upload", "sectors_loaded", "sectors_loading"];
+    let mut columns: Vec<Vec<f32>> = NAMES.iter().map(|_| Vec::with_capacity(capacity)).collect();
+    let mut dropped = 0u64;
+
+    let (mut s, mut time_s, mut dt) = (0.0f64, 0.0f64, 1.0 / 60.0);
+    let mut forward = [0.0, 0.0, -1.0];
+    let mut prev = p0;
+    let mut n = 0u64;
+    let mut next_shot = 60.0f64;
+    let (mut peak_gpu, mut late_frames, mut late_checks) = (0u64, 0u64, 0u64);
+    let mut late: Vec<SectorId> = Vec::with_capacity(256);
+    let mut first_frame_s = 0.0;
+    let mut peak_loaded = 0usize;
+    while s < length && time_s < max_seconds {
+        let frame_start = Instant::now();
+        let frame_zone = wts_trace::tracy_client::span!("fly frame");
+        // The pose, as `wts_bench::runner::fly` defines it.
+        let (p, speed) = route.at(s, &mut cursor);
+        let (ahead, _) = route.at(s + route.look_ahead_m, &mut look_cursor);
+        let dv = [ahead[0] - p[0], ahead[1] - p[1], ahead[2] - p[2]];
+        let l = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
+        if l > 0.5 {
+            forward = [dv[0] / l, dv[1] / l, dv[2] / l];
+        }
+        let eye = [p[0], p[1] + route.camera_height_m, p[2]];
+        let yaw = forward[0].atan2(-forward[2]);
+        let pitch = forward[1].clamp(-1.0, 1.0).asin();
+        let cam_pos = WorldPos::new(eye[0], eye[1], eye[2]);
+
+        let t_stream = Instant::now();
+        let dir = (DVec3::from(p) - DVec3::from(prev)).try_normalize().unwrap_or(DVec3::ZERO);
+        prev = p;
+        f.stream(cam_pos, dir * speed, dt)?;
+        let stream_ms = t_stream.elapsed().as_secs_f64() * 1e3;
+
+        let t_render = Instant::now();
+        let times = f.renderer.render(&camera(eye, yaw.to_degrees(), -pitch.to_degrees(), FOV))?;
+        let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        f.empty_garbage();
+
+        let loaded = f.tracked.len();
+        let loading = f.streamer.in_flight();
+        peak_loaded = peak_loaded.max(loaded);
+        peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
+        if n % 16 == 0 {
+            late_checks += 1;
+            if f.not_drawn(cam_pos) > 0 {
+                late_frames += 1;
+                for i in 0..f.need.len() {
+                    let id = f.need[i];
+                    let drawn = matches!(f.tracked.get(&id), Some(Tracked::Chunk(c)) if f.renderer.chunk_ready(*c));
+                    if !drawn && !late.contains(&id) && late.len() < late.capacity() {
+                        late.push(id);
+                    }
+                }
+            }
+        }
+        let stamp = wts_bus::Stamp { tick: n, time_ns: (time_s * 1e9) as u64 };
+        let q = Quat::from_rotation_y(-yaw as f32) * Quat::from_rotation_x(pitch as f32);
+        let _ = pub_camera.publish(stamp, &wts_bus::Camera { position: eye, orientation: q.to_array(), fov_y: FOV.to_radians(), aspect: WIDTH as f32 / HEIGHT as f32 });
+        let _ = pub_stream.publish(stamp, &wts_bus::StreamState { sectors_loaded: loaded as u32, sectors_loading: loading as u32, sectors_queued: 0, camera_sector: [cam_pos.sector().x, cam_pos.sector().z] });
+        drop(frame_zone);
+        if let Some(client) = wts_trace::tracy_client::Client::running() {
+            client.frame_mark();
+        }
+
+        let took = frame_start.elapsed().as_secs_f64();
+        let _ = pub_frame.publish(stamp, &wts_bus::FrameStats { frame: n, cpu_frame_ns: ((took * 1e3 - (render_ms - times.cpu_ms)).max(0.0) * 1e6) as u64, gpu_frame_ns: (times.total_ms * 1e6) as u64 });
+        bus.end_tick();
+        if total_ms.len() < capacity {
+            total_ms.push((took * 1e3) as f32);
+            route_m.push(s as f32);
+            let cpu = (took * 1e3 - (render_ms - times.cpu_ms)).max(0.0);
+            for (column, v) in columns.iter_mut().zip([cpu, times.total_ms, stream_ms, times.upload_ms, loaded as f64, loading as f64]) {
+                column.push(v as f32);
+            }
+        } else {
+            dropped += 1;
+        }
+        if n == 0 {
+            first_frame_s = since_start(Instant::now());
+        }
+        n += 1;
+        dt = took.max(1e-6);
+        time_s += dt;
+        s += speed * dt;
+
+        // Between frames, outside the flight clock: a shot every 60 s of flight.
+        if !no_shots && time_s >= next_shot {
+            save_shot(&f.jobs, &mut f.renderer, shots.join(format!("shot-{:03.0}s.png", next_shot)), false)?;
+            next_shot += 60.0;
+        }
+    }
+    let flight_wall_s = since_start(Instant::now()) - first_frame_s;
+    let usage = f.renderer.arena_usage_now();
+    let tex_flight = f.renderer.texture_stats();
+    let stats = *f.streamer.stats();
+
+    // ---- the extra shot, reached through streaming
+    let mut shot_note = String::new();
+    if !no_shots {
+        let pos = WorldPos::new(shot_at[0], shot_at[1], shot_at[2]);
+        let cam = camera(shot_at, shot_look[0], shot_look[1], shot_fov);
+        let t = Instant::now();
+        let (mut calm, mut frames) = (0u32, 0u32);
+        // Calm for 64 frames: four texture evaluations found nothing to change.
+        while calm < 64 && t.elapsed().as_secs_f64() < 30.0 {
+            f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
+            f.renderer.render(&cam)?;
+            f.empty_garbage();
+            peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
+            frames += 1;
+            calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+        }
+        let tex = f.renderer.texture_stats();
+        shot_note = format!(
+            "extra shot at {:?} look {:?} fov {shot_fov}: settled after {frames} frames, {:.2} s ({}); {} sectors within the load radius drawn; textures {:.0} MiB of {:.0} MiB full, bias {}",
+            shot_at,
+            shot_look,
+            t.elapsed().as_secs_f64(),
+            if calm >= 64 { "calm" } else { "NOT calm, time ran out" },
+            f.need.len(),
+            mib(tex.resident_bytes),
+            mib(tex.full_bytes),
+            tex.bias
+        );
+        save_shot(&f.jobs, &mut f.renderer, shots.join("B_stream.png"), true)?;
+    }
+
+    // ---- the log and the report
+    let frames = total_ms.len();
+    let log = FrameLog {
+        format: "wts-bench-log".into(),
+        version: 1,
+        route: route.name.clone(),
+        clock: "realtime".into(),
+        dt_s: 0.0,
+        miles_per_m: 1.0 / METERS_PER_MILE,
+        frames,
+        dropped,
+        total_ms,
+        route_m,
+        systems: NAMES.iter().zip(columns).map(|(name, ms)| SystemLog { name: (*name).into(), ms }).collect(),
+    };
+    log.save(&log_path)?;
+    let verdict = gate::gate(&log, None);
+    let mem = f.renderer.gpu_memory();
+    let (shared_meshes, shared_mats) = f.renderer.shared_counts();
+    println!();
+    println!("flight: {time_s:.1} s of flight, {:.1} km, {frames} frames in {flight_wall_s:.1} s of wall clock ({:.0} fps mean); log {}", s.min(length) / 1000.0, frames as f64 / flight_wall_s.max(1e-9), log_path.display());
+    print!("{}", verdict.table());
+    println!("(sectors_loaded and sectors_loading are counts, not milliseconds)");
+    println!();
+    println!(
+        "start-up: process start to first frame with all {start_sectors} sectors around the start drawn: {first_frame_s:.2} s  (main entered {main_entered:.2}, game files + store + loader {setup_s:.2}, renderer {renderer_s:.2}, sectors drawn {drawn_s:.2}; {built_start} packages built, {cached_start} read from the sector cache)"
+    );
+    println!("peak GPU memory (buffers + images held by the renderer): {:.0} MiB; at the end: {:.0} MiB allocated, {:.0} MiB reserved from the driver, scene arrays {:.0} MiB capacity", mib(peak_gpu), mib(mem.allocated), mib(mem.reserved), mib(mem.arena_capacity));
+    println!("peak RAM (working set): {:.0} MiB", mib(os::peak_memory_bytes()));
+    println!(
+        "streaming: {} sector loads, {} unloaded, {} failed, most at once {peak_loaded}; packages in RAM at peak {:.0} MiB; thrash {}, budget evictions {}, over-budget frames {}; worst streamer update {:.3} ms",
+        stats.loaded,
+        stats.unloaded,
+        stats.failed,
+        mib(stats.peak_used_bytes),
+        stats.thrash,
+        stats.budget_evictions,
+        stats.over_budget_frames,
+        f.worst_update_ms
+    );
+    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames, {} sectors {:?}", late.len(), late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>());
+    println!(
+        "renderer at the end of the flight: {shared_meshes} shared meshes, {shared_mats} shared materials, {} textures at {:.0} MiB of {:.0} MiB full (budget {:.0} MiB, bias {}, {} mip changes); scene array grows after the reserve: {}; chunks not placed: {}; models not in the store: {}, textures not in the store: {}",
+        tex_flight.textures,
+        mib(tex_flight.resident_bytes),
+        mib(tex_flight.full_bytes),
+        mib(tex_flight.budget_bytes),
+        tex_flight.bias,
+        tex_flight.restreams,
+        f.renderer.arena_grows(),
+        f.renderer.stream_errors(),
+        f.assets.missing_models.load(Ordering::Relaxed),
+        f.assets.missing_textures.load(Ordering::Relaxed),
+    );
+    let names = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
+    let reserved = [reserve.vertices, reserve.indices, reserve.meshlets, reserve.meshlet_vertices, reserve.meshlet_triangles, reserve.draws, reserve.instances, reserve.materials];
+    let line: Vec<String> = (0..8).map(|a| format!("{} {}/{}", names[a], usage[a].0, reserved[a])).collect();
+    println!("scene arrays at the end of the flight (elements in use / reserved): {}", line.join(", "));
+    if !shot_note.is_empty() {
+        println!("{shot_note}");
+    }
+    for failure in &verdict.failures {
+        println!("FAIL: {failure}");
+    }
+    println!("{}", if verdict.passed() { "GATE PASS" } else { "GATE FAIL" });
+
+    let Flight { renderer, jobs, .. } = f;
+    drop(renderer);
+    io.shutdown();
+    jobs.shutdown();
+    let _ = Path::new(".");
+    std::process::exit(i32::from(!verdict.passed()));
+}

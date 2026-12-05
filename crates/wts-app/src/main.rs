@@ -1,4 +1,4 @@
-//! `wts`: the Haulwright binary.
+//! `wts`: the Open Truck Sim binary.
 //!
 //! ```text
 //! wts probe cities                 every City item of the map, with its position
@@ -9,6 +9,8 @@
 //! wts shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
 //! wts bench [shot opts] [--frames N]
 //! wts compare GAME.png OURS.png OUT.png   side by side, game left
+//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//!                                  fly a bench route with streaming, write the frame log (see fly.rs)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -29,6 +31,7 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod compare;
+mod fly;
 mod shot;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -331,6 +334,7 @@ fn main() -> Result<()> {
         "shot" => shot::shot(&c, args),
         "bench" => shot::bench(&c, args),
         "compare" => compare::compare(&args),
+        "fly" => fly::fly(&c, args),
         "px" => compare::px(&args),
         _ => {
             eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");

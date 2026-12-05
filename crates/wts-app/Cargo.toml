@@ -19,3 +19,6 @@ wts-trace = { workspace = true }
 wts-world = { workspace = true }
 png = { workspace = true }
 wts-render = { workspace = true }
+wts-stream = { workspace = true }
+wts-bench = { path = "../wts-bench" }
+wts-bus = { path = "../wts-bus" }
