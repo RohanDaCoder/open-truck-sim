@@ -85,6 +85,10 @@ const BACKGROUND_TURN: u32 = 16;
 const FRAME_BURST: u32 = 1024;
 /// Most jobs a worker moves from a global queue to its deque in one visit.
 const BATCH: usize = 8;
+/// Most idle workers that spin looking for work instead of sleeping.
+const MAX_SEARCHERS: usize = 1;
+/// Starting capacity of each global queue (it grows past this if needed).
+const GLOBAL_CAPACITY: usize = 16 * 1024;
 
 #[repr(align(64))]
 struct Padded<T>(T);
@@ -97,7 +101,11 @@ struct Shared {
     /// Jobs queued and not yet started, per class.
     queued: [Padded<AtomicUsize>; CLASSES],
     sleepers: Padded<AtomicUsize>,
-    lock: Mutex<()>,
+    /// Awake workers that are looking for a job and have not found one yet.
+    searching: Padded<AtomicUsize>,
+    /// Guards going to sleep. The value is the number of search tokens handed
+    /// to sleepers that have not woken up yet.
+    lock: Mutex<usize>,
     wake: Condvar,
     stop: AtomicBool,
     panics: AtomicUsize,
@@ -116,7 +124,7 @@ struct LocalQueue {
 
 impl LocalQueue {
     fn new() -> Self {
-        LocalQueue { len: AtomicUsize::new(0), queue: Mutex::new(VecDeque::with_capacity(1024)) }
+        LocalQueue { len: AtomicUsize::new(0), queue: Mutex::new(VecDeque::with_capacity(4096)) }
     }
 
     fn push(&self, job: JobRef) {
@@ -135,14 +143,23 @@ impl LocalQueue {
         j
     }
 
-    fn steal(&self) -> Option<JobRef> {
+    /// Takes up to half of the queue (at most `BATCH`) from the front.
+    fn steal(&self, out: &mut [JobRef; BATCH]) -> usize {
         if self.len.load(Ordering::Relaxed) == 0 {
-            return None;
+            return 0;
         }
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let j = q.pop_front();
+        // try_lock: a thief never parks behind the owner or another thief.
+        let mut q = match self.queue.try_lock() {
+            Ok(q) => q,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return 0,
+        };
+        let take = q.len().div_ceil(2).min(BATCH);
+        for slot in out.iter_mut().take(take) {
+            *slot = q.pop_front().expect("counted job");
+        }
         self.len.store(q.len(), Ordering::Relaxed);
-        j
+        take
     }
 }
 
@@ -190,11 +207,12 @@ impl Jobs {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let n = if config.workers == 0 { cores.saturating_sub(1).max(1) } else { config.workers };
         let shared = Arc::new(Shared {
-            global: std::array::from_fn(|_| Padded(Mutex::new(VecDeque::with_capacity(4096)))),
+            global: std::array::from_fn(|_| Padded(Mutex::new(VecDeque::with_capacity(GLOBAL_CAPACITY)))),
             locals: (0..n).map(|_| std::array::from_fn(|_| LocalQueue::new())).collect(),
             queued: std::array::from_fn(|_| Padded(AtomicUsize::new(0))),
             sleepers: Padded(AtomicUsize::new(0)),
-            lock: Mutex::new(()),
+            searching: Padded(AtomicUsize::new(0)),
+            lock: Mutex::new(0),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             panics: AtomicUsize::new(0),
@@ -566,10 +584,29 @@ impl Shared {
         if !local {
             self.global[class].0.lock().unwrap_or_else(|e| e.into_inner()).push_back(JobRef(node));
         }
-        // One sleeper per job: no thundering herd. A worker checks `queued`
-        // under the lock before it sleeps, so this cannot be missed.
-        if self.sleepers.0.load(Ordering::SeqCst) > 0 {
-            let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Wake one sleeper, unless an awake worker is already looking for work:
+        // it will take this job, and wake the next worker itself if more is
+        // queued. A worker leaves `searching` and checks `queued` under the
+        // lock before it sleeps, so a push cannot be missed.
+        if self.sleepers.0.load(Ordering::SeqCst) > 0 && self.searching.0.load(Ordering::SeqCst) == 0 {
+            self.wake_searchers(1, true);
+        }
+    }
+
+    /// Wakes up to `n` sleepers, each as a searcher. The waker counts them in
+    /// `searching` right away, so the pushes that follow do not wake more
+    /// workers while these are still on their way.
+    fn wake_searchers(&self, n: usize, only_if_none: bool) {
+        let mut tokens = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if only_if_none && self.searching.0.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        // `sleepers` only changes under the lock, so each token reaches a
+        // worker that is waiting.
+        let n = n.min(self.sleepers.0.load(Ordering::SeqCst).saturating_sub(*tokens));
+        for _ in 0..n {
+            *tokens += 1;
+            self.searching.0.fetch_add(1, Ordering::SeqCst);
             self.wake.notify_one();
         }
     }
@@ -662,11 +699,19 @@ fn take_class(shared: &Shared, local: &Local, c: usize) -> Option<JobRef> {
     let mut batch = [JobRef(std::ptr::null_mut()); BATCH];
     let mut n = 0;
     {
-        let mut g = shared.global[c].0.lock().unwrap_or_else(|e| e.into_inner());
-        let take = (g.len() / shared.locals.len()).clamp(1, BATCH).min(g.len());
+        // try_lock: when another worker is in here, move on instead of
+        // parking on the lock; the caller comes back while jobs are queued.
+        let g = match shared.global[c].0.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut g) = g {
+        let take = g.len().div_ceil(2).min(BATCH);
         while n < take {
             batch[n] = g.pop_front().expect("queued job");
             n += 1;
+        }
         }
     }
     if n > 0 {
@@ -678,8 +723,12 @@ fn take_class(shared: &Shared, local: &Local, c: usize) -> Option<JobRef> {
     let workers = shared.locals.len();
     for k in 1..workers {
         let victim = (local.index + k) % workers;
-        if let Some(j) = shared.locals[victim][c].steal() {
-            return Some(j);
+        let n = shared.locals[victim][c].steal(&mut batch);
+        if n > 0 {
+            for j in &batch[1..n] {
+                mine.push(*j);
+            }
+            return Some(batch[0]);
         }
     }
     None
@@ -693,6 +742,7 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
     let local = Local { id: shared.id(), index, turn: Cell::new(0), frame_run: Cell::new(0), ran: Cell::new(0) };
     LOCAL.with(|l| *l.borrow_mut() = Some(local));
     let mut idle = 0u32;
+    let mut searching = false;
     loop {
         let job = LOCAL.with(|l| {
             let l = l.borrow();
@@ -708,6 +758,18 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
         });
         if let Some(job) = job {
             idle = 0;
+            if searching {
+                searching = false;
+                // The last searcher hands the search on when more is queued
+                // (`queued` still counts the job just taken).
+                // Two at a time, so a batch of jobs fans out as a tree.
+                if shared.searching.0.fetch_sub(1, Ordering::SeqCst) == 1 && shared.sleepers.0.load(Ordering::SeqCst) > 0 {
+                    let more = shared.queued_total().saturating_sub(1);
+                    if more > 0 {
+                        shared.wake_searchers(more.min(2), false);
+                    }
+                }
+            }
             shared.execute(job);
             continue;
         }
@@ -716,19 +778,45 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
         }
         // Spin a little before sleeping: the next job often comes within
         // microseconds, and a wake-up costs far more than that.
-        if idle < 200 {
+        if idle < 1000 {
+            // Only MAX_SEARCHERS workers spin: every spinner reads the queue
+            // counters, and each extra reader makes a submit slower. The
+            // rest sleep and are woken one at a time as work shows up.
+            if !searching {
+                if shared.searching.0.fetch_add(1, Ordering::SeqCst) < MAX_SEARCHERS {
+                    searching = true;
+                } else {
+                    shared.searching.0.fetch_sub(1, Ordering::SeqCst);
+                    idle = 1000;
+                    continue;
+                }
+            }
             idle += 1;
             std::hint::spin_loop();
             continue;
         }
+        if searching {
+            searching = false;
+            shared.searching.0.fetch_sub(1, Ordering::SeqCst);
+        }
         plot_depths(&shared);
         // Sleep until a push wakes us. The time-out is only a safety net.
-        let g = shared.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = shared.lock.lock().unwrap_or_else(|e| e.into_inner());
         shared.sleepers.0.fetch_add(1, Ordering::SeqCst);
         if shared.queued_total() == 0 && !shared.stop.load(Ordering::SeqCst) {
-            let _ = shared.wake.wait_timeout(g, Duration::from_millis(20));
+            g = match shared.wake.wait_timeout(g, Duration::from_millis(20)) {
+                Ok((g, _)) => g,
+                Err(e) => e.into_inner().0,
+            };
         }
         shared.sleepers.0.fetch_sub(1, Ordering::SeqCst);
+        // Whoever wakes first takes a waiting token: it is already counted
+        // in `searching`.
+        if *g > 0 {
+            *g -= 1;
+            searching = true;
+        }
+        drop(g);
         idle = 0;
     }
     LOCAL.with(|l| *l.borrow_mut() = None);
