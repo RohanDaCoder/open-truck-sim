@@ -11,6 +11,11 @@ Rules:
 - "Retest at" names the point where an old result stops being trustworthy. When the engine
   reaches that point, rerun the test and replace the row.
 - Parity rule (see `AGENTS.md`): nothing here may change the stock picture at stock settings.
+- Small gains count (owner 2026-12-05): they add up. A measured gain that is real but small is
+  marked "Small, parked" with its size and its cost, never "Killed". "Killed" is only for an
+  idea whose premise our data shows to be false. Parked items are picked up when the system
+  they need exists and the added cost is low, and are summed with care: two ideas that save
+  the same bytes or the same milliseconds do not add.
 
 ## Documents
 
@@ -48,7 +53,7 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 | Sector package size after recipe storage | wts-world | Largest 1,128 MiB to 86 MiB; route cache 12 GiB to 2 GiB; cold build p95 8.6 s to 0.84 s | Done, merged | After GPU bending; ETS2 |
 | Gate route streaming | wts-world `stream_fly` | 0 late sectors, thrash 0, 2 GiB budget, smallest head start 5.7 s cold | Passes. More prefetch shows no gain on this route. | Every view-distance increase; with a truck at real speed; surprise turns; ETS2 |
 | Cook codecs: zstd 9 textures, meshoptimizer index codec plus zstd 19 meshes | wts-cook3, branch `claude/m1-cook-load-07f0e5` (not merged), `docs/bench-cook.md` there | ATS cache 11.24 to 10.26 GiB; cold cook 30.7 to 98.2 s; first gate sector read plus decode 602 to 703 ms (inside noise). LZ4 and GDeflate store more than zstd 9; GDeflate CPU decode 4 to 5 times slower. | Smaller, not faster. Read time follows request count, not bytes: 3,717 material blobs (1.3 MiB) take longer than 58 MiB of meshes. Batch small blobs next. BCn shuffle not run. | After small-blob batching; with GPU upload in the number |
-| Drop top mip levels no road camera can sample | Gemini 3; ideas.md G; tool `wts-lab-ideas` example `mipceil` | 0.29% of texture bytes per sector (146 of 50,655 MiB), 0.07% with one shared copy; kill line was 10%. 94% of texture bytes belong to a texture placed within 25 m of a drivable cell. Lower bound; looser variants reach 0.83% and 5.7%. | Killed | If the 5,236 missing materials turn out to hold far-only textures; other regions |
+| Drop top mip levels no road camera can sample | Gemini 3; ideas.md G; tool `wts-lab-ideas` example `mipceil` | 0.29% of texture bytes per sector (146 of 50,655 MiB), 0.07% with one shared copy; kill line was 10%. 94% of texture bytes belong to a texture placed within 25 m of a drivable cell. Lower bound; looser variants reach 0.83% and 5.7%. | Small, parked. 146 MiB on this route. Costs a free-camera sidecar and needs texture streaming first; nearly free to add once that exists. | If the 5,236 missing materials turn out to hold far-only textures; other regions |
 | Read backend | wts-jobs | About 281,000 unbuffered 4 KB reads/s in 3 runs; 7,000 to 13,000 in two later runs, unexplained | Unresolved variance | Before any load-time claim |
 
 ## Ledger: in progress
