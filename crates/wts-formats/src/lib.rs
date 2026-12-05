@@ -6,11 +6,13 @@
 //! - [`material`]: `.mat` text materials.
 //! - [`texture`]: `.tobj` + `.dds` and packed archive textures.
 //! - [`defs`]: the `.sii` world definitions the map refers to.
+//! - [`stock`]: runs the map readers over a whole stock map (a check, no output files).
 //! - Map sectors come from `rw_scsmap` (re-exported as [`map`]), `.sii`
 //!   units and prefab descriptors from `rw_catalog` ([`sii`], [`ppd`]).
 
 pub mod defs;
 pub mod material;
+pub mod stock;
 pub mod model;
 pub mod texture;
 pub mod vfs;

@@ -1,9 +1,12 @@
 //! `wts-cook`: the whole-map cooker.
 //!
 //! ```text
-//! wts-cook all    [--game DIR] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]
+//! wts-cook all    [--game DIR] [--defs DIR ...] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]
 //! wts-cook stats  [--cache DIR]
 //! wts-cook verify [--cache DIR] [--threads N]
+//! wts-cook ls     [--game DIR] --path DIR [--path DIR ...]
+//! wts-cook check-map [--game DIR] --path MAPNAME   (usa, europe: every sector, definition and prefab descriptor through the readers)
+//! wts-cook refs   [--game DIR] --path TEXT [--path TEXT ...]
 //! ```
 //!
 //! `all` cooks every model, material and texture the map definitions name.
@@ -45,6 +48,10 @@ struct Args {
     game: PathBuf,
     opts: Options,
     threads: usize,
+    /// Operands of `ls` and `refs`.
+    paths: Vec<String>,
+    /// Definition folders `all` scans (default `def/world`).
+    defs: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
@@ -52,6 +59,8 @@ fn parse(args: &[String]) -> Result<Args> {
         game: std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from(DEFAULT_GAME), PathBuf::from),
         opts: Options::default(),
         threads: 0,
+        paths: Vec::new(),
+        defs: Vec::new(),
     };
     if let Some(c) = std::env::var_os("WTS_COOK_CACHE") {
         a.opts.cache = PathBuf::from(c);
@@ -66,6 +75,8 @@ fn parse(args: &[String]) -> Result<Args> {
             "--level" => a.opts.level = value()?.parse()?,
             "--texture-max" => a.opts.texture_max = value()?.parse()?,
             "--threads" => a.threads = value()?.parse()?,
+            "--path" => a.paths.push(value()?.clone()),
+            "--defs" => a.defs.push(value()?.trim_matches('/').to_string()),
             other => bail!("unknown option {other}"),
         }
     }
@@ -185,7 +196,12 @@ fn run() -> Result<i32> {
             let vfs = Vfs::open(&a.game)?;
             let opened = start.elapsed().as_secs_f64();
             let cache = a.opts.cache.clone();
-            let sum = all::cook_all(&vfs, a.opts, true)?;
+            let roots = if a.defs.is_empty() { vec!["def/world".to_string()] } else { a.defs.clone() };
+            let sum = all::cook_all_roots(&vfs, a.opts, &roots, true)?;
+            println!("{} archives mounted, {} not mounted", vfs.archive_names().len(), sum.skipped_archives.len());
+            for (name, why) in &sum.skipped_archives {
+                println!("  NOT MOUNTED {name}: {why}");
+            }
             line("models", &sum.models);
             line("materials", &sum.materials);
             line("textures", &sum.textures);
@@ -207,6 +223,9 @@ fn run() -> Result<i32> {
         }
         "stats" => stats(&a.opts.cache).map(|()| 0),
         "verify" => verify(&a.opts.cache).map(|()| 0),
+        "check-map" => check_map(&a),
+        "ls" => inspect(&a, false).map(|()| 0),
+        "refs" => inspect(&a, true).map(|()| 0),
         other => bail!("unknown command {other}"),
     }
 }
@@ -220,4 +239,80 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// `ls`: what the archives hold in each folder. `refs`: every line under
+/// `def/world` that contains one of the texts (which definition names a
+/// path, and how). Both are for sorting a missing list by cause.
+fn inspect(a: &Args, refs: bool) -> Result<()> {
+    let vfs = Vfs::open(&a.game)?;
+    if !refs {
+        for dir in &a.paths {
+            let (files, dirs) = vfs.list(dir.trim_matches('/'));
+            println!("{dir}: {} files, {} folders", files.len(), dirs.len());
+            for d in dirs {
+                println!("  {d}/");
+            }
+            for f in files {
+                println!("  {f}");
+            }
+        }
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    let mut stack = vec!["def/world".to_string()];
+    while let Some(d) = stack.pop() {
+        let (f, sub) = vfs.list(&d);
+        files.extend(f.into_iter().map(|n| format!("{d}/{n}")));
+        stack.extend(sub.into_iter().map(|n| format!("{d}/{n}")));
+    }
+    files.sort();
+    for f in &files {
+        let Ok(bytes) = vfs.read(f) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        for (n, l) in text.lines().enumerate() {
+            let low = l.to_ascii_lowercase();
+            if a.paths.iter().any(|p| low.contains(&p.to_ascii_lowercase())) {
+                println!("{f}:{}: {}", n + 1, l.trim());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the sector, definition and prefab-descriptor readers over whole maps.
+/// Exit code 0 when every file parsed, 4 otherwise.
+fn check_map(a: &Args) -> Result<i32> {
+    let vfs = Vfs::open(&a.game)?;
+    let mut bad = 0;
+    for name in &a.paths {
+        let start = Instant::now();
+        let c = wts_formats::stock::check_map(&vfs, name);
+        let s = &c.sectors;
+        println!("map {name}: {:.1} s", start.elapsed().as_secs_f64());
+        println!("  sector files: {} passed, {} failed, {:.3} GiB round-tripped byte for byte", s.files_passed, s.files_failed, gib(s.bytes_checked));
+        println!("  by extension: {:?}", s.passed_by_extension);
+        println!("  by map version: {:?}", s.passed_by_version);
+        println!("  items: {} of {} types", s.items_by_type.values().sum::<u64>(), s.items_by_type.len());
+        let mut reasons: std::collections::BTreeMap<String, usize> = Default::default();
+        for f in &s.failures {
+            *reasons.entry(format!("{}: {}", f.item_type, f.message.split(" at ").next().unwrap_or(&f.message))).or_default() += 1;
+        }
+        for (why, n) in &reasons {
+            println!("    {n}\t{why}");
+        }
+        for f in s.failures.iter().take(20) {
+            println!("    {} @{:#x} [{}] {}", f.file, f.offset, f.item_type, f.message);
+        }
+        println!("  definitions: {} files, {} units of {} types, {} comment-only files, {} files not read", c.def_files, c.def_units, c.def_units_by_kind.len(), c.def_comment_only, c.def_empty.len());
+        for (f, head) in &c.def_empty {
+            println!("    {f}\t{head:?}");
+        }
+        println!("  prefab descriptors: {} named, {} failed, versions {:?}", c.ppd_total, c.ppd_failed.len(), c.ppd_by_version);
+        for (p, why) in c.ppd_failed.iter().take(40) {
+            println!("    {p}\t{why}");
+        }
+        bad += c.failures();
+    }
+    Ok(if bad == 0 { 0 } else { 4 })
 }
