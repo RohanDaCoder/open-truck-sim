@@ -1,17 +1,17 @@
-//! `wts`: the Open Truck Sim binary.
+//! `ots`: the Open Truck Sim binary.
 //!
 //! ```text
-//! wts probe cities                 every City item of the map, with its position
-//! wts probe near X Z R             item counts and prefabs within R metres
-//! wts probe ls DIR | cat PATH      the game's virtual file system
-//! wts probe extract PATH OUT       copy one game file out (for local test homes only)
-//! wts build X Z R                  load and build the world around a spot, print stats
-//! wts shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
-//! wts bench [shot opts] [--frames N]
-//! wts compare GAME.png OURS.png OUT.png   side by side, game left
-//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//! ots probe cities                 every City item of the map, with its position
+//! ots probe near X Z R             item counts and prefabs within R metres
+//! ots probe ls DIR | cat PATH      the game's virtual file system
+//! ots probe extract PATH OUT       copy one game file out (for local test homes only)
+//! ots build X Z R                  load and build the world around a spot, print stats
+//! ots shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
+//! ots bench [shot opts] [--frames N]
+//! ots compare GAME.png OURS.png OUT.png   side by side, game left
+//! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
-//! wts play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (wts play --help)
+//! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -339,7 +339,7 @@ fn main() -> Result<()> {
         "play" => fly::play::play(&c, args),
         "px" => compare::px(&args),
         _ => {
-            eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
+            eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);
         }
     }

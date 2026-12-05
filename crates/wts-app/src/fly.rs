@@ -1,7 +1,7 @@
-//! `wts fly`: the engine flying a bench route, streaming and rendering together.
+//! `ots fly`: the engine flying a bench route, streaming and rendering together.
 //!
 //! ```text
-//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!         [--at x,y,z --look yaw,pitch --fov deg]   the extra shot after the flight (default: Barstow junction, view B)
 //!         [--cook DIR] [--sector-cache DIR] [--budget-gib N] [--lookahead S]
 //!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
@@ -494,7 +494,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The hard deadline: nothing below can keep the process alive past it.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(deadline));
-        eprintln!("wts fly: hard deadline of {deadline} s reached, stopping");
+        eprintln!("ots fly: hard deadline of {deadline} s reached, stopping");
         std::process::exit(3);
     });
 
@@ -546,7 +546,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
     let renderer_s = since_start(Instant::now());
     println!(
-        "wts fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
+        "ots fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
         route.name,
         route.measured_m() / 1000.0,
         route.duration_s(),
@@ -849,6 +849,6 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     std::process::exit(i32::from(!verdict.passed()));
 }
 
-/// `wts play` builds on the streaming code above (a child module, so it can use it as it is).
+/// `ots play` builds on the streaming code above (a child module, so it can use it as it is).
 #[path = "play.rs"]
 pub(crate) mod play;

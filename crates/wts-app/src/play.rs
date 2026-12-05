@@ -1,13 +1,13 @@
-//! `wts play`: the streamed world of `wts fly` in a window, with a truck to drive.
+//! `ots play`: the streamed world of `ots fly` in a window, with a truck to drive.
 //!
 //! ```text
-//! wts play [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
+//! ots play [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
 //!          [--script] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
 //!          [--cook DIR] [--sector-cache DIR]
 //! ```
 //!
 //! How it is put together:
-//! - The world streams exactly as in `wts fly` (this module is a child of
+//! - The world streams exactly as in `ots fly` (this module is a child of
 //!   `fly` and uses its streaming, asset and chunk code unchanged).
 //! - The truck is `wts-drive`, stepped at its fixed 60 Hz on a thread of its
 //!   own ("play sim"). The frame thread hands over how many steps are due,
@@ -69,7 +69,7 @@ const STEP_US: i64 = 1_000_000 / TICK_HZ as i64;
 /// A frame longer than this is counted as this long (the rule of `wts_drive::FrameClock`).
 const MAX_FRAME_US: i64 = 100_000;
 
-/// Bindings of `wts play`. The format is `wts-input`'s; the differences from
+/// Bindings of `ots play`. The format is `wts-input`'s; the differences from
 /// its defaults: Space is the brake and P the parking brake.
 const BINDINGS: &str = "\
 throttle = key:KeyW
@@ -102,7 +102,7 @@ keyboard.pedal_rate = 3.0
 ";
 
 const HELP: &str = "\
-wts play [--game DIR] [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
+ots play [--game DIR] [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
          [--script] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--cook DIR] [--sector-cache DIR]
 
 Opens a window on the streamed world with a truck on the nearest lane of the spot.
@@ -407,7 +407,7 @@ impl ApplicationHandler for App {
             match event_loop.create_window(attributes) {
                 Ok(w) => self.window = Some(w),
                 Err(e) => {
-                    eprintln!("wts play: no window: {e}");
+                    eprintln!("ots play: no window: {e}");
                     self.quit = true;
                 }
             }
@@ -449,7 +449,7 @@ fn window_handles(window: &Window) -> Result<(isize, isize)> {
 #[cfg(not(windows))]
 fn window_handles(_: &Window) -> Result<(isize, isize)> {
     let _ = RawWindowHandle::Win32;
-    bail!("wts play presents through a Win32 surface only, for now")
+    bail!("ots play presents through a Win32 surface only, for now")
 }
 
 // ---- driving by itself --------------------------------------------------------
@@ -616,7 +616,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     if !args.is_empty() {
-        bail!("unknown arguments: {args:?} (wts play --help)");
+        bail!("unknown arguments: {args:?} (ots play --help)");
     }
     let spot_pos = match (at, spot.as_str()) {
         (Some(p), _) => p,
@@ -627,12 +627,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // The hard deadline: nothing below can keep the process alive past it.
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(deadline));
-            eprintln!("wts play: hard deadline of {deadline} s reached, stopping");
+            eprintln!("ots play: hard deadline of {deadline} s reached, stopping");
             std::process::exit(3);
         });
     }
 
-    // ---- the world, as `wts fly` sets it up
+    // ---- the world, as `ots fly` sets it up
     let t_setup = Instant::now();
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let defs = Arc::new(WorldDefs::load(&vfs));
@@ -663,7 +663,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let graph = match wts_nav::cache::load(&nav_path) {
         Ok(g) => g,
         Err(_) => {
-            println!("wts play: building the lane graph (once per game version) ...");
+            println!("ots play: building the lane graph (once per game version) ...");
             let g = wts_nav::build::build(&vfs, &jobs)?;
             if let Err(e) = wts_nav::cache::save(&g, &nav_path) {
                 eprintln!("lane graph not cached: {e:#}");
@@ -731,12 +731,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
         Err(e) => {
-            eprintln!("wts play: {e:#}; keyboard only");
+            eprintln!("ots play: {e:#}; keyboard only");
             None
         }
     };
     println!(
-        "wts play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
+        "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
         spec.truck,
         spec.axles.len(),
         spec.mass_kg,

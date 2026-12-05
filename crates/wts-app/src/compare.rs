@@ -1,4 +1,4 @@
-//! `wts compare GAME.png OURS.png OUT.png`: the two pictures side by side
+//! `ots compare GAME.png OURS.png OUT.png`: the two pictures side by side
 //! (game left, ours right), both scaled to the same height.
 
 use std::path::Path;
@@ -71,7 +71,7 @@ fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// `wts px IMAGE x0,y0,x1,y1 ...`: mean colour of each box, as sRGB bytes and
+/// `ots px IMAGE x0,y0,x1,y1 ...`: mean colour of each box, as sRGB bytes and
 /// as linear light, to compare a surface between the game and our render.
 pub fn px(args: &[String]) -> Result<()> {
     let img = read(Path::new(args.first().context("px IMAGE x0,y0,x1,y1 ...")?))?;
