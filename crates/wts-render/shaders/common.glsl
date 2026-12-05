@@ -142,11 +142,19 @@ vec3 apply_fog(vec3 col, vec3 rel) {
     return mix(fog_color(rel / max(dist, 1e-4)), col, t);
 }
 
-// Scene-linear radiance to display-linear (the target is sRGB-encoded).
-// ACES fit by Krzysztof Narkowicz (public domain).
-vec3 tonemap(vec3 x) {
-    x *= F.sun_color.w;
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+// Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's
+// tone curve, from our behaviour spec of its day frame. It works on the luminance of the
+// exposed colour in log2 steps (toe, straight middle of slope 1.2376, shoulder reaching
+// white at 11.52) and scales the colour by the result, so hue is kept.
+vec3 tonemap(vec3 c) {
+    c *= F.sun_color.w;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    if (lum <= 1e-8) return vec3(0.0);
+    float x = log2(lum), y;
+    if (x < -10.404) y = pow(max(x + 17.288, 0.0), 1.704) * exp2(-2.420) - 17.288;
+    else if (x <= -1.512) y = 1.2376 * (x + 10.404) - 12.288;
+    else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
+    return clamp(c * (exp2(y) / lum), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {

@@ -1856,7 +1856,7 @@ impl Renderer {
             flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
-            sun_color: [SUN[0], SUN[1], SUN[2], EXPOSURE],
+            sun_color: [SUN[0], SUN[1], SUN[2], exposure()],
             sky_amb: SKY_AMB,
             ground_amb: GROUND_AMB,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
@@ -2133,8 +2133,15 @@ const FOG: [f32; 3] = [1.233, 2.220, 4.723];
 const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
 /// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
 const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
-/// Interim: keeps a sunlit white where the old sun level put it, until the stock tone curve lands.
-const EXPOSURE: f32 = 0.1815;
+/// Exposure for the day frame, fixed: the stock game adapts it to the picture and our spec
+/// does not have the adapted value, so this one is fitted to the sunlit road at the Barstow
+/// compare spot. Env `WTS_EXPOSURE` overrides it.
+const EXPOSURE: f32 = 0.18;
+
+fn exposure() -> f32 {
+    static E: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()).unwrap_or(EXPOSURE))
+}
 /// Sun for the same frame: azimuth clockwise from north and elevation, degrees.
 const DAY_SUN: (f32, f32) = (194.5, 78.5);
 
