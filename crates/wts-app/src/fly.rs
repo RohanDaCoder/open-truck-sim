@@ -43,7 +43,7 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
 use wts_render::scene::material_info;
-use wts_render::{ArenaReserve, Camera, ChunkId, Garbage, MeshData, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
+use wts_render::{ArenaReserve, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
@@ -144,24 +144,14 @@ mod os {
 
 // ---- package -> chunk --------------------------------------------------------
 
-/// ADAPTER: the one place that reads a package's generated meshes. `wts-world`
-/// plans `SectorPackage::mesh_count()` and `decode_mesh(i, &mut CookedMesh)`;
-/// those are not on main yet, so this reads the `meshes` field. When they land,
-/// only this function and [`PackageMesh`] change.
-fn generated_meshes(pkg: &SectorPackage) -> &[CookedMesh] {
-    &pkg.meshes
-}
-
-/// A generated mesh, kept alive through its package.
-struct PackageMesh {
-    pkg: Arc<SectorPackage>,
-    index: usize,
-}
-
-impl MeshData for PackageMesh {
-    fn mesh(&self) -> &CookedMesh {
-        &generated_meshes(&self.pkg)[self.index]
-    }
+/// ADAPTER: the one place that reads a package's generated meshes
+/// (`SectorPackage::mesh_count` / `decode_mesh`). Decoding bends recipe meshes
+/// (tens of milliseconds for the largest), so this runs on a job only.
+fn generated_mesh(pkg: &SectorPackage, index: usize) -> CookedMesh {
+    wts_trace::span!("decode generated mesh");
+    let mut mesh = CookedMesh::default();
+    pkg.decode_mesh(index, &mut mesh);
+    mesh
 }
 
 struct MatRec {
@@ -270,10 +260,10 @@ impl Assets {
 /// One sector's package as a render chunk. Runs on a job.
 fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     wts_trace::span!("prepare chunk");
-    let generated = generated_meshes(pkg);
-    let mut meshes = Vec::with_capacity(pkg.models.len() + generated.len());
+    let generated = pkg.mesh_count();
+    let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
-    let mut map = Vec::with_capacity(pkg.models.len() + generated.len());
+    let mut map = Vec::with_capacity(pkg.models.len() + generated);
     for path in &pkg.models {
         let key = path_hash(path);
         match assets.model(path, key) {
@@ -284,11 +274,11 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
             None => map.push(u32::MAX),
         }
     }
-    for index in 0..generated.len() {
+    for index in 0..generated {
         // Unique per sector and index; the same again when the sector comes back.
         let key = path_hash(&format!("/generated/{}/{}/{index}", pkg.id.x, pkg.id.z));
         map.push(meshes.len() as u32);
-        meshes.push(SharedMesh { key, data: Arc::new(PackageMesh { pkg: pkg.clone(), index }) });
+        meshes.push(SharedMesh { key, data: Arc::new(generated_mesh(pkg, index)) });
     }
     let materials: Vec<SharedMaterial> = pkg.materials.iter().map(|m| assets.material(m)).collect();
     let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len(), pkg.draws.len());
@@ -489,8 +479,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let with_bus = flag(&mut args, "--bus");
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
-    let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or(24.0);
-    let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(20.0);
+    let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
+    let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
     let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
     let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
     let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
