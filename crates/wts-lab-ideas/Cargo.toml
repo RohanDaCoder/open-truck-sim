@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dev-dependencies]
 anyhow = { workspace = true }
+rw-scsmap = { workspace = true }
 serde_json = { workspace = true }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }

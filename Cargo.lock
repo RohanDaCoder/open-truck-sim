@@ -2882,6 +2882,7 @@ name = "wts-lab-ideas"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "rw-scsmap",
  "serde_json",
  "wts-cook",
  "wts-formats",
