@@ -85,17 +85,54 @@ fn parse_variation(s: &str) -> (String, Vec<(Vec<u64>, f32)>) {
     (name, groups)
 }
 
+/// The entries of an array key without the count line some definitions carry
+/// (`variation: 15` before `variation[0]`), so the lists stay index for index.
+fn entries<'a>(u: &'a wts_formats::sii::Unit, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    u.all(key).filter(|s| !s.trim().bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Splits `"start1 | start2"` into its part names: the start (or end) parts one
+/// variation may use.
+fn parse_parts(s: &str) -> Vec<u64> {
+    s.split('|').map(|p| wts_formats::token(p.trim())).filter(|t| *t != 0).collect()
+}
+
 struct CurveDef {
     model: Model,
     variations: Vec<(String, Vec<(Vec<u64>, f32)>)>,
-    start: Vec<u64>,
-    end: Vec<u64>,
+    /// Start parts per variation (same index as `variations`), each a list to pick from.
+    start: Vec<Vec<u64>>,
+    /// End parts per variation.
+    end: Vec<Vec<u64>>,
 }
 
 impl CurveDef {
+    /// Index of the variation an item's centre token names, else the first that is
+    /// not a start or end list.
+    fn variation(&self, center: u64) -> Option<usize> {
+        self.variations.iter().position(|v| center != 0 && wts_formats::token(&v.0) == center).or_else(|| self.variations.iter().position(|v| v.0 != "start" && v.0 != "end"))
+    }
+
+    /// The start (or end) parts of variation `vi`; a definition with one list for
+    /// all variations has only the first.
+    fn ends<'a>(lists: &'a [Vec<u64>], vi: Option<usize>) -> &'a [u64] {
+        vi.and_then(|vi| lists.get(vi)).filter(|l| !l.is_empty()).or(lists.first()).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every part the variation named by `center` can show: its centre groups, its
+    /// start and end parts, and the parts no list names.
+    fn variation_parts(&self, center: u64) -> HashSet<u64> {
+        let named: HashSet<u64> = self.variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(self.start.iter().flatten().copied()).chain(self.end.iter().flatten().copied()).collect();
+        let vi = self.variation(center);
+        let mut out: HashSet<u64> = self.model.part_names.iter().copied().filter(|p| !named.contains(p)).collect();
+        out.extend(vi.into_iter().flat_map(|vi| self.variations[vi].1.iter().flat_map(|g| g.0.iter().copied())));
+        out.extend(Self::ends(&self.start, vi).iter().chain(Self::ends(&self.end, vi)).copied());
+        out
+    }
+
     /// Parts to show for copy `k` of `n`.
     fn parts(&self, k: usize, n: usize, first: u64, last: u64, center: u64, seed: u32) -> HashSet<u64> {
-        let named: HashSet<u64> = self.variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(self.start.iter().copied()).chain(self.end.iter().copied()).collect();
+        let named: HashSet<u64> = self.variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(self.start.iter().flatten().copied()).chain(self.end.iter().flatten().copied()).collect();
         let mut out: HashSet<u64> = self.model.part_names.iter().copied().filter(|p| !named.contains(p)).collect();
         let find = |t: u64, fallback: &str| -> Option<usize> {
             self.variations.iter().position(|v| wts_formats::token(&v.0) == t && t != 0).or_else(|| self.variations.iter().position(|v| v.0 == fallback))
@@ -113,11 +150,16 @@ impl CurveDef {
             groups.last().map(|g| g.0.clone()).unwrap_or_default()
         };
         let r = rng(seed, k as u32);
+        let centre = find(center, "").or_else(|| self.variation(center));
+        let of = |lists: &[Vec<u64>]| -> Option<u64> {
+            let list = Self::ends(lists, centre);
+            list.get(((r * list.len() as f32) as usize).min(list.len().saturating_sub(1))).copied()
+        };
         let mut chosen: Vec<u64> = Vec::new();
         if k == 0 && n > 1 {
             if first != 0 && self.model.part_names.contains(&first) {
                 chosen.push(first);
-            } else if let Some(&s) = self.start.first() {
+            } else if let Some(s) = of(&self.start) {
                 chosen.push(s);
             } else if let Some(vi) = find(first, "start") {
                 chosen = pick(vi, r);
@@ -125,15 +167,14 @@ impl CurveDef {
         } else if k + 1 == n && n > 1 {
             if last != 0 && self.model.part_names.contains(&last) {
                 chosen.push(last);
-            } else if let Some(&e) = self.end.first() {
+            } else if let Some(e) = of(&self.end) {
                 chosen.push(e);
             } else if let Some(vi) = find(last, "end") {
                 chosen = pick(vi, r);
             }
         }
         if chosen.is_empty() {
-            let vi = find(center, "").or_else(|| self.variations.iter().position(|v| v.0 != "start" && v.0 != "end"));
-            if let Some(vi) = vi {
+            if let Some(vi) = centre {
                 chosen = pick(vi, r);
             }
         }
@@ -155,10 +196,21 @@ fn bend_curve(
 ) {
     let model = &def.model;
     let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in model.pieces.iter().flat_map(|p| &p.positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
+    // One copy is as long as the parts this item's variation can show. A model that
+    // holds variations of different lengths (1 m and 6 m lines in one file) must not
+    // be measured over all of them, or the short ones leave gaps.
+    let middle = def.variation_parts(sub.center_part_variation.0);
+    let extent = |only: Option<&HashSet<u64>>| {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for p in model.pieces.iter().filter(|p| only.is_none_or(|s| s.contains(&model.part_names[p.part]))).flat_map(|p| &p.positions) {
+            lo = lo.min(p[2]);
+            hi = hi.max(p[2]);
+        }
+        (lo, hi)
+    };
+    let (mut z_lo, mut z_hi) = extent(Some(&middle));
+    if z_lo >= z_hi {
+        (z_lo, z_hi) = extent(None);
     }
     if z_lo >= z_hi {
         return;
@@ -367,9 +419,9 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         let model = Model::load(vfs, u.get("model_desc")?).ok()?;
         Some(CurveDef {
             model,
-            variations: u.all("variation").map(parse_variation).filter(|v| !v.1.is_empty()).collect(),
-            start: u.all("start_part").map(wts_formats::token).collect(),
-            end: u.all("end_part").map(wts_formats::token).collect(),
+            variations: entries(u, "variation").map(parse_variation).collect(),
+            start: entries(u, "start_part").map(parse_parts).collect(),
+            end: entries(u, "end_part").map(parse_parts).collect(),
         })
     });
     // Cook every piece of the curve models on the jobs; the bends below then only look them up.
