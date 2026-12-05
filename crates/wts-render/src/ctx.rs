@@ -43,6 +43,8 @@ pub struct Ctx {
     pub pool: vk::CommandPool,
     /// Bytes of every buffer and image alive (what the allocator handed out).
     pub live_bytes: u64,
+    /// The instance and device carry the surface and swapchain extensions.
+    pub can_present: bool,
 }
 
 pub struct Wants {
@@ -59,7 +61,12 @@ impl Ctx {
         if std::env::var_os("WTS_VALIDATE").is_some() {
             layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
         }
-        let instance = unsafe { entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app).enabled_layer_names(&layers), None) }
+        // Window output (`present.rs`): the surface extensions, where the loader has them.
+        let have: Vec<vk::ExtensionProperties> = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+        let has = |name: &CStr| have.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
+        let surface_ok = has(ash::khr::surface::NAME) && has(ash::khr::win32_surface::NAME);
+        let instance_exts: Vec<*const c_char> = if surface_ok { vec![ash::khr::surface::NAME.as_ptr(), ash::khr::win32_surface::NAME.as_ptr()] } else { Vec::new() };
+        let instance = unsafe { entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app).enabled_layer_names(&layers).enabled_extension_names(&instance_exts), None) }
             .context("creating the Vulkan instance")?;
 
         // Pick a device: WTS_GPU (part of the name) first, then a discrete GPU.
@@ -147,6 +154,10 @@ impl Ctx {
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true).maintenance4(has13.maintenance4 != 0).shader_demote_to_helper_invocation(has13.shader_demote_to_helper_invocation != 0);
         let mut fmesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default().mesh_shader(true).task_shader(true);
         let mut ext_names: Vec<*const c_char> = Vec::new();
+        let can_present = surface_ok && exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::khr::swapchain::NAME);
+        if can_present {
+            ext_names.push(ash::khr::swapchain::NAME.as_ptr());
+        }
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&[1.0])];
         let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
@@ -173,7 +184,7 @@ impl Ctx {
         let pool = unsafe {
             device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
-        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0 })
+        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0, can_present })
     }
 
     pub fn buffer(&mut self, size: u64, usage: vk::BufferUsageFlags, loc: MemoryLocation, name: &str) -> Result<Buf> {
