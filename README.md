@@ -11,9 +11,9 @@ Open Truck Sim is a free, open-source truck simulator engine written in Rust. It
 ## What is Open Truck Sim?
 
 - **A new engine for ATS and ETS2 content.** It reads the game's archives (HashFS `.scs`), map sectors, models, materials, textures and definitions straight from your install.
-- **Built for frame rate.** Vulkan through `ash`, GPU culling, indirect draws, mesh shaders where the GPU supports them, and a work-stealing job system that keeps every CPU core busy.
-- **Built for big maps.** 64-bit world positions with camera-relative rendering, sector streaming, and a cooked asset cache that re-converts only what changed after a game update.
-- **Built to be changed.** One data bus is planned as the source for exact telemetry, a local API, an MCP server and mods that can replace whole systems.
+- **Fast by design.** Vulkan through `ash`, GPU culling, indirect draws, mesh shaders where the GPU supports them, and a work-stealing job system that keeps every CPU core busy.
+- **Made for big maps.** 64-bit world positions with camera-relative rendering, sector streaming, and a cooked asset cache that re-converts only what changed after a game update.
+- **Open to mods.** One data bus is planned as the source for exact telemetry, a local API, an MCP server and mods that can replace whole systems.
 - **A reimplementation, not a recompile or a decompile.** No SCS code is copied or translated. Only the file parsers depend on the game.
 
 ## Status
