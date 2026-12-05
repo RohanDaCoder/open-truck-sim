@@ -5,13 +5,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-struct Rgba {
-    w: u32,
-    h: u32,
-    px: Vec<u8>,
+pub(crate) struct Rgba {
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+    pub(crate) px: Vec<u8>,
 }
 
-fn read(path: &Path) -> Result<Rgba> {
+pub(crate) fn read(path: &Path) -> Result<Rgba> {
     let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).with_context(|| path.display().to_string())?));
     let mut r = dec.read_info()?;
     let mut buf = vec![0; r.output_buffer_size().context("png size")?];
@@ -73,7 +73,7 @@ pub fn compare(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn srgb_to_linear(c: f64) -> f64 {
+pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
@@ -198,7 +198,7 @@ fn box_mean(img: &Rgba, b: [u32; 4]) -> Result<[f64; 3]> {
 }
 
 /// Linear sRGB to CIE L*a*b* (D65).
-fn lab(c: [f64; 3]) -> [f64; 3] {
+pub(crate) fn lab(c: [f64; 3]) -> [f64; 3] {
     let x = (0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2]) / 0.95047;
     let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let z = (0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2]) / 1.08883;

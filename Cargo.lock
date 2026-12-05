@@ -2797,6 +2797,7 @@ dependencies = [
  "anyhow",
  "glam 0.34.3",
  "png",
+ "serde_json",
  "winit",
  "wts-bench",
  "wts-bus",
@@ -2920,6 +2921,7 @@ name = "wts-lab-ideas"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "glam 0.34.3",
  "rw-scsmap",
  "serde_json",
  "wts-cook",
