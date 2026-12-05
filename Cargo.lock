@@ -893,6 +893,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-baseline"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "wts-bench"
 version = "0.0.1"
 dependencies = [
