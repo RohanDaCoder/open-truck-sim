@@ -738,6 +738,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             None
         }
     };
+    // Steering wheel hook (see `WheelHook` at the end of this file).
+    let mut wheel = WheelHook::start(&mut app.mapper);
     println!(
         "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
         spec.truck,
@@ -844,6 +846,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if let Some(p) = pads.as_mut() {
                 app.mapper.poll(p);
             }
+            wheel.frame(&mut app, &last, script);
             app.mapper.sample(dt as f32)
         };
         if controls.camera_next {
@@ -1005,6 +1008,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (b.ticks, b.tick_us_sum as f64 / b.ticks.max(1) as f64, b.tick_us_max)
     };
     sim.wake.notify_all();
+    // Steering wheel hook: fades the force feedback to zero and stops the device thread.
+    drop(wheel);
     let _ = sim_join.join();
     let up = Quat::from_array(last.orientation) * Vec3::Y;
     let off_lane = graph.nearest(last.position, 1.0).map_or(f32::MAX, |h| h.distance);
@@ -1059,4 +1064,42 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     io.shutdown();
     jobs.shutdown();
     std::process::exit(i32::from(!failures.is_empty()));
+}
+
+// ---- steering wheel hook ----------------------------------------------------
+
+/// A steering wheel, pedals and shifter through `wts_input::wheel`, used when
+/// one is plugged in. The keyboard and gamepad paths do not go through here.
+/// The device thread does the reading and the force feedback; a frame only
+/// reads its latest state and leaves the latest force for it.
+struct WheelHook {
+    rig: Option<wts_input::wheel::WheelRig>,
+    devices: usize,
+}
+
+impl WheelHook {
+    fn start(mapper: &mut InputMapper) -> WheelHook {
+        let rig = wts_input::wheel::WheelRig::start().and_then(|rig| mapper.add_bindings(wts_input::wheel::DEFAULT_WHEEL_BINDINGS).map(|()| rig));
+        if let Err(e) = &rig {
+            eprintln!("ots play: {e:#}; no steering wheel");
+        }
+        WheelHook { rig: rig.ok(), devices: 0 }
+    }
+
+    /// Once a frame, before the controls are sampled. `truck` is the state
+    /// of the frame before. Force feedback is a speed-based centering force
+    /// until `wts-drive` reports steering torque; it is silent in a scripted
+    /// run and whenever the window does not have the focus.
+    fn frame(&mut self, app: &mut App, truck: &TruckState, script: bool) {
+        let Some(rig) = self.rig.as_mut() else { return };
+        app.mapper.poll(rig);
+        let devices = rig.connected();
+        if devices != self.devices {
+            println!("ots play: {devices} wheel, pedal or shifter devices");
+            self.devices = devices;
+        }
+        rig.set_active(!script && app.window.as_ref().is_some_and(|w| w.has_focus()));
+        let feel = wts_input::ffb::SpeedCentering { steer: truck.steer, speed: truck.speed, engine_rpm: truck.rpm, throttle: truck.throttle };
+        rig.drive(&feel, &app.mapper.bindings().ffb);
+    }
 }

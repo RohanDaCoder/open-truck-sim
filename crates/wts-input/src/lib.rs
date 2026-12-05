@@ -457,6 +457,18 @@ impl InputMapper {
         &self.bindings
     }
 
+    /// Adds the bindings of another text (for example
+    /// [`wheel::DEFAULT_WHEEL_BINDINGS`]) to a mapper that is already in
+    /// use. Only its `action = source` lines are taken; settings such as
+    /// dead zones stay as they are.
+    pub fn add_bindings(&mut self, text: &str) -> Result<()> {
+        for b in Bindings::parse(text)?.bindings {
+            self.values.push(if b.kind == SourceKind::Dev { f32::NAN } else { 0.0 });
+            self.bindings.bindings.push(b);
+        }
+        Ok(())
+    }
+
     /// Stores the latest value of a source (a key going down is 1, up is 0).
     /// NaN marks the source absent. Does not allocate.
     pub fn set_source(&mut self, kind: SourceKind, name: &str, value: f32) {
