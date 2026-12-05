@@ -62,8 +62,9 @@ const LOAD_RADIUS: [f64; 5] = [2500.0, 3500.0, 5500.0, 7500.0, 8500.0];
 const UNLOAD_RADIUS: [f64; 5] = [4500.0, 5500.0, 7500.0, 9500.0, 9500.0];
 /// Scene array reserve at view step 2, elements: 1.5 times what the first
 /// 5.5 km of the gate route had in use with 18 sectors loaded (measured 12-05).
-/// About 8.6 GB.
-const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 190 << 20, indices: 490 << 20, meshlets: 4200 << 10, meshlet_vertices: 256 << 20, meshlet_triangles: 164 << 20, draws: 2 << 20, instances: 1600 << 10, materials: 64 << 10 };
+/// Vertices are held to the 4 GiB one storage buffer can span (178 M vertices).
+/// About 8.2 GB.
+const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 170 << 20, indices: 490 << 20, meshlets: 4200 << 10, meshlet_vertices: 256 << 20, meshlet_triangles: 164 << 20, draws: 2 << 20, instances: 1600 << 10, materials: 64 << 10 };
 /// Reserve per view step, relative to [`RESERVE_BASE`]. Steps 3 and 4 would
 /// need about 1.9 and 2.4 by sector count; 1.3 is what a 24 GB card with
 /// 10 GB in use by other programs has room for.
@@ -658,6 +659,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut n = 0u64;
     let mut next_shot = 60.0f64;
     let (mut peak_gpu, mut late_frames, mut late_checks) = (0u64, 0u64, 0u64);
+    let mut peak_usage = [0u32; 8];
     let mut late: Vec<SectorId> = Vec::with_capacity(256);
     let mut first_frame_s = 0.0;
     let mut peak_loaded = 0usize;
@@ -693,6 +695,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         peak_loaded = peak_loaded.max(loaded);
         peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
         if n % 16 == 0 {
+            for (peak, now) in peak_usage.iter_mut().zip(f.renderer.arena_usage_now()) {
+                *peak = (*peak).max(now.0);
+            }
             late_checks += 1;
             if f.not_drawn(cam_pos) > 0 {
                 late_frames += 1;
@@ -742,7 +747,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let flight_wall_s = since_start(Instant::now()) - first_frame_s;
-    let usage = f.renderer.arena_usage_now();
+    let usage = peak_usage;
     let tex_flight = f.renderer.texture_stats();
     let stats = *f.streamer.stats();
 
@@ -832,9 +837,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.assets.missing_textures.load(Ordering::Relaxed),
     );
     let names = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
-    let reserved = [reserve.vertices, reserve.indices, reserve.meshlets, reserve.meshlet_vertices, reserve.meshlet_triangles, reserve.draws, reserve.instances, reserve.materials];
-    let line: Vec<String> = (0..8).map(|a| format!("{} {}/{}", names[a], usage[a].0, reserved[a])).collect();
-    println!("scene arrays at the end of the flight (elements in use / reserved): {}", line.join(", "));
+    let reserved = [reserve.vertices.min(Renderer::arena_limit(0)), reserve.indices, reserve.meshlets, reserve.meshlet_vertices, reserve.meshlet_triangles, reserve.draws, reserve.instances, reserve.materials];
+    let line: Vec<String> = (0..8).map(|a| format!("{} {}/{}", names[a], usage[a], reserved[a])).collect();
+    println!("scene arrays (most elements in use during the flight / reserved): {}", line.join(", "));
     if !shot_note.is_empty() {
         println!("{shot_note}");
     }

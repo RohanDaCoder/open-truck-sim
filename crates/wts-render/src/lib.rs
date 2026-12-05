@@ -923,9 +923,17 @@ impl Renderer {
 
     // ---- scene arrays -------------------------------------------------------
 
+    /// The most elements array `a` can hold: a storage buffer binding reaches
+    /// 4 GiB - 1 bytes at most (`maxStorageBufferRange` on current drivers), and a
+    /// larger array would read as garbage past that.
+    pub fn arena_limit(a: usize) -> u32 {
+        (u64::from(u32::MAX) / ELEM[a]) as u32
+    }
+
     /// Grows every scene array to at least `reserve`, so later chunks fit without a grow.
     pub fn reserve_arenas(&mut self, reserve: &ArenaReserve) -> Result<()> {
         for (a, &want) in reserve.as_array().iter().enumerate() {
+            let want = want.min(Self::arena_limit(a));
             if self.arenas[a].ranges.cap() < want {
                 self.grow_arena(a, want)?;
             }
@@ -970,9 +978,11 @@ impl Renderer {
         let r = &self.arenas[a].ranges;
         let need = u64::from(r.high_water()) + u64::from(n);
         let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
-        if cap > u64::from(u32::MAX) {
-            bail!("scene array {} is full", ARENA_NAME[a]);
+        let limit = u64::from(Self::arena_limit(a));
+        if need > limit {
+            bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
         }
+        let cap = cap.min(limit);
         self.grow_arena(a, cap as u32)?;
         self.arena_grows += 1;
         take(&mut self.arenas[a].ranges).ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))
