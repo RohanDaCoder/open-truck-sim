@@ -5,6 +5,7 @@
 //!         [--at x,y,z --look yaw,pitch --fov deg]   the extra shot after the flight (default: Barstow junction, view B)
 //!         [--cook DIR] [--sector-cache DIR] [--budget-gib N] [--lookahead S]
 //!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
+//!         [--gpu-times FILE [--gpu-bands] [--gpu-spots m,m,.. [--gpu-frames N] [--gpu-shots DIR]]]
 //! ```
 //!
 //! The camera follows the route exactly as `wts-bench fly` defines it (eye =
@@ -21,6 +22,15 @@
 //! - `stream`: streamer update plus handing packages to jobs and chunks to the renderer, ms
 //! - `upload`: copying upload slices and chunk bookkeeping inside the renderer, ms (part of `cpu`)
 //! - `sectors_loaded`, `sectors_loading`: counts, not milliseconds
+//!
+//! `--gpu-times FILE` turns the renderer's per-pass GPU marks on and writes pass
+//! times, draw counts and render-thread counters of the flight to FILE (rows as in
+//! `gputimes.rs`; `wts gpu-report FILE` prints them as tables). `--gpu-bands`
+//! makes every frame draw one distance band and material class in turn, for a
+//! cost split over the route (the picture flickers). `--gpu-spots` skips the
+//! flight and parks the camera at each given route distance instead: the same
+//! split frame by frame at rest, the draws hidden behind the final depth buffer,
+//! and the picture checks.
 //!
 //! Saving a shot is not part of any frame: it happens between two frames and
 //! the flight clock does not advance over it.
@@ -48,6 +58,7 @@ use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, 
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
 
+use crate::gputimes;
 use crate::shot::write_png;
 use crate::{Common, floats, take};
 
@@ -488,6 +499,14 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
     let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
     let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
+    let gpu_times = take(&mut args, "--gpu-times").map(PathBuf::from);
+    let gpu_bands = flag(&mut args, "--gpu-bands");
+    let gpu_spots: Vec<f64> = take(&mut args, "--gpu-spots").map(|a| a.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--gpu-spots")?.unwrap_or_default();
+    let gpu_frames: usize = take(&mut args, "--gpu-frames").and_then(|a| a.parse().ok()).unwrap_or(240);
+    let gpu_shots = take(&mut args, "--gpu-shots").map(PathBuf::from);
+    if gpu_times.is_none() && (gpu_bands || !gpu_spots.is_empty()) {
+        bail!("--gpu-bands and --gpu-spots need --gpu-times FILE");
+    }
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
@@ -633,6 +652,47 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let drawn_s = since_start(Instant::now());
     f.worst_update_ms = 0.0;
 
+    // ---- measuring at parked spots instead of the flight
+    if let (Some(path), false) = (&gpu_times, gpu_spots.is_empty()) {
+        let mut out = format!(
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {gpu_frames} frames per config\n",
+            f.renderer.device_name(),
+            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" }
+        );
+        for &at in &gpu_spots {
+            let (mut c0, mut c1) = (0usize, 0usize);
+            let (p, _) = route.at(at, &mut c0);
+            let (ahead, _) = route.at(at + route.look_ahead_m, &mut c1);
+            let dv = DVec3::from(ahead) - DVec3::from(p);
+            let fwd = dv.try_normalize().unwrap_or(DVec3::NEG_Z);
+            let eye = [p[0], p[1] + route.camera_height_m, p[2]];
+            let (yaw, pitch) = (fwd.x.atan2(-fwd.z).to_degrees(), -fwd.y.clamp(-1.0, 1.0).asin().to_degrees());
+            let cam = camera(eye, yaw, pitch, FOV);
+            let pos = WorldPos::new(eye[0], eye[1], eye[2]);
+            let t = Instant::now();
+            let (mut calm, mut frames) = (0u32, 0u32);
+            while calm < 64 && t.elapsed().as_secs_f64() < 60.0 {
+                f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
+                f.renderer.render(&cam)?;
+                f.empty_garbage();
+                frames += 1;
+                calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+            }
+            let scope = format!("spot {at:.0} m");
+            out += &format!("info\t{scope}\tcamera\teye {eye:?} yaw {yaw:.2} pitch {pitch:.2} fov {FOV}\n");
+            out += &format!("info\t{scope}\tsettled\t{} after {frames} frames, {:.1} s; {} sectors in the load radius, {} not drawn\n", if calm >= 64 { "calm" } else { "NOT calm" }, t.elapsed().as_secs_f64(), f.need.len(), f.not_drawn(pos));
+            out += &gputimes::measure_spot(&mut f.renderer, &cam, &scope, gpu_frames, gpu_shots.as_deref(), (WIDTH, HEIGHT))?;
+            println!("measured {scope} ({:.1} s since start)", since_start(Instant::now()));
+            gputimes::save(path, &out)?;
+        }
+        println!("gpu times: {}", path.display());
+        let Flight { renderer, jobs, .. } = f;
+        drop(renderer);
+        io.shutdown();
+        jobs.shutdown();
+        std::process::exit(0);
+    }
+
     // ---- the flight
     let length = route.measured_m();
     let seconds = route.duration_s().min(max_seconds);
@@ -642,6 +702,10 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     const NAMES: [&str; 6] = ["cpu", "gpu", "stream", "upload", "sectors_loaded", "sectors_loading"];
     let mut columns: Vec<Vec<f32>> = NAMES.iter().map(|_| Vec::with_capacity(capacity)).collect();
     let mut dropped = 0u64;
+    let mut recorder = match &gpu_times {
+        Some(path) => Some(gputimes::Recorder::new(&mut f.renderer, path.clone(), gpu_bands, capacity)?),
+        None => None,
+    };
 
     let (mut s, mut time_s, mut dt) = (0.0f64, 0.0f64, 1.0 / 60.0);
     let mut forward = [0.0, 0.0, -1.0];
@@ -675,9 +739,15 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.stream(cam_pos, dir * speed, dt)?;
         let stream_ms = t_stream.elapsed().as_secs_f64() * 1e3;
 
+        if let Some(r) = &mut recorder {
+            r.before_frame(&mut f.renderer, n);
+        }
         let t_render = Instant::now();
         let times = f.renderer.render(&camera(eye, yaw.to_degrees(), -pitch.to_degrees(), FOV))?;
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        if let Some(r) = &mut recorder {
+            r.after_frame(&f.renderer, s);
+        }
         f.empty_garbage();
 
         let loaded = f.tracked.len();
@@ -737,6 +807,17 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let flight_wall_s = since_start(Instant::now()) - first_frame_s;
+    if let Some(r) = &mut recorder {
+        let rows = r.finish(&mut f.renderer, length);
+        let head = format!(
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {n} frames in {flight_wall_s:.1} s{}\n",
+            f.renderer.device_name(),
+            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+            if gpu_bands { ", one band and class per frame in turn" } else { "" }
+        );
+        r.save(&(head + &rows))?;
+        f.renderer.set_pass_timing(false)?;
+    }
     let usage = peak_usage;
     let tex_flight = f.renderer.texture_stats();
     let stats = *f.streamer.stats();
