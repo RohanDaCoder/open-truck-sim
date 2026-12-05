@@ -799,7 +799,8 @@ the same quality target.
   the world-shrink hand-over, nearly all the decode time goes to curve models. Bending them in
   the vertex shader from the stored recipe would keep them near their stored size. This is
   standard practice (spline meshes in Unreal). It likely beats every idea above for memory.
-- **Material names missing from the store.** 5,236 of 16,341 material paths named by the
+- **Material names missing from the store (solved 2026-12-05, `docs/missing-materials.md`:
+  a lookup error in these tools, nothing is missing).** 5,236 of 16,341 material paths named by the
   packages were not found in `A:/dev/cache/wts-cook`. Not looked into; it may be look or variant
   names that never get drawn, or a gap in the cook.
 

@@ -277,7 +277,7 @@ fn model_info(store: &Store, dec: &mut Decoder, path: &str) -> ModelInfo {
 /// `wts_formats::material::Material::class` (effect names: SCS modding wiki,
 /// "Supported shaders").
 fn material_class(store: &Store, dec: &mut Decoder, name: &str) -> u8 {
-    let Some(view) = store.material(name, dec).and_then(MaterialView::new) else { return M_UNKNOWN };
+    let Some(view) = store.material(wts_world::terrain::split_tint(name).0, dec).and_then(MaterialView::new) else { return M_UNKNOWN };
     let e = view.effect();
     let parts: Vec<&str> = e.split('.').collect();
     if e.contains("water")
@@ -1143,7 +1143,7 @@ fn main() -> Result<()> {
                         let mut amap = None;
                         if class == M_CUTOUT {
                             let name = &intern.mat_names[mat as usize];
-                            let tobj = store.material(name, &mut dec2).and_then(MaterialView::new).and_then(|v| {
+                            let tobj = store.material(wts_world::terrain::split_tint(name).0, &mut dec2).and_then(MaterialView::new).and_then(|v| {
                                 let t: Vec<(&str, u64, &str)> = v.textures().collect();
                                 t.iter().find(|t| t.0.contains("base")).or(t.first()).map(|t| t.2.to_string())
                             });

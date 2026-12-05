@@ -568,7 +568,7 @@ fn main() -> Result<()> {
     let mut mat_missing = 0;
     for name in &intern.mat_names {
         let mut list = Vec::new();
-        match store.material(name, &mut dec).and_then(MaterialView::new) {
+        match store.material(wts_world::terrain::split_tint(name).0, &mut dec).and_then(MaterialView::new) {
             Some(view) => {
                 for (_, _, path) in view.textures() {
                     let id = *tex_ids.entry(path.to_string()).or_insert_with(|| {
