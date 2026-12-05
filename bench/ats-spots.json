@@ -2,6 +2,8 @@
   "map": "usa",
   "note": "World metres: X east, Y up, Z south. forward = (x, z) along the road; heading: 0 north (-Z), 90 east (+X). The ten cities are the start spots of bench/cities/index.json (the engine benchmark set); Barstow is the M0 compare spot.",
   "spots": [
+    {"id": "desert_i15", "name": "I-15 east of Barstow, CA (open desert)", "kind": "open desert", "pos": [-91561.2, 22.3, 10763.9], "forward": [0.997, -0.080]},
+    {"id": "truckee", "name": "Truckee, CA (Sierra Nevada forest)", "kind": "forest/mountain", "pos": [-106059.7, 68.2, -16139.2], "forward": [0.928, 0.371]},
     {"id": "barstow", "name": "Barstow, CA downtown T-junction", "kind": "small town", "pos": [-95851.8, 23.3, 12555.4], "forward": [0.903, -0.430]},
     {"id": "chicago", "name": "chicago city centre (bench/cities rank 1)", "kind": "dense city", "pos": [34121.551,13.07,-18011.313], "forward": [0.0, 1.0]},
     {"id": "san_francisc", "name": "san_francisc city centre (bench/cities rank 2)", "kind": "dense city", "pos": [-114487.195,6.352,-10017.953], "forward": [0.73, 0.6834]},
