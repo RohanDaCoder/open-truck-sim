@@ -707,6 +707,7 @@ struct Counts {
     countries: usize,
     /// Lane ends at a map node with no continuation, by what is beyond.
     unlinked: Vec<String>,
+    landmarks: String,
 }
 
 /// Builds the whole map's graph. Runs the per-sector and per-item work on `jobs`.
@@ -768,6 +769,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         ports_unlinked: 0,
         countries: 0,
         unlinked: Vec::new(),
+        landmarks: String::new(),
     };
     let mut length_error = (0.0, 0usize);
     for c in chunks {
@@ -839,6 +841,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         let road_by_uid: HashMap<u64, usize> = raw.roads.iter().enumerate().map(|(i, r)| (r.uid, i)).collect();
         let prefab_by_uid: HashMap<u64, usize> = raw.prefabs.iter().enumerate().map(|(i, p)| (p.uid, i)).collect();
         let mut tally: HashMap<String, (usize, P3)> = HashMap::new();
+        let (mut ends_total, mut ends_open) = (0usize, 0usize);
         for (i, e) in edges.iter().enumerate() {
             if continues[i] || e.end_node == NONE || e.flags & eflag::NOT_ROAD_LANE != 0 {
                 continue;
@@ -864,10 +867,13 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             };
             let slot = tally.entry(format!("{from} lane -> {beyond}")).or_insert((0, end_of(e, &pts).0));
             slot.0 += 1;
+            ends_total += 1;
+            ends_open += usize::from(other == 0);
         }
         let mut v: Vec<_> = tally.into_iter().collect();
         v.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
         counts.unlinked = v.into_iter().take(24).map(|(k, (n, p))| format!("{n:>7}  {k}  (e.g. x,z {:.0},{:.0})", p[0], p[2])).collect();
+        counts.unlinked.insert(0, format!("{ends_open:>7}  of {ends_total} such ends ({:.1}%) have no map item beyond the node: the map's own dead ends", 100.0 * ends_open as f64 / ends_total.max(1) as f64));
     }
     add_ferries(vfs, &raw, &node_index, &nodes, &mut defs.names, &mut edges, &mut pts, &mut links, &mut counts);
     let miles = map == "usa";
@@ -886,6 +892,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
 
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits);
     mark_main(&mut graph);
+    let landmark_start = std::time::Instant::now();
+    let landmarks = crate::alt::build(&mut graph);
+    counts.landmarks = format!("{} landmark lanes, distance tables in {} ms", landmarks.len(), landmark_start.elapsed().as_millis());
     graph.report = report(&graph, &counts);
     Ok(graph)
 }
@@ -1417,7 +1426,8 @@ fn report(g: &Graph, c: &Counts) -> String {
         let at: Vec<String> = samples.iter().map(|&e| { let p = g.point(e, usize::from(g.edges[e as usize].point_count) - 1); format!("{:.0},{:.0}", p[0], p[2]) }).collect();
         let _ = writeln!(s, "  {count:>7}  {key}  (e.g. x,z {})", at.join("  "));
     }
-    let _ = writeln!(s, "memory                    {:.1} MiB  (edges {:.1}, points {:.1}, grid {:.1})", g.bytes() as f64 / 1048576.0, (g.edges.len() * 44 + g.succ.len() * 4) as f64 / 1048576.0, (g.points.len() * 12) as f64 / 1048576.0, (g.cells.len() * 16 + g.segs.len() * 32) as f64 / 1048576.0);
+    let _ = writeln!(s, "memory                    {:.1} MiB  (edges {:.1}, points {:.1}, grid {:.1}, landmarks {:.1})", g.bytes() as f64 / 1048576.0, (g.edges.len() * 44 + g.succ.len() * 4) as f64 / 1048576.0, (g.points.len() * 12) as f64 / 1048576.0, (g.cells.len() * 16 + g.segs.len() * 32) as f64 / 1048576.0, (g.alt.len() * 4) as f64 / 1048576.0);
+    let _ = writeln!(s, "route landmarks           {}", c.landmarks);
     s
 }
 

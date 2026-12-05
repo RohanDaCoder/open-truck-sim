@@ -7,6 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use crate::alt::{WIDTH, bound};
 use crate::build::cell_slot;
 use crate::{CELL_SIZE, CELLS, Graph, NONE, SECTOR_SIZE, kind, link};
 
@@ -236,8 +237,9 @@ impl Graph {
         ((p[0] - goal[0]).powi(2) + (p[1] - goal[1]).powi(2) + (p[2] - goal[2]).powi(2)).sqrt() as f32
     }
 
-    /// Shortest route between two lane positions (A* over lane edges, the
-    /// straight-line distance as the estimate). `path` receives the edges in
+    /// Shortest route between two lane positions (A* over lane edges; the
+    /// estimate is the landmark bound of [`crate::alt`], or the straight-line
+    /// distance for a graph without landmark tables). `path` receives the edges in
     /// driving order, both ends included.
     pub fn route(&self, from: Hit, to: Hit, scratch: &mut RouteScratch, path: &mut Vec<u32>) -> Option<RouteInfo> {
         wts_trace::zone!("nav route");
@@ -262,8 +264,15 @@ impl Graph {
         heap.clear();
         let goal = self.point(to.edge, 0);
         let pack = |f: f32, e: u32| u64::from(f.max(0.0).to_bits()) << 32 | u64::from(e);
+        // Landmark bounds when the graph carries them, else the straight line.
+        let landmarks = self.alt.len() == n * WIDTH;
+        let mut goal_row = [0.0f32; WIDTH];
+        if landmarks {
+            goal_row.copy_from_slice(&self.alt[to.edge as usize * WIDTH..to.edge as usize * WIDTH + WIDTH]);
+        }
+        let estimate = |e: u32| if landmarks { bound(&self.alt, e as usize, &goal_row) } else { self.start_distance(e, goal) };
         let src = from.edge as usize;
-        visits[src] = Visit { cost: -from.s, estimate: self.start_distance(from.edge, goal), parent: NONE, state: run << 1 };
+        visits[src] = Visit { cost: -from.s, estimate: estimate(from.edge), parent: NONE, state: run << 1 };
         heap.push(Reverse(pack(visits[src].cost + visits[src].estimate, from.edge)));
         let mut expanded = 0;
         // The start edge may be entered again by going around the block.
@@ -305,7 +314,12 @@ impl Graph {
                     continue;
                 }
                 if !seen {
-                    visits[ti].estimate = self.start_distance(t, goal);
+                    let h = estimate(t);
+                    if h == f32::INFINITY {
+                        // No route from there to the goal.
+                        continue;
+                    }
+                    visits[ti].estimate = h;
                 }
                 visits[ti].state = run << 1;
                 visits[ti].cost = ng;

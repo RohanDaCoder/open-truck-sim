@@ -16,6 +16,7 @@
 //! the SCS modding wiki (map format, prefab descriptor, unit files),
 //! ts-map (MIT), ConverterPIX (LGPL-3.0) and truckermudgeon/maps (GPL-3.0).
 
+pub mod alt;
 pub mod build;
 pub mod cache;
 pub mod query;
@@ -243,6 +244,8 @@ pub struct Graph {
     pub names: Vec<String>,
     pub cells: Vec<Cell>,
     pub segs: Vec<Seg>,
+    /// Landmark distances, [`alt::WIDTH`] per edge; empty when not built.
+    pub alt: Vec<f32>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }
@@ -285,6 +288,6 @@ impl Graph {
     /// Bytes held by the arrays.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as sz;
-        sz(&self.sectors[..]) + sz(&self.edges[..]) + sz(&self.succ[..]) + sz(&self.points[..]) + sz(&self.items[..]) + sz(&self.looks[..]) + sz(&self.cells[..]) + sz(&self.segs[..])
+        sz(&self.sectors[..]) + sz(&self.edges[..]) + sz(&self.succ[..]) + sz(&self.points[..]) + sz(&self.items[..]) + sz(&self.looks[..]) + sz(&self.cells[..]) + sz(&self.segs[..]) + sz(&self.alt[..])
     }
 }
