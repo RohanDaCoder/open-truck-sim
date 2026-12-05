@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -176,6 +177,10 @@ pub struct Cooker<'a> {
     opts: Options,
     state: Mutex<State>,
     deadline: Instant,
+    /// What each worker thread is on and since when (for the watchdog).
+    flight: Mutex<Vec<Option<(String, Instant)>>>,
+    done: AtomicUsize,
+    stage: Mutex<&'static str>,
 }
 
 fn stamp_hash(parts: &[Option<wts_formats::vfs::Stamp>]) -> Option<u64> {
@@ -230,7 +235,12 @@ impl<'a> Cooker<'a> {
         let by_key = entries.values().filter(|e| e.status == STATUS_OK).map(|e| (e.key, *e)).collect();
         let packs = PackWriter::open(&opts.cache, used)?;
         let deadline = Instant::now() + opts.budget;
-        Ok(Cooker { vfs, opts, state: Mutex::new(State { entries, by_key, packs, saved: Instant::now() }), deadline })
+        Ok(Cooker { vfs, opts, state: Mutex::new(State { entries, by_key, packs, saved: Instant::now() }),
+            deadline,
+            flight: Mutex::new(vec![None; rayon::current_num_threads() + 1]),
+            done: AtomicUsize::new(0),
+            stage: Mutex::new("start"),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -258,7 +268,10 @@ impl<'a> Cooker<'a> {
     /// Stores a blob under `key` unless the cache already holds that content,
     /// and points `path` at it.
     fn put(&self, path: &str, kind: u8, stamp: u64, key: [u64; 2], aux: [u8; 2], make: impl FnOnce() -> Result<Vec<u8>>) -> Outcome {
-        if let Some(have) = self.lock().by_key.get(&key).copied() {
+        // The guard must be gone before the next lock: held in the `if let`
+        // scrutinee it lives through the block and the second lock never returns.
+        let have = self.lock().by_key.get(&key).copied();
+        if let Some(have) = have {
             let e = IndexEntry { path_hash: path_hash(path), stamp, ..have };
             self.lock().entries.insert(path.to_string(), e);
             return Outcome::Reused;
@@ -301,6 +314,64 @@ impl<'a> Cooker<'a> {
             let _ = self.save(&mut s, false);
         }
         Outcome::Cooked { raw: raw_len as u64, stored: bytes.len() as u64 }
+    }
+
+    /// Runs one item with its path on the watchdog's board.
+    fn track<T>(&self, path: &str, f: impl FnOnce() -> T) -> T {
+        let slot = rayon::current_thread_index().map_or(0, |i| i + 1);
+        let set = |v: Option<(String, Instant)>| {
+            if let Some(s) = self.flight.lock().unwrap_or_else(|e| e.into_inner()).get_mut(slot) {
+                *s = v;
+            }
+        };
+        set(Some((path.to_string(), Instant::now())));
+        let out = f();
+        set(None);
+        self.done.fetch_add(1, Ordering::Relaxed);
+        out
+    }
+
+    fn set_stage(&self, name: &'static str) {
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = name;
+        self.done.store(0, Ordering::Relaxed);
+    }
+
+    /// Items in flight, slowest first.
+    fn in_flight(&self) -> Vec<(String, f64)> {
+        let mut v: Vec<(String, f64)> = self.flight.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().map(|(p, t)| (p.clone(), t.elapsed().as_secs_f64())).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
+    }
+
+    /// Watches the run from its own thread: a progress line every 10 s, a
+    /// warning for any item over 60 s, and past the hard deadline (budget plus
+    /// 30 s) it names what is stuck and ends the process with exit code 3.
+    /// The index on disk is at most a few seconds old, so the next run carries on.
+    fn watchdog(&self, stop: &AtomicBool, progress: bool) {
+        let hard = self.deadline + Duration::from_secs(30);
+        let mut last = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(250));
+            if Instant::now() >= hard {
+                let stage = *self.stage.lock().unwrap_or_else(|e| e.into_inner());
+                eprintln!("wts-cook: HARD DEADLINE in stage {stage} after {} items; stuck items:", self.done.load(Ordering::Relaxed));
+                for (p, s) in self.in_flight() {
+                    eprintln!("  {s:>7.1} s  {p}");
+                }
+                if let Ok(mut s) = self.state.try_lock() {
+                    let _ = self.save(&mut s, false);
+                } else {
+                    eprintln!("  (the cache lock is held: index not saved now)");
+                }
+                std::process::exit(3);
+            }
+            if progress && last.elapsed() >= Duration::from_secs(10) {
+                last = Instant::now();
+                let stage = *self.stage.lock().unwrap_or_else(|e| e.into_inner());
+                let slow: Vec<String> = self.in_flight().into_iter().filter(|(_, s)| *s > 60.0).map(|(p, s)| format!("{p} ({s:.0} s)")).collect();
+                eprintln!("progress: {stage} {} done{}{}", self.done.load(Ordering::Relaxed), if slow.is_empty() { "" } else { "; over 60 s: " }, slow.join(", "));
+            }
+        }
     }
 
     fn late(&self) -> bool {
@@ -437,6 +508,16 @@ pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
     wts_trace::zone!("cook all");
     let start = Instant::now();
     let cooker = Cooker::new(vfs, opts)?;
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| cooker.watchdog(&stop, progress));
+        let out = cook_stages(vfs, &cooker, start, progress);
+        stop.store(true, Ordering::Relaxed);
+        out
+    })
+}
+
+fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Result<Summary> {
     let mut sum = Summary::default();
     let named = enumerate_defs(vfs, "def/world");
     sum.enumerate_seconds = start.elapsed().as_secs_f64();
@@ -452,9 +533,10 @@ pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
         );
     }
 
+    cooker.set_stage("models");
     let t = Instant::now();
     let models: Vec<&String> = named.models.iter().collect();
-    let done: Vec<(Outcome, Vec<String>)> = models.par_iter().map(|p| cooker.model(p)).collect();
+    let done: Vec<(Outcome, Vec<String>)> = models.par_iter().map(|p| cooker.track(p, || cooker.model(p))).collect();
     let mut materials = named.materials.clone();
     for (p, (o, mats)) in models.iter().zip(done) {
         materials.extend(mats);
@@ -465,9 +547,10 @@ pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
         eprintln!("models: {:?}", sum.models);
     }
 
+    cooker.set_stage("materials");
     let t = Instant::now();
     let materials: Vec<String> = materials.into_iter().collect();
-    let done: Vec<(Outcome, Vec<String>)> = materials.par_iter().map(|p| cooker.material(p)).collect();
+    let done: Vec<(Outcome, Vec<String>)> = materials.par_iter().map(|p| cooker.track(p, || cooker.material(p))).collect();
     let mut textures = named.textures.clone();
     for (p, (o, tex)) in materials.iter().zip(done) {
         textures.extend(tex);
@@ -478,9 +561,10 @@ pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
         eprintln!("materials: {:?}", sum.materials);
     }
 
+    cooker.set_stage("textures");
     let t = Instant::now();
     let textures: Vec<String> = textures.into_iter().collect();
-    let done: Vec<Outcome> = textures.par_iter().map(|p| cooker.texture(p)).collect();
+    let done: Vec<Outcome> = textures.par_iter().map(|p| cooker.track(p, || cooker.texture(p))).collect();
     for (p, o) in textures.iter().zip(done) {
         tally(&mut sum.textures, &mut sum.failures, &mut sum.missing, p, o);
     }

@@ -8,7 +8,8 @@
 //!
 //! `all` cooks every model, material and texture the map definitions name.
 //! It exits 0 when everything is in the cache and 2 when it ran out of its
-//! time budget (run it again; it carries on). `stats` prints what the cache
+//! time budget (run it again; it carries on). A watchdog ends a run that passes
+//! the budget by 30 s with exit code 3 and names the items it was stuck on. `stats` prints what the cache
 //! holds. `verify` reads every entry back through the mmap API and checks it.
 
 use std::path::{Path, PathBuf};
