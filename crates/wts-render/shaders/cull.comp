@@ -25,13 +25,15 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uint slot = atomicAdd(counts[bucket], 1u);
 #endif
     // Statistics: triangles at the chosen LOD, per bucket.
-    atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u);
+    // A model bent on the GPU (common.glsl) is drawn once per copy.
+    uint copies = bent_copies(d);
+    atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u * max(copies, 1u));
     uint at = bucket * uint(F.params.w) + slot;
     if (F.flags.x == 0u) {
         // VkDrawIndexedIndirectCommand, then the draw item for the vertex shader.
         uint o = at * 6u;
         cmds[o] = L.y;
-        cmds[o + 1u] = 1u;
+        cmds[o + 1u] = max(copies, 1u);
         cmds[o + 2u] = d.a.w + L.x;
         cmds[o + 3u] = d.a.z;
         cmds[o + 4u] = 0u;
@@ -39,7 +41,8 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
     } else {
         // VkDrawMeshTasksIndirectCommandEXT, then draw item | lod << 28.
         uint o = at * 4u;
-        cmds[o] = (L.w + 31u) / 32u;
+        uint batch = bent_batch(d);
+        cmds[o] = (L.w * ((copies + batch - 1u) / batch + uint(copies == 0u)) + 31u) / 32u;
         cmds[o + 1u] = 1u;
         cmds[o + 2u] = 1u;
         cmds[o + 3u] = i | (lod << 28u);

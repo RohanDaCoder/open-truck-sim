@@ -103,6 +103,82 @@ pub fn px(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `wts diff A.png B.png [OUT.png]`: how two same-sized pictures differ, pixel
+/// by pixel (largest channel difference of each pixel, 0..255). OUT shows the
+/// differing pixels: grey up to 2, yellow up to 8, red above.
+pub fn diff(args: &[String]) -> Result<()> {
+    let [a, b, rest @ ..] = args else { bail!("diff A.png B.png [OUT.png [x,y,w,h]]") };
+    let (ia, ib) = (read(Path::new(a))?, read(Path::new(b))?);
+    if (ia.w, ia.h) != (ib.w, ib.h) {
+        bail!("sizes differ: {}x{} and {}x{}", ia.w, ia.h, ib.w, ib.h);
+    }
+    let n = (ia.w * ia.h) as usize;
+    let mut out = vec![0u8; n * 4];
+    let (mut any, mut over2, mut over8, mut over32, mut worst, mut sum) = (0u64, 0u64, 0u64, 0u64, 0u8, 0u64);
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for i in 0..n {
+        let d = (0..3).map(|c| ia.px[i * 4 + c].abs_diff(ib.px[i * 4 + c])).max().unwrap_or(0);
+        sum += u64::from(d);
+        worst = worst.max(d);
+        any += u64::from(d > 0);
+        over2 += u64::from(d > 2);
+        over8 += u64::from(d > 8);
+        over32 += u64::from(d > 32);
+        if d > 2 {
+            let (x, y) = (i as u32 % ia.w, i as u32 / ia.w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let colour = match d {
+            0 => [0, 0, 0],
+            1..=2 => [96, 96, 96],
+            3..=8 => [255, 220, 0],
+            _ => [255, 0, 0],
+        };
+        out[i * 4..i * 4 + 3].copy_from_slice(&colour);
+        out[i * 4 + 3] = 255;
+    }
+    let pct = |v: u64| 100.0 * v as f64 / n as f64;
+    println!(
+        "{a} vs {b}: {}x{}; pixels that differ {any} ({:.4}%), by more than 2: {over2} ({:.4}%), more than 8: {over8} ({:.4}%), more than 32: {over32} ({:.4}%); largest difference {worst}; mean {:.5}; box of differences over 2: {}",
+        ia.w,
+        ia.h,
+        pct(any),
+        pct(over2),
+        pct(over8),
+        pct(over32),
+        sum as f64 / n as f64,
+        if over2 > 0 { format!("{x0},{y0}..{x1},{y1}") } else { "none".into() }
+    );
+    if let Some(path) = rest.first() {
+        crate::shot::write_png(Path::new(path), ia.w, ia.h, &out)?;
+        println!("wrote {path}");
+    }
+    // OUT.png x,y,w,h: that part of A and of B side by side, four times as large.
+    if let (Some(path), Some(crop)) = (rest.first(), rest.get(1)) {
+        let c: Vec<u32> = crop.split(',').filter_map(|v| v.parse().ok()).collect();
+        let [x, y, w, h] = c[..] else { bail!("crop is x,y,w,h") };
+        if x + w > ia.w || y + h > ia.h {
+            bail!("crop outside the picture");
+        }
+        const Z: u32 = 4;
+        let (ow, oh) = ((2 * w + 1) * Z, h * Z);
+        let mut side = vec![255u8; (ow * oh * 4) as usize];
+        for (n, img) in [&ia, &ib].into_iter().enumerate() {
+            for oy in 0..oh {
+                for ox in 0..w * Z {
+                    let src = (((y + oy / Z) * ia.w + x + ox / Z) * 4) as usize;
+                    let dst = ((oy * ow + n as u32 * (w + 1) * Z + ox) * 4) as usize;
+                    side[dst..dst + 4].copy_from_slice(&img.px[src..src + 4]);
+                }
+            }
+        }
+        let path = path.replace(".png", "-crop.png");
+        crate::shot::write_png(Path::new(&path), ow, oh, &side)?;
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
 /// Mean colour of a box in linear light.
 fn box_mean(img: &Rgba, b: [u32; 4]) -> Result<[f64; 3]> {
     if b[2] > img.w || b[3] > img.h || b[0] >= b[2] || b[1] >= b[3] {

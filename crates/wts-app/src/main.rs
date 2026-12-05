@@ -339,6 +339,7 @@ fn main() -> Result<()> {
         "bench" => shot::bench(&c, args),
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
+        "diff" => compare::diff(&args),
         "play" => fly::play::play(&c, args),
         "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),
