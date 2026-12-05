@@ -1,4 +1,4 @@
-//! `wts`: the World Truck Sim binary.
+//! `wts`: the Haulwright binary.
 //!
 //! ```text
 //! wts probe cities                 every City item of the map, with its position

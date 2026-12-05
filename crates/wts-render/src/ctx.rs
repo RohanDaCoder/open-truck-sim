@@ -52,7 +52,7 @@ impl Ctx {
     pub fn new(wants: &Wants) -> Result<Self> {
         wts_trace::zone!("vk init");
         let entry = unsafe { ash::Entry::load() }.context("loading the Vulkan loader")?;
-        let app = vk::ApplicationInfo::default().application_name(c"World Truck Sim").api_version(vk::API_VERSION_1_3);
+        let app = vk::ApplicationInfo::default().application_name(c"Haulwright").api_version(vk::API_VERSION_1_3);
         let mut layers: Vec<*const c_char> = Vec::new();
         if std::env::var_os("WTS_VALIDATE").is_some() {
             layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());

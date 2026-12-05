@@ -1,4 +1,4 @@
-# World Truck Sim: the goal
+# Haulwright: the goal
 
 Set by the owner on 2026-12-04. Every agent working here reads this first.
 
@@ -116,3 +116,6 @@ public:
 - pick a license;
 - set up donations (GitHub Sponsors or similar);
 - follow `~/.claude/policies/public-releases.md`.
+
+Renamed from "World Truck Sim" on 2026-12-05 (owner: "Go on all recos"): the old name sat too close to SCS's registered WORLD OF TRUCKS mark. Repo name `haulwright-truck-engine`. Crates, the `wts` binary and this folder keep their old names. Legal notes: `A:\dev\wts-re
+otes\legal-notes.md` (kept out of the repo).

@@ -1,6 +1,6 @@
 # File format specs (public sources only)
 
-Clean-room specs for the game data World Truck Sim reads. Built from public documents and open parsers
+Clean-room specs for the game data Haulwright reads. Built from public documents and open parsers
 plus our own Roadwright crates (`rw-scsmap`, `rw-hashfs`, `rw-catalog`), which round-trip all 4,674 map
 files of ATS 1.62 byte for byte. No decompiled game code was read. GPL sources (TruckLib) were read for
 understanding only; nothing is copied and keys or tables are not embedded. Each spec lists its sources and
