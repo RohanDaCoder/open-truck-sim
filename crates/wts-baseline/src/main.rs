@@ -2,15 +2,15 @@
 //!
 //! ```text
 //! wts-baseline run --spots FILE --runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR
-//!                  [--only ID,ID] [--secs 35] [--warm 15] [--size 1920x1080] [--cam cam2]
+//!                  [--only ID,ID] [--secs 35] [--warm 25] [--size 1920x1080] [--cam cam2]
 //!                  [--cfg k=v]...
 //! wts-baseline summarize LOG...            mean, p50, p95, p99 and max of raw logs
 //! wts-baseline report --spots FILE --run-dir DIR --out docs/bench.md
 //! ```
 //!
 //! How a spot is measured. `rw-run launch --bridge --preview MAP --start ...` puts the truck on
-//! the road; it presses the camera button, takes a screenshot and lets go of the bridge pipe.
-//! This tool then takes the pipe and asks the bridge for its frame counter about 10,000 times a
+//! the road; it then lets go of the bridge pipe.
+//! This tool takes the pipe, presses the camera button, takes a screenshot, and asks the bridge for its frame counter about 10,000 times a
 //! second. The bridge raises that counter once per SCS telemetry frame (one per rendered frame),
 //! so every change of the counter is one frame, stamped with this tool's clock. One line per
 //! change goes to `<run-dir>/logs/<id>.frames.csv` as `t_us,frame`. A frame's time is the gap to
@@ -137,7 +137,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let start_mod = take(&mut args, "--mod").context("--mod START-MOD")?;
     let run_dir = PathBuf::from(take(&mut args, "--run-dir").context("--run-dir DIR")?);
     let secs: u64 = take(&mut args, "--secs").map_or(Ok(35), |s| s.parse())?;
-    let warm: u64 = take(&mut args, "--warm").map_or(Ok(15), |s| s.parse())?;
+    let warm: u64 = take(&mut args, "--warm").map_or(Ok(25), |s| s.parse())?;
     let size = take(&mut args, "--size").unwrap_or_else(|| "1920x1080".into());
     let cam = take(&mut args, "--cam").unwrap_or_else(|| "cam2".into());
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
@@ -164,15 +164,19 @@ fn run(mut args: Vec<String>) -> Result<()> {
         let report = run_dir.join("reports").join(format!("{}.json", spot.id));
         let start = format!("{},{},{},{},{}", spot.pos[0], spot.pos[1], spot.pos[2], spot.forward[0], spot.forward[1]);
         let mut c = Command::new(&runner);
-        c.args(["launch", "--repo", &repo, "--mod", &start_mod, "--preview", &file.map, "--bridge", "--shot"])
+        c.args(["launch", "--repo", &repo, "--mod", &start_mod, "--preview", &file.map, "--bridge"])
             .arg("--home")
             .arg(&home)
-            .args(["--start", &start, "--press", &format!("{cam}@30")])
+            .args(["--start", &start])
             // rw-run ends once the game log has been quiet this long after it let go of the
             // pipe; that must outlast the capture.
-            .args(["--secs", "420", "--settle", &(warm + secs + 20).to_string()])
+            .args(["--secs", "420", "--settle", &(warm + secs + 40).to_string()])
             .args(["--cfg", &format!("r_mode_width={w}"), "--cfg", &format!("r_mode_height={h}")])
-            .args(["--cfg", "r_vsync=0"])
+            .args(["--cfg", "r_vsync=0", "--cfg", "r_scale_x=1", "--cfg", "r_scale_y=1"])
+            // The game caps frames at 300 a second, and at 30 when its window is not the active one.
+            .args(["--cfg", "t_limit_fps=1000", "--cfg", "t_limit_fps_inactive=1000", "--cfg", "t_locked_fps=0"])
+            // The game's own fps counter, so each picture carries a second reading.
+            .args(["--cfg", "g_fps=1"])
             .arg("--out")
             .arg(&report);
         for kv in &cfg {
@@ -200,7 +204,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         });
         let result = match pipe_name {
-            Some(name) => capture(&name, spot, &run_dir, warm, secs, &cam, &size, &mut child),
+            Some(name) => capture(&name, spot, &run_dir, &home, warm, secs, &cam, &size, &mut child),
             None => Err(anyhow::anyhow!("rw-run printed no pipe name")),
         };
         let status = child.wait()?;
@@ -221,7 +225,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
 
 /// Waits for rw-run to let go of the bridge pipe, warms up, then logs frames.
 #[allow(clippy::too_many_arguments)]
-fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, warm: u64, secs: u64, cam: &str, size: &str, child: &mut std::process::Child) -> Result<PathBuf> {
+fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64, secs: u64, cam: &str, size: &str, child: &mut std::process::Child) -> Result<PathBuf> {
     let t0 = Instant::now();
     // The bridge serves one client at a time: the pipe cannot be opened until
     // rw-run has disconnected.
@@ -237,9 +241,41 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, warm: u64, secs: u64, c
             Err(e) => bail!("bridge pipe {pipe_name}: {e}"),
         }
     };
-    let first = pipe.frames()?;
-    eprintln!("  bridge free after {:.0} s (frame {first}); warming up {warm} s", t0.elapsed().as_secs_f64());
+    // rw-run can let go while the map still loads: wait for a placed truck and running frames.
+    loop {
+        let v = pipe.state()?;
+        let placed = v["position"][0].as_f64().is_some_and(|x| x != 0.0);
+        if placed && v["frame"].as_u64().unwrap_or(0) > 300 && v["paused"].as_bool() == Some(false) {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(300) {
+            bail!("the game never reached a driving truck: {v}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!("  truck placed after {:.0} s; warming up {warm} s", t0.elapsed().as_secs_f64());
+    // Camera first (a press while the map still loads is lost, so it is sent twice), then
+    // the picture, then the rest of the warm-up.
     let t = Instant::now();
+    let press = format!("{{\"cmd\":\"press\",\"input\":\"{cam}\"}}
+");
+    std::thread::sleep(Duration::from_secs(5));
+    pipe.ask(&press)?;
+    std::thread::sleep(Duration::from_secs(3));
+    pipe.ask(&press)?;
+    std::thread::sleep(Duration::from_secs(2));
+    let shots = home.join("American Truck Simulator").join("screenshot");
+    let count = || std::fs::read_dir(&shots).map_or(0, |d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "png")).count());
+    let had = count();
+    pipe.ask("{\"cmd\":\"press\",\"input\":\"screenshot\"}
+")?;
+    let s = Instant::now();
+    while count() == had && s.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if count() == had {
+        eprintln!("  no screenshot appeared");
+    }
     while t.elapsed() < Duration::from_secs(warm) {
         pipe.frames()?;
         std::thread::sleep(Duration::from_millis(50));
@@ -281,9 +317,11 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, warm: u64, secs: u64, c
     writeln!(out, "# wts-baseline frame log v1")?;
     writeln!(out, "# spot {} | {} | {}", spot.id, spot.name, spot.kind)?;
     writeln!(out, "# start {},{},{} forward {},{} heading_deg {:.1}", spot.pos[0], spot.pos[1], spot.pos[2], spot.forward[0], spot.forward[1], spot.heading_deg())?;
-    writeln!(out, "# camera {cam} (pressed by rw-run 30 s after the bridge came up), window {size}")?;
+    writeln!(out, "# camera {cam} (bridge button, pressed before the warm-up), window {size}")?;
     writeln!(out, "# truck before: {}", pose(&before))?;
     writeln!(out, "# truck after: {}", pose(&after))?;
+    let sim = |v: &serde_json::Value| v["simulation_us"].as_u64().unwrap_or(0);
+    writeln!(out, "# game simulation time advanced {:.3} s during the capture", (sim(&after) - sim(&before)) as f64 / 1e6)?;
     writeln!(out, "# source: rw-bridge status.frames (SCS telemetry frame counter), polled {polls} times in {:.3} s = one poll per {:.0} us", took.as_secs_f64(), took.as_micros() as f64 / polls as f64)?;
     writeln!(out, "# columns: t_us since capture start, frame counter")?;
     for (t, f) in &rows {
