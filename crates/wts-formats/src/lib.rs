@@ -3,6 +3,7 @@
 //!
 //! - [`vfs`]: HashFS v2 archives, memory-mapped, including packed textures.
 //! - [`model`]: `.pmd` (model descriptor) and `.pmg` (geometry).
+//! - [`locator`]: attachment points of a `.pmg`.
 //! - [`material`]: `.mat` text materials.
 //! - [`texture`]: `.tobj` + `.dds` and packed archive textures.
 //! - [`defs`]: the `.sii` world definitions the map refers to.
@@ -11,6 +12,7 @@
 //!   units and prefab descriptors from `rw_catalog` ([`sii`], [`ppd`]).
 
 pub mod defs;
+pub mod locator;
 pub mod material;
 pub mod stock;
 pub mod model;
