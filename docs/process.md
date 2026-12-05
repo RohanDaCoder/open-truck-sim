@@ -85,3 +85,9 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: An "image is the same at any origin" test fails on the sky, because clouds are fixed in the world. Fix: compare only pixels the scene covers (render the same view once with the chunk removed to find sky pixels).
 - 2026-12-05: `WTS_VALIDATE=1` fails with "Layer specified does not exist" on this PC. Fix: set `VK_LAYER_PATH` to the Vulkan SDK `Bin` folder.
 - 2026-12-05: GPU timings with other sessions' GPU jobs running swing the mean by 0.02 to 0.2 ms through spikes; p50 holds. Fix: report mean and p50, and run the bench twice.
+- 2026-12-05: Sector packages are far larger than the streamer's 4 GiB default budget: 57 gate-route sectors are 12 GiB on disk, the largest 1,128 MiB, 5.4 GiB loaded at peak. With the default budget `stream_fly` thrashed (40) and 27 sectors were late. Fix so far: `stream_fly --budget-gib`; the real fix is smaller generated meshes (terrain density, 24-byte vertices, u32 meshlet indices).
+- 2026-12-05: A cold sector build takes up to 12 s (p95 8.6 s), longer than the streamer's 8 s look-ahead. Fix so far: `stream_fly --lookahead 20`; the cache makes later visits 7x faster.
+- 2026-12-05: The old whole-area build silently stops at 20,000 plants, so a parity test against it showed 132 "extra" objects. Fix: `build_with_plant_cap`; a test that compares two builds must first check that neither hit a cap.
+- 2026-12-05: A greedy nearest-point match with a 2 mm tolerance reported 6 false vertex mismatches (close vertices took each other's partner). Fix: match exact partners first, then the tolerance pass.
+- 2026-12-05: The task brief named `wts_jobs::reserve_jobs`; it is not in the tree. Check a named API exists before planning around it.
+- 2026-12-05: Large Bash output is trimmed by a hook and `rg` with `^///` patterns fails through the wrapper. Fix: write tool output to a file and `grep`/`tail` it.

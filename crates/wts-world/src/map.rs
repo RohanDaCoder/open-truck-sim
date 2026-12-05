@@ -77,13 +77,13 @@ impl Loaded {
     }
 }
 
-struct One {
-    items: Vec<Item>,
-    nodes: Vec<Node>,
-    data: Vec<(u64, DataPayload)>,
+pub(crate) struct One {
+    pub(crate) items: Vec<Item>,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) data: Vec<(u64, DataPayload)>,
 }
 
-fn load_one(vfs: &Vfs, map: &str, stem: &str) -> Result<One> {
+pub(crate) fn load_one(vfs: &Vfs, map: &str, stem: &str) -> Result<One> {
     wts_trace::span!("load sector");
     let base_path = format!("map/{map}/{stem}.base");
     let base = Sector::parse(&vfs.read(&base_path)?).map_err(|e| anyhow::anyhow!("{base_path}: {e}"))?;

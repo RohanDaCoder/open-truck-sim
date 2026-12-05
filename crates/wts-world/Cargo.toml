@@ -7,8 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+bytemuck = { workspace = true }
 glam = { workspace = true }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }
 wts-jobs = { workspace = true }
+wts-stream = { workspace = true }
 wts-trace = { workspace = true }
+xxhash-rust = { workspace = true }
+
+[dev-dependencies]
+wts-bench = { path = "../wts-bench" }
