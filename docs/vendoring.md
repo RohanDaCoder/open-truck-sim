@@ -1,7 +1,7 @@
-# Crates to vendor before this repo goes public
+# Crates copied from Roadwright
 
-M0 reuses three Roadwright crates through path dependencies (`../roadwright/crates/...`, set in
-the root `Cargo.toml`). A public clone of this repo cannot build until they live here.
+Three crates from Roadwright (same author) live in `crates/` under their original names, so this
+repo builds on its own:
 
 | Crate | What we use | Its own dependencies |
 |---|---|---|
@@ -9,17 +9,15 @@ the root `Cargo.toml`). A public clone of this repo cannot build until they live
 | `rw-scsmap` | `.base`, `.aux` and `.data` sector reader: items, nodes, road and prefab payloads | `rayon`, `serde`, `thiserror` |
 | `rw-catalog` | `.sii` unit parser (with includes), `.ppd` prefab descriptor reader | `rw-hashfs`, `serde`, `thiserror` |
 
-## How
+- Copied on 2026-12-05 from Roadwright commit `1ddc248`. They keep edition 2021.
+- Checked on copy: no decompiled code, no addresses or byte patterns from game binaries, no
+  personal details. `cargo check --workspace --all-targets` and their 19 tests pass.
+- To resync: `git -C <roadwright> archive <commit> crates/<name> | tar -x`, then put back
+  `edition = "2021"` in each `Cargo.toml` and note the new commit here.
+- Still to do: `rw-scsmap` also writes maps, and this repo only reads them. Trim the writer when
+  convenient.
 
-1. Copy each crate into `crates/` under a `wts-` name, or keep the name and note the origin.
-2. Swap the root `Cargo.toml` entries from `path = "../roadwright/..."` to the local path.
-3. Copy the format sources each crate cites in its doc comments (SCS modding wiki, TruckLib).
-4. Run the clean-room check on the copy: no decompiled code, no addresses or byte patterns from
-   the game binaries. These crates were written from public format docs, but check them again,
-   because this repo's rules are stricter than Roadwright's.
-5. Drop what we do not call. `rw-scsmap` writes maps too, and M0 only reads them.
-
-## Our own readers (already in this repo)
+## Our own readers
 
 These live in `crates/wts-formats`:
 - `.pmd` and `.pmg` models;

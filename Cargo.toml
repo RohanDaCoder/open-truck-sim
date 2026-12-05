@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wts-trace", "crates/wts-jobs", "crates/wts-formats", "crates/wts-cook", "crates/wts-world", "crates/wts-render", "crates/wts-app"]
+members = ["crates/wts-trace", "crates/wts-jobs", "crates/wts-formats", "crates/wts-cook", "crates/wts-world", "crates/wts-render", "crates/wts-app", "crates/rw-hashfs", "crates/rw-scsmap", "crates/rw-catalog"]
 
 [workspace.package]
 version = "0.0.1"
@@ -15,11 +15,10 @@ wts-cook = { path = "crates/wts-cook" }
 wts-render = { path = "crates/wts-render" }
 wts-world = { path = "crates/wts-world" }
 
-# Roadwright crates, by path for now. They must be vendored into this repo
-# before it goes public: see docs/vendoring.md.
-rw-hashfs = { path = "../roadwright/crates/rw-hashfs" }
-rw-scsmap = { path = "../roadwright/crates/rw-scsmap" }
-rw-catalog = { path = "../roadwright/crates/rw-catalog" }
+# Copied from Roadwright (same author), see docs/vendoring.md.
+rw-hashfs = { path = "crates/rw-hashfs" }
+rw-scsmap = { path = "crates/rw-scsmap" }
+rw-catalog = { path = "crates/rw-catalog" }
 
 anyhow = "1"
 ash = "0.38"
@@ -32,8 +31,10 @@ gpu-allocator = { version = "0.28", default-features = false, features = ["vulka
 memmap2 = "0.9"
 meshopt = "0.4"
 png = "0.18"
+rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 tracy-client = { version = "0.18", default-features = false }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 

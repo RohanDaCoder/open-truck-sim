@@ -445,7 +445,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rw-catalog"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rw-hashfs",
  "serde",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "rw-hashfs"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "rw-scsmap"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rayon",
  "serde",

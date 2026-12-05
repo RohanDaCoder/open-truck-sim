@@ -94,3 +94,8 @@ Before calling any render or screenshot good:
 - Commits use the `finalpantasy` handle and its noreply email, already set in this repo's
   git config.
 - Never put the owner's real name, email or `C:\Users\...` paths in files or commits.
+
+## Shaders
+
+`wts-render` compiles its shaders with `glslc` at build time. It is not on PATH here, so build with
+`GLSLC=A:\dev	oolchains\VulkanSDK.4.363.1\Bin\glslc.exe` set (or `VULKAN_SDK` pointing at that SDK).
