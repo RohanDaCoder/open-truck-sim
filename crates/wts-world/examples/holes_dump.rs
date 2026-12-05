@@ -8,7 +8,7 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("ppd") { let vfs = Vfs::open(std::path::Path::new("F:/Steam/steamapps/common/American Truck Simulator")).unwrap(); let a: Vec<String> = std::env::args().collect(); dump_ppd(&vfs, &a[2], &a[3]); return; }
+    if std::env::args().nth(1).as_deref() == Some("ppd") { let vfs = Vfs::open(std::path::Path::new("F:/Steam/steamapps/common/American Truck Simulator")).unwrap(); let a: Vec<String> = std::env::args().collect(); dump_ppd(&vfs, &a[2], &a[3]); near_z0(&vfs, &a[3]); return; }
     let a: Vec<f64> = std::env::args().skip(1).take(3).map(|s| s.parse().unwrap()).collect();
     let (x, z, r) = (a[0], a[1], a[2]);
     let vfs = Vfs::open(std::path::Path::new("F:/Steam/steamapps/common/American Truck Simulator")).unwrap();
@@ -84,4 +84,9 @@ pub fn dump_ppd(vfs: &Vfs, ppd: &str, pmd: &str) {
         for (vi, _) in m.desc.variants.iter().enumerate() { println!("   v{vi} shows {:?}", (0..m.part_names.len()).filter(|&p| m.shows(vi, p)).collect::<Vec<_>>()); }
         for p in &m.pieces { let (mut lo, mut hi) = ([f32::MAX;3],[f32::MIN;3]); for v in &p.positions { for k in 0..3 { lo[k]=lo[k].min(v[k]); hi[k]=hi[k].max(v[k]); } } println!("   piece part {} mat {} ({}) verts {} lo {:?} hi {:?}", p.part, p.material, m.desc.materials[0].get(p.material).cloned().unwrap_or_default(), p.positions.len(), lo, hi); }
     }
+}
+#[allow(dead_code)]
+pub fn near_z0(vfs: &Vfs, pmd: &str) {
+    let m = Model::load(vfs, pmd).unwrap();
+    for p in &m.pieces { if !m.shows(0, p.part) { continue; } let mut xs: Vec<f32> = p.positions.iter().filter(|v| v[2].abs() < 0.5).map(|v| v[0]).collect(); xs.sort_by(f32::total_cmp); xs.dedup(); println!("part {} x near z0: {:?}", p.part, xs); }
 }

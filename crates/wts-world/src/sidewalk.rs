@@ -335,6 +335,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;
+            if std::env::var("WTS_HOLES").is_ok() { eprintln!("corner {} at {pos:.1} k {k} s {s:.1} far {:?}", c.model, far.map(|f| f.0)); }
             // Ground beyond the corner.
             let size = w.data.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
             let Some(quads) = w.data.quads.get(i) else { continue };
@@ -355,6 +356,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             if !built.batches.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
+                if std::env::var("WTS_HOLES").is_ok() { eprintln!("strip p0 {p0:.1} p1 {p1:.1} f0 {f0:.2} f1 {f1:.2} w {width} size {size}"); }
             }
         }
     }

@@ -247,6 +247,9 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, m
                     continue;
                 };
                 let Some(pmd) = u.get("model_desc") else { continue };
+                if debug {
+                    eprintln!("SIGN {pmd} at {:.0} {:.0}", node_position(node)[0], node_position(node)[2]);
+                }
                 let look = if s.look.0 != 0 { s.look.0 } else { u.get("look_name").map_or(0, wts_formats::token) };
                 out.wants.push(ModelWant {
                     pmd: pmd.to_string(),
