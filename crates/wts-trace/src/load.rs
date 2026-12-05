@@ -4,7 +4,9 @@
 //! every call then costs one atomic load. On, each call appends one event:
 //!
 //! - [`mark`]: a point on the timeline with the process totals at that moment
-//!   (CPU cycles, `ReadFile` calls and bytes, hard page faults);
+//!   (CPU cycles, `ReadFile` calls and bytes); a helper thread samples the same
+//!   totals plus the hard page faults every 80 ms or so (`H` events, with the
+//!   helper's own CPU cycles so they can be taken out of the process total);
 //! - [`scope`] / [`span_since`]: an interval on one thread with that thread's
 //!   CPU cycles, up to three numbers and a text;
 //! - [`mapped`]: a byte range of a memory-mapped file about to be used. The
@@ -178,6 +180,17 @@ pub fn start_from_env() {
     *STATE.lock().unwrap() = Some(State { t0: Instant::now(), tsc0: tsc(), pre_main_s, out, events: Vec::with_capacity(1 << 16) });
     ON.store(true, Ordering::Release);
     mark("main entered");
+    // The hard-fault count comes from the system process list, about 30 ms a
+    // query, so a helper thread samples it instead of the marks.
+    let _ = std::thread::Builder::new().name("load-trace sampler".into()).spawn(|| {
+        while enabled() {
+            let t = now();
+            let faults = sys::hard_faults();
+            let (ops, bytes) = sys::reads();
+            push(Event { kind: 'H', name: "sample", thread: sys::thread_id(), t0: t, t1: now(), cycles: sys::process_cycles(), v: [ops, bytes, faults, sys::thread_cycles()], text: String::new() });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
 }
 
 #[inline]
@@ -204,10 +217,9 @@ pub fn mark(name: &'static str) {
     if !enabled() {
         return;
     }
-    let (ops, bytes) = sys::reads();
-    let faults = sys::hard_faults();
     let t = now();
-    push(Event { kind: 'M', name, thread: sys::thread_id(), t0: t, t1: t, cycles: sys::process_cycles(), v: [ops, bytes, faults, 0], text: String::new() });
+    let (ops, bytes) = sys::reads();
+    push(Event { kind: 'M', name, thread: sys::thread_id(), t0: t, t1: t, cycles: sys::process_cycles(), v: [ops, bytes, u64::MAX, 0], text: String::new() });
 }
 
 /// An interval on the calling thread; recorded when dropped.
@@ -288,6 +300,15 @@ pub fn mapped(name: &'static str, id: u64, offset: u64, bytes: &[u8], raw: u64, 
     std::hint::black_box(sum);
     let cycles = sys::thread_cycles().saturating_sub(c0);
     push(Event { kind: 'T', name, thread: sys::thread_id(), t0, t1: now(), cycles, v: [id, offset, bytes.len() as u64, raw], text: format!("{tag:016x}") });
+}
+
+/// A use of asset `key` on the calling thread (first use or not).
+pub fn note(name: &'static str, key: u64) {
+    if !enabled() {
+        return;
+    }
+    let t = now();
+    push(Event { kind: 'U', name, thread: sys::thread_id(), t0: t, t1: t, cycles: 0, v: [key, 0, 0, 0], text: String::new() });
 }
 
 /// A read submitted (`name` "submit") or completed ("complete") with the

@@ -190,6 +190,7 @@ fn with_decoder<R>(f: impl FnOnce(&mut Decoder) -> R) -> Option<R> {
 
 impl Assets {
     fn model(&self, pmd: &str, key: u64) -> Option<Arc<CookedMesh>> {
+        wts_trace::load::note("model use", key);
         if let Some(m) = self.models.lock().unwrap().get(&key).and_then(Weak::upgrade) {
             return Some(m);
         }
@@ -220,6 +221,7 @@ impl Assets {
 
     fn texture(&self, tobj: &str) -> Option<SharedTexture> {
         let key = path_hash(tobj);
+        wts_trace::load::note("texture use", key);
         if let Some(tex) = self.textures.lock().unwrap().get(&key).and_then(Weak::upgrade) {
             return Some(SharedTexture { key, tex });
         }
@@ -248,6 +250,7 @@ impl Assets {
 
     fn material(&self, path: &str) -> SharedMaterial {
         let key = path_hash(path);
+        wts_trace::load::note("material use", key);
         let known = self.materials.lock().unwrap().get(&key).cloned();
         let rec = known.unwrap_or_else(|| {
             let _load = wts_trace::load::scope("material info").text(|| path.to_string());
