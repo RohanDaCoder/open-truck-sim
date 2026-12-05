@@ -151,12 +151,18 @@ fn main() -> Result<()> {
         if apply(&mut tuning, k, v.parse().with_context(|| s.clone())?) { modeled.push(k.to_string()) } else { not_modeled.push(k.to_string()) }
         sets.push(s);
     }
+    // --dump-spec: print what was read from the game files and stop.
+    let dump = args.iter().position(|a| a == "--dump-spec").map(|i| args.remove(i)).is_some();
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
 
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some(&chassis), engine: Some(&engine), transmission: Some(&transmission) })?;
+    if dump {
+        println!("{spec:#?}");
+        return Ok(());
+    }
     let world = pad();
     for script in scripts {
         let samples = run(&spec, &tuning, &world, script, strip)?;
