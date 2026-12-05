@@ -60,8 +60,14 @@ const VIEW_B: ([f64; 3], [f64; 2]) = ([-95859.92, 28.33, 12559.27], [66.5, 19.9]
 /// plus 1500 m, as far as the streamer's 16 km window allows.
 const LOAD_RADIUS: [f64; 5] = [2500.0, 3500.0, 5500.0, 7500.0, 8500.0];
 const UNLOAD_RADIUS: [f64; 5] = [4500.0, 5500.0, 7500.0, 9500.0, 9500.0];
-/// Scene array reserve per view step, relative to `ArenaReserve::default()`.
-const RESERVE_SCALE: [f64; 5] = [8.0, 12.0, 24.0, 40.0, 48.0];
+/// Scene array reserve at view step 2, elements: 1.5 times what the first
+/// 5.5 km of the gate route had in use with 18 sectors loaded (measured 12-05).
+/// About 8.6 GB.
+const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 190 << 20, indices: 490 << 20, meshlets: 4200 << 10, meshlet_vertices: 256 << 20, meshlet_triangles: 164 << 20, draws: 2 << 20, instances: 1600 << 10, materials: 64 << 10 };
+/// Reserve per view step, relative to [`RESERVE_BASE`]. Steps 3 and 4 would
+/// need about 1.9 and 2.4 by sector count; 1.3 is what a 24 GB card with
+/// 10 GB in use by other programs has room for.
+const RESERVE_SCALE: [f64; 5] = [0.4, 0.6, 1.0, 1.3, 1.3];
 /// Room in the log, frames per second of flight.
 const LOG_FPS: f64 = 4000.0;
 
@@ -91,6 +97,8 @@ mod os {
         fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
         fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
         fn GetSystemTimeAsFileTime(now: *mut u64);
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
     }
 
     /// Peak working set of this process, bytes.
@@ -99,6 +107,15 @@ mod os {
         // SAFETY: the pseudo-handle is always valid and `c` is a valid out-pointer of the stated size.
         let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
         if ok != 0 { c.peak_working_set as u64 } else { 0 }
+    }
+
+    /// Raises the calling thread two steps inside the process's priority
+    /// class. The process stays in the class it was started in (BelowNormal
+    /// for bench runs); the frame thread then runs level with normal programs
+    /// instead of losing whole 15 ms time slices to them.
+    pub fn raise_frame_thread() {
+        // SAFETY: the pseudo-handle of the calling thread is always valid; 2 is THREAD_PRIORITY_HIGHEST.
+        unsafe { SetThreadPriority(GetCurrentThread(), 2) };
     }
 
     /// Seconds since the operating system created this process.
@@ -118,6 +135,7 @@ mod os {
     pub fn peak_memory_bytes() -> u64 {
         0
     }
+    pub fn raise_frame_thread() {}
     pub fn seconds_since_process_start() -> f64 {
         0.0
     }
@@ -313,8 +331,8 @@ enum Tracked {
 
 /// Frees what the renderer and the main thread are done with, off the main thread.
 enum Trash {
-    Render(Garbage),
-    Chunk(SharedChunk),
+    Render(#[allow(dead_code)] Garbage),
+    Chunk(#[allow(dead_code)] SharedChunk),
 }
 
 struct Flight {
@@ -454,6 +472,7 @@ fn save_shot(jobs: &Jobs, renderer: &mut Renderer, path: PathBuf, wait: bool) ->
 
 pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let main_entered = os::seconds_since_process_start();
+    os::raise_frame_thread();
     let started = Instant::now();
     let since_start = |now: Instant| main_entered + now.duration_since(started).as_secs_f64();
 
@@ -474,7 +493,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
     let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
     let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
-    let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(590);
+    let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(575);
     let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
     let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
     let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
@@ -520,7 +539,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let setup_s = since_start(Instant::now());
 
     let view = ViewDistance::from_step(view_step);
-    let d = ArenaReserve::default();
+    let d = RESERVE_BASE;
     let scale = |n: u32| (f64::from(n) * reserve_scale).min(f64::from(u32::MAX)) as u32;
     let reserve = ArenaReserve {
         vertices: scale(d.vertices),
@@ -530,7 +549,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         meshlet_triangles: scale(d.meshlet_triangles),
         draws: scale(d.draws),
         instances: scale(d.instances),
-        materials: scale(d.materials).max(64 << 10),
+        materials: d.materials,
     };
     let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
@@ -735,7 +754,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let t = Instant::now();
         let (mut calm, mut frames) = (0u32, 0u32);
         // Calm for 64 frames: four texture evaluations found nothing to change.
-        while calm < 64 && t.elapsed().as_secs_f64() < 30.0 {
+        while calm < 64 && t.elapsed().as_secs_f64() < 12.0 {
             f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
             f.renderer.render(&cam)?;
             f.empty_garbage();
