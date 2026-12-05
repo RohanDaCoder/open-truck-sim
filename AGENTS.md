@@ -61,6 +61,12 @@ Anything heavy they find gets exported, and the Rust tools do the work on it.
 - Anything a future chat needs that the code can't tell it goes to the owner's memory vault
   (`projects\world-truck-sim\`).
 
+## Parity before extras (owner 2026-12-05)
+
+Match the real game first: same picture at the same spot, same truck behavior, same world
+content. New graphics (GI, volumetric lighting and clouds, procedural sky) wait until the
+side-by-side and telemetry checks pass for what the game already does.
+
 ## Performance is the product
 
 - Follow the performance rules in `docs/goal.md`. A change that makes the benchmark route
