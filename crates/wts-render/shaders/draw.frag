@@ -94,7 +94,18 @@ void main() {
     Material M = mats[mat];
     float base_a;
     vec4 c = surface(M, extras, base_a);
-    if (PASS == 1u && c.a < 0.5) discard;
+    // Cut-outs keep every pixel with alpha of 0.05 or more (docs/materials.md section 4.1
+    // and our behaviour spec of the stock frame). Plants fade out over the last fifth of
+    // their draw distance through a screen dither; the stock dither changes every frame
+    // and is smoothed by its temporal pass, ours is fixed.
+    if (PASS == 1u) {
+        if (c.a < 0.05) discard;
+        if ((M.m.y & MAT_VEG) != 0u) {
+            float fade = clamp(5.0 - 5.0 * length(i_rel) / F.view.y, 0.0, 1.0);
+            // Interleaved gradient noise (Jorge Jimenez, 2014).
+            if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+        }
+    }
     if (PASS == 2u && c.a < 0.02) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
