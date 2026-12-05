@@ -95,14 +95,24 @@ fn shift_line(c: &Curve) -> String {
     run.iter().map(|x| format!("{}>{} at {:.1} mph, {:.0} rpm ({:.1} s)", x.from, x.to, x.speed_mph, x.rpm, x.t)).collect::<Vec<_>>().join("; ")
 }
 
-/// Largest speed gap, mph, between two runs of a script, tick for tick from the start of each phase.
+/// Largest speed gap, mph, between two runs of a script at the same time since the start of each phase.
 fn curve_gap(a: &[Sample], b: &[Sample]) -> f64 {
     let mut worst: f64 = 0.0;
     for ph in [phase::RUN, phase::ACT] {
         let pa: Vec<&Sample> = a.iter().filter(|s| s.phase == ph).collect();
         let pb: Vec<&Sample> = b.iter().filter(|s| s.phase == ph).collect();
-        for (x, y) in pa.iter().zip(&pb) {
-            worst = worst.max((x.speed - y.speed).abs() / MPH);
+        let (Some(a0), Some(b0)) = (pa.first().map(|s| s.t), pb.first().map(|s| s.t)) else { continue };
+        // Same time since the phase began; the second run is read between its two nearest ticks.
+        let mut j = 0;
+        for x in &pa {
+            let t = x.t - a0;
+            while j + 1 < pb.len() && pb[j + 1].t - b0 < t {
+                j += 1;
+            }
+            let Some(hi) = pb.get(j + 1) else { break };
+            let lo = pb[j];
+            let k = ((t - (lo.t - b0)) / (hi.t - lo.t).max(1e-9)).clamp(0.0, 1.0);
+            worst = worst.max((x.speed - (lo.speed + (hi.speed - lo.speed) * k)).abs() / MPH);
         }
     }
     worst
@@ -117,7 +127,20 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
         let (a, b) = r.split_once('=').context("--repeat LABEL=LABEL")?;
         repeats.push((a.to_string(), b.to_string()));
     }
-    let skip: Vec<&String> = repeats.iter().map(|(_, b)| b).collect();
+    // --cold SCRIPT=LABEL: the stock default run to use for a script (brakes not heated by an earlier script).
+    let mut cold: Vec<(String, String)> = Vec::new();
+    while let Some(r) = take(&mut args, "--cold") {
+        let (a, b) = r.split_once('=').context("--cold SCRIPT=LABEL")?;
+        cold.push((a.to_string(), b.to_string()));
+    }
+    // --ref LABEL:SCRIPT=LABEL: the stock default run a setting's script is compared with, when not the usual one.
+    let mut refs: Vec<(String, String)> = Vec::new();
+    while let Some(r) = take(&mut args, "--ref") {
+        let (a, b) = r.split_once('=').context("--ref LABEL:SCRIPT=LABEL")?;
+        refs.push((a.to_string(), b.to_string()));
+    }
+    let base = |script: Script| cold.iter().find(|(s, _)| s == script.name()).map_or("default", |(_, l)| l.as_str()).to_string();
+    let reference = |label: &str, script: Script| refs.iter().find(|(k, _)| *k == format!("{label}:{}", script.name())).map_or_else(|| base(script), |(_, l)| l.clone());
     let mut out = String::new();
 
     // 1. Defaults, every number.
@@ -125,7 +148,7 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     let _ = writeln!(out, "Difference is (ours - stock) / stock.\n");
     let _ = writeln!(out, "| script | number | stock | ours | difference, % |\n|---|---|---:|---:|---:|");
     for script in Script::ALL {
-        let a = load(&stock, "default", script).map(|c| metrics(script, &c.samples));
+        let a = load(&stock, &base(script), script).map(|c| metrics(script, &c.samples));
         let b = load(&ours, "default", script).map(|c| metrics(script, &c.samples));
         let Some(names) = a.as_ref().or(b.as_ref()) else { continue };
         for m in names {
@@ -143,6 +166,24 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
         }
     }
 
+    // 1b. What ran earlier in the same launch changes the stock brake numbers.
+    let _ = writeln!(out, "\n## Stock braking at default settings, by what ran before it in the launch\n");
+    let _ = writeln!(out, "| stock run | script | place in the launch | stopping distance, ft | mean deceleration, g |\n|---|---|---|---:|---:|");
+    for label in labels(&stock).iter().filter(|l| l.starts_with("default")) {
+        for script in [Script::BrakeFull, Script::BrakeHalf] {
+            let Some(c) = load(&stock, label, script) else { continue };
+            let m = metrics(script, &c.samples);
+            let _ = writeln!(
+                out,
+                "| {label} | {} | {} | {} | {} |",
+                script.name(),
+                c.get("order in the launch").unwrap_or("-"),
+                find(&m, "stopping distance").map_or("-".into(), show),
+                find(&m, "mean deceleration (v2 / 2d)").map_or("-".into(), show)
+            );
+        }
+    }
+
     // 2. Shift points.
     let _ = writeln!(out, "\n## Gear changes in the `accel` run, default settings\n");
     for (side, dir) in [("Stock", &stock), ("Ours", &ours)] {
@@ -155,7 +196,7 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     let _ = writeln!(out, "\n## Speed over time, default settings\n");
     let _ = writeln!(out, "Read from the curve files; time counts from the start of the named part of the script.");
     let every = |step: f64, n: usize| (0..=n).map(|i| i as f64 * step).collect::<Vec<_>>();
-    let pair = |s: Script| (load(&stock, "default", s), load(&ours, "default", s));
+    let pair = |s: Script| (load(&stock, &base(s), s), load(&ours, "default", s));
     let (a, b) = pair(Script::Accel);
     curve_table(&mut out, "`accel`: from throttle on.", phase::RUN, &every(5.0, 14), a.as_ref(), b.as_ref());
     let (a, b) = pair(Script::BrakeFull);
@@ -173,13 +214,13 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     );
     let _ = writeln!(out, "| setting | script | number | stock | stock change, % | ours | ours change, % | ours vs stock, % |\n|---|---|---|---:|---:|---:|---:|---:|");
     let mut ours_has = Vec::new();
-    for label in labels(&stock).iter().filter(|l| *l != "default" && !skip.contains(l)) {
+    for label in labels(&stock).iter().filter(|l| !l.starts_with("default")) {
         let mut setting = label.clone();
         for (script, names) in KEY {
             let Some(sc) = load(&stock, label, *script) else { continue };
             setting = sc.get("settings").unwrap_or(label).to_string();
             let s = metrics(*script, &sc.samples);
-            let s0 = load(&stock, "default", *script).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
+            let s0 = load(&stock, &reference(label, *script), *script).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
             let oc = load(&ours, label, *script);
             let o0 = load(&ours, "default", *script).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
             let o = oc.as_ref().map_or_else(|| o0.clone(), |c| metrics(*script, &c.samples));
@@ -248,11 +289,11 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
                 gaps.push(format!("| {la}, {lb} | {} | {gap:.3} |", script.name()));
             }
         }
-        let _ = writeln!(out, "\nLargest speed gap between the two runs, tick for tick from the start of each part of the script:\n\n| runs | script | largest gap, mph |\n|---|---|---:|");
+        let _ = writeln!(out, "\nLargest speed gap between the two runs, at the same time since the start of each part of the script:\n\n| runs | script | largest gap, mph |\n|---|---|---:|");
         for g in &gaps {
             let _ = writeln!(out, "{g}");
         }
-        let _ = writeln!(out, "\nLargest difference in any number: {worst_pct:.2} %. Largest speed gap at any tick: {worst_gap:.3} mph.");
+        let _ = writeln!(out, "\nLargest difference in any number: {worst_pct:.2} %. Largest speed gap at any time: {worst_gap:.3} mph.");
     }
 
     let text = std::fs::read_to_string(&doc).with_context(|| doc.display().to_string())?.replace("\r\n", "\n");
