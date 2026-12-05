@@ -29,15 +29,22 @@
 //! [`SectorPackage`] holds everything in `f32` relative to the sector origin
 //! plus the origin in `f64`; the renderer adds `wts_stream::to_render_space`.
 //! Models are named by `.pmd` path and read from the cooked store
-//! (`wts_cook::Store::mesh`); nothing is cooked again here. Meshes generated
-//! from curves (roads, terrain, kerbs, bent curve models) are cooked once and
-//! cached.
+//! (`wts_cook::Store::mesh`); nothing is cooked again here.
+//!
+//! Generated meshes are read through [`SectorPackage::mesh_count`] and
+//! [`SectorPackage::decode_mesh`] and are stored in one of two forms:
+//! - baked (terrain strips, patches, kerbs and sidewalks): the cooked mesh
+//!   as it is;
+//! - a recipe (road templates and curve models, see [`crate::bent`]): each
+//!   model piece once, plus 12 bytes per copy; `decode_mesh` bends the
+//!   vertices. In the densest gate-route sector this is 24.5 million
+//!   vertices that are not stored (measured 2026-12-05).
 //!
 //! # The disk cache
 //!
 //! One file per sector under `<cache>/<map>/sec<x><z>.wsec`: the whole
-//! package (generated meshes, instances with the plant placement, draws,
-//! material and model names). Its key is a hash of [`BUILDER_VERSION`], the
+//! package (generated meshes in their stored form, instances with the plant
+//! placement, draws, material and model names). Its key is a hash of [`BUILDER_VERSION`], the
 //! stamps (`wts_formats::vfs::Stamp`: archive, offset and sizes, which change
 //! when the game updates the file) of the `.base`, `.aux` and `.data` files of
 //! the sector and its eight neighbors, the stamps of every file in
@@ -54,7 +61,7 @@ use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 use wts_cook::blob::MeshView;
-use wts_cook::{CookedMesh, Decoder, MeshInput, Store, cook_mesh};
+use wts_cook::{CookedMesh, Decoder, Store};
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::files::DataPayload;
 use wts_formats::map::kdop::node_position;
@@ -63,13 +70,14 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 use wts_stream::SectorId;
 
-use crate::build::{Region, gather};
+use crate::bent::{BendParams, BentMesh, PieceLod, PieceMemo, Segment, SourcePiece};
+use crate::build::{MeshClass, Region, StageClock, gather};
 use crate::map::{Loaded, SECTOR_SIZE};
 use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 1;
+pub const BUILDER_VERSION: u32 = 2;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -109,6 +117,18 @@ pub struct BuildInfo {
     pub items: u32,
     /// Things the build could not find (definitions, models not in the store).
     pub missing: Vec<String>,
+    /// Plants placed (cold builds only).
+    pub plants: u32,
+    /// Wall time of each build stage, milliseconds, in the order they ran
+    /// (cold builds only).
+    pub stages: Vec<(&'static str, f32)>,
+}
+
+/// How a generated mesh is kept in the package.
+#[derive(Debug, Clone)]
+pub(crate) enum StoredMesh {
+    Baked(CookedMesh),
+    Bent(BentMesh),
 }
 
 /// Everything one sector draws. No absolute `f32` world position is in here:
@@ -121,13 +141,19 @@ pub struct SectorPackage {
     pub origin: [f64; 3],
     /// `.pmd` paths of the cooked models drawn (`wts_cook::Store::mesh`).
     pub models: Vec<String>,
-    /// Meshes generated from curves, cooked.
-    pub meshes: Vec<CookedMesh>,
+    /// Meshes generated from curves, in their stored form.
+    pub(crate) meshes: Vec<StoredMesh>,
+    /// Model pieces the recipes bend, each once.
+    pub(crate) pieces: Vec<Arc<SourcePiece>>,
+    /// What each generated mesh is.
+    pub mesh_classes: Vec<MeshClass>,
     /// `.mat` paths, indexed by [`SectorDraw::material`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
     pub draws: Vec<SectorDraw>,
     pub info: BuildInfo,
+    /// Set by `measure` when the package is built or read.
+    bytes: u64,
 }
 
 fn mesh_bytes(m: &CookedMesh) -> usize {
@@ -136,11 +162,17 @@ fn mesh_bytes(m: &CookedMesh) -> usize {
 }
 
 impl SectorPackage {
-    /// Memory the package holds, bytes.
+    /// Memory the package holds, bytes: its stored meshes, pieces, instances,
+    /// draws and names. Counted once when the package is made.
     pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(crate) fn measure(&mut self) {
         use std::mem::size_of_val as s;
         let strings: usize = self.models.iter().chain(&self.materials).map(|x| x.len() + 24).sum();
-        (self.meshes.iter().map(mesh_bytes).sum::<usize>() + s(&self.instances[..]) + s(&self.draws[..]) + strings + self.meshes.len() * std::mem::size_of::<CookedMesh>()) as u64
+        let meshes: usize = (0..self.meshes.len()).map(|i| self.mesh_stored_bytes(i)).sum();
+        self.bytes = (meshes + self.piece_bytes() + s(&self.instances[..]) + s(&self.draws[..]) + strings + self.meshes.len() * std::mem::size_of::<StoredMesh>()) as u64;
     }
 
     /// The world position of an instance (for checks and tools; the renderer
@@ -157,17 +189,54 @@ impl SectorPackage {
 
     /// Writes generated mesh `i` into `out`, replacing what it held (its
     /// buffers are reused). Panics when `i >= mesh_count()`.
+    ///
+    /// A baked mesh is copied. A recipe is bent here, about 50 ns a vertex
+    /// (the largest mesh on the gate route takes tens of milliseconds), so
+    /// call this from a job, not from the frame thread.
     pub fn decode_mesh(&self, i: usize, out: &mut CookedMesh) {
-        out.clone_from(&self.meshes[i]);
+        match &self.meshes[i] {
+            StoredMesh::Baked(m) => out.clone_from(m),
+            StoredMesh::Bent(b) => b.expand(&self.pieces, out),
+        }
     }
 
-    /// The generated mesh a draw uses, if it is one.
-    pub fn generated(&self, mesh: u32) -> Option<&CookedMesh> {
-        (mesh as usize).checked_sub(self.models.len()).and_then(|i| self.meshes.get(i))
+    /// The number of the generated mesh a draw uses, if it is one.
+    pub fn generated_index(&self, mesh: u32) -> Option<usize> {
+        (mesh as usize).checked_sub(self.models.len()).filter(|i| *i < self.meshes.len())
+    }
+
+    /// Vertices generated mesh `i` has once decoded.
+    pub fn mesh_vertex_count(&self, i: usize) -> usize {
+        match &self.meshes[i] {
+            StoredMesh::Baked(m) => m.vertices.len(),
+            StoredMesh::Bent(b) => b.vertex_count(&self.pieces),
+        }
+    }
+
+    /// Whether generated mesh `i` is stored as a recipe (see [`crate::bent`]).
+    pub fn mesh_is_recipe(&self, i: usize) -> bool {
+        matches!(self.meshes[i], StoredMesh::Bent(_))
+    }
+
+    /// Bytes generated mesh `i` takes in the package (not counting the pieces a recipe shares).
+    pub fn mesh_stored_bytes(&self, i: usize) -> usize {
+        match &self.meshes[i] {
+            StoredMesh::Baked(m) => mesh_bytes(m),
+            StoredMesh::Bent(b) => b.bytes(),
+        }
+    }
+
+    /// Bytes of the model pieces the recipes share, and how many there are.
+    pub fn piece_bytes(&self) -> usize {
+        self.pieces.iter().map(|p| p.bytes()).sum()
+    }
+
+    pub fn piece_count(&self) -> usize {
+        self.pieces.len()
     }
 
     fn to_bytes(&self, key: u128) -> Vec<u8> {
-        let mut b = Vec::with_capacity(self.bytes() as usize + 4096);
+        let mut b = Vec::with_capacity(self.bytes as usize + 4096);
         b.extend_from_slice(&MAGIC);
         b.extend_from_slice(&BUILDER_VERSION.to_le_bytes());
         b.extend_from_slice(&key.to_le_bytes());
@@ -180,16 +249,41 @@ impl SectorPackage {
         put_strs(&mut b, &self.info.missing);
         put(&mut b, &self.instances);
         put(&mut b, &self.draws);
+        put(&mut b, &self.mesh_classes.iter().map(|c| *c as u8).collect::<Vec<u8>>());
+        b.extend_from_slice(&(self.pieces.len() as u32).to_le_bytes());
+        for p in &self.pieces {
+            put(&mut b, &p.pos);
+            put(&mut b, &p.nrm);
+            put(&mut b, &p.uv);
+            put(&mut b, &p.indices);
+            put(&mut b, &p.meshlet_vertices);
+            put(&mut b, &p.meshlet_triangles);
+            put(&mut b, &p.meshlets);
+            put(&mut b, &p.lods);
+            b.extend_from_slice(&p.lod_count.to_le_bytes());
+        }
         b.extend_from_slice(&(self.meshes.len() as u32).to_le_bytes());
         for m in &self.meshes {
-            b.extend_from_slice(bytemuck::cast_slice(&m.min));
-            b.extend_from_slice(bytemuck::cast_slice(&m.max));
-            put(&mut b, &m.vertices);
-            put(&mut b, &m.indices);
-            put(&mut b, &m.meshlet_vertices);
-            put(&mut b, &m.meshlet_triangles);
-            put(&mut b, &m.meshlets);
-            put(&mut b, &m.submeshes);
+            match m {
+                StoredMesh::Baked(m) => {
+                    b.push(0);
+                    b.extend_from_slice(bytemuck::cast_slice(&m.min));
+                    b.extend_from_slice(bytemuck::cast_slice(&m.max));
+                    put(&mut b, &m.vertices);
+                    put(&mut b, &m.indices);
+                    put(&mut b, &m.meshlet_vertices);
+                    put(&mut b, &m.meshlet_triangles);
+                    put(&mut b, &m.meshlets);
+                    put(&mut b, &m.submeshes);
+                }
+                StoredMesh::Bent(m) => {
+                    b.push(1);
+                    b.extend_from_slice(bytemuck::cast_slice(&m.anchor));
+                    put(&mut b, &m.params);
+                    put(&mut b, &m.segments);
+                    put(&mut b, &m.submeshes);
+                }
+            }
         }
         b
     }
@@ -206,32 +300,68 @@ impl SectorPackage {
         let items = r.u32()?;
         let (models, materials, missing) = (r.strs()?, r.strs()?, r.strs()?);
         let (instances, draws) = (r.pods()?, r.pods()?);
+        let mesh_classes: Vec<MeshClass> = r.pods::<u8>()?.into_iter().map(MeshClass::from_u8).collect();
+        let n = r.u32()? as usize;
+        let mut pieces = Vec::with_capacity(n.min(1 << 20));
+        for _ in 0..n {
+            let mut p = SourcePiece { pos: r.pods()?, nrm: r.pods()?, uv: r.pods()?, indices: r.pods()?, meshlet_vertices: r.pods()?, meshlet_triangles: r.pods()?, meshlets: r.pods()?, ..Default::default() };
+            let lods: Vec<PieceLod> = r.pods()?;
+            p.lods = lods.try_into().ok()?;
+            p.lod_count = r.u32()?;
+            let whole = |l: &PieceLod| (l.first_index as usize + l.index_count as usize) <= p.indices.len() && (l.first_meshlet as usize + l.meshlet_count as usize) <= p.meshlets.len();
+            if p.lod_count as usize > p.lods.len() || p.nrm.len() != p.pos.len() || p.uv.len() != p.pos.len() || !p.lods[..p.lod_count as usize].iter().all(whole) {
+                return None;
+            }
+            pieces.push(Arc::new(p));
+        }
         let n = r.u32()? as usize;
         let mut meshes = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
-            let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
-            let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
-            meshes.push(CookedMesh {
-                min: [min[0], min[1], min[2]],
-                max: [max[0], max[1], max[2]],
-                vertices: r.pods()?,
-                indices: r.pods()?,
-                meshlet_vertices: r.pods()?,
-                meshlet_triangles: r.pods()?,
-                meshlets: r.pods()?,
-                submeshes: r.pods()?,
-            });
+            match r.take(1)?[0] {
+                0 => {
+                    let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
+                    let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
+                    meshes.push(StoredMesh::Baked(CookedMesh {
+                        min: [min[0], min[1], min[2]],
+                        max: [max[0], max[1], max[2]],
+                        vertices: r.pods()?,
+                        indices: r.pods()?,
+                        meshlet_vertices: r.pods()?,
+                        meshlet_triangles: r.pods()?,
+                        meshlets: r.pods()?,
+                        submeshes: r.pods()?,
+                    }));
+                }
+                1 => {
+                    let anchor: Vec<f64> = bytemuck::pod_collect_to_vec(r.take(24)?);
+                    let m = BentMesh { anchor: [anchor[0], anchor[1], anchor[2]], params: r.pods::<BendParams>()?, segments: r.pods::<Segment>()?, submeshes: r.pods()? };
+                    let used = |s: &Segment| (s.params as usize) < m.params.len() && pieces.get(s.piece as usize).is_some_and(|p| p.lod_count > 0);
+                    if m.submeshes.iter().map(|c| *c as usize).sum::<usize>() != m.segments.len() || !m.segments.iter().all(used) {
+                        return None;
+                    }
+                    meshes.push(StoredMesh::Bent(m));
+                }
+                _ => return None,
+            }
         }
-        Some(SectorPackage {
+        if mesh_classes.len() != meshes.len() {
+            return None;
+        }
+        let mut p = SectorPackage {
             id,
             origin: [origin[0], origin[1], origin[2]],
             models,
             meshes,
+            pieces,
+            mesh_classes,
             materials,
             instances,
             draws,
-            info: BuildInfo { cached: true, ms: 0.0, items, missing },
-        })
+            info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
+            bytes: 0,
+        };
+        p.measure();
+        Some(p)
     }
 }
 
@@ -336,6 +466,8 @@ struct Inner {
     exists: HashSet<SectorId>,
     parsed: Mutex<HashMap<SectorId, Arc<Mutex<Weak<Parsed>>>>>,
     models: RwLock<HashMap<String, Option<Arc<ModelInfo>>>>,
+    /// Cooked model pieces of the recipes, shared while a package holds them.
+    pieces: PieceMemo,
 }
 
 /// Builds sector packages. Cloning gives another handle to the same builder.
@@ -392,6 +524,7 @@ impl SectorBuilder {
                 exists,
                 parsed: Mutex::new(HashMap::new()),
                 models: RwLock::new(HashMap::new()),
+                pieces: PieceMemo::default(),
             }),
         })
     }
@@ -508,7 +641,8 @@ impl SectorBuilder {
     /// and payloads, from its own files and its neighbors'.
     fn load(&self, id: SectorId) -> Result<Loaded> {
         wts_trace::span!("sector load");
-        let parts: Vec<Arc<Parsed>> = neighborhood(id).into_iter().filter_map(|n| self.parsed(n)).collect();
+        // The nine files are parsed side by side (a build used to spend 250 to 500 ms here, one file after another).
+        let parts: Vec<Arc<Parsed>> = self.inner.jobs.map(&neighborhood(id), 1, &|n| self.parsed(*n)).into_iter().flatten().collect();
         if !self.inner.exists.contains(&id) {
             anyhow::bail!("map {} has no sector {}", self.inner.map, stem(id));
         }
@@ -560,14 +694,35 @@ impl SectorBuilder {
     }
 
     /// Builds the sector from the game files, without the disk cache.
+    ///
+    /// The build runs in the streaming class whatever class the caller is in.
+    /// A worker that waits for its own fan-out takes other jobs of its class
+    /// or a more urgent one; when the build ran in the background class, that
+    /// other job could be a whole second sector, and the first one finished
+    /// only after it (the 8 to 12 s builds measured 2026-12-05). In the
+    /// streaming class a waiting build only helps other builds' fan-out.
     pub fn build_cold(&self, id: SectorId) -> Result<SectorPackage> {
+        let out: Mutex<Option<Result<SectorPackage>>> = Mutex::new(None);
+        self.inner.jobs.par_for_at(wts_jobs::Priority::Streaming, "sector build", 0..1, 1, |_| {
+            *lock(&out) = Some(self.build_cold_now(id));
+        });
+        out.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Err(anyhow::anyhow!("the build did not run")))
+    }
+
+    fn build_cold_now(&self, id: SectorId) -> Result<SectorPackage> {
         wts_trace::span!("sector build");
         let me = &*self.inner;
+        let mut clock = StageClock::new();
+        let mut stages = Vec::new();
         let map = self.load(id)?;
+        clock.mark(&mut stages, "load");
         let region = Region::sector(id.x, id.z);
         let owned = map.items.iter().filter(|i| i.data.node_uids().first().and_then(|u| map.node_pos(*u)).is_some_and(|p| region.holds(p))).count();
-        let g = gather(&me.vfs, &me.jobs, &me.defs, &me.ground, &map, region, &|p| self.model(p).map(|m| (m.min, m.max)), crate::vegetation::MAX_SECTOR_PLACEMENTS);
+        let g = gather(&me.vfs, &me.jobs, &me.defs, &me.ground, &map, region, &|p| self.model(p).map(|m| (m.min, m.max)), crate::vegetation::MAX_SECTOR_PLACEMENTS, &me.pieces);
         drop(map);
+        stages.extend(g.stats.stage_ms.iter().copied());
+        let plants = g.stats.vegetation as u32;
+        let mut clock = StageClock::new();
         let origin = id.origin();
         let local = |p: DVec3| (p - origin).as_vec3().to_array();
         let mut missing = g.missing;
@@ -609,29 +764,50 @@ impl SectorBuilder {
                 pkg.draws.push(SectorDraw { mesh, submesh: si as u32, instance, material });
             }
         }
+        clock.mark(&mut stages, "models");
         // Generated meshes: cooked here, once; the disk cache keeps them.
-        let cooked: Vec<(CookedMesh, Vec<String>)> = {
+        // Baked meshes are cooked here, once; recipes only number their pieces.
+        let cooked: Vec<Option<(CookedMesh, Vec<String>)>> = {
             wts_trace::span!("sector cook built");
-            me.jobs.map(&g.builds, 1, &|b| {
-                let inputs: Vec<MeshInput<'_>> =
-                    b.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-                (cook_mesh(&inputs), b.batches.keys().cloned().collect())
-            })
+            me.jobs.map(&g.builds, 1, &|b| b.bent.is_empty().then(|| b.cook()))
         };
+        clock.mark(&mut stages, "cook");
         let first_generated = pkg.models.len() as u32;
-        for (b, (mesh, names)) in g.builds.iter().zip(cooked) {
+        let mut piece_ids: HashMap<usize, u32> = HashMap::new();
+        let mut pieces: Vec<Arc<SourcePiece>> = Vec::new();
+        for (b, cooked) in g.builds.iter().zip(cooked) {
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(b.anchor), basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] });
             let mesh_id = first_generated + pkg.meshes.len() as u32;
-            for (si, s) in mesh.submeshes.iter().enumerate() {
-                let material = material(&mut pkg.materials, &names[s.material as usize]);
+            // The material name of each submesh, in submesh order.
+            let (stored, names): (StoredMesh, Vec<String>) = match cooked {
+                Some((mesh, names)) => {
+                    let of: Vec<String> = mesh.submeshes.iter().map(|s| names[s.material as usize].clone()).collect();
+                    (StoredMesh::Baked(mesh), of)
+                }
+                None => {
+                    let (mesh, names) = b.bent.finish(b.anchor, &mut |p| {
+                        *piece_ids.entry(Arc::as_ptr(p) as usize).or_insert_with(|| {
+                            pieces.push(p.clone());
+                            pieces.len() as u32 - 1
+                        })
+                    });
+                    (StoredMesh::Bent(mesh), names)
+                }
+            };
+            for (si, name) in names.iter().enumerate() {
+                let material = material(&mut pkg.materials, name);
                 pkg.draws.push(SectorDraw { mesh: mesh_id, submesh: si as u32, instance, material });
             }
-            pkg.meshes.push(mesh);
+            pkg.meshes.push(stored);
+            pkg.mesh_classes.push(b.class);
         }
+        pkg.pieces = pieces;
         let mut missing: Vec<String> = missing.into_iter().collect();
         missing.sort();
-        pkg.info = BuildInfo { cached: false, ms: 0.0, items: owned as u32, missing };
+        clock.mark(&mut stages, "assemble");
+        pkg.info = BuildInfo { cached: false, ms: 0.0, items: owned as u32, missing, plants, stages };
+        pkg.measure();
         Ok(pkg)
     }
 }
@@ -657,21 +833,46 @@ mod tests {
 
     #[test]
     fn package_round_trips_through_the_cache_layout() {
+        wts_trace::init("test");
         let mesh = CookedMesh { vertices: vec![Default::default(); 3], indices: vec![0, 1, 2], min: [-1.0, 0.0, -2.0], max: [1.0, 2.0, 3.0], ..Default::default() };
-        let p = SectorPackage {
+        // A recipe: one triangle strip piece, three copies along a straight 6 m curve.
+        let piece = Arc::new(SourcePiece::cook(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0], [1.0, 0.0, -2.0]], &[[0.0, 1.0, 0.0]; 4], &[[0.0; 2]; 4], &[0, 2, 1, 1, 2, 3]));
+        let curve = crate::bent::CurveRec { p0: [-104_000.0, 0.0, 16_000.0], m0: [0.0, 0.0, -6.0], p1: [-104_000.0, 0.0, 15_994.0], m1: [0.0, 0.0, -6.0] };
+        let bent = BentMesh {
+            anchor: curve.p0,
+            params: vec![BendParams { kind: crate::bent::KIND_TEMPLATE_RIGHT, copies: 3, z_hi: 0.0, div: 2.0, curve, ..Default::default() }],
+            segments: (0..3).map(|k| Segment { params: 0, piece: 0, k }).collect(),
+            submeshes: vec![3],
+        };
+        let mut p = SectorPackage {
             id: SectorId::new(-26, 4),
             origin: [-104_000.0, 0.0, 16_000.0],
             models: vec!["/model/a.pmd".into()],
-            meshes: vec![mesh],
+            meshes: vec![StoredMesh::Baked(mesh), StoredMesh::Bent(bent)],
+            pieces: vec![piece],
+            mesh_classes: vec![MeshClass::Terrain, MeshClass::Road],
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
-            info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()] },
+            info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
+            bytes: 0,
         };
+        p.measure();
         let bytes = p.to_bytes(42);
         let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
-        assert_eq!((q.meshes[0].indices.clone(), q.meshes[0].vertices.len(), q.meshes[0].max), (vec![0, 1, 2], 3, [1.0, 2.0, 3.0]));
+        assert_eq!((q.mesh_count(), q.bytes(), &q.mesh_classes), (2, p.bytes(), &p.mesh_classes));
+        assert_eq!((q.generated_index(0), q.generated_index(1), q.generated_index(2), q.generated_index(3)), (None, Some(0), Some(1), None));
+        let (mut a, mut b) = (CookedMesh::default(), CookedMesh::default());
+        q.decode_mesh(0, &mut a);
+        assert_eq!((a.indices.clone(), a.vertices.len(), a.max), (vec![0, 1, 2], 3, [1.0, 2.0, 3.0]));
+        // The recipe decodes to the same mesh before and after the cache, into a used buffer too.
+        p.decode_mesh(1, &mut b);
+        q.decode_mesh(1, &mut a);
+        assert_eq!((a.vertices.len(), a.indices.len(), a.meshlets.len(), a.submeshes.len()), (12, 18, 1, 1));
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&a.vertices), bytemuck::cast_slice::<_, u8>(&b.vertices));
+        assert_eq!((&a.indices, a.min, a.max), (&b.indices, [0.0, 0.0, -6.0], [1.0, 0.0, 0.0]));
+        assert_eq!((q.mesh_vertex_count(0), q.mesh_vertex_count(1), q.mesh_is_recipe(1)), (3, 12, true));
         assert!(q.info.cached && q.info.items == 7 && q.info.missing == ["x"]);
         assert!(SectorPackage::from_bytes(&bytes, 43).is_none(), "another key");
         assert!(SectorPackage::from_bytes(&bytes[..bytes.len() - 1], 42).is_none(), "cut short");

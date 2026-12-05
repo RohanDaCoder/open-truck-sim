@@ -5,6 +5,7 @@
 //! - [`sector`] and [`loader`]: one 4,000 m sector at a time as background
 //!   jobs, cached on disk, fed to `wts_stream::Streamer` (streaming).
 
+pub mod bent;
 pub mod build;
 pub mod items;
 pub mod loader;
@@ -14,7 +15,7 @@ pub mod sidewalk;
 pub mod terrain;
 pub mod vegetation;
 
-pub use build::{Area, Draw, Instance, Scene, build};
+pub use build::{Area, Draw, Instance, MeshClass, Scene, build};
 pub use loader::WorldLoader;
 pub use map::{Loaded, MapIndex, SECTOR_SIZE};
 pub use sector::{BuildInfo, SectorBuilder, SectorDraw, SectorInstance, SectorPackage};

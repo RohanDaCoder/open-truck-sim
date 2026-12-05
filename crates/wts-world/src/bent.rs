@@ -1,0 +1,489 @@
+//! Models bent along a curve, kept as a recipe instead of as vertices.
+//!
+//! A road template or a curve model (fence, rail, wall, wire) is one small
+//! model piece laid in many copies along a Hermite curve. Baked, every copy
+//! is its own vertices, indices and meshlets: in the densest gate-route
+//! sector that was 24.5 million vertices and 1,020 MiB (measured 2026-12-05).
+//! The recipe keeps what the copies share once and what differs as a few
+//! numbers:
+//!
+//! - [`SourcePiece`]: one model piece, cooked once (vertices, LOD index lists,
+//!   meshlets), shared by every copy in the package;
+//! - [`BendParams`]: one use of a model on one curve (the curve, how many
+//!   copies, offsets);
+//! - [`Segment`]: one copy of one piece, 12 bytes.
+//!
+//! [`BentMesh::expand`] turns the recipe into the `CookedMesh` the renderer
+//! uploads: it bends every vertex, repeats each piece's index lists and
+//! meshlets per copy, packs the meshlets of neighboring copies together (up
+//! to 64 vertices and 124 triangles, the cooker's limits) and computes their
+//! bounds from the bent positions. The whole-area build and the sector
+//! package both expand through this one function, so they give the same
+//! vertices.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec3, Vec3};
+use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, oct_encode};
+use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
+use wts_formats::map::Node;
+use wts_formats::map::kdop::{node_forward, node_position};
+use wts_formats::model::Model;
+
+/// The Hermite curve between two map nodes: end points and tangents (the
+/// node directions scaled by the chord length), world frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct CurveRec {
+    pub p0: [f64; 3],
+    pub m0: [f64; 3],
+    pub p1: [f64; 3],
+    pub m1: [f64; 3],
+}
+
+impl CurveRec {
+    pub fn from_nodes(a: &Node, b: &Node) -> Self {
+        let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
+        let chord = p0.distance(p1);
+        let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array() }
+    }
+
+    /// Point and tangent at `t`.
+    pub fn at(&self, t: f64) -> (DVec3, DVec3) {
+        let (p0, m0, p1, m1) = (DVec3::from(self.p0), DVec3::from(self.m0), DVec3::from(self.p1), DVec3::from(self.m1));
+        let (t2, t3) = (t * t, t * t * t);
+        let p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1;
+        let d = (6.0 * t2 - 6.0 * t) * p0 + (3.0 * t2 - 4.0 * t + 1.0) * m0 + (-6.0 * t2 + 6.0 * t) * p1 + (3.0 * t2 - 2.0 * t) * m1;
+        (p, d)
+    }
+
+    /// The local frame at `t`: point, right, up, forward.
+    pub fn frame(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
+        let (p, d) = self.at(t);
+        let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let right = DVec3::new(-flat.z, 0.0, flat.x);
+        let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
+        let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+        (p, right, up, fwd)
+    }
+}
+
+/// A curve model on a subcurve (see `items.rs`).
+pub const KIND_CURVE: u32 = 0;
+/// A road template on the road's right side (see `build::bend_template`).
+pub const KIND_TEMPLATE_RIGHT: u32 = 1;
+/// A road template on the left side, laid turned half round.
+pub const KIND_TEMPLATE_LEFT: u32 = 2;
+
+/// One use of a model on one curve.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct BendParams {
+    pub kind: u32,
+    /// Copies of the model along the curve.
+    pub copies: u32,
+    /// The model's largest Z (where a copy starts).
+    pub z_hi: f32,
+    /// The model's length on Z that one copy covers.
+    pub div: f32,
+    /// Curve models: scale of width and height.
+    pub scale: f32,
+    /// Templates: distance from the centre line.
+    pub offset: f32,
+    /// Curve models: sideways and up offset at the curve's start and end.
+    pub start_off: [f32; 2],
+    pub end_off: [f32; 2],
+    /// Curve models: the part of the curve one copy covers.
+    pub cover: f64,
+    pub curve: CurveRec,
+}
+
+impl BendParams {
+    /// World position and normal of model vertex `v` (normal `n`) in copy `k`.
+    #[inline]
+    pub fn bend(&self, k: u32, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
+        let along = f64::from(((self.z_hi - v[2]) / self.div).clamp(0.0, 1.0));
+        if self.kind == KIND_CURVE {
+            let t0 = f64::from(k) / f64::from(self.copies);
+            let t = (t0 + along * self.cover).min(1.0);
+            let off = [
+                f64::from(self.start_off[0]) * (1.0 - t) + f64::from(self.end_off[0]) * t,
+                f64::from(self.start_off[1]) * (1.0 - t) + f64::from(self.end_off[1]) * t,
+            ];
+            let (p, right, up, fwd) = self.curve.frame(t);
+            let world = p + right * (f64::from(v[0] * self.scale) + off[0]) + up * (f64::from(v[1] * self.scale) + off[1]);
+            (world, right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]))
+        } else {
+            let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (1.0 - along, -(v[0] + self.offset), -n[0], -n[2]) } else { (along, v[0] + self.offset, n[0], n[2]) };
+            let t = (f64::from(k) + along) / f64::from(self.copies);
+            let (p, right, up, fwd) = self.curve.frame(t);
+            let world = p + right * f64::from(x) + up * f64::from(v[1]);
+            (world, right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz))
+        }
+    }
+}
+
+/// One copy of one piece.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct Segment {
+    /// Into [`BentMesh::params`].
+    pub params: u32,
+    /// Into the package's piece table.
+    pub piece: u32,
+    /// Which copy along the curve.
+    pub k: u32,
+}
+
+/// One LOD of a piece: ranges into its index and meshlet lists.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct PieceLod {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub first_meshlet: u32,
+    pub meshlet_count: u32,
+    pub error: f32,
+}
+
+/// One piece of a model, cooked once and not bent.
+#[derive(Debug, Clone, Default)]
+pub struct SourcePiece {
+    pub pos: Vec<[f32; 3]>,
+    pub nrm: Vec<[f32; 3]>,
+    pub uv: Vec<[f32; 2]>,
+    /// Every LOD's triangles, vertex numbers within the piece.
+    pub indices: Vec<u32>,
+    pub meshlet_vertices: Vec<u32>,
+    /// One `u32` per triangle: three meshlet-local vertex numbers, a byte each.
+    pub meshlet_triangles: Vec<u32>,
+    /// Per meshlet: offset into `meshlet_vertices`, offset into
+    /// `meshlet_triangles`, vertex count | triangle count << 8.
+    pub meshlets: Vec<[u32; 3]>,
+    pub lods: [PieceLod; MAX_LODS],
+    /// 0 when the piece has no triangle.
+    pub lod_count: u32,
+}
+
+impl SourcePiece {
+    /// Cooks one model piece (LODs and meshlets from `wts_cook::cook_mesh`).
+    pub fn cook(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Self {
+        let n = positions.len();
+        let m = cook_mesh(&[MeshInput { material: 0, part: 0, positions, normals, uvs, indices }]);
+        let mut out = SourcePiece {
+            pos: positions.to_vec(),
+            nrm: (0..n).map(|i| normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])).collect(),
+            uv: (0..n).map(|i| uvs.get(i).copied().unwrap_or([0.0; 2])).collect(),
+            ..Default::default()
+        };
+        let Some(sub) = m.submeshes.first() else { return out };
+        out.lod_count = sub.lod_count;
+        for (l, lod) in sub.lods.iter().enumerate() {
+            out.lods[l] = PieceLod { first_index: lod.first_index, index_count: lod.index_count, first_meshlet: lod.first_meshlet, meshlet_count: lod.meshlet_count, error: lod.error };
+        }
+        out.meshlets = m.meshlets.iter().map(|x| [x.vertex_offset, x.triangle_offset, x.counts]).collect();
+        out.indices = m.indices;
+        out.meshlet_vertices = m.meshlet_vertices;
+        out.meshlet_triangles = m.meshlet_triangles;
+        out
+    }
+
+    /// Memory the piece holds, bytes.
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of_val as s;
+        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
+    }
+}
+
+/// Cooked pieces by model path and piece number, shared by every build that
+/// uses the same memo. Entries are weak: a piece is freed when the last
+/// package that draws it goes.
+#[derive(Default)]
+pub struct PieceMemo(Mutex<HashMap<(String, u32), Weak<SourcePiece>>>);
+
+impl PieceMemo {
+    /// The cooked piece `index` of `model`. Cooks on the calling thread when
+    /// no live copy exists; the lock is not held while cooking.
+    pub fn get(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
+        let key = (model.path.clone(), index as u32);
+        if let Some(p) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
+            return p;
+        }
+        let piece = &model.pieces[index];
+        let cooked = Arc::new(SourcePiece::cook(&piece.positions, &piece.normals, &piece.uvs, &piece.indices));
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
+            return p;
+        }
+        map.insert(key, Arc::downgrade(&cooked));
+        cooked
+    }
+}
+
+/// The recipe of one generated mesh while it is being gathered: segments
+/// per material, with the pieces they use.
+#[derive(Default)]
+pub(crate) struct BentBuilder {
+    pub(crate) params: Vec<BendParams>,
+    pub(crate) by_material: std::collections::BTreeMap<String, Vec<Segment>>,
+    pub(crate) pieces: Vec<Arc<SourcePiece>>,
+    ids: HashMap<usize, u32>,
+}
+
+impl BentBuilder {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_material.is_empty()
+    }
+
+    pub(crate) fn add_params(&mut self, p: BendParams) -> u32 {
+        self.params.push(p);
+        self.params.len() as u32 - 1
+    }
+
+    /// Adds copy `k` of `piece` under `material`. Pieces with no triangle are left out.
+    pub(crate) fn add(&mut self, material: &str, params: u32, piece: &Arc<SourcePiece>, k: u32) {
+        if piece.lod_count == 0 {
+            return;
+        }
+        let id = *self.ids.entry(Arc::as_ptr(piece) as usize).or_insert_with(|| {
+            self.pieces.push(piece.clone());
+            self.pieces.len() as u32 - 1
+        });
+        if !self.by_material.contains_key(material) {
+            self.by_material.insert(material.to_string(), Vec::new());
+        }
+        self.by_material.get_mut(material).expect("just inserted").push(Segment { params, piece: id, k });
+    }
+
+    /// The recipe with piece numbers mapped through `piece_id`, and its
+    /// material names in submesh order.
+    pub(crate) fn finish(&self, anchor: DVec3, piece_id: &mut dyn FnMut(&Arc<SourcePiece>) -> u32) -> (BentMesh, Vec<String>) {
+        let ids: Vec<u32> = self.pieces.iter().map(piece_id).collect();
+        let mut mesh = BentMesh { anchor: anchor.to_array(), params: self.params.clone(), ..Default::default() };
+        for segs in self.by_material.values() {
+            mesh.submeshes.push(segs.len() as u32);
+            mesh.segments.extend(segs.iter().map(|s| Segment { piece: ids[s.piece as usize], ..*s }));
+        }
+        (mesh, self.by_material.keys().cloned().collect())
+    }
+}
+
+/// The recipe of one generated mesh.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BentMesh {
+    /// Vertex positions come out relative to this world point.
+    pub anchor: [f64; 3],
+    pub params: Vec<BendParams>,
+    /// Submesh after submesh.
+    pub segments: Vec<Segment>,
+    /// Segments in each submesh.
+    pub submeshes: Vec<u32>,
+}
+
+/// A meshlet being filled while expanding.
+struct Open {
+    vertex_offset: u32,
+    triangle_offset: u32,
+    vertices: u32,
+    triangles: u32,
+}
+
+impl BentMesh {
+    /// Memory the recipe holds, bytes.
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of_val as s;
+        s(&self.params[..]) + s(&self.segments[..]) + s(&self.submeshes[..]) + std::mem::size_of::<Self>()
+    }
+
+    /// Vertices the expanded mesh has.
+    pub fn vertex_count(&self, pieces: &[Arc<SourcePiece>]) -> usize {
+        self.segments.iter().map(|s| pieces[s.piece as usize].pos.len()).sum()
+    }
+
+    /// Builds the mesh into `out`, replacing what it held (its buffers are
+    /// reused). Takes about 50 ns a vertex; call it from a job.
+    pub fn expand(&self, pieces: &[Arc<SourcePiece>], out: &mut CookedMesh) {
+        wts_trace::span!("bent expand");
+        out.vertices.clear();
+        out.indices.clear();
+        out.meshlet_vertices.clear();
+        out.meshlet_triangles.clear();
+        out.meshlets.clear();
+        out.submeshes.clear();
+        out.min = [f32::MAX; 3];
+        out.max = [f32::MIN; 3];
+        let anchor = DVec3::from(self.anchor);
+        let mut bases: Vec<u32> = Vec::new();
+        let mut first = 0usize;
+        for (si, &count) in self.submeshes.iter().enumerate() {
+            let segs = &self.segments[first..first + count as usize];
+            first += count as usize;
+            let vertex_base = out.vertices.len();
+            bases.clear();
+            for s in segs {
+                let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
+                bases.push((out.vertices.len() - vertex_base) as u32);
+                out.vertices.extend((0..piece.pos.len()).map(|i| {
+                    let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
+                    Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
+                }));
+            }
+            let verts = &out.vertices[vertex_base..];
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for v in verts {
+                lo = lo.min(Vec3::from(v.pos));
+                hi = hi.max(Vec3::from(v.pos));
+            }
+            let center = (lo + hi) * 0.5;
+            let radius = verts.iter().map(|v| Vec3::from(v.pos).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+            out.min = Vec3::from(out.min).min(lo).to_array();
+            out.max = Vec3::from(out.max).max(hi).to_array();
+            let mut sub = Submesh { material: si as u32, part: 0, vertex_base: vertex_base as u32, vertex_count: verts.len() as u32, center: center.to_array(), radius, ..Default::default() };
+            // A LOD is kept while it is at least a fifth smaller than the one before (the cooker's rule).
+            let size = |l: usize| -> usize { segs.iter().map(|s| &*pieces[s.piece as usize]).map(|p: &SourcePiece| p.lods[l.min(p.lod_count as usize - 1)].index_count as usize).sum() };
+            let mut lod_count = 1;
+            while lod_count < MAX_LODS && segs.iter().any(|s| pieces[s.piece as usize].lod_count as usize > lod_count) && size(lod_count) * 5 <= size(lod_count - 1) * 4 {
+                lod_count += 1;
+            }
+            sub.lod_count = lod_count as u32;
+            for l in 0..lod_count {
+                let (first_index, first_meshlet) = (out.indices.len() as u32, out.meshlets.len() as u32);
+                let mut error = 0.0f32;
+                let mut open: Option<Open> = None;
+                for (s, &base) in segs.iter().zip(&bases) {
+                    let piece = &*pieces[s.piece as usize];
+                    let lod = piece.lods[l.min(piece.lod_count as usize - 1)];
+                    error = error.max(lod.error);
+                    out.indices.extend(piece.indices[lod.first_index as usize..][..lod.index_count as usize].iter().map(|i| i + base));
+                    for m in &piece.meshlets[lod.first_meshlet as usize..][..lod.meshlet_count as usize] {
+                        let (nv, nt) = (m[2] & 0xff, m[2] >> 8);
+                        let fits = open.as_ref().is_some_and(|o| (o.vertices + nv) as usize <= MESHLET_VERTICES && (o.triangles + nt) as usize <= MESHLET_TRIANGLES);
+                        if !fits {
+                            if let Some(o) = open.take() {
+                                close(out, vertex_base, &o);
+                            }
+                            open = Some(Open { vertex_offset: out.meshlet_vertices.len() as u32, triangle_offset: out.meshlet_triangles.len() as u32, vertices: 0, triangles: 0 });
+                        }
+                        let o = open.as_mut().expect("an open meshlet");
+                        let shift = o.vertices * 0x01_0101;
+                        out.meshlet_vertices.extend(piece.meshlet_vertices[m[0] as usize..][..nv as usize].iter().map(|v| v + base));
+                        out.meshlet_triangles.extend(piece.meshlet_triangles[m[1] as usize..][..nt as usize].iter().map(|t| t + shift));
+                        o.vertices += nv;
+                        o.triangles += nt;
+                    }
+                }
+                if let Some(o) = open.take() {
+                    close(out, vertex_base, &o);
+                }
+                sub.lods[l] = Lod { first_index, index_count: out.indices.len() as u32 - first_index, first_meshlet, meshlet_count: out.meshlets.len() as u32 - first_meshlet, error, _pad: [0; 3] };
+            }
+            out.submeshes.push(sub);
+        }
+    }
+}
+
+/// Ends a meshlet: bounding sphere and normal cone from the bent positions.
+/// The cone follows meshoptimizer's convention: a cutoff of 1 means "never
+/// cull by the cone".
+fn close(out: &mut CookedMesh, vertex_base: usize, o: &Open) {
+    let mv = &out.meshlet_vertices[o.vertex_offset as usize..][..o.vertices as usize];
+    let pos = |local: u32| Vec3::from(out.vertices[vertex_base + mv[local as usize] as usize].pos);
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for i in 0..o.vertices {
+        lo = lo.min(pos(i));
+        hi = hi.max(pos(i));
+    }
+    let center = (lo + hi) * 0.5;
+    let radius = (0..o.vertices).map(|i| pos(i).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+    let tris = &out.meshlet_triangles[o.triangle_offset as usize..][..o.triangles as usize];
+    let normal = |t: u32| {
+        let (a, b, c) = (pos(t & 0xff), pos((t >> 8) & 0xff), pos((t >> 16) & 0xff));
+        (b - a).cross(c - a).normalize_or_zero()
+    };
+    let axis = tris.iter().map(|t| normal(*t)).sum::<Vec3>().normalize_or_zero();
+    let min_dot = tris.iter().map(|t| normal(*t)).filter(|n| *n != Vec3::ZERO).map(|n| n.dot(axis)).fold(1.0f32, f32::min);
+    let cone_cutoff = if axis == Vec3::ZERO || min_dot <= 0.1 { 1.0 } else { (1.0 - min_dot * min_dot).sqrt() };
+    out.meshlets.push(GpuMeshlet {
+        vertex_offset: o.vertex_offset,
+        triangle_offset: o.triangle_offset,
+        counts: o.vertices | o.triangles << 8,
+        _pad: 0,
+        center: center.to_array(),
+        radius,
+        cone_axis: axis.to_array(),
+        cone_cutoff,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.
+    fn strip() -> SourcePiece {
+        let pos = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, -2.0], [1.0, 0.0, -2.0]];
+        let nrm = vec![[0.0, 1.0, 0.0]; 6];
+        let uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [1.0, 2.0]];
+        SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
+    }
+
+    fn straight(len: f64) -> CurveRec {
+        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len] }
+    }
+
+    #[test]
+    fn copies_follow_the_curve_and_share_one_piece() {
+        wts_trace::init("test");
+        let piece = Arc::new(strip());
+        assert_eq!((piece.lod_count, piece.meshlets.len()), (1, 1));
+        let params = BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 40, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(80.0), ..Default::default() };
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        for k in 0..40 {
+            b.add("/m/road.mat", id, &piece, k);
+        }
+        let (mesh, names) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        assert_eq!(names, ["/m/road.mat"]);
+        let mut out = CookedMesh::default();
+        mesh.expand(&[piece.clone()], &mut out);
+        assert_eq!((out.vertices.len(), out.indices.len(), out.submeshes.len()), (240, 480, 1));
+        // The road runs toward -Z, so right is +X: the strip spans x 3..4 and z 0..-80.
+        assert!((out.min[0] - 3.0).abs() < 1e-4 && (out.max[0] - 4.0).abs() < 1e-4, "{:?} {:?}", out.min, out.max);
+        assert!((out.min[2] + 80.0).abs() < 1e-3 && out.max[2].abs() < 1e-4);
+        // Ten copies fit one meshlet (60 of 64 vertices), so 40 copies make 4.
+        assert_eq!(out.meshlets.len(), 4);
+        let s = out.submeshes[0];
+        assert_eq!((s.lod_count, s.lods[0].index_count, s.lods[0].meshlet_count, s.vertex_count), (1, 480, 4, 240));
+        let mut seen = 0;
+        for m in &out.meshlets {
+            let (nv, nt) = (m.counts & 0xff, m.counts >> 8);
+            assert_eq!((nv, nt), (60, 40));
+            for t in &out.meshlet_triangles[m.triangle_offset as usize..][..nt as usize] {
+                assert!([t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff].iter().all(|v| *v < nv));
+            }
+            // A flat strip facing up: a tight cone around +Y, and the sphere holds its vertices.
+            assert!(m.cone_axis[1] > 0.99 && m.cone_cutoff < 0.01, "{m:?}");
+            for v in &out.meshlet_vertices[m.vertex_offset as usize..][..nv as usize] {
+                assert!(Vec3::from(out.vertices[*v as usize].pos).distance(Vec3::from(m.center)) <= m.radius + 1e-3);
+            }
+            seen += nt;
+        }
+        assert_eq!(seen * 3, s.lods[0].index_count);
+        // Expanding again into the same buffers gives the same mesh.
+        let before: Vec<u8> = bytemuck::cast_slice(&out.vertices).to_vec();
+        mesh.expand(&[piece], &mut out);
+        assert_eq!(before, bytemuck::cast_slice::<_, u8>(&out.vertices));
+    }
+
+    #[test]
+    fn left_template_is_turned_half_round() {
+        let p = BendParams { kind: KIND_TEMPLATE_LEFT, copies: 1, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(2.0), ..Default::default() };
+        let (w, n) = p.bend(0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // The model's start lies at the curve's end, 4 m left of it.
+        assert!((w - DVec3::new(96.0, 5.0, -2.0)).length() < 1e-9, "{w:?}");
+        assert!((n - DVec3::Y).length() < 1e-9);
+    }
+}

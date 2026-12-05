@@ -25,12 +25,13 @@ use wts_cook::cache::CookedModel;
 use wts_cook::{Cache, CookedMesh, MeshInput, cook_mesh};
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::files::DataPayload;
-use wts_formats::map::kdop::{node_forward, node_position};
+use wts_formats::map::kdop::node_position;
 use wts_formats::map::{ItemData, Node};
 use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
+use crate::bent::{BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo};
 use crate::map::Loaded;
 use crate::terrain::{self, Profile};
 
@@ -64,6 +65,22 @@ pub struct Stats {
     /// Buildings, Curve, Sign and FarModel items that produced geometry (see items.rs).
     pub drawn: BTreeMap<&'static str, usize>,
     pub missing: Vec<String>,
+    /// Wall time of each build stage, milliseconds, in the order they ran.
+    pub stage_ms: Vec<(&'static str, f32)>,
+}
+
+/// Stamps build stages.
+pub(crate) struct StageClock(std::time::Instant);
+
+impl StageClock {
+    pub(crate) fn new() -> Self {
+        StageClock(std::time::Instant::now())
+    }
+    /// Records the time since the last mark under `name`.
+    pub(crate) fn mark(&mut self, out: &mut Vec<(&'static str, f32)>, name: &'static str) {
+        out.push((name, self.0.elapsed().as_secs_f32() * 1000.0));
+        self.0 = std::time::Instant::now();
+    }
 }
 
 #[derive(Default)]
@@ -194,13 +211,7 @@ const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.
 /// Hermite point and tangent between two nodes (tangents are the node
 /// directions scaled by the chord length).
 pub fn hermite(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3) {
-    let (p0, p1) = (dpos(a), dpos(b));
-    let chord = p0.distance(p1);
-    let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
-    let (t2, t3) = (t * t, t * t * t);
-    let p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1;
-    let d = (6.0 * t2 - 6.0 * t) * p0 + (3.0 * t2 - 4.0 * t + 1.0) * m0 + (-6.0 * t2 + 6.0 * t) * p1 + (3.0 * t2 - 2.0 * t) * m1;
-    (p, d)
+    CurveRec::from_nodes(a, b).at(t)
 }
 
 /// Triangles of one material, positions relative to the mesh anchor.
@@ -230,20 +241,68 @@ impl Batch {
     }
 }
 
+/// What a generated mesh is, for size reports and for picking its stored form.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MeshClass {
+    /// A road template bent along its curve.
+    Road = 0,
+    /// A terrain strip beside a road or a terrain item.
+    Terrain = 1,
+    /// A bezier terrain patch.
+    Patch = 2,
+    /// Buildings, curve models, signs (see items.rs).
+    #[default]
+    Item = 3,
+    /// Sidewalks, kerbs, shoulders, prefab corner ground.
+    Sidewalk = 4,
+}
+
+impl MeshClass {
+    pub const ALL: [MeshClass; 5] = [MeshClass::Road, MeshClass::Terrain, MeshClass::Patch, MeshClass::Item, MeshClass::Sidewalk];
+
+    pub fn from_u8(v: u8) -> Self {
+        Self::ALL.get(v as usize).copied().unwrap_or_default()
+    }
+}
+
 /// A mesh built at load: an anchor and per-material batches.
 pub(crate) struct Built {
+    pub(crate) class: MeshClass,
     pub(crate) anchor: DVec3,
     pub(crate) batches: BTreeMap<String, Batch>,
+    /// Models bent along curves, kept as a recipe (see `bent.rs`). A mesh
+    /// has batches or a recipe, not both.
+    pub(crate) bent: BentBuilder,
+}
+
+impl Built {
+    pub(crate) fn new(class: MeshClass, anchor: DVec3) -> Self {
+        Built { class, anchor, batches: BTreeMap::new(), bent: BentBuilder::default() }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.batches.is_empty() && self.bent.is_empty()
+    }
+
+    /// The mesh as the renderer draws it, and its material names in submesh
+    /// order. A recipe is expanded (used by the whole-area build; a sector
+    /// package keeps the recipe).
+    pub(crate) fn cook(&self) -> (CookedMesh, Vec<String>) {
+        if !self.bent.is_empty() {
+            let (mesh, names) = self.bent.finish(self.anchor, &mut |p| self.bent.pieces.iter().position(|q| Arc::ptr_eq(p, q)).expect("own piece") as u32);
+            let mut out = CookedMesh::default();
+            mesh.expand(&self.bent.pieces, &mut out);
+            return (out, names);
+        }
+        let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
+        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
+    }
 }
 
 /// The local frame along a road at `t`: point, right, up, forward.
 pub(crate) fn frame(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
-    let (p, d) = hermite(a, b, t);
-    let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
-    let right = DVec3::new(-flat.z, 0.0, flat.x);
-    let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
-    let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
-    (p, right, up, fwd)
+    CurveRec::from_nodes(a, b).frame(t)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -292,6 +351,42 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
                 batch.uv.push(piece.uvs[i]);
             }
             batch.idx.extend(piece.indices.iter().map(|i| base + i));
+        }
+    }
+}
+
+/// [`bend_template`] as a recipe: the same copies of the same pieces, kept as
+/// segments in `out.bent` instead of as vertices.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, memo: &PieceMemo, out: &mut Built) {
+    let look = template.look_index(look);
+    let variant = template.variant_index(variant);
+    let Some(mats) = template.desc.materials.get(look) else { return };
+    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part)).collect();
+    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
+    for p in shown.iter().flat_map(|i| &template.pieces[*i].positions) {
+        z_lo = z_lo.min(p[2]);
+        z_hi = z_hi.max(p[2]);
+    }
+    if z_lo >= z_hi {
+        return;
+    }
+    let span = (z_hi - z_lo).max(1.0);
+    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    let params = out.bent.add_params(BendParams {
+        kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
+        copies: copies as u32,
+        z_hi,
+        div: span,
+        offset,
+        curve: CurveRec::from_nodes(a, b),
+        ..Default::default()
+    });
+    for i in shown {
+        let Some(mat) = mats.get(template.pieces[i].material) else { continue };
+        let piece = memo.get(template, i);
+        for k in 0..copies {
+            out.bent.add(mat, params, &piece, k as u32);
         }
     }
 }
@@ -508,7 +603,8 @@ pub(crate) struct Gathered {
 pub(crate) type Sizes<'a> = &'a (dyn Fn(&str) -> Option<([f32; 3], [f32; 3])> + Sync);
 
 /// Collects and builds everything `region` owns from loaded sectors.
-pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::sidewalk::GroundDefs, map: &Loaded, region: Region, sizes: Sizes<'_>, plant_cap: usize) -> Gathered {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::sidewalk::GroundDefs, map: &Loaded, region: Region, sizes: Sizes<'_>, plant_cap: usize, memo: &PieceMemo) -> Gathered {
     let mut stats = Stats::default();
     let mut missing: HashSet<String> = HashSet::new();
     let mut wants: Vec<ModelWant> = Vec::new();
@@ -516,6 +612,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut roads = Vec::new();
     let mut terrains = Vec::new();
     let mut patches = Vec::new();
+    let mut clock = StageClock::new();
+    let mut stage_ms = Vec::new();
     {
         wts_trace::zone!("world collect");
         for item in &map.items {
@@ -597,6 +695,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             }
         }
     }
+    clock.mark(&mut stage_ms, "collect");
     // Prefab placement from each descriptor's origin node.
     {
         wts_trace::zone!("world prefabs");
@@ -643,6 +742,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             }
         }
     }
+    clock.mark(&mut stage_ms, "prefabs");
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
     {
         wts_trace::zone!("world vegetation");
@@ -658,14 +758,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             stats.vegetation += 1;
         }
     }
+    clock.mark(&mut stage_ms, "vegetation");
     // Buildings, curves, signs and far models (see items.rs).
     let item_builds = {
-        let it = crate::items::collect(vfs, jobs, sizes, defs, map, region);
+        let it = crate::items::collect(vfs, jobs, sizes, defs, map, region, memo);
         wants.extend(it.wants);
         missing.extend(it.missing);
         stats.drawn = it.counts;
         it.builds
     };
+    clock.mark(&mut stage_ms, "items");
     // Sidewalks, kerbs and shoulders along roads; prefab corners and their ground (see sidewalk.rs).
     let sidewalk_builds = {
         let g = crate::sidewalk::collect(vfs, jobs, defs, ground, map, region);
@@ -673,6 +775,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         missing.extend(g.missing);
         g.builds
     };
+    clock.mark(&mut stage_ms, "sidewalks");
     // Roads and terrain, one built mesh per item, built on the jobs.
     let template_paths: Vec<String> = roads
         .iter()
@@ -685,23 +788,26 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wts_trace::zone!("world templates");
         template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
     };
-    let road_builds: Vec<Option<Built>> = {
+    clock.mark(&mut stage_ms, "templates");
+    let road_builds: Vec<Option<(Built, Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
-            let mut out = Built { anchor: dpos(a), batches: BTreeMap::new() };
+            let mut out = Built::new(MeshClass::Road, dpos(a));
+            // The side terrain is its own mesh: it is stored another way than the road.
+            let mut side_terrain = Built::new(MeshClass::Terrain, dpos(a));
             let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let mut half = [0.0f32; 2];
             if let Some(t) = right {
-                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, &mut out);
+                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, memo, &mut out);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
             }
             if let Some(t) = left {
-                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, &mut out);
+                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, memo, &mut out);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
@@ -711,16 +817,17 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let profile = terrain_profile(defs, &prof.to_string());
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                     let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut out);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
-            Some(out)
+            Some((out, side_terrain))
         })
     };
+    clock.mark(&mut stage_ms, "roads");
     let terrain_builds: Vec<Built> = {
         wts_trace::zone!("world terrain");
         let mut v = jobs.map(&terrains, 4, &|(t, a, b)| {
-            let mut out = Built { anchor: dpos(a), batches: BTreeMap::new() };
+            let mut out = Built::new(MeshClass::Terrain, dpos(a));
             let length = f64::from(t.length).max(dpos(a).distance(dpos(b)));
             for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
@@ -731,7 +838,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             out
         });
         v.extend(jobs.map(&patches, 8, &|(p, n)| {
-            let mut out = Built { anchor: dpos(n), batches: BTreeMap::new() };
+            let mut out = Built::new(MeshClass::Patch, dpos(n));
             let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             let mats = terrain::keyed(&mats, &p.terrain.colors);
             patch(p, n, &mats, &mut out);
@@ -739,6 +846,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }));
         v
     };
+    clock.mark(&mut stage_ms, "terrain");
+    stats.stage_ms = stage_ms;
     stats.roads = road_builds.iter().flatten().count();
     stats.terrain_strips = terrains.len();
     stats.patches = patches.len();
@@ -748,7 +857,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
     }
     // Cook the built meshes (LODs, meshlets) on the jobs.
-    let builds: Vec<Built> = road_builds.into_iter().flatten().chain(terrain_builds).chain(item_builds).chain(sidewalk_builds).filter(|b| !b.batches.is_empty()).collect();
+    let builds: Vec<Built> = road_builds.into_iter().flatten().flat_map(|(r, t)| [r, t]).chain(terrain_builds).chain(item_builds).chain(sidewalk_builds).filter(|b| !b.is_empty()).collect();
     Gathered { wants, builds, stats, missing }
 }
 
@@ -762,7 +871,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
 pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area, plant_cap: usize) -> Scene {
     wts_trace::zone!("world build");
     let ground = crate::sidewalk::GroundDefs::load(vfs);
-    let Gathered { wants, builds, stats, mut missing } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)), plant_cap);
+    let Gathered { wants, builds, stats, mut missing } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)), plant_cap, &PieceMemo::default());
     let mut scene = Scene { stats, ..Default::default() };
     // Every model once, cooked or read from the cache, in parallel.
     let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
@@ -807,16 +916,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
     scene.stats.models -= scene.stats.prefabs.min(scene.stats.models);
     let cooked: Vec<(CookedMesh, Vec<String>)> = {
         wts_trace::zone!("world cook built");
-        jobs.map(&builds, 1, &|b| {
-            let names: Vec<String> = b.batches.keys().cloned().collect();
-            let inputs: Vec<MeshInput<'_>> = b
-                .batches
-                .values()
-                .enumerate()
-                .map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx })
-                .collect();
-            (cook_mesh(&inputs), names)
-        })
+        jobs.map(&builds, 1, &|b| b.cook())
     };
     scene.first_generated_mesh = scene.meshes.len() as u32;
     for (b, (mesh, names)) in builds.iter().zip(cooked) {
