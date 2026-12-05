@@ -52,6 +52,19 @@
 //! - `prefetch_budget_share` 0.85: the last 15% of the budget (307 MiB of
 //!   2 GiB, three of the largest packages) is always free for the sectors
 //!   around the camera.
+//!
+//! # Measured (`stream_fly`, gate route, 91 m/s, warm cache, 2026-12-05)
+//!
+//! | run | late | thrash | smallest head start | p95 update | worst update | peak held |
+//! |---|---|---|---|---|---|---|
+//! | no route | 0 | 0 | 7.5 s | 0.0053 ms | 0.033 ms | 910 MiB |
+//! | route planned | 0 | 0 | 39.1 s | 0.0076 ms | 0.044 ms | 947 MiB |
+//! | route, 3 km detour from km 18 to km 30 | 0 | 0 | 8.5 s | 0.0079 ms | 0.042 ms | 950 MiB |
+//!
+//! Update times are on-core time of `Streamer::update`. On the detour the
+//! head start falls back to what the velocity guess gives, as it should; the
+//! slowest update in the 2 s after leaving ran 0.023 ms and after rejoining
+//! 0.039 ms.
 
 /// Settings for route prefetch. See the [module docs](self) for the numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]

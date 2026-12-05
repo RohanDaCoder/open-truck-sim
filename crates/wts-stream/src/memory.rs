@@ -41,6 +41,12 @@
 //! - Reserve 4 GiB of free RAM for the rest of the PC, regrow margin 512 MiB
 //!   (six of the largest packages).
 //! - Hold radius 12 km: the `f32` render limit (16 km) less one sector.
+//!
+//! Measured on the gate route with 140 GiB free (2026-12-05): the budget went
+//! to the 6 GiB ceiling, at most 11 sectors were held out of reach, peak held
+//! 1,110 MiB against 910 MiB fixed, 0 late, 0 thrash, 57 loads against 62.
+//! The shrink path never ran on that PC; the unit test and
+//! `tests/no_alloc.rs` drive it with made-up readings.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
