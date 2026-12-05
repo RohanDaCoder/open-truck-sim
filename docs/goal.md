@@ -134,8 +134,8 @@ The repo is private until there is a real screenshot of the engine running. Befo
 public:
 - read SCS's EULA and modding terms;
 - check the name against SCS's trademarks;
-- pick a license;
+- license is GPLv3 with a mod exception (decided 2026-12-05);
 - set up donations (GitHub Sponsors or similar);
 - follow `~/.claude/policies/public-releases.md`.
 
-Named Open Truck Sim on 2026-12-05 (owner's pick). Earlier names: "World Truck Sim" (too close to SCS's registered WORLD OF TRUCKS mark) and, for a few hours on 2026-12-05, "Haulwright". The project is source-available under a noncommercial license, not open source; say so wherever the name is introduced. Repo name `open-truck-sim`. Crates, the `wts` binary and this folder keep their old names. Legal notes are kept out of the repo, in the `notes` folder of `A:/dev/wts-re`.
+Named Open Truck Sim on 2026-12-05 (owner's pick). Earlier names: "World Truck Sim" (too close to SCS's registered WORLD OF TRUCKS mark) and, for a few hours on 2026-12-05, "Haulwright". License: GNU GPL version 3 with a mod-API exception (owner 2026-12-05: forks must stay open so their work can be merged back; no noncommercial rule). Repo name `open-truck-sim`. Crates, the `wts` binary and this folder keep their old names. Legal notes are kept out of the repo, in the `notes` folder of `A:/dev/wts-re`.
