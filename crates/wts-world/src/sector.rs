@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 2;
+pub const BUILDER_VERSION: u32 = 3;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -284,6 +284,7 @@ impl SectorPackage {
                     put(&mut b, &m.params);
                     put(&mut b, &m.segments);
                     put(&mut b, &m.submeshes);
+                    put(&mut b, &m.bounds);
                 }
             }
         }
@@ -337,9 +338,9 @@ impl SectorPackage {
                 }
                 1 => {
                     let anchor: Vec<f64> = bytemuck::pod_collect_to_vec(r.take(24)?);
-                    let m = BentMesh { anchor: [anchor[0], anchor[1], anchor[2]], params: r.pods::<BendParams>()?, segments: r.pods::<Segment>()?, submeshes: r.pods()? };
+                    let m = BentMesh { anchor: [anchor[0], anchor[1], anchor[2]], params: r.pods::<BendParams>()?, segments: r.pods::<Segment>()?, submeshes: r.pods()?, bounds: r.pods()? };
                     let used = |s: &Segment| (s.params as usize) < m.params.len() && pieces.get(s.piece as usize).is_some_and(|p| p.lod_count > 0);
-                    if m.submeshes.iter().map(|c| *c as usize).sum::<usize>() != m.segments.len() || !m.segments.iter().all(used) {
+                    if m.bounds.len() != m.submeshes.len() || m.submeshes.iter().map(|c| *c as usize).sum::<usize>() != m.segments.len() || !m.segments.iter().all(used) {
                         return None;
                     }
                     meshes.push(StoredMesh::Bent(m));
@@ -792,12 +793,13 @@ impl SectorBuilder {
                     (StoredMesh::Baked(mesh), of)
                 }
                 None => {
-                    let (mesh, names) = b.bent.finish(b.anchor, &mut |p| {
+                    let (mut mesh, names) = b.bent.finish(b.anchor, &mut |p| {
                         *piece_ids.entry(Arc::as_ptr(p) as usize).or_insert_with(|| {
                             pieces.push(p.clone());
                             pieces.len() as u32 - 1
                         })
                     });
+                    mesh.bounds = mesh.measure(&pieces);
                     (StoredMesh::Bent(mesh), names)
                 }
             };
@@ -849,7 +851,9 @@ mod tests {
             params: vec![BendParams { kind: crate::bent::KIND_TEMPLATE_RIGHT, copies: 3, z_hi: 0.0, div: 2.0, curve, ..Default::default() }],
             segments: (0..3).map(|k| Segment { params: 0, piece: 0, k }).collect(),
             submeshes: vec![3],
+            bounds: Vec::new(),
         };
+        let bent = BentMesh { bounds: bent.measure(std::slice::from_ref(&piece)), ..bent };
         let mut p = SectorPackage {
             id: SectorId::new(-26, 4),
             origin: [-104_000.0, 0.0, 16_000.0],
