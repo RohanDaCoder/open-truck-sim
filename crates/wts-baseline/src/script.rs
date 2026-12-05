@@ -394,7 +394,7 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
         }
         Script::BrakeFull | Script::BrakeHalf => {
             m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
-            let stop = act.iter().position(|s| s.speed.abs() < 0.05);
+            let stop = act.iter().position(|s| s.speed < 0.05);
             let v0 = act.first().map(|s| s.speed);
             m.push(metric("speed when the brake goes on", "mph", 2, v0.map(|v| v / MPH)));
             let d = stop.map(|i| act[i].along - act[0].along);

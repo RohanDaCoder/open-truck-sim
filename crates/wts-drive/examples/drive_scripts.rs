@@ -88,7 +88,17 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     loop {
         let t = tick as f64 * dt;
         let along = START[2] - state.position[2];
-        let Some(cmd) = runner.step(&Obs { t, speed: f64::from(state.speed), along }) else { break };
+        let cmd = runner.step(&Obs { t, speed: f64::from(state.speed), along });
+        // The tick that ended the script is written too, whichever tick it is.
+        let Some(cmd) = cmd else {
+            if tick % every != 0 {
+                if let Some(last) = samples.last().copied() {
+                    let (yaw, pitch) = attitude(state.orientation);
+                    samples.push(Sample { t, speed: f64::from(state.speed), along, side: state.position[0] - START[0], gear: state.gear, rpm: f64::from(state.rpm), yaw, pitch, ..last });
+                }
+            }
+            break;
+        };
         let view = world.view(truck.position()).context("the truck left the strip")?;
         state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, ..Controls::default() }, &view);
         tick += 1;

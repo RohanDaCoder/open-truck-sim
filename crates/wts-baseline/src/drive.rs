@@ -429,11 +429,34 @@ fn session(
                 }
             }
         }
+        let mut azimuth_form: Option<usize> = None;
         let p0 = [f(&state["position"][0]), f(&state["position"][1]), f(&state["position"][2])];
         for (i, &script) in scripts.iter().enumerate() {
             if i > 0 {
-                console(&mut pipe, &format!("cheat teleport {};{};{}", p0[0], p0[1] + 0.3, p0[2]))?;
-                let v = hold(&mut pipe, 6.0)?;
+                // `cheat teleport X;Y;Z;A;E` also sets the heading. The unit and sense of A are not
+                // documented, so the first teleport of a launch tries the forms until one fits.
+                let target = (-line.dir[0]).atan2(-line.dir[1]);
+                let forms: Vec<usize> = match azimuth_form {
+                    Some(k) => vec![k],
+                    None => (0..16).collect(),
+                };
+                let mut v = Value::Null;
+                for k in forms {
+                    let sign = if k & 1 == 0 { 1.0 } else { -1.0 };
+                    let quarter = (k >> 2) as f64 * std::f64::consts::FRAC_PI_2;
+                    let rad = sign * target + quarter;
+                    let a = if k & 2 == 0 { rad } else { rad.to_degrees() };
+                    console(&mut pipe, &format!("cheat teleport {};{};{};{a:.5};0", p0[0], p0[1] + 0.3, p0[2]))?;
+                    v = hold(&mut pipe, if azimuth_form.is_some() { 6.0 } else { 2.5 })?;
+                    if line.yaw(f(&v["heading"])).abs() < 0.05 {
+                        if azimuth_form.is_none() {
+                            eprintln!("  teleport heading form {k}: A = {a:.5} for a truck heading of {:.4} turns", f(&v["heading"]));
+                            v = hold(&mut pipe, 4.0)?;
+                        }
+                        azimuth_form = Some(k);
+                        break;
+                    }
+                }
                 let (along, side) = line.place([f(&v["position"][0]), f(&v["position"][2])]);
                 let yaw = line.yaw(f(&v["heading"]));
                 ensure!(along.abs() < 30.0 && side.abs() < 3.0 && yaw.abs() < 0.1 && f(&v["speed"]).abs() < 0.1, "after the teleport the truck is {along:.1} m along, {side:.1} m right, {yaw:.3} rad off, {:.2} m/s", f(&v["speed"]));
