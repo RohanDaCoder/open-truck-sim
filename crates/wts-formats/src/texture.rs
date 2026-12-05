@@ -18,6 +18,10 @@ pub enum Format {
     Bc7,
     Rgba8,
     Bgra8,
+    /// Two 16-bit channels (DXGI R16G16_UNORM), 4 bytes a pixel. Only cooked
+    /// textures carry it; the reader hands such a source out as RGBA8 with
+    /// the 16-bit levels in [`Texture::rg16`].
+    Rg16,
 }
 
 impl Format {
@@ -48,7 +52,7 @@ impl Format {
 
     pub fn from_code(c: u32) -> Option<Format> {
         use Format::*;
-        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8].get(c as usize).copied()
+        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8, Rg16].get(c as usize).copied()
     }
 
     /// Bytes per 4x4 block (BC) or per pixel (plain).
@@ -56,13 +60,14 @@ impl Format {
         match self {
             Format::Bc1 | Format::Bc4 => 8,
             Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => 16,
-            Format::Rgba8 | Format::Bgra8 => 4,
+            Format::Rgba8 | Format::Bgra8 | Format::Rg16 => 4,
         }
     }
 
     pub fn block_dim(self) -> usize {
         match self {
-            Format::Rgba8 | Format::Bgra8 => 1,
+            Format::Rgba8 | Format::Bgra8 | Format::Rg16 => 1,
+
             _ => 4,
         }
     }

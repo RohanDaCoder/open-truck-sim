@@ -28,7 +28,7 @@ use std::mem::size_of;
 use anyhow::{Result, ensure};
 use meshopt::ffi;
 
-use crate::blob::{MESH_MAGIC, MeshHeader, Sec};
+use crate::blob::{MESH_MAGIC, MeshHeader, Sec, TEXTURE_MAGIC, TextureHeader};
 use crate::mesh::Vertex;
 
 const PREFIX: usize = 16;
@@ -196,6 +196,156 @@ pub fn canonical_mesh(blob: Vec<u8>) -> Vec<u8> {
     }
 }
 
+// ---------------------------------------------------------------- textures
+
+/// Field layout of one block: (offset, length) pairs covering the block.
+/// Layouts are the public BC1 to BC5 block definitions (Microsoft, "Texture
+/// Block Compression in Direct3D 11"): endpoints first, then index bits.
+fn block_fields(format: u32) -> Option<(usize, &'static [(usize, usize)])> {
+    use wts_formats::texture::Format;
+    Some(match Format::from_code(format)? {
+        Format::Bc1 => (8, &[(0, 2), (2, 2), (4, 4)]),
+        Format::Bc4 => (8, &[(0, 1), (1, 1), (2, 6)]),
+        Format::Bc2 => (16, &[(0, 8), (8, 2), (10, 2), (12, 4)]),
+        Format::Bc3 => (16, &[(0, 1), (1, 1), (2, 6), (8, 2), (10, 2), (12, 4)]),
+        Format::Bc5 => (16, &[(0, 1), (1, 1), (2, 6), (8, 1), (9, 1), (10, 6)]),
+        _ => return None,
+    })
+}
+
+/// The mip byte ranges of a texture blob that hold whole blocks, with the
+/// block layout; None when the blob is not a block-compressed texture this
+/// filter knows.
+fn tex_layout(head: &[u8], len: usize) -> Option<(usize, &'static [(usize, usize)], Vec<(usize, usize)>)> {
+    let h: TextureHeader = bytemuck::try_pod_read_unaligned(head.get(..size_of::<TextureHeader>())?).ok()?;
+    if h.magic != TEXTURE_MAGIC {
+        return None;
+    }
+    let (block, fields) = block_fields(h.format)?;
+    let mut mips = Vec::new();
+    for s in h.mips.iter().take(h.mip_count as usize) {
+        let (at, n) = (s.offset as usize, s.count as usize);
+        if at < size_of::<TextureHeader>() || at.checked_add(n)? > len {
+            return None;
+        }
+        if n >= block * 2 && n % block == 0 {
+            mips.push((at, n));
+        }
+    }
+    Some((block, fields, mips))
+}
+
+/// The texture filter the pack files can use before zstd
+/// ([`crate::store::CODEC_TEX`]): inside every mip level the block fields
+/// are regrouped, all first endpoints together, then all second endpoints,
+/// then all index bits (and the same for the second half of BC3 and BC5
+/// blocks). Same bytes, same length, another order; zstd finds more repeats
+/// in the grouped form. Lossless.
+///
+/// The idea and the BC1/BC3/BC4/BC5 groupings follow the "shuffle" step of
+/// Microsoft's Game Asset Conditioning Library (MIT,
+/// github.com/microsoft/Game-Asset-Conditioning-Library, `Lib/shuffle`, its
+/// version 1 layouts); this is our own code.
+pub fn tex_shuffle(blob: &[u8]) -> Option<Vec<u8>> {
+    let (block, fields, mips) = tex_layout(blob, blob.len())?;
+    let mut out = blob.to_vec();
+    for (at, n) in mips {
+        let (src, dst) = (&blob[at..at + n], &mut out[at..at + n]);
+        let mut to = 0;
+        for &(o, l) in fields {
+            for b in src.chunks_exact(block) {
+                dst[to..to + l].copy_from_slice(&b[o..o + l]);
+                to += l;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Undoes [`tex_shuffle`]: `stream` is the shuffled blob, `out` gets the blob.
+pub fn tex_unshuffle(stream: &[u8], out: &mut [u8]) -> Result<()> {
+    ensure!(stream.len() == out.len(), "texture stream length does not match the index");
+    let (block, fields, mips) = tex_layout(stream, stream.len()).ok_or_else(|| anyhow::anyhow!("texture stream header is not a block-compressed texture"))?;
+    // Everything outside the regrouped levels is copied; each regrouped
+    // level is written once, block by block, from its field streams.
+    let mut done = 0;
+    for (at, n) in mips {
+        ensure!(at >= done, "texture levels overlap");
+        out[done..at].copy_from_slice(&stream[done..at]);
+        ungroup(block, fields, &stream[at..at + n], &mut out[at..at + n]);
+        done = at + n;
+    }
+    out[done..].copy_from_slice(&stream[done..]);
+    Ok(())
+}
+
+/// One level back from field streams to blocks. The two block sizes get
+/// their own loops with fixed-size copies, which the compiler turns into
+/// plain loads and stores.
+fn ungroup(block: usize, fields: &[(usize, usize)], src: &[u8], dst: &mut [u8]) {
+    let n = dst.len() / block;
+    // Where each field's stream starts in `src`.
+    let mut starts = [0usize; 6];
+    let mut at = 0;
+    for (k, &(_, l)) in fields.iter().enumerate() {
+        starts[k] = at;
+        at += l * n;
+    }
+    let s = |k: usize| &src[starts[k]..starts[k] + fields[k].1 * n];
+    match (block, fields) {
+        // BC1 and BC4: two endpoints of `e` bytes, then the index bits.
+        (8, &[(0, e), _, _]) if e == 2 => {
+            for (((d, a), b), c) in dst.chunks_exact_mut(8).zip(s(0).chunks_exact(2)).zip(s(1).chunks_exact(2)).zip(s(2).chunks_exact(4)) {
+                d[0..2].copy_from_slice(a);
+                d[2..4].copy_from_slice(b);
+                d[4..8].copy_from_slice(c);
+            }
+        }
+        (8, &[(0, 1), _, _]) => {
+            for (((d, a), b), c) in dst.chunks_exact_mut(8).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)) {
+                d[0] = *a;
+                d[1] = *b;
+                d[2..8].copy_from_slice(c);
+            }
+        }
+        // BC3: a BC4 half, then a BC1 half.
+        (16, &[(0, 1), _, _, (8, 2), _, _]) => {
+            let it = dst.chunks_exact_mut(16).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)).zip(s(3).chunks_exact(2)).zip(s(4).chunks_exact(2)).zip(s(5).chunks_exact(4));
+            for ((((((d, a), b), c), e), f), g) in it {
+                d[0] = *a;
+                d[1] = *b;
+                d[2..8].copy_from_slice(c);
+                d[8..10].copy_from_slice(e);
+                d[10..12].copy_from_slice(f);
+                d[12..16].copy_from_slice(g);
+            }
+        }
+        // BC5: two BC4 halves.
+        (16, &[(0, 1), _, _, (8, 1), _, _]) => {
+            let it = dst.chunks_exact_mut(16).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)).zip(s(3)).zip(s(4)).zip(s(5).chunks_exact(6));
+            for ((((((d, a), b), c), e), f), g) in it {
+                d[0] = *a;
+                d[1] = *b;
+                d[2..8].copy_from_slice(c);
+                d[8] = *e;
+                d[9] = *f;
+                d[10..16].copy_from_slice(g);
+            }
+        }
+        // Anything else (BC2): the plain loop.
+        _ => {
+            let mut from = 0;
+            for &(o, l) in fields {
+                for b in dst.chunks_exact_mut(block) {
+                    b[o..o + l].copy_from_slice(&src[from..from + l]);
+                    from += l;
+                }
+            }
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +380,24 @@ mod tests {
             assert_eq!(view.vertices().len(), mesh.vertices.len());
         }
         assert!(mesh_pack(&canon).expect("layout").len() < canon.len());
+    }
+
+    /// Every block format with a layout goes through the shuffle and back.
+    #[test]
+    fn texture_shuffle_round_trip() {
+        use crate::texture::CookedTexture;
+        use wts_formats::texture::Format;
+        for format in [Format::Bc1, Format::Bc2, Format::Bc3, Format::Bc4, Format::Bc5] {
+            let bb = format.block_bytes();
+            let mips: Vec<Vec<u8>> = [16usize, 8, 4].iter().map(|s| (0..(s / 4) * (s / 4) * bb).map(|i| (i * 31 % 251) as u8).collect()).collect();
+            let blob = crate::blob::texture_blob(&CookedTexture { width: 16, height: 16, format, srgb: false, repeat: [true, true], mips });
+            let stream = tex_shuffle(&blob).expect("layout");
+            assert!(stream != blob, "{format:?} was not regrouped");
+            let mut out = vec![0u8; blob.len()];
+            tex_unshuffle(&stream, &mut out).expect("unshuffle");
+            assert!(out == blob, "{format:?} did not come back");
+        }
+        let plain = crate::blob::texture_blob(&CookedTexture { width: 4, height: 4, format: Format::Rgba8, srgb: false, repeat: [true, true], mips: vec![vec![7; 64]] });
+        assert!(tex_shuffle(&plain).is_none());
     }
 }

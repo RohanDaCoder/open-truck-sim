@@ -26,15 +26,9 @@ fn to_rgba(format: Format, data: &[u8]) -> Vec<u8> {
 pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
     wts_trace::span!("cook_texture");
     if t.format.is_bc() {
-        return Ok(CookedTexture {
-            width: t.width,
-            height: t.height,
-            format: t.format,
-            srgb: t.srgb,
-            repeat: t.repeat,
-            mips: t.mips.clone(),
-        });
+        return Ok(as_it_is(t));
     }
+
     let mut mips = Vec::new();
     let (mut w, mut h) = (t.width, t.height);
     for level in &t.mips {
@@ -63,6 +57,18 @@ pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
     Ok(CookedTexture { width: t.width, height: t.height, format: Format::Bc7, srgb: t.srgb, repeat: t.repeat, mips })
 }
 
+/// A source kept exactly: same format, every level, no encoding. This is what
+/// block-compressed sources always get, and what plain RGBA8 and BGRA8
+/// sources get unless the cooker is told to encode them.
+pub fn as_it_is(t: &Texture) -> CookedTexture {
+    CookedTexture { width: t.width, height: t.height, format: t.format, srgb: t.srgb, repeat: t.repeat, mips: t.mips.clone() }
+}
+
+/// A two-channel 16-bit source kept exactly: its 16-bit levels, untouched.
+pub fn rg16_as_it_is(t: &Texture) -> CookedTexture {
+    CookedTexture { width: t.width, height: t.height, format: Format::Rg16, srgb: false, repeat: t.repeat, mips: t.rg16.clone() }
+}
+
 /// A two-channel 16-bit source (normal map x and y) as BC5: each channel is
 /// rounded to 8 bits and block-compressed on its own. Levels stop at the last
 /// whole-block size.
@@ -70,7 +76,8 @@ pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
 /// Measured and not used by [`cook_texture`]: on ETS2's six R16G16 truck
 /// normals BC5 came out at 44.3 to 49.0 dB against the 16-bit source, the BC7
 /// path at 46.5 to 50.8 dB, at the same size (docs/bench-cook.md). Neither is
-/// exact; keeping these textures 16-bit needs a format the renderer accepts.
+/// exact, so the cooker stores them as they are ([`rg16_as_it_is`]).
+
 pub fn cook_rg16_bc5(t: &Texture) -> CookedTexture {
     let mut mips = Vec::new();
     let (mut w, mut h) = (t.width, t.height);

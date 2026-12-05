@@ -2,6 +2,11 @@
 //!
 //! ```text
 //! wts-cook all    [--game DIR] [--defs DIR ...] [--cache DIR] [--budget-secs N] [--level N] [--mesh-level N] [--texture-max N] [--threads N]
+//!                 [--small]       smaller cache, about 3x the cold cook time (zstd 9; meshes index filter + zstd 19)
+//!                 [--no-tex-shuffle] plain zstd for block-compressed textures (default: block-field shuffle first)
+//!                 [--bc7-plain]   encode textures that are not block-compressed to BC7 (lossy) instead of storing them exactly
+//!                 [--rg16-narrow] narrow two-channel 16-bit textures to 8 bits a channel instead of storing them exactly
+
 
 //! wts-cook stats  [--cache DIR]
 //! wts-cook verify [--cache DIR] [--threads N]
@@ -75,6 +80,10 @@ fn parse(args: &[String]) -> Result<Args> {
             "--budget-secs" => a.opts.budget = Duration::from_secs(value()?.parse()?),
             "--level" => a.opts.level = value()?.parse()?,
             "--mesh-level" => a.opts.mesh_level = value()?.parse()?,
+            "--small" => a.opts = a.opts.clone().small(),
+            "--no-tex-shuffle" => a.opts.tex_shuffle = false,
+            "--bc7-plain" => a.opts.exact_textures = false,
+            "--rg16-narrow" => a.opts.rg16_exact = false,
             "--texture-max" => a.opts.texture_max = value()?.parse()?,
             "--threads" => a.threads = value()?.parse()?,
             "--path" => a.paths.push(value()?.clone()),

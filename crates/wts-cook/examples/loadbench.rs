@@ -7,7 +7,8 @@
 //! loadbench texerr  [--cache DIR] [--game DIR]    error of every texture the cooker encodes, against its source
 //! loadbench sector  [--cache DIR] [--game DIR] [--list-cache DIR]
 //!                                                 read + decode of all the gate route's first sector names
-
+//! loadbench shuffle [--cache DIR] [--n 500]       zstd against block-field shuffle + zstd on the texture sample
+//! loadbench exactcost [--cache DIR] [--game DIR] cost of storing plain textures exactly
 //! ```
 //!
 //! The sample is fixed: unique blobs of a kind in index order (sorted by path
@@ -26,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use wts_cook::blob::{MaterialView, MeshView, TextureView};
 use wts_cook::codec;
-use wts_cook::store::{self, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, Decoder, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, STATUS_OK, Store};
+use wts_cook::store::{self, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, Decoder, IndexEntry, ReadGroup, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, STATUS_OK, Store};
 use wts_formats::texture::Format;
 use wts_formats::vfs::Vfs;
 use wts_jobs::io::{FileHandle, Io, IoBuf, ReadDone, ReadRange};
@@ -116,38 +117,34 @@ thread_local! {
     static DEC: RefCell<Decoder> = RefCell::new(Decoder::new().expect("zstd context"));
 }
 
-/// One blob as a 4 KiB-aligned read.
-#[derive(Clone, Copy)]
-struct Item {
-    e: IndexEntry,
-    start: u64,
-    len: usize,
-    skip: usize,
+/// A set of blobs and the reads that fetch them.
+struct Plan {
+    entries: Vec<IndexEntry>,
+    groups: Vec<ReadGroup>,
+    /// (group, byte offset in its buffer, entry) for every blob.
+    flat: Vec<(usize, usize, usize)>,
 }
 
-fn items(entries: &[IndexEntry]) -> Arc<Vec<Item>> {
-    Arc::new(
-        entries
-            .iter()
-            .map(|e| {
-                let start = e.offset / 4096 * 4096;
-                let skip = (e.offset - start) as usize;
-                Item { e: *e, start, len: (skip + e.stored_len as usize).next_multiple_of(4096), skip }
-            })
-            .collect(),
-    )
+/// `gap` None: one 4 KiB-aligned read per blob. Some: [`store::read_plan`].
+fn plan(entries: &[IndexEntry], gap: Option<u64>) -> Arc<Plan> {
+    let groups = store::read_plan(entries, gap.unwrap_or(0), if gap.is_some() { GROUP_MAX } else { 0 });
+    let flat = groups.iter().enumerate().flat_map(|(g, grp)| grp.items.iter().map(move |&(e, at)| (g, at, e))).collect();
+    Arc::new(Plan { entries: entries.to_vec(), groups, flat })
 }
+
+/// Longest grouped read.
+const GROUP_MAX: usize = 16 << 20;
 
 /// Decodes one blob out of its read buffer; returns the ready bytes.
-fn decode(it: &Item, buf: &[u8]) -> usize {
-    let stored = &buf[it.skip..it.skip + it.e.stored_len as usize];
-    if it.e.codec == CODEC_RAW {
+fn decode(e: &IndexEntry, buf: &[u8], at: usize) -> usize {
+    let stored = &buf[at..at + e.stored_len as usize];
+    if e.codec == CODEC_RAW {
         black_box(stored);
         return stored.len();
     }
     DEC.with(|d| {
         let mut d = d.borrow_mut();
-        let out = d.decode(it.e.codec, stored, it.e.raw_len as usize).expect("decode");
+        let out = d.decode(e.codec, stored, e.raw_len as usize).expect("decode");
         black_box(out.as_ptr());
         out.len()
     })
@@ -156,43 +153,53 @@ fn decode(it: &Item, buf: &[u8]) -> usize {
 struct Bench {
     jobs: Jobs,
     io: Io,
-    files: Vec<FileHandle>,
+    files: BTreeMap<u16, FileHandle>,
 }
 
 impl Bench {
     fn new(cache: &Path, store: &Store) -> Result<Self> {
         let jobs = Jobs::new(0);
         let io = Io::new(&jobs, 8);
-        let files = (0..store.header().pack_count).map(|p| io.open_unbuffered(&store::pack_path(cache, p as u16)).map_err(Into::into)).collect::<Result<Vec<_>>>()?;
+        let mut files = BTreeMap::new();
+        for p in (0..store.header().pack_count as u16).chain([store::SMALL_PACK]) {
+            let path = store::pack_path(cache, p);
+            if path.exists() {
+                files.insert(p, io.open_unbuffered(&path)?);
+            }
+        }
         Ok(Bench { jobs, io, files })
     }
 
-    /// Reads every item; with `and_decode` each follow-up job also decodes.
-    /// Returns the wall time and the buffers in item order.
-    fn read(&self, items: &Arc<Vec<Item>>, and_decode: bool) -> (Duration, Vec<IoBuf>) {
+    /// Runs every read of the plan; with `and_decode` each follow-up job also
+    /// decodes the blobs of its read. Returns the wall time and the buffers
+    /// in group order.
+    fn read(&self, plan: &Arc<Plan>, and_decode: bool) -> (Duration, Vec<IoBuf>) {
         let (tx, rx) = mpsc::channel::<(usize, IoBuf)>();
         // Buffers are made before the clock starts: a loader reuses its own.
         let mut by_pack: BTreeMap<u16, (Vec<usize>, Vec<ReadRange>)> = BTreeMap::new();
-        for (i, it) in items.iter().enumerate() {
-            let p = by_pack.entry(it.e.pack).or_default();
+        for (i, g) in plan.groups.iter().enumerate() {
+            let p = by_pack.entry(g.pack).or_default();
             p.0.push(i);
-            p.1.push(ReadRange { offset: it.start, len: it.len, buf: IoBuf::new(it.len) });
+            p.1.push(ReadRange { offset: g.offset, len: g.len, buf: IoBuf::new(g.len) });
         }
         let start = Instant::now();
         for (pack, (ids, ranges)) in by_pack {
-            let (tx, items, ids) = (tx.clone(), items.clone(), Arc::new(ids));
-            self.io.read_many_then(&self.files[usize::from(pack)], ranges, Priority::Streaming, "bench read", move |i, done: ReadDone| {
-                let it = &items[ids[i]];
+            let (tx, plan, ids) = (tx.clone(), plan.clone(), Arc::new(ids));
+            self.io.read_many_then(&self.files[&pack], ranges, Priority::Streaming, "bench read", move |i, done: ReadDone| {
+                let g = &plan.groups[ids[i]];
                 let n = done.result.expect("read");
-                assert!(n >= it.skip + it.e.stored_len as usize, "short read");
-                if and_decode {
-                    decode(it, done.buf.as_slice());
+                for &(e, at) in &g.items {
+                    let e = &plan.entries[e];
+                    assert!(n >= at + e.stored_len as usize, "short read");
+                    if and_decode {
+                        decode(e, done.buf.as_slice(), at);
+                    }
                 }
                 let _ = tx.send((ids[i], done.buf));
             });
         }
         drop(tx);
-        let mut bufs: Vec<Option<IoBuf>> = (0..items.len()).map(|_| None).collect();
+        let mut bufs: Vec<Option<IoBuf>> = (0..plan.groups.len()).map(|_| None).collect();
         for (i, b) in rx {
             bufs[i] = Some(b);
         }
@@ -200,13 +207,14 @@ impl Bench {
     }
 
     /// Decodes buffers already in memory on the job threads; wall time.
-    fn decode_all(&self, items: &Arc<Vec<Item>>, bufs: &Arc<Vec<IoBuf>>) -> Duration {
+    fn decode_all(&self, plan: &Arc<Plan>, bufs: &Arc<Vec<IoBuf>>) -> Duration {
         let (tx, rx) = mpsc::channel::<()>();
         let start = Instant::now();
-        for i in 0..items.len() {
-            let (tx, items, bufs) = (tx.clone(), items.clone(), bufs.clone());
+        for i in 0..plan.flat.len() {
+            let (tx, plan, bufs) = (tx.clone(), plan.clone(), bufs.clone());
             self.jobs.spawn_at(Priority::Streaming, "bench decode", move || {
-                decode(&items[i], bufs[i].as_slice());
+                let (g, at, e) = plan.flat[i];
+                decode(&plan.entries[e], bufs[g].as_slice(), at);
                 let _ = tx.send(());
             });
         }
@@ -215,57 +223,69 @@ impl Bench {
         start.elapsed()
     }
 
-    fn row(&self, name: &str, entries: &[IndexEntry]) {
-        let items = items(entries);
+    /// One table row: `gap` None reads blob by blob, Some groups the reads.
+    fn row(&self, name: &str, entries: &[IndexEntry], gap: Option<u64>) {
+        let plan = plan(entries, gap);
         let stored: u64 = entries.iter().map(|e| u64::from(e.stored_len)).sum();
         let ready: u64 = entries.iter().map(|e| u64::from(e.raw_len)).sum();
-        let read_bytes: usize = items.iter().map(|i| i.len).sum();
+        let read_bytes: usize = plan.groups.iter().map(|g| g.len).sum();
         // Other work on the PC moves single timings by several times, so
-        // every figure is the median of REPEATS passes.
+        // every figure is the median of REPEATS passes, and the load figure
+        // (read + decode) also shows its fastest and slowest pass.
         const REPEATS: usize = 7;
-        let median = |mut v: Vec<Duration>| {
+        let sorted = |mut v: Vec<Duration>| {
             v.sort();
-            v[v.len() / 2]
+            v
         };
         let (mut pipes, mut reads, mut decs, mut ones) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for _ in 0..REPEATS {
-            pipes.push(self.read(&items, true).0);
-            let (read, bufs) = self.read(&items, false);
+            pipes.push(self.read(&plan, true).0);
+            let (read, bufs) = self.read(&plan, false);
             reads.push(read);
             let bufs = Arc::new(bufs);
-            decs.push(self.decode_all(&items, &bufs));
+            decs.push(self.decode_all(&plan, &bufs));
             let one = Instant::now();
-            for (it, b) in items.iter().zip(bufs.iter()) {
-                decode(it, b.as_slice());
+            for &(g, at, e) in &plan.flat {
+                decode(&plan.entries[e], bufs[g].as_slice(), at);
             }
             ones.push(one.elapsed());
         }
-        let (pipe, read, dec, one) = (median(pipes), median(reads), median(decs), median(ones));
+        let pipes = sorted(pipes);
+        let (pipe, read, dec, one) = (pipes[REPEATS / 2], sorted(reads)[REPEATS / 2], sorted(decs)[REPEATS / 2], sorted(ones)[REPEATS / 2]);
         let (s, r) = (stored as f64 / MIB, ready as f64 / MIB);
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         println!(
-            "| {name} | {} | {s:.1} | {r:.1} | {:.1} | {:.0} | {:.1} | {:.0} | {:.0} | {:.1} | {:.0} |",
+            "| {name} | {} | {} | {} | {s:.1} | {:.1} | {r:.1} | {:.1} | {:.1} | {:.0} | {:.1} | {:.1} | {:.1} | {:.0} |",
+            if gap.is_some() { "grouped" } else { "per blob" },
             entries.len(),
+            plan.groups.len(),
+            read_bytes as f64 / MIB,
             ms(read),
-            read_bytes as f64 / MIB / read.as_secs_f64(),
             ms(dec),
-            r / dec.as_secs_f64(),
             r / one.as_secs_f64(),
             ms(pipe),
+            ms(pipes[0]),
+            ms(pipes[REPEATS - 1]),
             r / pipe.as_secs_f64()
         );
     }
 }
 
-const READ_HEAD: &str = "| Set | Blobs | On disk MiB | Ready MiB | Read ms | Read MiB/s (disk) | Decode ms (job threads) | Decode MiB/s ready (job threads) | Decode MiB/s ready (1 thread) | Read+decode ms | Ready for upload MiB/s |\n|---|---|---|---|---|---|---|---|---|---|---|";
+const READ_HEAD: &str = "| Set | Reads | Blobs | Read requests | On disk MiB | Read MiB (aligned, with gaps) | Ready MiB | Read ms | Decode ms (job threads) | Decode MiB/s ready (1 thread) | Read+decode ms (median of 7) | fastest | slowest | Ready for upload MiB/s |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
+
+/// Blobs closer than this share a read (`--gap-kib`). Reading 256 KiB more
+/// costs about as much as one more request on this disk.
+const GAP: u64 = 256 << 10;
 
 fn read(cache: &Path, n: usize) -> Result<()> {
     let store = Store::open_layout(&store::index_path(cache))?;
     let b = Bench::new(cache, &store)?;
     println!("read backend: {}, {} job threads", b.io.backend_name(), std::thread::available_parallelism().map_or(0, |n| n.get()) - 1);
     println!("{READ_HEAD}");
-    b.row("textures", &sample(&store, KIND_TEXTURE, n));
-    b.row("meshes", &sample(&store, KIND_MESH, n));
+    for gap in [None, Some(GAP)] {
+        b.row("textures", &sample(&store, KIND_TEXTURE, n), gap);
+        b.row("meshes", &sample(&store, KIND_MESH, n), gap);
+    }
     Ok(())
 }
 
@@ -629,10 +649,146 @@ fn sector(cache: &Path, game: &Path, list_cache: &Path) -> Result<()> {
     println!("{READ_HEAD}");
     for (name, kind) in [("meshes", KIND_MESH), ("materials", KIND_MATERIAL), ("textures", KIND_TEXTURE)] {
         let part: Vec<IndexEntry> = all.iter().filter(|e| e.kind == kind).copied().collect();
-        b.row(name, &part);
+        for gap in [None, Some(GAP)] {
+            b.row(name, &part, gap);
+        }
     }
-    b.row("all, one batch", &all);
+    // The load number, both ways, twice over so that a slow stretch of the
+    // PC does not fall on one of them only.
+    for _ in 0..2 {
+        for gap in [None, Some(GAP)] {
+            b.row("all, one batch", &all, gap);
+        }
+    }
 
+    Ok(())
+}
+
+// ---------------------------------------------------------------- shuffle
+
+/// zstd alone against the block-field shuffle + zstd, on the texture sample.
+fn shuffle(cache: &Path, n: usize) -> Result<()> {
+    let store = Store::open_layout(&store::index_path(cache))?;
+    let mut dec = Decoder::new()?;
+    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    for e in sample(&store, KIND_TEXTURE, n) {
+        let raw = store.blob(&e, &mut dec)?.to_vec();
+        let name = TextureView::new(&raw).and_then(|v| v.format()).map_or("other".to_string(), |f| format!("{f:?}"));
+        blobs.push((name, raw));
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    println!("| Level | Format | Textures | Ready MiB | zstd MiB | shuffle + zstd MiB | Change | Encode s (zstd / shuffle + zstd, all cores) | Decode 1 thread MiB/s (zstd / shuffle + zstd) | Decode job threads ms (zstd / shuffle + zstd) |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for level in [3, 9] {
+        let t = Instant::now();
+        let plain: Vec<Vec<u8>> = blobs.par_iter().map(|(_, b)| zstd::bulk::compress(b, level).expect("zstd")).collect();
+        let plain_s = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let packed: Vec<(u8, Vec<u8>)> = blobs
+            .par_iter()
+            .map(|(_, b)| match codec::tex_shuffle(b) {
+                Some(s) => (store::CODEC_TEX, zstd::bulk::compress(&s, level).expect("zstd")),
+                None => (CODEC_ZSTD, zstd::bulk::compress(b, level).expect("zstd")),
+            })
+            .collect();
+        let packed_s = t.elapsed().as_secs_f64();
+        // Every blob must come back byte for byte.
+        for ((_, b), (c, p)) in blobs.iter().zip(&packed) {
+            anyhow::ensure!(dec.decode(*c, p, b.len())? == &b[..], "shuffle round trip failed");
+        }
+        let ready: usize = blobs.iter().map(|(_, b)| b.len()).sum();
+        let (mut one_plain, mut one_packed, mut jobs_plain, mut jobs_packed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..7 {
+            let t = Instant::now();
+            for ((_, b), p) in blobs.iter().zip(&plain) {
+                black_box(dec.decode(CODEC_ZSTD, p, b.len())?.as_ptr());
+            }
+            one_plain.push(t.elapsed().as_secs_f64());
+            let t = Instant::now();
+            for ((_, b), (c, p)) in blobs.iter().zip(&packed) {
+                black_box(dec.decode(*c, p, b.len())?.as_ptr());
+            }
+            one_packed.push(t.elapsed().as_secs_f64());
+            let par = |f: &(dyn Fn(usize) + Sync)| {
+                let t = Instant::now();
+                (0..blobs.len()).into_par_iter().for_each(f);
+                t.elapsed().as_secs_f64()
+            };
+            jobs_plain.push(par(&|i| DEC.with(|d| { black_box(d.borrow_mut().decode(CODEC_ZSTD, &plain[i], blobs[i].1.len()).expect("decode").as_ptr()); })));
+            jobs_packed.push(par(&|i| DEC.with(|d| { black_box(d.borrow_mut().decode(packed[i].0, &packed[i].1, blobs[i].1.len()).expect("decode").as_ptr()); })));
+        }
+        let mut by: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
+        for (((name, b), p), (_, q)) in blobs.iter().zip(&plain).zip(&packed) {
+            for key in [name.as_str(), "~all"] {
+                let v = by.entry(key).or_default();
+                v[0] += 1;
+                v[1] += b.len();
+                v[2] += p.len();
+                v[3] += q.len();
+            }
+        }
+        for (name, v) in by {
+            let timing = if name == "~all" {
+                let r = ready as f64 / MIB;
+                format!("{plain_s:.2} / {packed_s:.2} | {:.0} / {:.0} | {:.1} / {:.1}", r / median(one_plain.clone()), r / median(one_packed.clone()), median(jobs_plain.clone()) * 1000.0, median(jobs_packed.clone()) * 1000.0)
+            } else {
+                " | | ".to_string()
+            };
+            println!("| {level} | {} | {} | {:.1} | {:.2} | {:.2} | {:+.1}% | {timing} |", name.trim_start_matches('~'), v[0], v[1] as f64 / MIB, v[2] as f64 / MIB, v[3] as f64 / MIB, (v[3] as f64 / v[2] as f64 - 1.0) * 100.0);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- exactcost
+
+/// What storing every texture that is not block-compressed exactly would
+/// cost, against what the cache at `cache` holds for them now.
+fn exactcost(cache: &Path, game: &Path) -> Result<()> {
+    let store = Store::open_layout(&store::index_path(cache))?;
+    let vfs = Vfs::open(game)?;
+    let mut seen = HashSet::new();
+    let list: Vec<(String, IndexEntry)> = store
+        .entries()
+        .iter()
+        .filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc) && seen.insert(e.key))
+        .map(|e| (store.path(e).to_string(), *e))
+        .collect();
+    // (textures, source pixel bytes, exact stored bytes at zstd 3, 16-bit two-channel count and bytes)
+    let sums = list
+        .par_iter()
+        .map(|(p, _)| {
+            let Ok(t) = vfs.texture(p, 16384) else { return [0usize; 5] };
+            if t.format.is_bc() {
+                return [0; 5];
+            }
+            let blob = wts_cook::blob::texture_blob(&wts_cook::texture::as_it_is(&t));
+            let stored = zstd::bulk::compress(&blob, 3).map_or(blob.len(), |z| z.len());
+            let rg: usize = t.rg16.iter().map(Vec::len).sum();
+            [1, t.bytes(), stored, usize::from(rg > 0), rg]
+        })
+        .reduce(|| [0; 5], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+    let now: u64 = list.iter().map(|(_, e)| u64::from(e.stored_len)).sum();
+    let now_ready: u64 = list.iter().map(|(_, e)| u64::from(e.raw_len)).sum();
+    let total = dir_size(&cache.join("packs"));
+    println!("| Textures not block-compressed | Source pixels MiB | In the cache now MiB (ready / stored) | Exact, stored with zstd 3 MiB | Extra on disk MiB | Cache now GiB | 16-bit two-channel textures | their 16-bit bytes MiB |");
+    println!("|---|---|---|---|---|---|---|---|");
+    println!(
+        "| {} (of {} unique entries listed) | {:.1} | {:.1} / {:.1} | {:.1} | {:+.1} | {:.3} | {} | {:.1} |",
+        sums[0],
+        list.len(),
+        sums[1] as f64 / MIB,
+        now_ready as f64 / MIB,
+        now as f64 / MIB,
+        sums[2] as f64 / MIB,
+        (sums[2] as f64 - now as f64) / MIB,
+        total as f64 / MIB / 1024.0,
+        sums[3],
+        sums[4] as f64 / MIB
+    );
     Ok(())
 }
 
@@ -650,7 +806,9 @@ fn main() -> Result<()> {
         Some("codecs") => codecs(&cache, n),
         Some("texerr") => texerr(&cache, &game),
         Some("sector") => sector(&cache, &game, &list_cache),
-        _ => bail!("usage: loadbench classes|read|codecs|texerr|sector [--cache DIR] [--game DIR] [--n N]"),
+        Some("shuffle") => shuffle(&cache, n),
+        Some("exactcost") => exactcost(&cache, &game),
+        _ => bail!("usage: loadbench classes|read|codecs|texerr|sector|shuffle|exactcost [--cache DIR] [--game DIR] [--n N]"),
     }
 }
 

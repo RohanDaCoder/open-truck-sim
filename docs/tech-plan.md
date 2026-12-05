@@ -258,9 +258,12 @@ Milestone: M0 a plain async layer (threads + `ReadFile`); M1 IoRing/io_uring bac
 ### 2.3 GPU decompression
 
 Decided from measurements (2026-12-05, `docs/bench-cook.md`): **no GPU decompression.** Cooked
-blobs are wrapped in `zstd` and decoded on job threads: level 9 for textures and materials,
-and for meshes a meshoptimizer index filter (triangle list and meshlet vertex lists) followed by
-level 19. On the ATS cache that is 10.26 GiB against 11.24 GiB at level 3.
+blobs are wrapped in `zstd` level 3 and decoded on job threads. Block-compressed textures get
+a lossless block-field shuffle first (the lossless step of Microsoft's Game Asset Conditioning
+Library, our own code), which takes the ATS cache from 11.24 to 10.39 GiB for no cook time.
+`wts-cook all --small` is the opt-in smaller setting (zstd 9; meshes through a meshoptimizer
+index filter + zstd 19) at about three times the cold cook time. Loaders should fetch blobs
+with `store::read_plan`: grouped reads took the first gate-route sector from 0.6 to 0.4 s.
 
 Why zstd on the CPU is enough:
 - Decode runs at about 1 GiB/s of ready bytes per thread and 10 to 19 GiB/s across the job
@@ -288,7 +291,8 @@ Revisit only if Tracy shows decode above 10% of streaming job time on the gate r
 stall traced to it. Rate-distortion re-encoding of textures is out: it would change pixels of
 textures the game ships already compressed.
 
-Milestone: done at M1 (zstd 9, mesh filter + zstd 19); nothing planned after.
+Milestone: done at M1 (zstd 3 + texture shuffle, grouped reads); nothing planned after.
+
 
 ### 2.4 Texture streaming and virtual textures
 

@@ -34,8 +34,13 @@ pub use texture::{CookedTexture, cook_texture};
 
 /// Bumped whenever a cooked layout or the cooking itself changes.
 ///
-/// 2: mesh blobs carry their triangle corners in the order the index codec
-/// stores them ([`codec::canonical_mesh`]); two-channel 16-bit textures narrow
+/// 2: with the mesh filter on, mesh blobs carry their triangle corners in the
+/// order the index codec stores them ([`codec::canonical_mesh`]); two-channel 16-bit textures narrow
 /// to 8 bits by rounding before BC7; pack entries may use `store::CODEC_MESH`.
-pub const COOK_VERSION: u32 = 2;
+///
+/// 3: materials and blobs of at most 4 KiB live in their own pack
+/// (`store::SMALL_PACK`); textures that are not block-compressed are stored
+/// as they are, no BC7; pack entries may use `store::CODEC_TEX`.
+pub const COOK_VERSION: u32 = 3;
+
 

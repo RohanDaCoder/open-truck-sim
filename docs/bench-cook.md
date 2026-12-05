@@ -6,12 +6,131 @@ exact. Timings moved by up to 3x between single runs, so each timing below is th
 passes inside one run, and differences under about 20% are noise.
 
 - Baseline: the cooker at commit 5e3ffa4 (every blob zstd level 3), cooked into a scratch cache.
-- After: cooker version 2 (textures and materials zstd 9, meshes index filter + zstd 19).
+- After (round 1): cooker version 2 (textures and materials zstd 9, meshes index filter + zstd 19).
 - Both cooks cover the same scope: every model, material and texture the ATS sector files name.
 - Read backend: `wts-jobs` unbuffered reads, "overlapped + completion port", 31 job threads.
 - "Ready" means decoded cooked bytes: the form the renderer copies to the GPU without more work.
 
-## Cook
+## Round 2: cooker version 3, the current default
+
+Measured later on 2026-12-05, same tools, with two to three other heavy jobs running on the PC
+the whole time. The sections after this one are round 1 and stay as measured; their "after"
+setting (zstd 9, mesh index filter + zstd 19) is now the opt-in `wts-cook all --small`.
+
+What changed against the baseline cook (commit 5e3ffa4):
+
+- zstd stays at level 3 for everything (cold cook time counts for more than disk, owner decision).
+- Block-compressed textures go through a lossless block-field shuffle before zstd (below).
+- Textures that are not block-compressed are stored exactly as the game ships them, every
+  level, no BC7. Two-channel 16-bit normals keep their 16 bits (`Format::Rg16`).
+- Materials and every blob of at most 4 KiB go to their own pack, `packs/pack-small.wtsp`
+  (51 MiB for ATS), and `store::read_plan` groups nearby blobs into one read.
+
+### Cook
+
+| | Baseline | Version 3 default |
+|---|---|---|
+| Cold cook (empty cache), every run | 30.7 s | 34.0 s, 47.5 s (and 37.0 s, 51.2 s before the shuffle was on) |
+| of which models / textures, fastest run | 13.0 s / 14.2 s | 17.3 s / 13.6 s |
+| Warm cook (nothing changed) | 2.3, 2.5, 5.2 s | 2.4, 2.9 s |
+| Cache size | 11.238 GiB | 10.390 GiB (7.5% smaller) |
+| Textures stored | 9.203 GiB | 8.359 GiB |
+| Entries / failed / missing | 146,874 / 0 / 2 | 146,874 / 0 / 2 (the same two) |
+| `wts-cook verify` | not run | 0 bad, 21.87 GiB decoded in 3.69 s |
+
+The cooker does no more work than the baseline did: the shuffle is one pass over the bytes
+(0.07 s against 0.08 s for the 500-texture sample on all cores) and the exact textures skip the
+BC7 encoder. The cold cook times above still came out 3 to 20 s over the baseline's 30.7 s. The
+same build gave 34.0 and 47.5 s for the same work, so the spread is the load on the PC, and
+this session cannot show the cook is within noise of 31 s more tightly than "34 s on its best
+run". The models stage does the same work as the baseline (same 1.990 GiB stored) and ran
+13.0 to 23.3 s.
+
+### Block-field shuffle against plain zstd (500 textures, 190.8 MiB ready)
+
+Inside each mip level the fields of the BC blocks are regrouped: all first endpoints, then all
+second endpoints, then all index bits. Same bytes in another order, undone after zstd on load.
+The idea and groupings follow the lossless "shuffle" step of Microsoft's Game Asset
+Conditioning Library (MIT), whose README gives "up to a relative 10% reduction"; the code is
+our own (`codec::tex_shuffle`). Every blob of the sample was checked to come back byte for byte.
+
+| zstd level | Format | Textures | zstd MiB | shuffle + zstd MiB | Change |
+|---|---|---|---|---|---|
+| 3 | BC1 | 163 | 13.68 | 12.51 | -8.6% |
+| 3 | BC3 | 219 | 68.28 | 58.95 | -13.7% |
+| 3 | BC4 | 48 | 2.46 | 2.45 | -0.3% |
+| 3 | BC5 | 68 | 37.19 | 36.34 | -2.3% |
+| 3 | all 500 | 500 | 121.62 | 110.26 | -9.3% |
+| 9 | all 500 | 500 | 117.25 | 108.15 | -7.8% |
+
+| | zstd 3 | shuffle + zstd 3 |
+|---|---|---|
+| Encode, 500 textures, all cores | 0.07 s | 0.08 s |
+| Decode, 1 thread (level 3 run / level 9 run) | 924 / 942 MiB/s | 735 / 922 MiB/s |
+| Decode, job threads, 190.8 MiB (level 3 run / level 9 run) | 33.0 / 21.8 ms | 35.9 / 23.6 ms |
+| Whole ATS cache | 11.235 GiB | 10.390 GiB |
+
+Shuffle + zstd 3 stores less than plain zstd 9 (110.26 against 117.25 MiB) at the cook speed
+of level 3. The decode costs 2 to 20% more per thread. Adopted as the default because the
+sector load below is not slower with it; `--no-tex-shuffle` turns it off. BC4 and BC5 gain
+little; BC7 has no layout here and is left alone (ATS has no BC7 sources).
+
+### First sector of the gate route, per-blob against grouped reads
+
+The same sector set as in round 1 (7,337 blobs, 1,877 MiB ready). "Per blob" is the round 1
+method: one 4 KiB-aligned read per blob. "Grouped" merges blobs of one pack that lie within
+256 KiB of each other into one read of at most 16 MiB. Each cell is the median of 7 passes;
+the plain and the shuffled cache were run alternately, two runs each with two rows each, so
+every variant has four medians (28 passes).
+
+Read + decode, whole sector in one batch, ms:
+
+| Cache | Reads | Requests | Read MiB | Four medians | Median of those | Fastest and slowest single pass |
+|---|---|---|---|---|---|---|
+| plain zstd 3 | per blob | 7,338 | 1,197 | 773, 809, 834, 719 | 791 | 612 to 2,004 |
+| plain zstd 3 | grouped | 2,355 | 1,268 | 409, 566, 625, 359 | 487 | 342 to 1,530 |
+| shuffle + zstd 3 (default) | per blob | 7,337 | 1,080 | 738, 802, 661, 805 | 770 | 552 to 1,794 |
+| shuffle + zstd 3 (default) | grouped | 2,297 | 1,149 | 373, 417, 392, 408 | **400** | 335 to 2,346 |
+
+The load number is 0.40 s (four medians 0.37 to 0.42 s) against 0.60 s for the round 1
+baseline and against 0.66 to 0.83 s for per-blob reads in these same runs. The PC was busier
+than in round 1: per-blob reads of the plain cache took 0.72 to 0.83 s here and 0.60 s then.
+Single passes still spike to 1 to 2 s when another job takes the disk or the cores.
+
+By class, shuffled cache, one run (median, fastest to slowest pass, ms):
+
+| Set | Reads | Requests | Read ms | Read + decode ms |
+|---|---|---|---|---|
+| meshes | per blob | 1,468 | 139.5 | 143.8 (123.0 to 160.5) |
+| meshes | grouped | 750 | 91.0 | 100.9 (89.6 to 106.9) |
+| materials | per blob | 3,717 | 200.6 | 207.6 (176.3 to 244.3) |
+| materials | grouped | 2 | 4.7 | 12.3 (12.0 to 33.6) |
+| textures | per blob | 2,152 | 369.8 | 438.3 (324.8 to 1,452.6) |
+| textures | grouped | 1,545 | 323.2 | 764.9 (455.2 to 1,055.4) |
+
+Materials were the cost: 3,717 requests for 1.3 MiB became 2 requests of 20 MiB and went from
+about 205 ms to 12 ms. The texture rows of this run are too noisy to rank (the other run had
+grouped textures at 297 ms against 401 ms per blob on the plain cache).
+
+The number still includes and leaves out what round 1 lists. The grouped read plan lives in
+`wts-cook` (`store::read_plan`) and the bench; the engine's own loader does not use it yet.
+
+### Exact textures
+
+ATS: the 36 textures that are not block-compressed are now stored as BGRA8 with every source
+level: 0.035 GiB ready and 0.004 GiB on disk, where the BC7 versions took 0.009 and 0.002.
+Their error is zero by construction (the source bytes are copied).
+
+ETS2, counted from the game files against its existing cache (cooker version 1, 24.965 GiB):
+
+| Textures not block-compressed | Source pixels | In the cache now as BC7 (ready / stored) | Stored exactly with zstd 3 | Extra on disk |
+|---|---|---|---|---|
+| 909 | 3,361.2 MiB | 840.4 / 177.7 MiB | 393.9 MiB | +216.1 MiB (0.85% of the cache) |
+
+6 of the 909 are the two-channel 16-bit truck normals (31.0 MiB of 16-bit levels). The ETS2
+cache itself was not re-cooked in this session.
+
+## Cook (round 1)
 
 | | Baseline | After |
 |---|---|---|

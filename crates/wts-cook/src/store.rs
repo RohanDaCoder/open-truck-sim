@@ -3,6 +3,7 @@
 //! ```text
 //! <cache>/index.wtsi            flat index, memory-mapped
 //! <cache>/packs/pack-0000.wtsp  cooked blobs, appended, each on a 16-byte boundary
+//! <cache>/packs/pack-small.wtsp materials and blobs of at most 4 KiB, same form
 //! <cache>/report.txt            what the last cook skipped or failed on
 //! ```
 //!
@@ -47,6 +48,9 @@ pub const CODEC_ZSTD: u8 = 1;
 /// Mesh blobs: `u32` stream length, then one zstd frame of the
 /// [`crate::codec::mesh_pack`] stream.
 pub const CODEC_MESH: u8 = 2;
+/// zstd over a block-compressed texture blob whose block fields were
+/// regrouped ([`crate::codec::tex_shuffle`]).
+pub const CODEC_TEX: u8 = 3;
 
 pub const STATUS_OK: u8 = 0;
 /// The source did not parse or cook; kept so an unchanged source is not retried.
@@ -94,8 +98,55 @@ pub fn index_path(cache: &Path) -> PathBuf {
     cache.join("index.wtsi")
 }
 
+/// The pack number of the small-blob pack: every material and every other
+/// blob of at most [`SMALL_MAX`] stored bytes. Kept apart so that the
+/// thousands of tiny blobs a sector names sit close together and a loader
+/// gets them with a few reads ([`read_plan`]).
+pub const SMALL_PACK: u16 = u16::MAX;
+pub const SMALL_MAX: usize = 4096;
+
 pub fn pack_path(cache: &Path, pack: u16) -> PathBuf {
+    if pack == SMALL_PACK {
+        return cache.join("packs").join("pack-small.wtsp");
+    }
     cache.join("packs").join(format!("pack-{pack:04}.wtsp"))
+}
+
+/// One read of a pack file that covers several blobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadGroup {
+    pub pack: u16,
+    /// Start and length of the read, both multiples of 4096.
+    pub offset: u64,
+    pub len: usize,
+    /// (position in the entry list, byte offset of the stored blob in the read).
+    pub items: Vec<(usize, usize)>,
+}
+
+/// Groups the stored blobs of `entries` into reads. Blobs of one pack whose
+/// 4 KiB-aligned ranges lie within `gap` bytes of each other share a read, up
+/// to `max_len` bytes per read; the bytes between them are read and ignored.
+/// A read costs a fixed amount however small it is, so one read over a
+/// region of small blobs beats one read per blob (docs/bench-cook.md).
+pub fn read_plan(entries: &[IndexEntry], gap: u64, max_len: usize) -> Vec<ReadGroup> {
+    let mut order: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].status == STATUS_OK).collect();
+    order.sort_by_key(|&i| (entries[i].pack, entries[i].offset));
+    let mut groups: Vec<ReadGroup> = Vec::new();
+    for i in order {
+        let e = &entries[i];
+        let start = e.offset / 4096 * 4096;
+        let end = (e.offset + u64::from(e.stored_len)).next_multiple_of(4096);
+        if let Some(g) = groups.last_mut() {
+            let g_end = g.offset + g.len as u64;
+            if g.pack == e.pack && start <= g_end + gap && (end.max(g_end) - g.offset) as usize <= max_len {
+                g.len = (end.max(g_end) - g.offset) as usize;
+                g.items.push((i, (e.offset - g.offset) as usize));
+                continue;
+            }
+        }
+        groups.push(ReadGroup { pack: e.pack, offset: start, len: (end - start) as usize, items: vec![(i, (e.offset - start) as usize)] });
+    }
+    groups
 }
 
 /// Writes the index atomically (temporary file, then rename).
@@ -169,6 +220,14 @@ impl Decoder {
                 ensure!(n == stream_len, "decoded {n} stream bytes, entry says {stream_len}");
                 crate::codec::mesh_unpack(&self.tmp[..stream_len], out)?;
             }
+            CODEC_TEX => {
+                if self.tmp.len() < raw_len {
+                    self.tmp.resize(raw_len, 0);
+                }
+                let n = self.ctx.decompress_to_buffer(src, &mut self.tmp[..raw_len])?;
+                ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
+                crate::codec::tex_unshuffle(&self.tmp[..raw_len], out)?;
+            }
             c => bail!("codec {c} is not known"),
         }
         Ok(&bytemuck::cast_slice::<u128, u8>(&self.buf)[..raw_len])
@@ -179,6 +238,7 @@ impl Decoder {
 pub struct Store {
     index: Mmap,
     packs: Vec<Option<Mmap>>,
+    small: Option<Mmap>,
 }
 
 /// Opens the cache whose index file is `index` (`<cache>/index.wtsi`).
@@ -223,7 +283,12 @@ impl Store {
                 _ => None,
             });
         }
-        Ok(Store { index: map, packs })
+        let small = match File::open(pack_path(cache, SMALL_PACK)) {
+            // SAFETY: as above.
+            Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => Some(unsafe { Mmap::map(&f)? }),
+            _ => None,
+        };
+        Ok(Store { index: map, packs, small })
     }
 
     pub fn header(&self) -> IndexHeader {
@@ -264,7 +329,7 @@ impl Store {
         if e.status != STATUS_OK {
             return None;
         }
-        let pack = self.packs.get(usize::from(e.pack))?.as_ref()?;
+        let pack = if e.pack == SMALL_PACK { self.small.as_ref()? } else { self.packs.get(usize::from(e.pack))?.as_ref()? };
         pack.get(e.offset as usize..e.offset as usize + e.stored_len as usize)
     }
 
@@ -322,13 +387,19 @@ impl PackWriter {
         Ok(w)
     }
 
+    /// The writer of the small-blob pack ([`SMALL_PACK`]), continuing at `end`.
+    pub fn open_small(cache: &Path, end: u64) -> Result<Self> {
+        Self::open(cache, Some((SMALL_PACK, end)))
+    }
+
     pub fn pack_count(&self) -> u32 {
         u32::from(self.pack) + 1
     }
 
     /// Writes one blob; returns (pack, offset).
     pub fn append(&mut self, bytes: &[u8]) -> Result<(u16, u64)> {
-        if self.offset > 0 && self.offset + bytes.len() as u64 > PACK_ROLL {
+        if self.pack != SMALL_PACK && self.offset > 0 && self.offset + bytes.len() as u64 > PACK_ROLL {
+
             self.file.flush()?;
             self.pack += 1;
             let path = pack_path(&self.cache, self.pack);
