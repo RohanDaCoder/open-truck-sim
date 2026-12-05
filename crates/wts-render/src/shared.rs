@@ -84,6 +84,26 @@ pub struct SharedMaterial {
     pub texture: Option<SharedTexture>,
     /// Draws with this material are left out.
     pub hidden: bool,
+    /// What the light needs beyond the base texture.
+    pub shading: SharedShading,
+}
+
+/// The part of `scene::Shading` a streamed material carries: the formulas that
+/// need no second UV set or vertex colour (`FX_DIF`, `FX_LEAVES`, `FX_GRASS`),
+/// the leaves mask and the light attributes.
+#[derive(Clone)]
+pub struct SharedShading {
+    pub kind: u32,
+    pub mask: Option<SharedTexture>,
+    pub add_ambient: f32,
+    pub specular: [f32; 3],
+    pub shininess: f32,
+}
+
+impl Default for SharedShading {
+    fn default() -> Self {
+        SharedShading { kind: crate::gpu_types::FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 }
+    }
 }
 
 /// A curve for [`SharedChunk::bend_curve`]: a Hermite curve in 32-bit from
@@ -322,6 +342,8 @@ pub(crate) struct MatEntry {
     pub element: u32,
     /// Texture slot it holds a reference to, or `NO_TEXTURE`.
     pub tex: u32,
+    /// The same for the leaves mask.
+    pub mask: u32,
     pub value: Material,
     pub seq: u64,
 }
@@ -538,12 +560,26 @@ impl Renderer {
             Some(t) => self.tex_acquire(t.key, &t.tex, Some(level))?,
             None => NO_TEXTURE,
         };
+        let mask = match &m.shading.mask {
+            Some(t) => match self.tex_acquire(t.key, &t.tex, Some(level)) {
+                Ok(s) => s,
+                Err(e) => {
+                    if tex != NO_TEXTURE {
+                        self.tex_release(tex);
+                    }
+                    return Err(e);
+                }
+            },
+            None => NO_TEXTURE,
+        };
         let reserve = self.config.reserve.unwrap_or_default().as_array();
         let element = match self.alloc_range_at(A_MAT, 1, reserve[A_MAT], false) {
             Ok(e) => e,
             Err(e) => {
-                if tex != NO_TEXTURE {
-                    self.tex_release(tex);
+                for t in [tex, mask] {
+                    if t != NO_TEXTURE {
+                        self.tex_release(t);
+                    }
                 }
                 return Err(e);
             }
@@ -552,9 +588,16 @@ impl Renderer {
             self.mats.push(None);
             self.mats.len() as u32 - 1
         });
-        // One texture per streamed material so far: the extra layers of scene.rs are not streamed yet.
-        let value = Material::plain(tex, m.flags, m.tint);
-        self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, value, seq: self.next_seq });
+        // The base texture and the leaves mask: the other extra layers of scene.rs need the
+        // second UV set and the vertex colour, which streamed meshes do not carry yet.
+        let s = &m.shading;
+        let value = Material {
+            m: [tex, m.flags, mask, NO_TEXTURE],
+            tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
+            k: [s.kind, 0, 0, 0],
+            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess],
+        };
+        self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, mask, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, ELEM[A_MAT], JobKind::Mat { slot });
         Ok((slot, element))
@@ -572,8 +615,10 @@ impl Renderer {
             self.cancel_jobs(|j| matches!(&j.kind, JobKind::Mat { slot: s } if *s == slot));
         }
         self.arenas[A_MAT].ranges.free(e.element, 1);
-        if e.tex != NO_TEXTURE {
-            self.tex_release(e.tex);
+        for t in [e.tex, e.mask] {
+            if t != NO_TEXTURE {
+                self.tex_release(t);
+            }
         }
         self.mat_free.push(slot);
     }
@@ -714,10 +759,12 @@ impl Renderer {
             }
             let d = sector.ground_distance(cam) as f32;
             for &m in &c.mats {
-                let t = self.mats[m as usize].as_ref().unwrap().tex;
-                if t != NO_TEXTURE {
-                    let e = self.tex[t as usize].as_mut().unwrap();
-                    e.dist = e.dist.min(d);
+                let entry = self.mats[m as usize].as_ref().unwrap();
+                for t in [entry.tex, entry.mask] {
+                    if t != NO_TEXTURE {
+                        let e = self.tex[t as usize].as_mut().unwrap();
+                        e.dist = e.dist.min(d);
+                    }
                 }
             }
         }

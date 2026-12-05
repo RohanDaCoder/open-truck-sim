@@ -190,6 +190,17 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 match &item.data {
                     ItemData::Prefab(pf) => {
                         println!("prefab {} variant {} parts {:?} semaphore profile {} origin {} flags {:#x}", pf.head.model, pf.head.variant, pf.head.additional_parts.iter().map(ToString::to_string).collect::<Vec<_>>(), pf.semaphore_profile, pf.head.origin_index, item.header.flags);
+                        // Corner model and ground strip of each node (what sidewalk.rs builds from).
+                        if let Some(wts_formats::map::files::DataPayload::Prefab(d)) = loaded.data.get(&item.header.uid) {
+                            println!("  look {}", d.look);
+                            for (i, u) in pf.head.node_uids.iter().enumerate() {
+                                let np = loaded.node_pos(*u).unwrap_or([0.0; 3]);
+                                let corner = d.corners.get(i).map_or(String::new(), |c| format!("{} variant {} look {}", c.model, c.variant, c.look));
+                                let ground = d.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
+                                let quads = d.quads.get(i).map_or(String::new(), |q| format!("{:?} grid {}x{} moved {}", q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.size_x, q.size_y, q.offsets.len()));
+                                println!("  node {i} at {:.1} {:.1} {:.1} | corner [{corner}] | ground {ground:.1} m {quads}", np[0], np[1], np[2]);
+                            }
+                        }
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
                     }
@@ -239,9 +250,13 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 let (fa, fb) = (fwd(a), fwd(b));
                 println!(
-                    "road {:016x} look {:10} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    "road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
                     item.header.uid,
                     road.road_look.to_string(),
+                    road.right_template_look,
+                    road.right_template_variant,
+                    road.left_template_look,
+                    road.left_template_variant,
                     road.length,
                     pa[0],
                     pa[1],
