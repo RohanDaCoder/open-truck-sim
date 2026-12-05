@@ -374,7 +374,7 @@ the same quality target.
 
 ## Against the outside research report
 
-Added 2026-12-05, after `docs/research/muse-performance-research.md` landed on main (78
+Added 2026-12-05, after `docs/research/dot-performance-research.md` landed on main (78
 candidates, 15 ranked). This section says where the two documents overlap, what that report's
 prior art does to the verdicts above, and what our numbers say about its estimates and kill
 tests. Its entries are named by its own rank ("report 4") or code ("V01").
