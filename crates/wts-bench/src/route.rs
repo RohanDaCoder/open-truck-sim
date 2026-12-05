@@ -13,6 +13,8 @@ pub const METERS_PER_MILE: f64 = 1609.344;
 pub const ATS_MAP_SCALE: f64 = 20.0;
 /// Largest allowed distance between neighbouring route points (metres).
 pub const MAX_GAP_M: f64 = 25.0;
+/// The M1 route target: 500 statute miles measured in map metres, in km.
+pub const TARGET_MAP_KM: f64 = 804.7;
 /// The M0 compare spot at Barstow (x, z).
 pub const BARSTOW: [f64; 2] = [-95850.0, 12555.0];
 
@@ -26,8 +28,14 @@ pub struct Route {
     pub camera_height_m: f64,
     pub look_ahead_m: f64,
     pub max_gap_m: f64,
+    /// Polyline length in map metres.
     pub length_m: f64,
-    pub length_mi: f64,
+    /// `length_m / 1000`: kilometres of map, the unit route targets are set in.
+    pub map_length_km: f64,
+    /// `length_m / 1609.344`: statute miles of map.
+    pub map_length_mi: f64,
+    /// `length_m * map_scale / 1609.344`: the miles the game would show.
+    pub game_length_mi: f64,
     pub points: Vec<[f64; 3]>,
     pub speed_mps: Vec<f32>,
     /// Distance along the route at each point (rebuilt on load).
@@ -44,7 +52,9 @@ pub fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 pub struct Check {
     pub points: usize,
     pub length_m: f64,
-    pub length_mi: f64,
+    pub map_km: f64,
+    /// Distinct 4 km map sectors the points fall in.
+    pub sectors: usize,
     pub max_gap_m: f64,
     pub max_gap_index: usize,
     /// Closest approach to the Barstow spot on the ground plane (metres).
@@ -67,14 +77,18 @@ impl Route {
             look_ahead_m: 40.0,
             max_gap_m: MAX_GAP_M,
             length_m: 0.0,
-            length_mi: 0.0,
+            map_length_km: 0.0,
+            map_length_mi: 0.0,
+            game_length_mi: 0.0,
             points,
             speed_mps,
             cum: Vec::new(),
         };
         r.prepare();
         r.length_m = r.measured_m();
-        r.length_mi = r.miles(r.length_m);
+        r.map_length_km = r.length_m / 1000.0;
+        r.map_length_mi = r.length_m / METERS_PER_MILE;
+        r.game_length_mi = r.length_m * r.map_scale / METERS_PER_MILE;
         r
     }
 
@@ -116,7 +130,9 @@ impl Route {
         let _ = writeln!(s, "  \"look_ahead_m\": {:?},", self.look_ahead_m);
         let _ = writeln!(s, "  \"max_gap_m\": {:?},", self.max_gap_m);
         let _ = writeln!(s, "  \"length_m\": {:.3},", self.length_m);
-        let _ = writeln!(s, "  \"length_mi\": {:.3},", self.length_mi);
+        let _ = writeln!(s, "  \"map_length_km\": {:.3},", self.map_length_km);
+        let _ = writeln!(s, "  \"map_length_mi\": {:.3},", self.map_length_mi);
+        let _ = writeln!(s, "  \"game_length_mi\": {:.3},", self.game_length_mi);
         let _ = writeln!(s, "  \"points\": [");
         for (i, p) in self.points.iter().enumerate() {
             let comma = if i + 1 < self.points.len() { "," } else { "" };
@@ -136,10 +152,6 @@ impl Route {
             std::fs::create_dir_all(dir).ok();
         }
         std::fs::write(path, s).with_context(|| path.display().to_string())
-    }
-
-    pub fn miles(&self, meters: f64) -> f64 {
-        meters * self.map_scale / METERS_PER_MILE
     }
 
     /// Polyline length measured from the points (not the stored field).
@@ -180,11 +192,12 @@ impl Route {
     }
 
     /// Measures the route and lists what is wrong with it.
-    pub fn check(&self, min_miles: f64) -> Check {
+    pub fn check(&self, min_map_km: f64) -> Check {
         let mut c = Check {
             points: self.points.len(),
             length_m: self.measured_m(),
-            length_mi: self.miles(self.measured_m()),
+            map_km: self.measured_m() / 1000.0,
+            sectors: 0,
             max_gap_m: 0.0,
             max_gap_index: 0,
             barstow_m: f64::INFINITY,
@@ -208,8 +221,12 @@ impl Route {
             c.min_speed = c.min_speed.min(v);
             c.max_speed = c.max_speed.max(v);
         }
-        if c.length_mi < min_miles {
-            c.problems.push(format!("length {:.2} mi is under {min_miles} mi", c.length_mi));
+        let mut sectors: Vec<(i32, i32)> = self.points.iter().map(|p| ((p[0] / 4000.0).floor() as i32, (p[2] / 4000.0).floor() as i32)).collect();
+        sectors.sort_unstable();
+        sectors.dedup();
+        c.sectors = sectors.len();
+        if c.map_km < min_map_km {
+            c.problems.push(format!("length {:.2} km of map is under {min_map_km} km", c.map_km));
         }
         if c.max_gap_m > self.max_gap_m {
             c.problems.push(format!("gap {:.2} m before point {} is over {} m", c.max_gap_m, c.max_gap_index, self.max_gap_m));
@@ -243,7 +260,8 @@ pub(crate) mod tests {
     fn length_gap_and_sampling() {
         let r = straight(101, 20.0);
         assert!((r.length_m - 2000.0).abs() < 1e-9);
-        assert!((r.length_mi - 2000.0 * 20.0 / METERS_PER_MILE).abs() < 1e-9);
+        assert!((r.map_length_km - 2.0).abs() < 1e-9 && (r.map_length_mi - 2000.0 / METERS_PER_MILE).abs() < 1e-9);
+        assert!((r.game_length_mi - 2000.0 * 20.0 / METERS_PER_MILE).abs() < 1e-9);
         let c = r.check(1.0);
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         assert!((c.max_gap_m - 20.0).abs() < 1e-9);
@@ -255,7 +273,7 @@ pub(crate) mod tests {
     #[test]
     fn check_flags_short_and_gappy() {
         let mut r = straight(11, 20.0);
-        assert!(!r.check(500.0).problems.is_empty());
+        assert!(!r.check(804.7).problems.is_empty());
         r.points[5][0] += 400.0;
         r.prepare();
         assert!(r.check(0.0).problems.iter().any(|p| p.contains("gap")));

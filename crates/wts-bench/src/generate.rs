@@ -7,13 +7,15 @@
 //! parsing is `rw_scsmap`'s.
 //!
 //! Method:
-//! 1. Load the sectors within reach of the spot and build a graph: one vertex
+//! 1. Load every sector of the map and build a graph: one vertex
 //!    per map node, one edge per road item, and an edge between every two nodes
 //!    of a prefab.
-//! 2. Shortest-path tree from the node nearest the spot.
-//! 3. Pick a start about 30% and an end about 70% of the wanted length away,
-//!    in different branches of the tree and as far from each other as the map
-//!    allows, so the route passes through the spot without doubling back.
+//! 2. Waypoints by farthest-point sampling over road distance, starting with the
+//!    spot, so they spread over everything its roads reach.
+//! 3. A tour: from the waypoint furthest from the spot, fly the shortest road
+//!    path to the nearest waypoint not yet visited, with roads already flown
+//!    costing four times their length. Waypoints are added until the tour is
+//!    as long as asked.
 //! 4. Sample each road as the Hermite curve between its nodes (node forward
 //!    vectors as tangents, scaled by the chord, as the world build does) and
 //!    each prefab crossing as a straight chord, at most 20 m apart.
@@ -31,7 +33,7 @@ use wts_formats::map::{Item, ItemData, Node};
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::route::{METERS_PER_MILE, Route, dist};
+use crate::route::{Route, dist};
 
 /// Sector edge in metres (same as `wts_world::map::SECTOR_SIZE`).
 const SECTOR_SIZE: f64 = 4000.0;
@@ -47,7 +49,8 @@ pub struct Options {
     pub name: String,
     pub map: String,
     pub map_scale: f64,
-    pub miles: f64,
+    /// Wanted route length in kilometres of map (not game distance).
+    pub map_km: f64,
     /// Ground position (x, z) the route passes through.
     pub through: [f64; 2],
 }
@@ -60,6 +63,7 @@ pub struct Stats {
     pub prefabs: usize,
     pub cities: usize,
     pub route_nodes: usize,
+    pub waypoints: usize,
     pub town_points: usize,
     pub load_ms: f64,
     pub path_ms: f64,
@@ -210,29 +214,89 @@ fn speeds(points: &[[f64; 3]], towns: &[([f64; 2], f64)], stats: &mut Stats) -> 
     v.into_iter().map(|s| (s * 10.0).round() as f32 / 10.0).collect()
 }
 
+struct Tree {
+    best: Vec<f64>,
+    /// Parent node and the index of the edge in the parent's adjacency list.
+    parent: Vec<(u32, u32)>,
+}
+
+const NONE: u32 = u32::MAX;
+
+/// Shortest paths from `src`. Edges flagged in `used` cost `USED_PENALTY`
+/// times their length, which steers later legs onto roads not yet flown.
+fn dijkstra(g: &Graph, src: u32, used: Option<&[Vec<bool>]>, tree: &mut Tree) {
+    tree.best.fill(f64::INFINITY);
+    tree.parent.fill((NONE, 0));
+    let mut heap = BinaryHeap::new();
+    tree.best[src as usize] = 0.0;
+    heap.push(Reverse((0u64, src)));
+    while let Some(Reverse((bits, u))) = heap.pop() {
+        let d = f64::from_bits(bits);
+        if d > tree.best[u as usize] {
+            continue;
+        }
+        for (ei, &(v, w, _)) in g.adj[u as usize].iter().enumerate() {
+            let penalty = if used.is_some_and(|used| used[u as usize][ei]) { USED_PENALTY } else { 1.0 };
+            let nd = d + f64::from(w) * penalty;
+            if nd < tree.best[v as usize] {
+                tree.best[v as usize] = nd;
+                tree.parent[v as usize] = (u, ei as u32);
+                heap.push(Reverse((nd.to_bits(), v)));
+            }
+        }
+    }
+}
+
+const USED_PENALTY: f64 = 4.0;
+/// Waypoint counts tried in turn until the tour is long enough.
+const WAYPOINT_STEPS: [usize; 10] = [12, 16, 20, 24, 32, 40, 48, 64, 96, 128];
+
+/// A tour over the first `count` waypoints: starts at the waypoint furthest
+/// from the spot, then always flies to the nearest waypoint not yet visited.
+/// Returns the polyline, its length along the edges and the map nodes crossed.
+fn tour(g: &Graph, waypoints: &[u32], tree: &mut Tree) -> (Vec<[f64; 3]>, f64, usize) {
+    let mut used: Vec<Vec<bool>> = g.adj.iter().map(|a| vec![false; a.len()]).collect();
+    let mut left: Vec<u32> = waypoints.to_vec();
+    let mut cur = left.remove(1);
+    let mut points = vec![g.pos[cur as usize]];
+    let (mut length, mut crossed) = (0.0, 0);
+    let mut chain = Vec::new();
+    while !left.is_empty() {
+        dijkstra(g, cur, Some(&used), tree);
+        let (slot, &next) = left.iter().enumerate().min_by(|a, b| tree.best[*a.1 as usize].total_cmp(&tree.best[*b.1 as usize])).unwrap();
+        left.remove(slot);
+        chain.clear();
+        let mut u = next;
+        while u != cur {
+            let (p, ei) = tree.parent[u as usize];
+            chain.push((p, u, ei as usize));
+            u = p;
+        }
+        for &(a, b, ei) in chain.iter().rev() {
+            let (_, w, kind) = g.adj[a as usize][ei];
+            emit(g, a, b, kind, &mut points);
+            length += f64::from(w);
+            crossed += 1;
+            used[a as usize][ei] = true;
+            if let Some(back) = g.adj[b as usize].iter().position(|e| e.0 == a && e.2 == kind.flipped()) {
+                used[b as usize][back] = true;
+            }
+        }
+        cur = next;
+    }
+    (points, length, crossed)
+}
+
 pub fn generate(vfs: &Vfs, jobs: &Jobs, opt: &Options) -> Result<(Route, Stats)> {
     wts_trace::zone!("bench route generate");
     let mut stats = Stats::default();
     let t0 = Instant::now();
-    // 2% over the asked length: edge lengths and sampled lengths differ a little.
-    let want_m = opt.miles * METERS_PER_MILE / opt.map_scale * 1.02;
-    let reach = want_m * 0.78;
+    let want_m = opt.map_km * 1000.0;
 
     let (files, _) = vfs.list(&format!("map/{}", opt.map));
-    let stems: Vec<String> = files
-        .iter()
-        .filter_map(|f| sector_coords(f))
-        .filter(|(x, z, _)| {
-            let (x0, z0) = (f64::from(*x) * SECTOR_SIZE, f64::from(*z) * SECTOR_SIZE);
-            x0 < opt.through[0] + reach
-                && x0 + SECTOR_SIZE > opt.through[0] - reach
-                && z0 < opt.through[1] + reach
-                && z0 + SECTOR_SIZE > opt.through[1] - reach
-        })
-        .map(|(_, _, stem)| stem.to_string())
-        .collect();
+    let stems: Vec<String> = files.iter().filter_map(|f| sector_coords(f)).map(|(_, _, stem)| stem.to_string()).collect();
     if stems.is_empty() {
-        bail!("no sectors of map '{}' near {:?}", opt.map, opt.through);
+        bail!("map '{}' has no sectors", opt.map);
     }
     let parts = jobs.map(&stems, 1, &|stem| load_sector(vfs, &opt.map, stem).with_context(|| stem.clone()));
     let mut links = Links::default();
@@ -293,74 +357,36 @@ pub fn generate(vfs: &Vfs, jobs: &Jobs, opt: &Options) -> Result<(Route, Stats)>
         .min_by(|&a, &b| ground(a).total_cmp(&ground(b)))
         .context("no road nodes loaded")? as u32;
 
-    // Shortest-path tree. `branch` is the root's neighbour each path leaves by.
-    const NONE: u32 = u32::MAX;
+    // Waypoints by farthest-point sampling over road distance: the spot first,
+    // then always the road node furthest from every waypoint so far. That
+    // spreads them over everything the roads through the spot can reach.
     let n = g.pos.len();
-    let mut best = vec![f64::INFINITY; n];
-    let mut parent = vec![(NONE, Kind::Prefab); n];
-    let mut branch = vec![NONE; n];
-    let mut heap = BinaryHeap::new();
-    best[root as usize] = 0.0;
-    heap.push(Reverse((0u64, root)));
-    while let Some(Reverse((bits, u))) = heap.pop() {
-        let d = f64::from_bits(bits);
-        if d > best[u as usize] {
-            continue;
-        }
-        for &(v, w, kind) in &g.adj[u as usize] {
-            let nd = d + f64::from(w);
-            if nd < best[v as usize] {
-                best[v as usize] = nd;
-                parent[v as usize] = (u, kind);
-                branch[v as usize] = if u == root { v } else { branch[u as usize] };
-                heap.push(Reverse((nd.to_bits(), v)));
+    let mut tree = Tree { best: vec![0.0; n], parent: vec![(NONE, 0); n] };
+    dijkstra(&g, root, None, &mut tree);
+    let mut nearest = tree.best.clone();
+    let mut waypoints = vec![root];
+    let mut picked: Option<(Vec<[f64; 3]>, usize)> = None;
+    for &count in &WAYPOINT_STEPS {
+        while waypoints.len() < count {
+            let far = (0..n)
+                .filter(|&i| on_road[i] && nearest[i].is_finite())
+                .max_by(|&a, &b| nearest[a].total_cmp(&nearest[b]))
+                .context("the spot's roads lead nowhere")? as u32;
+            waypoints.push(far);
+            dijkstra(&g, far, None, &mut tree);
+            for (near, d) in nearest.iter_mut().zip(&tree.best) {
+                *near = near.min(*d);
             }
         }
-    }
-
-    let window = |lo: f64, hi: f64| -> Vec<u32> {
-        let all: Vec<u32> = (0..n as u32).filter(|&i| best[i as usize] >= want_m * lo && best[i as usize] < want_m * hi).collect();
-        let step = all.len().div_ceil(1500).max(1);
-        all.into_iter().step_by(step).collect()
-    };
-    let (starts, ends) = (window(0.30, 0.32), window(0.70, 0.73));
-    let mut pick: Option<(f64, u32, u32)> = None;
-    for &a in &starts {
-        for &b in &ends {
-            if branch[a as usize] == branch[b as usize] {
-                continue;
-            }
-            let (pa, pb) = (g.pos[a as usize], g.pos[b as usize]);
-            let apart = (pa[0] - pb[0]).hypot(pa[2] - pb[2]);
-            if pick.is_none_or(|(best_apart, _, _)| apart > best_apart) {
-                pick = Some((apart, a, b));
-            }
+        let (points, length, crossed) = tour(&g, &waypoints, &mut tree);
+        stats.waypoints = count;
+        if length >= want_m * 1.01 {
+            picked = Some((points, crossed));
+            break;
         }
     }
-    let (_, start, end) = pick.with_context(|| {
-        format!("roads through {:?} do not reach {:.0} m both ways ({} starts, {} ends)", opt.through, want_m, starts.len(), ends.len())
-    })?;
-
-    // start -> root walks the tree upward (edges flipped), root -> end downward.
-    let mut points = vec![g.pos[start as usize]];
-    let mut u = start;
-    while u != root {
-        let (p, kind) = parent[u as usize];
-        emit(&g, u, p, kind.flipped(), &mut points);
-        stats.route_nodes += 1;
-        u = p;
-    }
-    let mut down = Vec::new();
-    let mut u = end;
-    while u != root {
-        let (p, kind) = parent[u as usize];
-        down.push((p, u, kind));
-        u = p;
-    }
-    for &(a, b, kind) in down.iter().rev() {
-        emit(&g, a, b, kind, &mut points);
-        stats.route_nodes += 1;
-    }
+    let (mut points, crossed) = picked.with_context(|| format!("a tour of {} waypoints is still under {} km", stats.waypoints, opt.map_km))?;
+    stats.route_nodes = crossed;
     points.dedup_by(|b, a| dist(*a, *b) < 0.01);
     for p in &mut points {
         *p = p.map(|v| (v * 1000.0).round() / 1000.0);

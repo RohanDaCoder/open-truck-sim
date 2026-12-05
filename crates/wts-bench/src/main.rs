@@ -1,12 +1,12 @@
 //! wts-bench: the benchmark route, a dry fly-through and the frame-time gate.
 //!
-//! wts-bench route --generate [--miles 500] [--out FILE] [--game DIR] [--map usa] [--jobs N]
-//! wts-bench route --check [FILE] [--min-miles 500]
+//! wts-bench route --generate [--km 804.7] [--out FILE] [--game DIR] [--map usa] [--jobs N]
+//! wts-bench route --check [FILE] [--min-km 804.7]
 //! wts-bench fly [ROUTE] --out LOG [--dt SECONDS | --realtime]   empty frames: the runner's own cost
 //! wts-bench gate LOG [--baseline FILE]
 //!
 //! --game defaults to env WTS_GAME, else the Steam ATS folder. The route file
-//! defaults to bench/route-ats-500.json under the current folder.
+//! defaults to bench/route-ats-805km.json under the current folder.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,13 +15,13 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use wts_bench::gate;
 use wts_bench::generate::{self, Options};
-use wts_bench::route::{ATS_MAP_SCALE, BARSTOW, Route};
+use wts_bench::route::{ATS_MAP_SCALE, BARSTOW, Route, TARGET_MAP_KM};
 use wts_bench::runner::{self, Clock, FrameLog};
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
-const DEFAULT_ROUTE: &str = "bench/route-ats-500.json";
+const DEFAULT_ROUTE: &str = "bench/route-ats-805km.json";
 
 fn take(args: &mut Vec<String>, flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
@@ -33,11 +33,12 @@ fn has(args: &mut Vec<String>, flag: &str) -> bool {
     args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some()
 }
 
-fn print_check(route: &Route, path: &Path, min_miles: f64) -> bool {
-    let c = route.check(min_miles);
+fn print_check(route: &Route, path: &Path, min_km: f64) -> bool {
+    let c = route.check(min_km);
     println!("route {} ({})", route.name, path.display());
     println!("  points          {}", c.points);
-    println!("  length          {:.2} mi measured ({:.1} m of map at 1:{})", c.length_mi, c.length_m, route.map_scale);
+    println!("  map length      {:.2} km measured ({:.2} statute mi of map; {:.0} game mi at 1:{})", c.map_km, c.length_m / 1609.344, c.length_m * route.map_scale / 1609.344, route.map_scale);
+    println!("  sectors touched {}", c.sectors);
     println!("  largest gap     {:.2} m before point {} (limit {} m)", c.max_gap_m, c.max_gap_index, route.max_gap_m);
     println!("  nearest Barstow {:.1} m from x {} z {}", c.barstow_m, BARSTOW[0], BARSTOW[1]);
     println!("  speed           {:.1} to {:.1} m/s, {:.0} s at route speed", c.min_speed, c.max_speed, route.duration_s());
@@ -45,7 +46,7 @@ fn print_check(route: &Route, path: &Path, min_miles: f64) -> bool {
         println!("  FAIL: {p}");
     }
     if c.problems.is_empty() {
-        println!("  OK: at least {min_miles} mi, every segment at most {} m", route.max_gap_m);
+        println!("  OK: at least {min_km} km of map, every segment at most {} m", route.max_gap_m);
     }
     c.problems.is_empty()
 }
@@ -55,17 +56,17 @@ fn run() -> Result<bool> {
     let command = if args.is_empty() { String::new() } else { args.remove(0) };
     match command.as_str() {
         "route" => {
-            let miles = take(&mut args, "--miles").map(|m| m.parse()).transpose().context("--miles")?.unwrap_or(500.0);
+            let km = take(&mut args, "--km").map(|m| m.parse()).transpose().context("--km")?.unwrap_or(TARGET_MAP_KM);
             if has(&mut args, "--generate") {
                 wts_trace::init("main");
                 let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
                 let out = PathBuf::from(take(&mut args, "--out").unwrap_or_else(|| DEFAULT_ROUTE.into()));
                 let jobs = take(&mut args, "--jobs").and_then(|j| j.parse().ok()).unwrap_or(0);
                 let opt = Options {
-                    name: format!("ats-{miles:.0}"),
+                    name: format!("ats-{km:.0}km"),
                     map: take(&mut args, "--map").unwrap_or_else(|| "usa".into()),
                     map_scale: ATS_MAP_SCALE,
-                    miles,
+                    map_km: km,
                     through: BARSTOW,
                 };
                 let t = Instant::now();
@@ -82,14 +83,14 @@ fn run() -> Result<bool> {
                     s.path_ms
                 );
                 println!(
-                    "  {} sectors, {} nodes, {} roads, {} prefabs, {} cities; route crosses {} map nodes, {} points in town",
-                    s.sectors, s.nodes, s.roads, s.prefabs, s.cities, s.route_nodes, s.town_points
+                    "  {} sectors, {} nodes, {} roads, {} prefabs, {} cities; route crosses {} map nodes via {} waypoints, {} points in town",
+                    s.sectors, s.nodes, s.roads, s.prefabs, s.cities, s.route_nodes, s.waypoints, s.town_points
                 );
                 let back = Route::load(&out)?;
-                return Ok(print_check(&back, &out, miles));
+                return Ok(print_check(&back, &out, km));
             }
             if has(&mut args, "--check") {
-                let min = take(&mut args, "--min-miles").map(|m| m.parse()).transpose().context("--min-miles")?.unwrap_or(miles);
+                let min = take(&mut args, "--min-km").map(|m| m.parse()).transpose().context("--min-km")?.unwrap_or(km);
                 let path = PathBuf::from(args.first().cloned().unwrap_or_else(|| DEFAULT_ROUTE.into()));
                 return Ok(print_check(&Route::load(&path)?, &path, min));
             }

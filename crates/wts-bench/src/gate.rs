@@ -37,7 +37,7 @@ impl Verdict {
 
     pub fn table(&self) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "{:<16} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9}", "system (ms)", "mean", "p50", "p95", "p99", "max", "worst_fr", "at_mile");
+        let _ = writeln!(s, "{:<16} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9}", "system (ms)", "mean", "p50", "p95", "p99", "max", "worst_fr", "map_mile");
         for r in &self.rows {
             let _ = writeln!(
                 s,
@@ -128,7 +128,7 @@ mod tests {
             route: "synthetic".into(),
             clock: "fixed".into(),
             dt_s: 1.0 / 60.0,
-            miles_per_m: 20.0 / 1609.344,
+            miles_per_m: 1.0 / 1609.344,
             frames: n,
             dropped: 0,
             total_ms: (0..n).map(|i| wobble(i, 10.0)).collect(),
@@ -158,7 +158,7 @@ mod tests {
         let v = gate(&log, None);
         assert!(!v.passed());
         assert_eq!(v.rows[0].worst_frame, 4321);
-        assert!((v.rows[0].worst_mile - 4321.0 * 0.5 * 20.0 / 1609.344).abs() < 1e-3);
+        assert!((v.rows[0].worst_mile - 4321.0 * 0.5 / 1609.344).abs() < 1e-3);
         // Exactly at the limit is allowed.
         log.total_ms[4321] = 33.0;
         assert!(gate(&log, None).passed());
