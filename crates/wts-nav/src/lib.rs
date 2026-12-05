@@ -63,6 +63,13 @@ pub mod eflag {
     /// The lane's item is not joined to the main network by the map's own
     /// node topology (scenery roads, closed-off areas).
     pub const OFF_NETWORK: u16 = 128;
+    /// The lane is in the largest group of lanes that can all reach each other
+    /// driving forward (ferry and train links included): the drivable network.
+    pub const MAIN: u16 = 256;
+    /// Driving forward from the drivable network gets to this lane.
+    pub const FROM_MAIN: u16 = 512;
+    /// Driving forward from this lane gets to the drivable network.
+    pub const TO_MAIN: u16 = 1024;
 }
 
 /// Successor entries pack an edge id (low 30 bits) with how it is reached.

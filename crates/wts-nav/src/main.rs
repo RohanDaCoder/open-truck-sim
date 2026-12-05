@@ -71,7 +71,7 @@ fn open(game: &Path, jobs: usize, force: bool) -> Result<(Graph, String)> {
 
 fn hit(g: &Graph, text: &str) -> Result<Hit> {
     let (p, height) = position(text)?;
-    g.nearest(p, if height { 1.0 } else { 0.0 }).with_context(|| format!("no lane within 2 km of {text}"))
+    g.nearest_with(p, if height { 1.0 } else { 0.0 }, wts_nav::eflag::MAIN).with_context(|| format!("no lane of the drivable network within 2 km of {text}"))
 }
 
 /// Times the per-tick queries on positions spread over the whole graph.
@@ -154,8 +154,24 @@ fn run() -> Result<()> {
             let mut scratch = RouteScratch::default();
             let mut path = Vec::new();
             let t = Instant::now();
-            let Some(info) = g.route(from, to, &mut scratch, &mut path) else { bail!("no route: the two lanes are not connected in driving direction") };
+            let mut found = g.route(from, to, &mut scratch, &mut path);
             let first_ms = ms(t);
+            let (mut from, mut to) = (from, to);
+            if found.is_none() {
+                // The position may sit on a road's middle line: try the lanes beside.
+                let with_beside = |h: Hit| std::iter::once(h).chain(g.beside(h, 0.0).into_iter().flatten()).collect::<Vec<Hit>>();
+                'search: for f in with_beside(from) {
+                    for t in with_beside(to) {
+                        found = g.route(f, t, &mut scratch, &mut path);
+                        if found.is_some() {
+                            println!("no route between the nearest lanes; using lane {} -> lane {} beside them", f.edge, t.edge);
+                            (from, to) = (f, t);
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            let Some(info) = found else { bail!("no route: the two lanes are not connected in driving direction") };
             let mut times: Vec<f64> = (0..runs.max(1))
                 .map(|_| {
                     let t = Instant::now();
@@ -206,6 +222,38 @@ fn run() -> Result<()> {
             let pool = Jobs::new(jobs);
             print!("{}", build::probe(&vfs, &pool)?);
             pool.shutdown();
+        }
+        "reach" => {
+            // Where driving forward from the nearest lane (any lane) ends up.
+            let (g, _) = open(&game, jobs, false)?;
+            let (p, height) = position(&take(&mut args, "--from").context("--from x,z")?)?;
+            let start = g.nearest(p, if height { 1.0 } else { 0.0 }).context("no lane near")?;
+            let mut seen = vec![false; g.edges.len()];
+            let mut queue = vec![start.edge];
+            seen[start.edge as usize] = true;
+            let (mut count, mut main) = (0usize, 0usize);
+            let mut ends: Vec<(i64, u32)> = Vec::new();
+            while let Some(e) = queue.pop() {
+                count += 1;
+                main += usize::from(g.edges[e as usize].flags & wts_nav::eflag::MAIN != 0);
+                if !g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE) {
+                    let q = g.point(e, usize::from(g.edges[e as usize].point_count) - 1);
+                    ends.push(((((q[0] - p[0]).powi(2) + (q[2] - p[2]).powi(2)).sqrt()) as i64, e));
+                }
+                for &v in g.successors(e) {
+                    let t = link::edge(v);
+                    if !seen[t as usize] {
+                        seen[t as usize] = true;
+                        queue.push(t);
+                    }
+                }
+            }
+            println!("from lane {}: {count} lanes reached, {main} of them on the drivable network, {} ends", start.edge, ends.len());
+            ends.sort_unstable();
+            for (d, e) in ends.iter().rev().take(12) {
+                let q = g.point(*e, usize::from(g.edges[*e as usize].point_count) - 1);
+                println!("  end of lane {e} at x,z {:.0},{:.0}, {d} m away", q[0], q[2]);
+            }
         }
         "cities" => {
             let vfs = Vfs::open(&game)?;

@@ -36,14 +36,20 @@ pub struct LanePoint {
     pub distance: f32,
 }
 
+/// Search state of one edge, kept together so a visit touches one cache line.
+#[derive(Clone, Copy, Default)]
+struct Visit {
+    cost: f32,
+    estimate: f32,
+    parent: u32,
+    /// `run << 1 | closed`.
+    state: u32,
+}
+
 /// Working memory of [`Graph::route`], reused between calls.
 #[derive(Default)]
 pub struct RouteScratch {
-    cost: Vec<f32>,
-    estimate: Vec<f32>,
-    parent: Vec<u32>,
-    /// `run << 1 | closed`.
-    state: Vec<u32>,
+    visits: Vec<Visit>,
     run: u32,
     heap: BinaryHeap<Reverse<u64>>,
 }
@@ -78,6 +84,12 @@ impl Graph {
     /// differences: 1 picks the right level of a stacked interchange, 0
     /// ignores height (for a position known only on the ground plane).
     pub fn nearest(&self, p: [f64; 3], y_weight: f32) -> Option<Hit> {
+        self.nearest_with(p, y_weight, 0)
+    }
+
+    /// [`Graph::nearest`] among the lanes that have every flag of `need` set
+    /// (`eflag::MAIN` for a lane a route can start or end on).
+    pub fn nearest_with(&self, p: [f64; 3], y_weight: f32, need: u16) -> Option<Hit> {
         if self.cells.is_empty() {
             return None;
         }
@@ -110,7 +122,7 @@ impl Graph {
                             let t = if dd > 0.0 { ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0) } else { 0.0 };
                             let r = [w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t];
                             let d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-                            if d2 < best {
+                            if d2 < best && self.edges[s.edge as usize].flags & need == need {
                                 best = d2;
                                 found = Some((i, t, sx, sz));
                             }
@@ -129,6 +141,31 @@ impl Graph {
             s: s.s0 + len * t,
             distance: best.sqrt(),
             position: [f64::from(sx) * SECTOR_SIZE + f64::from(at[0]), f64::from(at[1]), f64::from(sz) * SECTOR_SIZE + f64::from(at[2])],
+        })
+    }
+
+    /// The lanes one lane width to the left and right of a hit, whatever way
+    /// they run. A position on a road's middle line is as near to the lane
+    /// that leaves as to the one that arrives; a caller that needs a route can
+    /// try these when the nearest lane gives none.
+    pub fn beside(&self, hit: Hit, y_weight: f32) -> [Option<Hit>; 2] {
+        let pts = self.local_points(hit.edge);
+        let mut along = [0.0f32, 0.0];
+        let mut left = hit.s;
+        for w in pts.windows(2) {
+            let d = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+            let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if len > 0.0 {
+                along = [d[0] / len, d[1] / len];
+            }
+            if left <= len {
+                break;
+            }
+            left -= len;
+        }
+        [-1.0f64, 1.0].map(|side| {
+            let p = [hit.position[0] - f64::from(along[1]) * 4.5 * side, hit.position[1], hit.position[2] + f64::from(along[0]) * 4.5 * side];
+            self.nearest(p, y_weight).filter(|h| h.edge != hit.edge && h.distance < 2.5)
         })
     }
 
@@ -210,55 +247,51 @@ impl Graph {
             return Some(RouteInfo { length: f64::from(to.s - from.s), expanded: 0 });
         }
         let n = self.edges.len();
-        if scratch.state.len() != n {
-            scratch.cost = vec![0.0; n];
-            scratch.estimate = vec![0.0; n];
-            scratch.parent = vec![NONE; n];
-            scratch.state = vec![0; n];
+        if scratch.visits.len() != n {
+            scratch.visits = vec![Visit::default(); n];
             scratch.run = 0;
         }
         scratch.run += 1;
         if scratch.run >= 1 << 30 {
-            scratch.state.fill(0);
+            scratch.visits.fill(Visit::default());
             scratch.run = 1;
         }
         let run = scratch.run;
-        scratch.heap.clear();
+        let visits = &mut scratch.visits;
+        let heap = &mut scratch.heap;
+        heap.clear();
         let goal = self.point(to.edge, 0);
         let pack = |f: f32, e: u32| u64::from(f.max(0.0).to_bits()) << 32 | u64::from(e);
         let src = from.edge as usize;
-        scratch.cost[src] = -from.s;
-        scratch.estimate[src] = self.start_distance(from.edge, goal);
-        scratch.parent[src] = NONE;
-        scratch.state[src] = run << 1;
-        scratch.heap.push(Reverse(pack(scratch.cost[src] + scratch.estimate[src], from.edge)));
+        visits[src] = Visit { cost: -from.s, estimate: self.start_distance(from.edge, goal), parent: NONE, state: run << 1 };
+        heap.push(Reverse(pack(visits[src].cost + visits[src].estimate, from.edge)));
         let mut expanded = 0;
         // The start edge may be entered again by going around the block.
         let mut first = true;
-        while let Some(Reverse(top)) = scratch.heap.pop() {
+        while let Some(Reverse(top)) = heap.pop() {
             let e = top as u32;
             let ei = e as usize;
-            if scratch.state[ei] == (run << 1 | 1) {
+            if visits[ei].state == (run << 1 | 1) {
                 continue;
             }
             if e == to.edge && !first {
                 path.push(e);
-                let mut at = scratch.parent[ei];
+                let mut at = visits[ei].parent;
                 while at != NONE && path.len() <= n {
                     path.push(at);
                     if at == from.edge {
                         break;
                     }
-                    at = scratch.parent[at as usize];
+                    at = visits[at as usize].parent;
                 }
                 path.reverse();
-                return Some(RouteInfo { length: f64::from(scratch.cost[ei]) + f64::from(to.s), expanded });
+                return Some(RouteInfo { length: f64::from(visits[ei].cost) + f64::from(to.s), expanded });
             }
-            let g = scratch.cost[ei];
+            let g = visits[ei].cost;
             if first && e == to.edge {
-                scratch.cost[ei] = f32::INFINITY;
+                visits[ei].cost = f32::INFINITY;
             } else {
-                scratch.state[ei] = run << 1 | 1;
+                visits[ei].state = run << 1 | 1;
             }
             first = false;
             expanded += 1;
@@ -267,17 +300,17 @@ impl Graph {
                 let t = link::edge(v);
                 let ti = t as usize;
                 let ng = g + if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
-                let seen = scratch.state[ti] >> 1 == run;
-                if seen && (scratch.state[ti] & 1 == 1 || scratch.cost[ti] <= ng) {
+                let seen = visits[ti].state >> 1 == run;
+                if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
                     continue;
                 }
                 if !seen {
-                    scratch.estimate[ti] = self.start_distance(t, goal);
+                    visits[ti].estimate = self.start_distance(t, goal);
                 }
-                scratch.state[ti] = run << 1;
-                scratch.cost[ti] = ng;
-                scratch.parent[ti] = e;
-                scratch.heap.push(Reverse(pack(ng + scratch.estimate[ti], t)));
+                visits[ti].state = run << 1;
+                visits[ti].cost = ng;
+                visits[ti].parent = e;
+                heap.push(Reverse(pack(ng + visits[ti].estimate, t)));
             }
         }
         None

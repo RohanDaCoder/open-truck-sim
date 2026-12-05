@@ -100,12 +100,12 @@ pub fn listing(g: &Graph, center: [f64; 2], radius: f64) -> String {
             continue;
         }
         let what = if e.kind == kind::ROAD {
-            format!("road {:x} lane {}{} {}", g.items[e.item as usize].uid, e.lane, if e.flags & eflag::REVERSE != 0 { " (second to first node)" } else { "" }, g.name(u32::from(e.lane_type)))
+            format!("road {:x} flags {:#x} look {} lane {}{} {}", g.items[e.item as usize].uid, g.items[e.item as usize].aux, g.looks.get(usize::from(e.def)).map_or("?", |l| g.name(l.name)), e.lane, if e.flags & eflag::REVERSE != 0 { " (second to first node)" } else { "" }, g.name(u32::from(e.lane_type)))
         } else {
             format!("prefab {} curve {} flags {:#x} priority {} blinker {} signal {} rule {}", g.name(u32::from(e.def)), e.lane, e.curve_flags, e.priority(), e.blinker(), e.semaphore, if e.traffic_rule == u16::MAX { "-" } else { g.name(u32::from(e.traffic_rule)) })
         };
         let next: Vec<String> = g.successors(id as u32).iter().map(|&v| format!("{}{}", ["", "left:", "right:", ""][link::kind(v) as usize], link::edge(v))).collect();
-        let _ = writeln!(s, "{id:>8}  {:>7.1} m  ({:.1}, {:.1}) -> ({:.1}, {:.1})  {what}  next [{}]", e.length, a[0], a[2], b[0], b[2], next.join(" "));
+        let _ = writeln!(s, "{id:>8} {}{}{} {:>7.1} m  ({:.1}, {:.1}, {:.1}) -> ({:.1}, {:.1}, {:.1})  {what}  next [{}]", if e.flags & eflag::MAIN != 0 { "M" } else if e.flags & eflag::FROM_MAIN != 0 { "f" } else if e.flags & eflag::TO_MAIN != 0 { "t" } else { "-" }, if e.flags & eflag::LEFT_HAND != 0 { "L" } else { "-" }, if e.flags & eflag::OFF_NETWORK != 0 { "X" } else { "-" }, e.length, a[0], a[1], a[2], b[0], b[1], b[2], next.join(" "));
     }
     s
 }

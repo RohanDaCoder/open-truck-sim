@@ -377,6 +377,9 @@ struct Chunk {
     no_look: usize,
     no_desc: usize,
     no_node: usize,
+    /// Prefabs placed by another origin node than the item states, and those no origin fits.
+    origin_refit: usize,
+    origin_misfit: usize,
     /// Sum and count of |polyline length / stored length - 1| over prefab curves.
     length_error: (f64, usize),
 }
@@ -481,13 +484,70 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
     // Placement: the item's first node is the descriptor's origin node (as
     // `wts-world` places the prefab model).
     let node = &ctx.nodes[node0 as usize];
-    let dir = origin.direction.map(f64::from);
-    let yaw = (-dir[0]).atan2(-dir[2]);
-    let rot = qmul(q64(node.rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
-    let at = sub(node.pos, qrot(rot, origin.position.map(f64::from)));
+    let _ = origin;
+    // The transform that puts descriptor node `o` on the item's first map
+    // node, and how far the worst other node then lands from its map node.
+    let place = |o: usize| -> ([f64; 4], P3, f64) {
+        let origin = &def.desc.nodes[o];
+        let dir = origin.direction.map(f64::from);
+        let yaw = (-dir[0]).atan2(-dir[2]);
+        let rot = qmul(q64(node.rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
+        let at = sub(node.pos, qrot(rot, origin.position.map(f64::from)));
+        let mut worst = 0.0f64;
+        for (ni, pn) in def.desc.nodes.iter().enumerate() {
+            let slot = (ni + n - o) % n;
+            if let Some(&mi) = p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)) {
+                worst = worst.max(norm(sub(add(at, qrot(rot, pn.position.map(f64::from))), ctx.nodes[mi as usize].pos)));
+            }
+        }
+        (rot, at, worst)
+    };
+    let stated = usize::from(p.origin) % n;
+    let (mut origin_used, (mut rot, mut at, mut worst)) = (stated, place(stated));
+    if worst > 1.0 {
+        // A few items name an origin that does not fit their own nodes.
+        for o in (0..n).filter(|&o| o != stated) {
+            let (r, a, w) = place(o);
+            if w < worst {
+                (origin_used, rot, at, worst) = (o, r, a, w);
+            }
+        }
+        if origin_used != stated {
+            out.origin_refit += 1;
+        }
+        if worst > 1.0 {
+            out.origin_misfit += 1;
+        }
+    }
+    // An item whose map nodes no rigid placement reaches (its nodes were
+    // moved apart in the editor): bend the curves so each node end meets
+    // its map node, blending the nodes' offsets by inverse square distance.
+    let mut pulls: Vec<(P3, P3)> = Vec::new();
+    if worst > 1.0 {
+        for (ni, pn) in def.desc.nodes.iter().enumerate() {
+            let slot = (ni + n - origin_used) % n;
+            if let Some(&mi) = p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)) {
+                let placed = add(at, qrot(rot, pn.position.map(f64::from)));
+                pulls.push((placed, sub(ctx.nodes[mi as usize].pos, placed)));
+            }
+        }
+    }
+    let warp = |q: P3| -> P3 {
+        if pulls.is_empty() {
+            return q;
+        }
+        let (mut sum, mut total) = ([0.0; 3], 0.0);
+        for (placed, delta) in &pulls {
+            let d = sub(q, *placed);
+            let w = 1.0 / (dot(d, d) + 1e-4);
+            sum = add(sum, mul(*delta, w));
+            total += w;
+        }
+        add(q, mul(sum, 1.0 / total))
+    };
     let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
     let map_node = |desc_node: usize| -> u32 {
-        let slot = (desc_node + n - usize::from(p.origin) % n) % n;
+        let slot = (desc_node + n - origin_used) % n;
         p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)).copied().unwrap_or(NONE)
     };
     let country = (node.flags >> 8) as u8;
@@ -507,6 +567,9 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
             for s in 0..=k {
                 pts.push(hermite(p0, mul(d0, len), p1, mul(d1, len), s as f64 / k as f64).0);
             }
+        }
+        for q in pts.iter_mut() {
+            *q = warp(*q);
         }
         let mut e = blank(kind::PREFAB, item);
         e.def = def.name;
@@ -630,8 +693,12 @@ struct Counts {
     no_look: usize,
     no_desc: usize,
     no_node: usize,
+    origin_refit: usize,
+    origin_misfit: usize,
     strict_links: usize,
     loose_links: usize,
+    /// Links made where a lane end and a lane start coincide on different map nodes.
+    position_links: usize,
     residual_median: f64,
     residual_p99: f64,
     curve_length_error: f64,
@@ -689,8 +756,11 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         no_look: 0,
         no_desc: 0,
         no_node: 0,
+        origin_refit: 0,
+        origin_misfit: 0,
         strict_links: 0,
         loose_links: 0,
+        position_links: 0,
         residual_median: 0.0,
         residual_p99: 0.0,
         curve_length_error: 0.0,
@@ -711,12 +781,15 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         counts.no_look += c.no_look;
         counts.no_desc += c.no_desc;
         counts.no_node += c.no_node;
+        counts.origin_refit += c.origin_refit;
+        counts.origin_misfit += c.origin_misfit;
         length_error.0 += c.length_error.0;
         length_error.1 += c.length_error.1;
     }
     counts.curve_length_error = length_error.0 / length_error.1.max(1) as f64;
 
     link_at_nodes(&mut edges, &pts, &mut links, &mut counts);
+    link_by_position(&mut edges, &pts, &mut links, &mut counts);
     {
         // The map's own topology: a road joins its two nodes, a prefab all of
         // its nodes. Items outside the largest such group cannot be reached
@@ -812,6 +885,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     }
 
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits);
+    mark_main(&mut graph);
     graph.report = report(&graph, &counts);
     Ok(graph)
 }
@@ -1225,9 +1299,11 @@ fn report(g: &Graph, c: &Counts) -> String {
     let _ = writeln!(s, "  lane changes            {}", g.succ.iter().filter(|&&v| link::kind(v) != link::CONTINUE).count());
     let _ = writeln!(s, "  end-to-start links      {}  (gap median {:.3} m, 99th percentile {:.3} m)", c.strict_links, c.residual_median, c.residual_p99);
     let _ = writeln!(s, "  links by wide tolerance {}", c.loose_links);
+    let _ = writeln!(s, "  links by position only  {}  (end and start within 1 m, same heading, not on one map node)", c.position_links);
     let _ = writeln!(s, "dead-end lanes            {}  (road {}, prefab {})", count(&|e| e.flags & eflag::DEAD_END != 0), count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::ROAD), count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::PREFAB));
     let _ = writeln!(s, "lanes nothing leads into  {}", count(&|e| e.flags & eflag::NO_PREDECESSOR != 0));
     let _ = writeln!(s, "items skipped             {} roads without a road look, {} prefabs without a descriptor, {} with a node missing", c.no_look, c.no_desc, c.no_node);
+    let _ = writeln!(s, "prefab origin node        {} items placed by another origin node than they state (the stated one leaves a node over 1 m off), {} that no origin fits", c.origin_refit, c.origin_misfit);
     let _ = writeln!(s, "ferry ports               {} linked by nearest lane, {} links with a port no lane reaches", c.ports_by_reach, c.ports_unlinked);
     let _ = writeln!(s, "prefab curve length       mean |built / stored - 1| = {:.4}", c.curve_length_error);
     let _ = writeln!(s, "components                {}", sizes.len());
@@ -1276,6 +1352,13 @@ fn report(g: &Graph, c: &Counts) -> String {
     let _ = writeln!(s, "largest, road vehicles    {:.3}% of the {road_vehicle} edges outside rail-type components", 100.0 * in_largest as f64 / road_vehicle.max(1) as f64);
     let on_network = road_vehicle - by_cause[1].1;
     let _ = writeln!(s, "largest, main network     {:.3}% of the {on_network} road-vehicle edges whose items the map joins to the main network", 100.0 * in_largest as f64 / on_network.max(1) as f64);
+    let clean = |e: &Edge| e.kind < kind::FERRY && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0;
+    let (main, of) = (count(&|e| clean(e) && e.flags & eflag::MAIN != 0), count(&clean));
+    let _ = writeln!(s, "drivable both ways        {main} of the {of} road-vehicle lanes on main-network items can all reach each other driving forward = {:.3}%", 100.0 * main as f64 / of.max(1) as f64);
+    for (name, kinds) in [("road lanes", kind::ROAD), ("prefab curves", kind::PREFAB)] {
+        let of = |f: &dyn Fn(u16) -> bool| count(&|e| e.kind == kinds && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0 && f(e.flags));
+        let _ = writeln!(s, "  {name:<14} {} drivable both ways, {} only reached from it (lead to an end), {} only lead into it (start from nothing), {} neither", of(&|f| f & eflag::MAIN != 0), of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::FROM_MAIN), of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::TO_MAIN), of(&|f| f & (eflag::FROM_MAIN | eflag::TO_MAIN) == 0));
+    }
     let _ = writeln!(s, "outside the largest       {} edges in {} components:", n - in_largest, sizes.len().saturating_sub(1));
     for (i, (comps, edges, list)) in by_cause.iter_mut().enumerate() {
         let _ = writeln!(s, "  {:>7} edges {:>6.3}%  {:>6} components  {}", edges, 100.0 * *edges as f64 / n.max(1) as f64, comps, CAUSES[i]);
@@ -1288,7 +1371,7 @@ fn report(g: &Graph, c: &Counts) -> String {
     // Dead ends of road-vehicle lanes: is a lane start of another item close by?
     let mut starts: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
     let lane = |e: &Edge| e.kind < kind::FERRY && e.flags & eflag::NOT_ROAD_LANE == 0;
-    for (i, e) in g.edges.iter().enumerate().filter(|(_, e)| lane(e)) {
+    for (i, _) in g.edges.iter().enumerate().filter(|(_, e)| lane(e)) {
         let p = g.point(i as u32, 0);
         starts.entry(((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32)).or_default().push(i as u32);
     }
@@ -1376,6 +1459,7 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
     let mut seen: HashMap<(usize, usize, i64), HashMap<String, usize>> = HashMap::new();
     let mut bits = [[[0usize; 2]; 2]; 64];
     let mut facing = [0usize; 2];
+    let mut place = [0.0f64; 7];
     let mut fit = [[0usize; 2]; 2];
     for d in defs.prefabs.values() {
         facing[usize::from(d.facing < 0.0)] += 1;
@@ -1390,6 +1474,28 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
         let rot = qmul(q64(node.rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
         let at = sub(node.pos, qrot(rot, origin.position.map(f64::from)));
         let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
+        {
+            // Placement check: where the descriptor's other nodes land against their map nodes.
+            let d = qrot(q64(node.rot), FORWARD);
+            let heading = (-d[0]).atan2(-d[2]) - yaw;
+            let flat = [(heading * 0.5).cos(), 0.0, (heading * 0.5).sin(), 0.0];
+            let at_flat = sub(node.pos, qrot(flat, origin.position.map(f64::from)));
+            for (ni, pn) in def.desc.nodes.iter().enumerate() {
+                let slot = (ni + n - usize::from(p.origin) % n) % n;
+                if slot == 0 { continue; }
+                let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else { continue };
+                let m = raw.nodes[mi as usize].pos;
+                let full = sub(world(pn.position), m);
+                let level = sub(add(at_flat, qrot(flat, pn.position.map(f64::from))), m);
+                place[0] += (full[0] * full[0] + full[2] * full[2]).sqrt();
+                place[1] += full[1].abs();
+                place[2] += (level[0] * level[0] + level[2] * level[2]).sqrt();
+                place[3] += level[1].abs();
+                place[4] += 1.0;
+                if full[1].abs() > 1.0 { place[5] += 1.0; }
+                if level[1].abs() > 1.0 { place[6] += 1.0; }
+            }
+        }
         for (ni, pn) in def.desc.nodes.iter().enumerate() {
             let slot = (ni + n - usize::from(p.origin) % n) % n;
             let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else { continue };
@@ -1425,6 +1531,7 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
             }
         }
     }
+    let _ = writeln!(s, "prefab placement, {} other nodes against their map nodes: full node rotation mean {:.3} m sideways, {:.3} m in height ({} over 1 m); heading only mean {:.3} m sideways, {:.3} m in height ({} over 1 m)", place[4], place[0] / place[4].max(1.0), place[1] / place[4].max(1.0), place[5], place[2] / place[4].max(1.0), place[3] / place[4].max(1.0), place[6]);
     for (k, name) in ["without lane_offsets", "with lane_offsets"].into_iter().enumerate() {
         let _ = writeln!(s, "lane model {name}: {} of {} road ends match the prefab curve ends within 0.3 m ({:.2}%)", fit[k][1], fit[k][0] + fit[k][1], 100.0 * fit[k][1] as f64 / (fit[k][0] + fit[k][1]).max(1) as f64);
     }
@@ -1557,4 +1664,155 @@ pub fn cities(vfs: &Vfs, jobs: &Jobs, filter: &str) -> Result<Vec<(String, [f64;
     let mut out: Vec<(String, [f64; 3])> = raw.cities.iter().filter_map(|(t, n)| Some((wts_formats::token_text(*t), *at.get(n)?))).filter(|(name, _)| name.contains(filter)).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// Marks [`eflag::MAIN`] on the largest strongly connected group of edges
+/// (Tarjan's algorithm, iterative) and returns its size.
+fn mark_main(g: &mut Graph) -> usize {
+    wts_trace::zone!("nav main network");
+    let n = g.edges.len();
+    let mut index = vec![NONE; n];
+    let mut low = vec![0u32; n];
+    let mut on_stack = vec![false; n];
+    let mut group = vec![NONE; n];
+    let mut stack: Vec<u32> = Vec::new();
+    // (edge, next successor slot).
+    let mut work: Vec<(u32, u32)> = Vec::new();
+    let mut sizes: Vec<u32> = Vec::new();
+    let mut counter = 0u32;
+    for root in 0..n as u32 {
+        if index[root as usize] != NONE {
+            continue;
+        }
+        work.push((root, 0));
+        while let Some(&(v, slot)) = work.last() {
+            let vi = v as usize;
+            if slot == 0 {
+                index[vi] = counter;
+                low[vi] = counter;
+                counter += 1;
+                stack.push(v);
+                on_stack[vi] = true;
+            }
+            let e = &g.edges[vi];
+            if slot < u32::from(e.succ_count) {
+                work.last_mut().expect("just read").1 += 1;
+                let w = link::edge(g.succ[(e.succ_start + slot) as usize]);
+                let wi = w as usize;
+                if index[wi] == NONE {
+                    work.push((w, 0));
+                } else if on_stack[wi] {
+                    low[vi] = low[vi].min(index[wi]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                low[parent as usize] = low[parent as usize].min(low[vi]);
+            }
+            if low[vi] == index[vi] {
+                let id = sizes.len() as u32;
+                let mut size = 0;
+                while let Some(w) = stack.pop() {
+                    on_stack[w as usize] = false;
+                    group[w as usize] = id;
+                    size += 1;
+                    if w == v {
+                        break;
+                    }
+                }
+                sizes.push(size);
+            }
+        }
+    }
+    let Some((best, &size)) = sizes.iter().enumerate().max_by_key(|x| *x.1) else { return 0 };
+    // Forward and backward reach of the group.
+    let mut reverse_start = vec![0u32; n + 1];
+    for &v in &g.succ {
+        reverse_start[link::edge(v) as usize + 1] += 1;
+    }
+    for i in 0..n {
+        reverse_start[i + 1] += reverse_start[i];
+    }
+    let mut fill = reverse_start.clone();
+    let mut reverse = vec![0u32; g.succ.len()];
+    for (i, e) in g.edges.iter().enumerate() {
+        for &v in &g.succ[e.succ_start as usize..e.succ_start as usize + usize::from(e.succ_count)] {
+            let t = link::edge(v) as usize;
+            reverse[fill[t] as usize] = i as u32;
+            fill[t] += 1;
+        }
+    }
+    for (flag, forward) in [(eflag::FROM_MAIN, true), (eflag::TO_MAIN, false)] {
+        let mut queue: Vec<u32> = (0..n as u32).filter(|&e| group[e as usize] == best as u32).collect();
+        let mut seen = vec![false; n];
+        for &e in &queue {
+            seen[e as usize] = true;
+        }
+        while let Some(e) = queue.pop() {
+            let ei = e as usize;
+            g.edges[ei].flags |= flag;
+            let edge = g.edges[ei];
+            let next: &[u32] = if forward { &g.succ[edge.succ_start as usize..edge.succ_start as usize + usize::from(edge.succ_count)] } else { &reverse[reverse_start[ei] as usize..reverse_start[ei + 1] as usize] };
+            for &v in next {
+                let t = if forward { link::edge(v) } else { v };
+                if !seen[t as usize] {
+                    seen[t as usize] = true;
+                    queue.push(t);
+                }
+            }
+        }
+    }
+    for (e, &id) in g.edges.iter_mut().zip(&group) {
+        if id == best as u32 {
+            e.flags |= eflag::MAIN;
+        }
+    }
+    size as usize
+}
+
+/// Joins a lane end that found no continuation at its map node to lane
+/// starts of other items that begin at the same place with the same heading.
+/// Some prefabs put a second node on top of the road's node, and some curves
+/// are in no node's lane list; their ends still meet within centimeters.
+fn link_by_position(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32)>, counts: &mut Counts) {
+    wts_trace::zone!("nav link by position");
+    const CELL: f64 = 4.0;
+    const REACH: f64 = 1.0;
+    let mut continues = vec![false; edges.len()];
+    for &(from, _, k) in links.iter() {
+        continues[from as usize] |= k == link::CONTINUE;
+    }
+    let cell = |p: P3| ((p[0] / CELL).floor() as i32, (p[2] / CELL).floor() as i32);
+    let mut starts: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        starts.entry(cell(start_of(e, pts).0)).or_default().push(i as u32);
+    }
+    for i in 0..edges.len() {
+        if continues[i] {
+            continue;
+        }
+        let (p, dir) = end_of(&edges[i], pts);
+        let (cx, cz) = cell(p);
+        let mut any = false;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                for &s in starts.get(&(cx + dx, cz + dz)).map_or(&[][..], |v| v) {
+                    let other = &edges[s as usize];
+                    if other.item == edges[i].item || (other.flags ^ edges[i].flags) & eflag::NOT_ROAD_LANE != 0 {
+                        continue;
+                    }
+                    let (q, heading) = start_of(other, pts);
+                    if norm(sub(q, p)) <= REACH && dot(dir, heading) >= 0.7 {
+                        links.push((i as u32, s, link::CONTINUE));
+                        any = true;
+                    }
+                }
+            }
+        }
+        if any {
+            edges[i].flags |= eflag::LOOSE_LINK;
+            counts.position_links += 1;
+        }
+    }
 }
