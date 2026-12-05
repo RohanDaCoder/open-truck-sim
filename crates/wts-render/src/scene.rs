@@ -298,6 +298,14 @@ pub struct MaterialInfo {
     /// The base texture (`.tobj` path).
     pub texture: Option<String>,
     pub hidden: bool,
+    /// `FX_LEAVES`, `FX_GRASS` or `FX_DIF`: the formulas that need no second UV
+    /// set or vertex colour, which streamed meshes do not carry yet.
+    pub kind: u32,
+    /// The leaves mask (`texture_mask`, a `.tobj` path) of an `FX_LEAVES` material.
+    pub mask: Option<String>,
+    pub add_ambient: f32,
+    pub specular: [f32; 3],
+    pub shininess: f32,
 }
 
 /// Reads a material the way [`flatten`] does. `path` may carry a `#rrggbb`
@@ -317,8 +325,22 @@ pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
                 MaterialClass::Hidden | MaterialClass::Opaque => 0,
             };
             let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
-            MaterialInfo { flags: class | veg, tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]], texture: m.base_texture().map(str::to_string), hidden: matches!(m.class(), MaterialClass::Hidden) }
+            // Light attributes and the leaves formula, as `shading` gives them to `flatten`.
+            let s = shading(&m, &|_| None);
+            let kind = if s.kind >= FX_LEAVES { s.kind } else { FX_DIF };
+            let mask = if kind == FX_LEAVES { m.texture("texture_mask").map(str::to_string) } else { None };
+            MaterialInfo {
+                flags: class | veg,
+                tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
+                texture: m.base_texture().map(str::to_string),
+                hidden: matches!(m.class(), MaterialClass::Hidden),
+                kind,
+                mask,
+                add_ambient: s.add_ambient,
+                specular: s.specular,
+                shininess: s.shininess,
+            }
         }
-        Err(_) => MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true },
+        Err(_) => MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 },
     }
 }
