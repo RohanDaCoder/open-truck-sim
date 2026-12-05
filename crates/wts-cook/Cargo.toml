@@ -5,11 +5,18 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "wts-cook"
+path = "src/bin/wts-cook.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
 intel_tex_2 = "0.5"
+memmap2 = { workspace = true }
 meshopt = { workspace = true }
+rayon = { workspace = true }
 wts-formats = { workspace = true }
 wts-trace = { workspace = true }
 xxhash-rust = { workspace = true }
+zstd = "0.14"

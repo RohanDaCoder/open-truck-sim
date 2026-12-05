@@ -14,12 +14,20 @@
 //! Everything is cached under `cache/` keyed by the source path; each file
 //! records the source's [`wts_formats::vfs::Stamp`] and the cooker version, so
 //! after a game update only files whose stamp changed are cooked again.
+//!
+//! The whole-map cook ([`all`], the `wts-cook` binary) fills a second, persistent
+//! cache outside the repository: flat blobs ([`blob`]) in zstd-wrapped pack
+//! files with a memory-mapped index, read through [`store::Store`].
 
+pub mod all;
+pub mod blob;
 pub mod cache;
 pub mod mesh;
+pub mod store;
 pub mod texture;
 
 pub use cache::Cache;
+pub use store::{Decoder, Store, open};
 pub use mesh::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 pub use texture::{CookedTexture, cook_texture};
 
