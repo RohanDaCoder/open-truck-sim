@@ -236,7 +236,7 @@ fn truck_shape(spec: &TruckSpec) -> TruckShape {
     // Frame rails, bumper, hood, cab, windshield.
     part(&mut chunk, Vec3::new(-0.45, top - 0.45, z0 + 0.3), Vec3::new(0.45, top - 0.1, z1), M_FRAME);
     part(&mut chunk, Vec3::new(-1.2, 0.45, z0), Vec3::new(1.2, 0.95, z0 + 0.3), M_HUB);
-    part(&mut chunk, Vec3::new(-0.95, top - 0.1, z0 + 0.3), Vec3::new(0.95, top + 0.95, cab0), M_PAINT);
+    part(&mut chunk, Vec3::new(-0.95, top - 0.1, z0 + 0.3), Vec3::new(0.95, top + 0.65, cab0), M_PAINT);
     let cab = part(&mut chunk, Vec3::new(-1.2, top - 0.1, cab0), Vec3::new(1.2, top + 1.95, cab1), M_PAINT);
     let glass = part(&mut chunk, Vec3::new(-1.1, top + 1.05, cab0 - 0.04), Vec3::new(1.1, top + 1.8, cab0), M_GLASS);
 
@@ -253,7 +253,7 @@ fn truck_shape(spec: &TruckSpec) -> TruckShape {
             wheels.push(WheelDraw { tire: tire as usize, hub: hub as usize, center, tire_size, hub_size, steered: a.steered });
         }
     }
-    TruckShape { chunk, wheels, cab: vec![cab, glass], eye: Vec3::new(-0.5, top + 1.35, cab0 + 0.9) }
+    TruckShape { chunk, wheels, cab: vec![cab, glass], eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9) }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -744,10 +744,21 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut latched = (false, false);
     let mut touched = false;
     let mut skip_frame = false;
+    // Wall time per frame of each part: sum and worst, ms.
+    const PARTS: [&str; 6] = ["events + input", "truck: ground, exchange, pose", "stream", "render (CPU + wait for the GPU)", "GPU", "present"];
+    let (mut part_sum, mut part_max) = ([0.0f64; 6], [0.0f64; 6]);
     let mut last = standing(spawn, heading);
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
         let frame_start = Instant::now();
+        let mut mark = frame_start;
+        let mut lap = |i: usize, sum: &mut [f64; 6], max: &mut [f64; 6]| {
+            let now = Instant::now();
+            let ms = now.duration_since(mark).as_secs_f64() * 1e3;
+            mark = now;
+            sum[i] += ms;
+            max[i] = max[i].max(ms);
+        };
         wts_trace::span!("play frame");
         if matches!(event_loop.pump_app_events(Some(Duration::ZERO), &mut app), PumpStatus::Exit(_)) {
             break;
@@ -769,6 +780,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
+        lap(0, &mut part_sum, &mut part_max);
         // ---- the simulation: steps due, controls and ground in; the two latest states out
         let ground_view = ground.view(&f, last.position);
         let reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten();
@@ -807,6 +819,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
+        lap(1, &mut part_sum, &mut part_max);
         // ---- the pose to draw: between the two latest states
         let t = (1.0 + issued as f64 + acc_us as f64 / STEP_US as f64 - done as f64).clamp(0.0, 2.0);
         let (p0, p1) = (DVec3::from(prev.position), DVec3::from(cur.position));
@@ -840,14 +853,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
 
+        lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
         f.stream(cam_pos, DVec3::new(f64::from(cur.velocity[0]), f64::from(cur.velocity[1]), f64::from(cur.velocity[2])), dt)?;
-        f.renderer.render(&cam)?;
+        lap(2, &mut part_sum, &mut part_max);
+        let times = f.renderer.render(&cam)?;
+        lap(3, &mut part_sum, &mut part_max);
+        part_sum[4] += times.total_ms;
+        part_max[4] = part_max[4].max(times.total_ms);
         if app.resized || !presenter.present(&f.renderer)? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
             presenter.resize(&f.renderer, s.width, s.height)?;
         }
+        lap(5, &mut part_sum, &mut part_max);
         f.empty_garbage();
         if n % 16 == 0 {
             late_checks += 1;
@@ -908,6 +927,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mean = sorted.iter().map(|v| f64::from(*v)).sum::<f64>() / sorted.len().max(1) as f64;
     println!();
     println!("play: {time_s:.1} s, {n} frames in {wall_s:.1} s of wall clock; frame time mean {mean:.2} ms ({:.0} fps), median {:.2}, 99th percentile {:.2}, 99.9th {:.2}, worst {:.2} ms", 1000.0 / mean.max(1e-9), pick(0.5), pick(0.99), pick(0.999), sorted.last().copied().unwrap_or(0.0));
+    for (i, name) in PARTS.iter().enumerate() {
+        println!("  {name:<34} mean {:7.3} ms, worst {:8.3} ms", part_sum[i] / n.max(1) as f64, part_max[i]);
+    }
     println!("window: {} frames presented, {} skipped (no free image), mode {}", presenter.presented, presenter.skipped, presenter.mode_name());
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre, body touched the ground: {touched}", f64::from(last.speed) * MPH, up.y);
