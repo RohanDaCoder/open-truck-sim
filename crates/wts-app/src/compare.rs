@@ -101,7 +101,7 @@ pub fn px(args: &[String]) -> Result<()> {
 /// by pixel (largest channel difference of each pixel, 0..255). OUT shows the
 /// differing pixels: grey up to 2, yellow up to 8, red above.
 pub fn diff(args: &[String]) -> Result<()> {
-    let [a, b, rest @ ..] = args else { bail!("diff A.png B.png [OUT.png]") };
+    let [a, b, rest @ ..] = args else { bail!("diff A.png B.png [OUT.png [x,y,w,h]]") };
     let (ia, ib) = (read(Path::new(a))?, read(Path::new(b))?);
     if (ia.w, ia.h) != (ib.w, ib.h) {
         bail!("sizes differ: {}x{} and {}x{}", ia.w, ia.h, ib.w, ib.h);
@@ -145,6 +145,29 @@ pub fn diff(args: &[String]) -> Result<()> {
     );
     if let Some(path) = rest.first() {
         crate::shot::write_png(Path::new(path), ia.w, ia.h, &out)?;
+        println!("wrote {path}");
+    }
+    // OUT.png x,y,w,h: that part of A and of B side by side, four times as large.
+    if let (Some(path), Some(crop)) = (rest.first(), rest.get(1)) {
+        let c: Vec<u32> = crop.split(',').filter_map(|v| v.parse().ok()).collect();
+        let [x, y, w, h] = c[..] else { bail!("crop is x,y,w,h") };
+        if x + w > ia.w || y + h > ia.h {
+            bail!("crop outside the picture");
+        }
+        const Z: u32 = 4;
+        let (ow, oh) = ((2 * w + 1) * Z, h * Z);
+        let mut side = vec![255u8; (ow * oh * 4) as usize];
+        for (n, img) in [&ia, &ib].into_iter().enumerate() {
+            for oy in 0..oh {
+                for ox in 0..w * Z {
+                    let src = (((y + oy / Z) * ia.w + x + ox / Z) * 4) as usize;
+                    let dst = ((oy * ow + n as u32 * (w + 1) * Z + ox) * 4) as usize;
+                    side[dst..dst + 4].copy_from_slice(&img.px[src..src + 4]);
+                }
+            }
+        }
+        let path = path.replace(".png", "-crop.png");
+        crate::shot::write_png(Path::new(&path), ow, oh, &side)?;
         println!("wrote {path}");
     }
     Ok(())
