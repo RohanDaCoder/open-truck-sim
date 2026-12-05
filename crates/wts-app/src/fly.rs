@@ -68,7 +68,7 @@ const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 170 << 20, indices: 
 /// Reserve per view step, relative to [`RESERVE_BASE`]. Steps 3 and 4 would
 /// need about 1.9 and 2.4 by sector count; 1.3 is what a 24 GB card with
 /// 10 GB in use by other programs has room for.
-const RESERVE_SCALE: [f64; 5] = [0.4, 0.6, 1.0, 1.3, 1.3];
+const RESERVE_SCALE: [f64; 5] = [0.8, 0.9, 1.0, 1.3, 1.3];
 /// Room in the log, frames per second of flight.
 const LOG_FPS: f64 = 4000.0;
 
@@ -749,7 +749,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let t = Instant::now();
         let (mut calm, mut frames) = (0u32, 0u32);
         // Calm for 64 frames: four texture evaluations found nothing to change.
-        while calm < 64 && t.elapsed().as_secs_f64() < 12.0 {
+        // At most 30 s, and never into the last 5 s before the hard deadline.
+        let cap = 30.0_f64.min(deadline as f64 - 5.0 - os::seconds_since_process_start()).max(1.0);
+        while calm < 64 && t.elapsed().as_secs_f64() < cap {
             f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
             f.renderer.render(&cam)?;
             f.empty_garbage();
@@ -759,12 +761,13 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         let tex = f.renderer.texture_stats();
         shot_note = format!(
-            "extra shot at {:?} look {:?} fov {shot_fov}: settled after {frames} frames, {:.2} s ({}); {} sectors within the load radius drawn; textures {:.0} MiB of {:.0} MiB full, bias {}",
+            "extra shot at {:?} look {:?} fov {shot_fov}: settled after {frames} frames, {:.2} s ({}); {} sectors within the load radius, {} of them not drawn; textures {:.0} MiB of {:.0} MiB full, bias {}",
             shot_at,
             shot_look,
             t.elapsed().as_secs_f64(),
             if calm >= 64 { "calm" } else { "NOT calm, time ran out" },
             f.need.len(),
+            f.not_drawn(pos),
             mib(tex.resident_bytes),
             mib(tex.full_bytes),
             tex.bias
