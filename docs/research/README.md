@@ -16,6 +16,12 @@ Rules:
   idea whose premise our data shows to be false. Parked items are picked up when the system
   they need exists and the added cost is low, and are summed with care: two ideas that save
   the same bytes or the same milliseconds do not add.
+- Overlapping ideas compete (owner 2026-12-05): ideas that go after the same bytes or the same
+  milliseconds are tested against each other on the same input, and the best one is used.
+  Current groups: (a) what to skip drawing: per-stretch visibility lists, hiding proofs, change
+  tapes, road ribbons, two-phase Hi-Z; (b) curve geometry: GPU bending, prebake, span caches,
+  three lifetimes; (c) first frame: boot snapshot, dependency slice, pipeline binaries, root
+  index; (d) instance data: column residuals, zstd, OpenZL.
 
 ## Documents
 
