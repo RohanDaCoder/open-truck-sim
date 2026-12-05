@@ -55,7 +55,7 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
 use wts_render::scene::material_info;
-use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
+use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
@@ -173,6 +173,11 @@ struct MatRec {
     tint: [f32; 3],
     hidden: bool,
     texture: Option<String>,
+    kind: u32,
+    mask: Option<String>,
+    add_ambient: f32,
+    specular: [f32; 3],
+    shininess: f32,
 }
 
 /// What the chunk jobs share: the cooked store and what is already in memory.
@@ -300,12 +305,14 @@ impl Assets {
         let rec = known.unwrap_or_else(|| {
             let _load = wts_trace::load::scope("material info").text(|| path.to_string());
             let i = material_info(&self.vfs, path);
-            let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture });
+            let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, mask: i.mask, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess });
             self.materials.lock().unwrap().insert(key, rec.clone());
             rec
         });
         let texture = if rec.hidden { None } else { rec.texture.as_deref().and_then(|t| self.texture(t)) };
-        SharedMaterial { key, flags: rec.flags, tint: rec.tint, texture, hidden: rec.hidden }
+        let mask = if rec.hidden { None } else { rec.mask.as_deref().and_then(|t| self.texture(t)) };
+        let shading = SharedShading { kind: rec.kind, mask, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+        SharedMaterial { key, flags: rec.flags, tint: rec.tint, texture, hidden: rec.hidden, shading }
     }
 }
 

@@ -32,7 +32,8 @@
 //! Approximated: edge and variant overrides per road segment are ignored;
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
-//! is only built where the node has a corner model.
+//! is only built where the node has a corner model. A corner with a variant
+//! but no model token takes its model from the prefab definition (`listed_corner`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
@@ -307,6 +308,25 @@ fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
     if w > 0.1 { w } else { 2.3 }
 }
 
+/// `corner0`, `corner1`, ...: a prefab definition's lists of the corner models
+/// each of its nodes may take.
+fn is_corner_list(key: &str) -> bool {
+    key.strip_prefix("corner").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The corner model of a corner whose item names a variant (and a look) but no
+/// model: the first entry of the prefab definition's `corner<node>` list whose
+/// model has that variant and look. Our own rule, checked against the in-game
+/// picture of the Barstow T-junction (prefab `2k00q`: its third corner has no
+/// model token, variant `2m`, look `fire`, and the game shows the 2 m sidewalk
+/// with the red kerb of the list's sidewalk entry there).
+fn listed_corner<'a>(def: &wts_formats::sii::Unit, node: usize, variant: u64, look: u64, corner_defs: &'a BTreeMap<String, wts_formats::sii::Unit>, models: &HashMap<String, Option<Model>>) -> Option<&'a wts_formats::sii::Unit> {
+    let key = format!("corner{node}");
+    def.all(&key).filter_map(|name| corner_defs.get(name)).find(|u| {
+        u.get("model_desc").and_then(|p| models.get(p)).and_then(Option::as_ref).is_some_and(|m| m.desc.variants.contains(&variant) && (look == 0 || m.desc.looks.contains(&look)))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Region, out: &mut Ground) {
     wts_trace::zone!("world prefab corners");
@@ -314,6 +334,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         p: &'a wts_formats::map::items::Prefab,
         node: &'a Node,
         data: &'a wts_formats::map::items::PrefabData,
+        def: &'a wts_formats::sii::Unit,
         pmd: String,
         ppd: String,
     }
@@ -325,12 +346,12 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             continue;
         }
         let Some(DataPayload::Prefab(data)) = map.data.get(&item.header.uid) else { continue };
-        if data.corners.iter().all(|c| c.model.0 == 0) {
+        if data.corners.iter().all(|c| c.model.0 == 0 && c.variant.0 == 0) {
             continue;
         }
         let Some(u) = defs.prefabs.get(&p.head.model.to_string()) else { continue };
         let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
-        want.push(Want { p, node, data, pmd: pmd.to_string(), ppd: ppd.to_string() });
+        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string() });
     }
     // Descriptors and models: the prefabs' and their corners'.
     let mut ppds: HashSet<String> = want.iter().map(|w| w.ppd.clone()).collect();
@@ -345,6 +366,14 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 None => {
                     out.missing.insert(format!("prefab corner {}", c.model));
                 }
+            }
+        }
+        // A corner with a variant but no model takes one from the prefab's own lists
+        // (see `listed_corner`), so every listed model has to be at hand.
+        if w.data.corners.iter().any(|c| c.model.0 == 0 && c.variant.0 != 0) {
+            for u in w.def.attributes.iter().filter(|(k, _)| is_corner_list(k)).filter_map(|(_, name)| corner_defs.get(name)) {
+                ppds.extend(u.get("prefab_desc").map(str::to_string));
+                pmds.extend(u.get("model_desc").map(str::to_string));
             }
         }
     }
@@ -368,11 +397,12 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             arms.iter().enumerate().map(|(k, a)| (k, (at + rot * a.pos).distance_squared(p))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
         };
         for (i, c) in w.data.corners.iter().enumerate() {
-            if c.model.0 == 0 {
+            if c.model.0 == 0 && c.variant.0 == 0 {
                 continue;
             }
             let Some(k) = local(i) else { continue };
-            let Some(u) = corner_defs.get(&c.model.to_string()) else { continue };
+            let u = if c.model.0 != 0 { corner_defs.get(&c.model.to_string()) } else { listed_corner(w.def, k, c.variant.0, c.look.0, corner_defs, &models) };
+            let Some(u) = u else { continue };
             let (Some(cpmd), Some(cppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
             let Some(Some(cdesc)) = descs.get(cppd) else {
                 out.missing.insert(format!("ppd {cppd}"));
