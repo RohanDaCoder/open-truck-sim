@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wts_jobs::io::{Io, IoBuf};
+use wts_jobs::io::{Io, IoBuf, ReadBackend, ReadRange, ThreadedReads};
 use wts_jobs::{Counter, Jobs, Priority};
 
 struct Counting;
@@ -98,34 +98,54 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
     // Reads with a follow-up job, buffers from a pool.
     let path = std::env::temp_dir().join(format!("wts-jobs-no-alloc-{}.bin", std::process::id()));
     std::fs::write(&path, vec![3u8; 1 << 20]).expect("write");
-    let io = Io::new(&jobs, 2);
-    let file = io.open(&path).expect("open");
-    let bufs = Arc::new(Mutex::new((0..64).map(|_| IoBuf::new(4096)).collect::<Vec<_>>()));
-    let read_round = |n: usize| {
-        for i in 0..n {
-            let buf = loop {
+    let mut backends: Vec<Arc<dyn ReadBackend>> = vec![wts_jobs::io::default_backend(), Arc::new(ThreadedReads)];
+    #[cfg(windows)]
+    if let Ok(ring) = wts_jobs::io::IoRingReads::new() {
+        backends.push(Arc::new(ring));
+    }
+    for backend in backends {
+        let io = Io::with_backend(&jobs, 2, true, backend);
+        for unbuffered in [false, true] {
+            let file = if unbuffered { io.open_unbuffered(&path) } else { io.open(&path) }.expect("open");
+            let bufs = Arc::new(Mutex::new((0..64).map(|_| IoBuf::new(4096)).collect::<Vec<_>>()));
+            let take = || loop {
                 if let Some(b) = bufs.lock().unwrap().pop() {
                     break b;
                 }
                 std::thread::yield_now();
             };
-            let (pool, d) = (bufs.clone(), done.clone());
-            done.add(1);
-            io.read_then(&file, (i % 256) as u64 * 4096, 4096, buf, Priority::Streaming, "read", move |r| {
-                assert_eq!(r.result.unwrap(), 4096);
-                pool.lock().unwrap().push(r.buf);
-                d.decrement();
-            });
+            // Single reads, then batches of 16 ranges.
+            let read_round = |n: usize| {
+                for i in 0..n {
+                    let (pool, d) = (bufs.clone(), done.clone());
+                    done.add(1);
+                    io.read_then(&file, (i % 256) as u64 * 4096, 4096, take(), Priority::Streaming, "read", move |r| {
+                        assert_eq!(r.result.unwrap(), 4096);
+                        pool.lock().unwrap().push(r.buf);
+                        d.decrement();
+                    });
+                }
+                for i in 0..n / 16 {
+                    let (pool, d) = (bufs.clone(), done.clone());
+                    done.add(16);
+                    let ranges = (0..16).map(|k| ReadRange { offset: ((i + k) % 256) as u64 * 4096, len: 4096, buf: take() });
+                    io.read_many_then(&file, ranges, Priority::Streaming, "batch", move |_, r| {
+                        assert_eq!(r.result.unwrap(), 4096);
+                        pool.lock().unwrap().push(r.buf);
+                        d.decrement();
+                    });
+                }
+                jobs.wait(&done);
+            };
+            read_round(4_000);
+            let before = ALLOCS.load(Ordering::SeqCst);
+            read_round(16_000);
+            let allocs = ALLOCS.load(Ordering::SeqCst) - before;
+            println!("async reads, {}, unbuffered {unbuffered}: 32000 reads, {allocs} allocations", io.backend_name());
+            assert_eq!(allocs, 0, "{allocs} allocations in 32000 reads");
         }
-        jobs.wait(&done);
-    };
-    read_round(5_000);
-    let before = ALLOCS.load(Ordering::SeqCst);
-    read_round(20_000);
-    let allocs = ALLOCS.load(Ordering::SeqCst) - before;
-    println!("async reads: 20000 reads, {allocs} allocations");
-    assert_eq!(allocs, 0, "{allocs} allocations in 20000 reads");
-    io.shutdown();
+        io.shutdown();
+    }
     jobs.shutdown();
     let _ = std::fs::remove_file(path);
 }

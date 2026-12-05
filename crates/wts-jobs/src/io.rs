@@ -8,23 +8,32 @@
 //! reads free of allocation ([`Io::read_then`] allocates nothing in steady
 //! state; [`Io::read`] allocates the handle).
 //!
-//! How reads reach the OS is behind [`ReadBackend`]. The one backend here,
-//! [`ThreadedReads`], does a positional `ReadFile` (`pread` elsewhere) per
-//! request on each I/O thread. An IoRing or io_uring backend implements the
-//! same trait: its `serve` takes requests in batches with
-//! [`ReadQueue::try_pop`], submits them to its ring and calls
-//! [`ReadRequest::complete`] as completions arrive.
+//! How reads reach the OS is behind [`ReadBackend`]:
+//! - [`ThreadedReads`] does one blocking positional `ReadFile` (`pread`
+//!   elsewhere) per request on each I/O thread. It works everywhere; every
+//!   read pays a hand-over to an I/O thread.
+//! - `IocpReads` (Windows, the default there) starts each read on the
+//!   submitting thread as overlapped I/O. One I/O thread takes completions
+//!   off a completion port and queues the follow-up jobs.
+//! - `IoRingReads` (Windows 11) does the same through an I/O ring.
+//!
+//! [`Io::read_many_then`] submits many ranges of one file in one call.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use crate::pool::{self, JobNode, JobRef};
 use crate::{Jobs, Priority};
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::{IoRingReads, IocpReads};
 
 /// Alignment of every [`IoBuf`]; covers unbuffered reads on 4 KB-sector disks.
 pub const IO_ALIGN: usize = 4096;
@@ -96,16 +105,76 @@ impl Drop for IoBuf {
 
 /// An open file to read from. Cloning is cheap.
 #[derive(Clone)]
-pub struct FileHandle(Arc<File>);
+pub struct FileHandle(Arc<FileInner>);
+
+struct FileInner {
+    /// A handle for blocking reads. A file opened by a native backend gets
+    /// it on first use.
+    sync: OnceLock<File>,
+    #[cfg(windows)]
+    native: Option<win::NativeFile>,
+}
 
 impl FileHandle {
+    /// Wraps a file the caller opened. Its reads take the blocking path
+    /// (as in [`ThreadedReads`]) whatever the backend; open through
+    /// [`Io::open`] or [`Io::open_unbuffered`] to get the backend's own kind
+    /// of handle.
     pub fn from_file(file: File) -> Self {
-        FileHandle(Arc::new(file))
+        FileHandle(Arc::new(FileInner {
+            sync: OnceLock::from(file),
+            #[cfg(windows)]
+            native: None,
+        }))
     }
 
-    pub fn file(&self) -> &File {
-        &self.0
+    #[cfg(windows)]
+    fn from_native(native: win::NativeFile) -> Self {
+        FileHandle(Arc::new(FileInner { sync: OnceLock::new(), native: Some(native) }))
     }
+
+    #[cfg(windows)]
+    fn native(&self) -> Option<&win::NativeFile> {
+        self.0.native.as_ref()
+    }
+
+    /// A handle for blocking reads on the calling thread. For a file opened
+    /// by a native backend this is a second handle, opened on first use
+    /// (panics if the OS refuses it).
+    pub fn file(&self) -> &File {
+        self.0.sync.get_or_init(|| {
+            #[cfg(windows)]
+            {
+                self.0.native.as_ref().expect("file without a handle").reopen_sync().expect("open a blocking handle")
+            }
+            #[cfg(not(windows))]
+            {
+                unreachable!("every file has a blocking handle")
+            }
+        })
+    }
+
+    /// Asks the OS to cancel the reads in flight on this file. Each one
+    /// still ends and reaches its follow-up, with its data or with an error
+    /// (`ERROR_OPERATION_ABORTED` on Windows). Reads on the blocking path
+    /// cannot be interrupted and are left alone.
+    pub fn cancel_reads(&self) {
+        #[cfg(windows)]
+        if let Some(n) = self.native() {
+            n.cancel();
+        }
+    }
+}
+
+fn open_blocking(path: &Path, unbuffered: bool) -> std::io::Result<FileHandle> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    if unbuffered {
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x2000_0000);
+    }
+    let _ = unbuffered;
+    o.open(path).map(FileHandle::from_file)
 }
 
 /// What a finished read hands to its follow-up.
@@ -130,6 +199,8 @@ pub struct ReadRequest {
     buf: Option<IoBuf>,
     done: Option<Completion>,
     queue_depth: Option<Arc<IoShared>>,
+    /// The job system was told a follow-up job is on its way.
+    expected: bool,
 }
 
 impl ReadRequest {
@@ -173,6 +244,9 @@ impl ReadRequest {
                 // it is alive and nobody else touches its payload.
                 unsafe { set(node.0, done_value) };
                 jobs.shared.release(node.0);
+                if self.expected {
+                    jobs.shared.io_pending.0.fetch_sub(1, Ordering::SeqCst);
+                }
             }
             Completion::Handle(slot) => {
                 *slot.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_value);
@@ -233,9 +307,47 @@ impl ReadQueue {
 pub trait ReadBackend: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
-    /// Takes requests from `queue` and completes each one, until
-    /// [`ReadQueue::pop`] returns `None`.
+    /// Takes requests from `queue` and completes each one, until the queue
+    /// is closed and empty ([`ReadQueue::pop`] returns `None`) and every
+    /// read this backend started itself has completed.
     fn serve(&self, queue: &ReadQueue);
+
+    /// Opens a file the way this backend reads best. The default is a
+    /// plain blocking handle.
+    fn open(&self, path: &Path, unbuffered: bool) -> std::io::Result<FileHandle> {
+        open_blocking(path, unbuffered)
+    }
+
+    /// Called on the submitting thread with each new request. A backend
+    /// that can start the read right there does so and returns `None`;
+    /// returning the request puts it on the queue for `serve`. `more` says
+    /// another request of the same batch follows at once, so a backend that
+    /// batches system calls may wait for the one with `more == false`.
+    fn submit(&self, req: ReadRequest, more: bool) -> Option<ReadRequest> {
+        let _ = more;
+        Some(req)
+    }
+
+    /// Called after a request went on the queue, and once per I/O thread at
+    /// shutdown. A backend whose `serve` does not wait in
+    /// [`ReadQueue::pop`] wakes a thread here.
+    fn wake(&self) {}
+
+    /// True if the backend keeps a thread polling while reads are in
+    /// flight. The job system then also keeps one idle worker awake for the
+    /// follow-up jobs for a short time.
+    fn low_latency(&self) -> bool {
+        false
+    }
+}
+
+/// One blocking read for `req` on the calling thread.
+fn serve_blocking(mut req: ReadRequest) {
+    let _span = crate::job_span("io read");
+    let offset = req.offset();
+    let file = req.file.clone();
+    let result = read_full(file.file(), offset, req.buf_mut());
+    req.complete(result);
 }
 
 /// One blocking positional read per request per thread: `ReadFile` with an
@@ -248,12 +360,8 @@ impl ReadBackend for ThreadedReads {
     }
 
     fn serve(&self, queue: &ReadQueue) {
-        while let Some(mut req) = queue.pop() {
-            let _span = crate::job_span("io read");
-            let offset = req.offset();
-            let file = req.file.clone();
-            let result = read_full(file.file(), offset, req.buf_mut());
-            req.complete(result);
+        while let Some(req) = queue.pop() {
+            serve_blocking(req);
         }
     }
 }
@@ -289,7 +397,9 @@ struct IoShared {
     queue: ReadQueue,
     in_flight: AtomicUsize,
     backend: Arc<dyn ReadBackend>,
+    low_latency: bool,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    thread_count: usize,
 }
 
 /// The I/O thread set. Cloning gives another handle to the same threads.
@@ -330,11 +440,43 @@ struct FollowUp<F> {
     done: Option<ReadDone>,
 }
 
+struct FollowUpAt<F> {
+    f: F,
+    index: usize,
+    done: Option<ReadDone>,
+}
+
+/// One range of a batched read ([`Io::read_many_then`]).
+pub struct ReadRange {
+    pub offset: u64,
+    pub len: usize,
+    pub buf: IoBuf,
+}
+
+/// The best backend for this OS: `IocpReads` on Windows, [`ThreadedReads`]
+/// elsewhere (and on Windows if the completion port cannot be made).
+///
+/// With 8 or more logical cores the completion thread polls while reads
+/// are in flight, which keeps one core busy during loads. With fewer cores
+/// it sleeps between completions: there a polling thread would take a core
+/// from the jobs.
+pub fn default_backend() -> Arc<dyn ReadBackend> {
+    #[cfg(windows)]
+    {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let spin = if cores >= 8 { win::DEFAULT_SPIN } else { std::time::Duration::ZERO };
+        if let Ok(b) = IocpReads::with_spin(spin) {
+            return Arc::new(b);
+        }
+    }
+    Arc::new(ThreadedReads)
+}
+
 impl Io {
-    /// Starts `threads` I/O threads (0 means 2) with [`ThreadedReads`],
+    /// Starts `threads` I/O threads (0 means 2) with [`default_backend`],
     /// pinned to the last logical cores.
     pub fn new(jobs: &Jobs, threads: usize) -> Self {
-        Self::with_backend(jobs, threads, true, Arc::new(ThreadedReads))
+        Self::with_backend(jobs, threads, true, default_backend())
     }
 
     pub fn with_backend(jobs: &Jobs, threads: usize, pin: bool, backend: Arc<dyn ReadBackend>) -> Self {
@@ -343,8 +485,10 @@ impl Io {
         let shared = Arc::new(IoShared {
             queue: ReadQueue { queue: Mutex::new(VecDeque::with_capacity(1024)), cv: Condvar::new(), closed: AtomicBool::new(false) },
             in_flight: AtomicUsize::new(0),
+            low_latency: backend.low_latency(),
             backend,
             threads: Mutex::new(Vec::new()),
+            thread_count: n,
         });
         let handles = (0..n)
             .map(|i| {
@@ -372,7 +516,7 @@ impl Io {
     /// Opens a file for reads through the OS cache. Blocks for the open, so
     /// call it from a job, not from the frame thread.
     pub fn open(&self, path: &Path) -> std::io::Result<FileHandle> {
-        File::open(path).map(FileHandle::from_file)
+        self.shared.backend.open(path, false)
     }
 
     /// Opens a file for reads that bypass the OS cache (Windows
@@ -380,11 +524,7 @@ impl Io {
     /// lengths must then be multiples of the disk's sector size; [`IoBuf`]
     /// already is aligned.
     pub fn open_unbuffered(&self, path: &Path) -> std::io::Result<FileHandle> {
-        let mut o = std::fs::OpenOptions::new();
-        o.read(true);
-        #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x2000_0000);
-        o.open(path).map(FileHandle::from_file)
+        self.shared.backend.open(path, true)
     }
 
     /// Reads queued or running.
@@ -392,7 +532,7 @@ impl Io {
         self.shared.in_flight.load(Ordering::Relaxed)
     }
 
-    fn submit(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, done: Completion) {
+    fn submit(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, done: Completion, more: bool) {
         assert!(len <= buf.capacity(), "read of {len} bytes into a {} byte buffer", buf.capacity());
         let depth = self.shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         if wts_trace::tracy_client::Client::is_connected() {
@@ -400,14 +540,47 @@ impl Io {
                 c.plot(wts_trace::tracy_client::plot_name!("io reads in flight"), depth as f64);
             }
         }
-        self.shared.queue.push(ReadRequest {
-            file: file.clone(),
-            offset,
-            len,
-            buf: Some(buf),
-            done: Some(done),
-            queue_depth: Some(self.shared.clone()),
-        });
+        let expected = self.shared.low_latency && matches!(done, Completion::Job { .. });
+        if expected {
+            self.jobs.shared.io_pending.0.fetch_add(1, Ordering::SeqCst);
+        }
+        let req = ReadRequest { file: file.clone(), offset, len, buf: Some(buf), done: Some(done), queue_depth: Some(self.shared.clone()), expected };
+        if self.shared.queue.is_closed() {
+            // Dropping the request reports an error to its follow-up.
+            return;
+        }
+        if let Some(req) = self.shared.backend.submit(req, more) {
+            self.shared.queue.push(req);
+            self.shared.backend.wake();
+        }
+    }
+
+    /// Reads many ranges of one file in one submit. Each range ends with
+    /// its own job named `name` in class `class`, which gets the range's
+    /// position in `ranges` and its result. The jobs run in any order.
+    ///
+    /// This is the call for a sector load that needs many small ranges of
+    /// one pack: the I/O ring backend sends the whole batch to the OS with
+    /// one system call.
+    pub fn read_many_then<I, F>(&self, file: &FileHandle, ranges: I, class: Priority, name: &'static str, f: F)
+    where
+        I: IntoIterator<Item = ReadRange>,
+        F: Fn(usize, ReadDone) + Clone + Send + 'static,
+    {
+        let mut ranges = ranges.into_iter().enumerate().peekable();
+        while let Some((index, r)) = ranges.next() {
+            let node = pool::new_node(class as u8, name, FollowUpAt { f: f.clone(), index, done: None }, |node| {
+                // SAFETY: run once by the scheduler, after `set` below.
+                let p = unsafe { pool::take_payload::<FollowUpAt<F>>(node) };
+                (p.f)(p.index, p.done.expect("read result"));
+            });
+            let set: unsafe fn(*mut JobNode, ReadDone) = |node, done| {
+                // SAFETY: called once by `ReadRequest::finish` before the release.
+                unsafe { (*pool::payload::<FollowUpAt<F>>(node)).done = Some(done) };
+            };
+            let done = Completion::Job { jobs: self.jobs.clone(), node: JobRef(node), set };
+            self.submit(file, r.offset, r.len, r.buf, done, ranges.peek().is_some());
+        }
     }
 
     /// Reads `len` bytes at `offset` into `buf`, then runs `f` with the
@@ -427,13 +600,13 @@ impl Io {
             // SAFETY: called once by `ReadRequest::finish` before the release.
             unsafe { (*pool::payload::<FollowUp<F>>(node)).done = Some(done) };
         };
-        self.submit(file, offset, len, buf, Completion::Job { jobs: self.jobs.clone(), node: JobRef(node), set });
+        self.submit(file, offset, len, buf, Completion::Job { jobs: self.jobs.clone(), node: JobRef(node), set }, false);
     }
 
     /// Reads `len` bytes at `offset` into `buf`; the handle gives the result.
     pub fn read(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf) -> ReadHandle {
         let slot = Arc::new(ReadSlot { value: Mutex::new(None), cv: Condvar::new() });
-        self.submit(file, offset, len, buf, Completion::Handle(slot.clone()));
+        self.submit(file, offset, len, buf, Completion::Handle(slot.clone()), false);
         ReadHandle(slot)
     }
 
@@ -443,6 +616,9 @@ impl Io {
         {
             let _g = self.shared.queue.queue.lock().unwrap_or_else(|e| e.into_inner());
             self.shared.queue.cv.notify_all();
+        }
+        for _ in 0..self.shared.thread_count {
+            self.shared.backend.wake();
         }
         let threads = std::mem::take(&mut *self.shared.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in threads {
@@ -494,6 +670,87 @@ mod tests {
         assert_eq!(r.result.expect("read past the end"), 0);
         assert_eq!(io.in_flight(), 0);
         io.shutdown();
+        jobs.shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn every_backend() -> Vec<Arc<dyn ReadBackend>> {
+        let mut v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
+        #[cfg(windows)]
+        {
+            v.push(Arc::new(IocpReads::new().expect("completion port")));
+            v.push(Arc::new(IocpReads::with_spin(std::time::Duration::ZERO).expect("completion port")));
+            // Not on Windows 10.
+            if let Ok(ring) = IoRingReads::new() {
+                v.push(Arc::new(ring));
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn every_backend_reads_batches_reports_errors_and_cancels() {
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+        let path = temp_file("backends", &data);
+        let jobs = Jobs::new(2);
+        for backend in every_backend() {
+            let io = Io::with_backend(&jobs, 2, false, backend);
+            let name = io.backend_name();
+            let done = crate::Counter::new(0);
+            let bad = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::new(AtomicUsize::new(0));
+            // A batch on a cached, an unbuffered and a caller-opened file.
+            let files = [io.open(&path).expect("open"), io.open_unbuffered(&path).expect("open unbuffered"), FileHandle::from_file(File::open(&path).expect("open"))];
+            for file in &files {
+                let expect = Arc::new(data.clone());
+                let (d, bad, seen) = (done.clone(), bad.clone(), seen.clone());
+                done.add(100);
+                let ranges = (0..100usize).map(|i| ReadRange { offset: (i * 8192) as u64, len: 4096, buf: IoBuf::new(4096) });
+                io.read_many_then(file, ranges, Priority::Background, "batch", move |i, r| {
+                    let at = i * 8192;
+                    let ok = matches!(r.result, Ok(4096)) && r.offset == at as u64 && r.buf.as_slice() == &expect[at..at + 4096] && Jobs::current_priority() == Priority::Background;
+                    if !ok {
+                        bad.fetch_add(1, Ordering::SeqCst);
+                    }
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    d.decrement();
+                });
+            }
+            jobs.wait(&done);
+            assert_eq!((seen.load(Ordering::SeqCst), bad.load(Ordering::SeqCst)), (300, 0), "{name}");
+            // The end of the file: short, then empty, never an error.
+            let r = io.read(&files[0], data.len() as u64 - 100, 4096, IoBuf::new(4096)).wait();
+            assert_eq!(r.result.expect("short read"), 100, "{name}");
+            assert_eq!(r.buf.as_slice(), &data[data.len() - 100..], "{name}");
+            let r = io.read(&files[0], data.len() as u64 + 4096, 4096, IoBuf::new(4096)).wait();
+            assert_eq!(r.result.expect("read past the end"), 0, "{name}");
+            // An OS error reaches the caller: Windows refuses an unbuffered
+            // read at an offset that is not a multiple of the sector size.
+            #[cfg(windows)]
+            {
+                let r = io.read(&files[1], 3, 4096, IoBuf::new(4096)).wait();
+                assert_eq!(r.result.expect_err("unaligned unbuffered read").raw_os_error(), Some(87), "{name}");
+            }
+            // Cancelled reads still end, each with data or an error.
+            let ended = Arc::new(AtomicUsize::new(0));
+            for i in 0..64u64 {
+                let (d, ended) = (done.clone(), ended.clone());
+                done.add(1);
+                io.read_then(&files[1], i * 4096, 4096, IoBuf::new(4096), Priority::Streaming, "cancelled", move |r| {
+                    assert!(r.result.is_err() || r.buf.len() == 4096);
+                    ended.fetch_add(1, Ordering::SeqCst);
+                    d.decrement();
+                });
+            }
+            files[1].cancel_reads();
+            jobs.wait(&done);
+            assert_eq!(ended.load(Ordering::SeqCst), 64, "{name}");
+            assert_eq!(io.in_flight(), 0, "{name}");
+            io.shutdown();
+            // After shutdown a read ends with an error instead of hanging.
+            let r = io.read(&files[0], 0, 4096, IoBuf::new(4096)).wait();
+            assert!(r.result.is_err(), "{name}");
+        }
         jobs.shutdown();
         let _ = std::fs::remove_file(path);
     }

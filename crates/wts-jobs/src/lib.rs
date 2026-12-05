@@ -55,7 +55,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wts_trace::tracy_client;
 
@@ -87,6 +87,9 @@ const FRAME_BURST: u32 = 1024;
 const BATCH: usize = 8;
 /// Most idle workers that spin looking for work instead of sleeping.
 const MAX_SEARCHERS: usize = 1;
+/// How long the searching worker stays awake past its normal spin while
+/// async reads are in flight (see `io_pending`).
+const IO_SPIN: Duration = Duration::from_micros(400);
 /// Starting capacity of each global queue (it grows past this if needed).
 const GLOBAL_CAPACITY: usize = 16 * 1024;
 
@@ -103,6 +106,11 @@ struct Shared {
     sleepers: Padded<AtomicUsize>,
     /// Awake workers that are looking for a job and have not found one yet.
     searching: Padded<AtomicUsize>,
+    /// Async reads in flight whose follow-up jobs are due within
+    /// microseconds (counted by `io::Io` for backends that ask for it). While
+    /// it is not zero the searching worker spins up to [`IO_SPIN`] longer
+    /// before it sleeps: waking a sleeping worker costs more than a read.
+    io_pending: Padded<AtomicUsize>,
     /// Guards going to sleep. The value is the number of search tokens handed
     /// to sleepers that have not woken up yet.
     lock: Mutex<usize>,
@@ -212,6 +220,7 @@ impl Jobs {
             queued: std::array::from_fn(|_| Padded(AtomicUsize::new(0))),
             sleepers: Padded(AtomicUsize::new(0)),
             searching: Padded(AtomicUsize::new(0)),
+            io_pending: Padded(AtomicUsize::new(0)),
             lock: Mutex::new(0),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -743,6 +752,7 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
     LOCAL.with(|l| *l.borrow_mut() = Some(local));
     let mut idle = 0u32;
     let mut searching = false;
+    let mut io_wait: Option<Instant> = None;
     loop {
         let job = LOCAL.with(|l| {
             let l = l.borrow();
@@ -758,6 +768,7 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
         });
         if let Some(job) = job {
             idle = 0;
+            io_wait = None;
             if searching {
                 searching = false;
                 // The last searcher hands the search on when more is queued
@@ -795,6 +806,11 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
             std::hint::spin_loop();
             continue;
         }
+        if searching && shared.io_pending.0.load(Ordering::Relaxed) > 0 && io_wait.get_or_insert_with(Instant::now).elapsed() < IO_SPIN {
+            std::hint::spin_loop();
+            continue;
+        }
+        io_wait = None;
         if searching {
             searching = false;
             shared.searching.0.fetch_sub(1, Ordering::SeqCst);
