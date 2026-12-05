@@ -111,6 +111,18 @@ densest stock city centers (`bench/cities/`), one short run each, is measured in
 the real game at the same spots. A collage mode that loads those city sectors side by side for a
 heavier-than-stock load is engine-only (no ATS comparison) and lands with the streaming work.
 
+Loading, streaming and view distance (owner 2026-12-05):
+- Loading: cold start to a drivable spot, and a teleport to any city, are both measured against
+  the real game at the same spots (`docs/bench.md`) and must be faster. After the first cook,
+  loading reads only the cooked cache.
+- Streaming: no visible pop-in and no frame over 33 ms while sectors load, at any speed up to
+  the fly-through speed. Checked by the gate route and the city set.
+- View distance: one setting that runs from "potato" (shorter than the real game's minimum, for
+  very weak PCs) to "ultra" (farther than its maximum). Each step changes the load radius,
+  object and shadow distances and far stand-ins together. Checked by running the gate route at
+  the lowest and highest step: both hold 33 ms on the dev PC, and the lowest step is also run
+  on the floor GPU when one is named.
+
 Where the 2026-12-05 additions land:
 - Telemetry and data API: the data bus and first read-only channels (camera, frame stats,
   streaming state) at M1 with the MCP basics; truck telemetry at M2, checked against rw-bridge
