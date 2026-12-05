@@ -16,12 +16,15 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 ## Short version
 
 - 40 candidates were written down before any was judged. 14 web searches covered 15 of them.
-- Seven measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F and G were added later for the outside reports.
+- Eight measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F, G and H were added later for the outside reports.
 - Two ideas came out well supported: visibility lists per stretch of road, and loading by road
   ribbon in place of square sectors.
 - Four ideas were killed by their measurement: baking scenery from one side only, trimming
   assets that no road comes close to, eviction that knows the route ahead, and (G) leaving out
   texture levels no road gets close enough to use: 0.29 % of texture bytes against a 10 % kill line.
+- (H) Reusing one hiding proof at every copy of a building or bridge was killed too: solid models
+  with 5 or more copies hide 0.77 % of the objects terrain leaves visible (8.40 % if every big
+  box counted as a filled wall), against a 10 % kill line.
 - Nothing below is claimed to be new to the world. Where a search found nothing close, the text
   says "found nothing close" and names the search. That is weaker than "new".
 
@@ -305,6 +308,142 @@ Not included, and the effect:
 What survives is the same small thing as in B: a per-placement "never needs a sharper level
 than this" mark could cap texture streaming requests, but it removes almost nothing from the
 data.
+
+### H. What repeated buildings, walls and bridges hide from the road
+
+Under test: design 1 of the second Codex report
+(`docs/research/codex-road-engine-research-round2.md`): prove once what a bridge or building
+hides, then reuse that proof at every copy of the same model. That only pays if copies of big
+solid models hide a real share of what terrain leaves visible. Kill line, set before the run:
+models with 5 or more copies hide under 10 % of the objects terrain leaves visible.
+
+A third tool, `crates/wts-lab-ideas/examples/occluder_census.rs`, takes the same arguments
+and inputs as `corridor` and runs in 11 s (one run). It repeats C exactly (same camera spots
+every 50 m, same every-fourth-object sample, same terrain test) and prints C's own numbers as
+a check; they match. Then it adds boxes:
+
+- Occluder: one box per placement of a model or prefab, around the submeshes drawn with an
+  opaque material only. The box must be at least 4 m tall and 8 m wide. Material kind comes from
+  the effect name, by the engine's own rule (alpha-tested, blended, shadow-only and water
+  materials are not opaque).
+- Solid check: the opaque triangles are drawn into the two side views of the box (0.25 m
+  cells). A box is "solid" when they cover 90 % or more of both views, "half solid" at 50 %.
+  This removes boxes that are mostly air: traffic-light gantries, bridge spans, yards.
+- Shrink: the box keeps 70 % of its width and depth and loses the top 15 % of its height.
+- Hidden from a camera spot: the sight lines to six points (top and bottom of the object, at
+  its center and one bounding radius to each side) all pass through the same single box, with
+  the camera and the object both outside it. Boxes never add up.
+- Hidden from a 200 m stretch: at each of its camera spots the object is behind terrain or
+  behind a box, and terrain alone does not hide it from the stretch.
+- Unit: (object, 200 m stretch) pairs with the object within 1,500 m. Terrain hides 60.9 % of
+  the 2,216,659 pairs; the other 866,110 are the 100 % below.
+
+```
+materials: 6901 opaque, 2008 alpha-tested, 1991 blended, 205 not drawn (shadow, light, water), 5236 not in the cook store
+placements whose whole drawn box is big enough: 28775; with a big enough opaque box: 22849 (79.4 %); their draws with an unknown material: 0.0 %
+silhouette not checked: 22849 placements of 1683 models; 778 models have 5+ copies (21233 placements, 92.9 %); 253 have 20+ (16076 placements, 70.4 %)
+half solid (50 %): 17611 placements of 1200 models; 611 models have 5+ copies (16547 placements, 94.0 %); 199 have 20+ (12458 placements, 70.7 %)
+solid (90 %): 5156 placements of 250 models; 145 models have 5+ copies (4959 placements, 96.2 %); 49 have 20+ (4010 placements, 77.8 %)
+
+The 20 most repeated, solid silhouette
+  #  copies   wide m   deep m   tall m solid %  model
+  1     556     10.1      0.5      5.1     100  /model/barrier/concrete/wall_concrete_brown1.pmd
+  2     469     10.1      0.5      5.1     100  /model/barrier/brick/wall_brick1.pmd
+  3     327     17.8      9.0     10.3      95  /model/railing/bridge/us_bridge_abutment_03.pmd
+  4     249     15.0      0.4     17.6     100  /model/railing/wall/waterfront_narrow.pmd
+  5     170     19.8     12.8     14.4      97  /model/railing/bridge/us_bridge_abutment_02.pmd
+  6     154     10.1      0.5      5.1     100  /model/barrier/concrete/wall_concrete_white1.pmd
+  7     145     26.0     11.3     19.5     100  /model/building/flat/co_apartment2.pmd
+  8     125     36.5      7.3     10.3      94  /asset/props/logistics/containers/iso_container_stack_04.pmd
+  9     107     15.7     10.2      6.1      87  /model/building/house/ca_mediterranean_house1.pmd
+ 10     105     10.1      0.5      5.1     100  /model/barrier/stone/wall_stone1.pmd
+ 11      80     20.3      3.4      4.7      82  /prefab/depots/scrapyard/or_flat_cars_01.pmd
+ 12      72     18.4      9.8      6.0      96  /model/building/garage/ok_garage_double.pmd
+ 13      69     30.1     12.8     13.0      96  /model/building/flat/ca_apartments3.pmd
+ 14      69     18.8     18.8     14.9     100  /prefab/depots/glass_plant/tx_glass_plant_silo_2.pmd
+ 15      68     36.4     12.2     13.0      89  /asset/props/logistics/containers/iso_container_stack_06.pmd
+ 16      68     15.0      0.9      7.4     100  /model/barrier/metal/or_shipyard_pier.pmd
+ 17      63     44.7     40.8      8.5      88  /asset/rock/granite/rock_granite_02_medium_01.pmd
+ 18      59     12.0     12.0     10.2     100  /prefab/depots/glass_plant/tx_glass_plant_silo_1.pmd
+ 19      57     15.5     13.5      5.2      86  /model/building/house/or_house4.pmd
+ 20      53     37.9     37.9     11.4     100  /prefab/depots/glass_plant/tx_glass_plant_silo_3.pmd
+```
+
+Copies count the placements that pass the solid rule. Size and "solid %" are the mean over
+all big placements of the model, which is why a few rows read under 90 %: the same model is
+solid with one set of materials and not with another. Without the solid rule the list is led by
+the same walls plus houses (510 and 348 copies, 78 to 83 % solid), traffic-light gantries (383
+and 314 copies, 11 % solid) and ground rocks; the tool prints that list too.
+
+```
+share of the pairs terrain leaves visible that a box hides from the whole stretch
+boxes allowed                             all % models % plants % curves %   tris % box only % median %   90th % 1 spot %     boxes
+any big box, silhouette not checked       10.84    29.19     8.81     0.95     7.50       9.32     8.26    25.39    20.88     22849
+solid (90 %): any model                    1.01     4.02     0.67     0.00     0.61       0.74     0.17     3.15     2.48      5156
+solid (90 %): models with 5+ copies        0.77     3.11     0.51     0.00     0.49       0.57     0.13     2.61     1.93      4959
+solid (90 %): models with 20+ copies       0.23     0.92     0.15     0.00     0.15       0.12     0.04     0.78     0.63      4010
+solid (90 %): the 20 most repeated         0.09     0.49     0.05     0.00     0.07       0.05     0.00     0.25     0.28      3065
+silhouette not checked: 5+ copies          8.40    22.56     6.83     0.68     5.49       6.97     6.20    18.33    17.90     21233
+half solid (50 %): any model               8.11    23.99     6.35     0.63     5.94       7.13     5.13    19.35    14.58     17611
+half solid (50 %): 5+ copies               6.30    18.74     4.92     0.49     4.39       5.43     3.82    13.82    12.25     16547
+
+by distance of the object from the route (all kinds)
+from route m      visible  any big box %     solid, any %      solid, 5+ %
+       0-250       343103           9.50             0.95             0.56
+     250-500       245973           8.57             0.84             0.67
+    500-1000       224092          13.67             1.22             1.10
+   1000-1500        52942          18.13             1.25             1.15
+
+solid, any model: 8751 hidden pairs credited to 98 models; 10 models cover 50 %, 29 cover 80 %
+solid, models with 5+ copies: 6668 hidden pairs credited to 82 models; 11 models cover 50 %, 27 cover 80 %
+```
+
+"all %" lets terrain help at some camera spots of the stretch; "box only %" needs a box at
+every spot. "tris %" weights each pair by the object's triangles. "1 spot %" is single camera
+spots, not whole stretches.
+
+Killed. Solid models with 5 or more copies hide 0.77 % of what terrain leaves visible
+(0.49 % of the triangles) against a 10 % line. With 20 or more copies it is 0.23 %, and the 20
+most repeated models hide 0.09 %. Repetition is not the weak part: the 5-copy models do 76 % of
+all the hiding by solid boxes (0.77 of 1.01 %). There is just very little such hiding. The
+most repeated solid models are 10 m wall segments and bridge abutments, which sit beside the
+road and cover little; the models that hide the most are warehouses with 8 to 33 copies each.
+One oil tank model with 2 copies does 17 % of the solid hiding alone. 27 models account for
+80 % of the repeated-model share, 29 for all models.
+
+Which way each number is off:
+
+- 0.77 % is closer to a lower bound for single solid models. The shrunk box, the six-point
+  rule, the one-box rule and the 90 % solid rule all remove real hiding. Four camera spots
+  stand in for a 200 m stretch, which adds a little (an object can show between spots).
+- 8.40 % (5+ copies, silhouette not checked) is the upper bound for one model hiding things
+  by itself: every big box counts as a filled wall, including gantries and bridge spans.
+  It is still under the line. The half-solid row, 6.30 %, lies between.
+- 10.84 % is that same upper bound for any big model, repeated or not.
+- Not an upper bound for scenery as a whole: boxes never add up, so a row of houses or a
+  run of wall segments hides nothing through its joins, and trees hide nothing. That
+  combined hiding is real, but it belongs to one place and cannot be reused at another copy,
+  so it is outside this idea.
+- The denominator follows C: terrain test to the top of the object only, 8 m height grid,
+  terrain 1 m above the sight line.
+
+Left out, and what could not be told:
+
+- Plants (1,907,690 placements, by model path) never hide anything here. They are 89 % of the
+  visible pairs as targets.
+- Curve items (4,220 meshes bent along a curve) are not
+  boxes. Road and terrain meshes act only through the terrain grid.
+- Models that are solid only in part (a house under a see-through porch) fail the 90 % rule
+  as a whole; no inner box was fitted.
+- Windows drawn with an opaque effect count as solid wall, which is how they render.
+- 5,236 of the 16,341 material names are not in the cook store. None is drawn by a big
+  placement (0.0 % of their draws), so this does not touch the result.
+- Whether a box stands on the ground was not checked beyond the bottom sight lines: an
+  object counts as hidden only if the lines to its bottom also pass through the box.
+- Only the 46 gate-route sectors and the route's own camera spots. A dense city street
+  could do better; it was not measured.
+
+What survives: nothing for reuse. Terrain (C) remains the hider worth baking.
 
 ## Ranked shortlist
 
