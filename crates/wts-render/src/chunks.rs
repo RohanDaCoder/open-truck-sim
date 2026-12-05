@@ -32,6 +32,23 @@ impl Ranges {
         Some(start)
     }
 
+    /// Like [`Ranges::alloc`], from the end of the last free range that fits.
+    /// Small long-lived blocks (shared models) go here, so they do not cut up
+    /// the low part that the large per-sector blocks reuse.
+    pub fn alloc_back(&mut self, n: u32) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        let i = self.free.iter().rposition(|&(_, len)| len >= n)?;
+        let (start, len) = self.free[i];
+        if len == n {
+            self.free.remove(i);
+        } else {
+            self.free[i] = (start, len - n);
+        }
+        Some(start + len - n)
+    }
+
     pub fn free(&mut self, start: u32, n: u32) {
         if n == 0 {
             return;
@@ -171,6 +188,18 @@ mod tests {
         r.grow(150);
         assert_eq!(r.alloc(50), Some(100));
         assert_eq!(r.high_water(), 150);
+    }
+
+    #[test]
+    fn back_allocations_leave_the_front_whole() {
+        let mut r = Ranges::new(100);
+        assert_eq!(r.alloc_back(10), Some(90));
+        assert_eq!(r.alloc_back(10), Some(80));
+        assert_eq!(r.alloc(80), Some(0));
+        assert!(r.alloc_back(1).is_none());
+        r.free(90, 10);
+        assert_eq!(r.alloc_back(4), Some(96));
+        assert_eq!(r.alloc_back(0), Some(0));
     }
 
     #[test]

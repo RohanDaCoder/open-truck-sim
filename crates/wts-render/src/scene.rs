@@ -205,3 +205,37 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
     }
     f
 }
+
+/// One material file as the renderer needs it, its texture named but not loaded.
+/// For callers that load textures themselves (streamed chunks).
+pub struct MaterialInfo {
+    /// `MAT_*` bits.
+    pub flags: u32,
+    pub tint: [f32; 3],
+    /// The base texture (`.tobj` path).
+    pub texture: Option<String>,
+    pub hidden: bool,
+}
+
+/// Reads a material the way [`flatten`] does. `path` may carry a `#rrggbb`
+/// suffix (a terrain colour multiplied into the material). A material that
+/// will not load is hidden.
+pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
+    let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
+    match Mat::load(vfs, file) {
+        Ok(m) => {
+            let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
+            let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
+            let d = m.diffuse();
+            let class = match m.class() {
+                MaterialClass::AlphaTest => MAT_CUTOUT,
+                MaterialClass::Blend => MAT_BLEND,
+                MaterialClass::Water => MAT_WATER,
+                MaterialClass::Hidden | MaterialClass::Opaque => 0,
+            };
+            let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
+            MaterialInfo { flags: class | veg, tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]], texture: m.base_texture().map(str::to_string), hidden: matches!(m.class(), MaterialClass::Hidden) }
+        }
+        Err(_) => MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true },
+    }
+}

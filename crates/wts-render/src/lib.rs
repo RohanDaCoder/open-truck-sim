@@ -31,6 +31,7 @@ pub mod chunks;
 pub mod ctx;
 pub mod gpu_types;
 pub mod scene;
+pub mod shared;
 pub mod view;
 
 use std::collections::{HashMap, VecDeque};
@@ -49,6 +50,8 @@ use crate::chunks::Ranges;
 use crate::ctx::{Buf, Ctx, Img, Wants};
 use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
+use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
+pub use crate::shared::{Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, TextureStats};
 pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};
 pub use wts_stream::{SectorId, WorldPos};
 
@@ -136,11 +139,20 @@ pub struct RenderConfig {
     /// Scene array capacity to set aside before chunks arrive. `None` grows the
     /// arrays on demand (each grow copies the array once on the GPU).
     pub reserve: Option<ArenaReserve>,
+    /// GPU memory for streamed textures, bytes. `None` follows the view step
+    /// ([`ViewDistance::texture_budget`]).
+    pub texture_budget: Option<u64>,
+    /// Milliseconds per frame for taking shared chunks in and out (mesh,
+    /// material and texture bookkeeping on the render thread).
+    pub stream_ms_per_frame: f32,
+    /// Keep spent upload payloads for [`Renderer::take_garbage`], so the caller
+    /// frees them off the render thread. Off: they are freed in place.
+    pub defer_drops: bool,
 }
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        RenderConfig { view: ViewDistance::from_env().unwrap_or_default(), upload_bytes_per_frame: 2 << 20, reserve: None }
+        RenderConfig { view: ViewDistance::from_env().unwrap_or_default(), upload_bytes_per_frame: 2 << 20, reserve: None, texture_budget: None, stream_ms_per_frame: 0.5, defer_drops: false }
     }
 }
 
@@ -154,6 +166,9 @@ pub struct GpuTimes {
     pub total_ms: f64,
     /// Render-thread time of the frame without the wait for the GPU.
     pub cpu_ms: f64,
+    /// The part of `cpu_ms` spent copying upload slices into the staging buffer
+    /// and taking shared chunks in and out.
+    pub upload_ms: f64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -192,9 +207,26 @@ struct Arena {
 struct TexEntry {
     img: Img,
     refs: u32,
+    /// Bytes of the mips on the GPU.
     bytes: u64,
-    /// Keeps the cooked texture alive: its address is the key in `tex_ids`.
+    /// The cooked texture: the source for mips streamed in later. For a
+    /// whole-scene texture its address is also the key in `tex_ids`.
     tex: Arc<CookedTexture>,
+    key: u64,
+    /// Bytes of the full mip chain.
+    full: u64,
+    /// First mip level on the GPU.
+    base: u32,
+    /// The coarsest first level allowed (the top mip stays at least 32 texels).
+    max_base: u32,
+    /// Whole-scene textures stay at full size.
+    pinned: bool,
+    /// Ground distance of the nearest chunk using it, metres.
+    dist: f32,
+    /// Sequence number of its newest upload job.
+    seq: u64,
+    /// A replacement image with another first mip, being uploaded: image, first level, bytes.
+    pending: Option<(Img, u32, u64)>,
 }
 
 struct Chunk {
@@ -204,6 +236,13 @@ struct Chunk {
     /// (first element, count) in each arena.
     ranges: [(u32, u32); 8],
     textures: Vec<u32>,
+    /// Shared meshes and materials it holds a reference to (registry slots).
+    meshes: Vec<u32>,
+    mats: Vec<u32>,
+    /// Per mesh of the chunk: first element in the five geometry arrays.
+    bases: Vec<[u32; 5]>,
+    /// Per material of the chunk: its element in the material array.
+    mat_index: Vec<u32>,
     /// Visible once every upload job up to this one is done.
     ready_seq: u64,
     visible: bool,
@@ -212,7 +251,18 @@ struct Chunk {
 
 enum JobKind {
     Buffer { arena: usize, dst: u64, data: Arc<Flat>, done: u64 },
-    Tex { slot: u32, tex: Arc<CookedTexture>, mip: u32, row: u32, started: bool },
+    /// Mips `base..` of `tex` into `image`. `swap`: the image replaces the slot's current one when done.
+    Tex { slot: u32, tex: Arc<CookedTexture>, image: vk::Image, base: u32, mip: u32, row: u32, started: bool, swap: bool },
+    /// A shared mesh: its five arrays one after another.
+    Mesh { slot: u32, part: u32, done: u64 },
+    /// A shared material (one element).
+    Mat { slot: u32 },
+    /// A shared chunk's instances, tagged with the chunk slot while copied.
+    Inst { chunk: u32, data: Arc<Flat>, done: u32 },
+    /// A shared chunk's draws, pointed at the shared arrays while copied.
+    Draws { chunk: u32, data: Arc<Flat>, done: u32 },
+    /// A cancelled job: skipped when it reaches the front.
+    Cancelled,
 }
 
 struct Job {
@@ -274,10 +324,32 @@ pub struct Renderer {
 
     tex: Vec<Option<TexEntry>>,
     tex_free: Vec<u32>,
-    tex_ids: HashMap<usize, u32>,
+    tex_ids: HashMap<u64, u32>,
     tex_slots: u32,
     tex_bytes: u64,
     dropped_textures: usize,
+    /// Slots whose replacement image is uploaded and takes over before the next frame.
+    tex_swaps: Vec<u32>,
+    /// Mip levels dropped everywhere to stay inside the texture budget.
+    tex_bias: u32,
+    tex_restreams: u64,
+
+    meshes: Vec<Option<MeshEntry>>,
+    mesh_free: Vec<u32>,
+    mesh_ids: HashMap<u64, u32>,
+    mats: Vec<Option<MatEntry>>,
+    mat_free: Vec<u32>,
+    mat_ids: HashMap<u64, u32>,
+    /// Shared chunks whose meshes and materials are still being taken in.
+    incoming: VecDeque<Incoming>,
+    /// Removed shared chunks whose references are still being given back.
+    outgoing: VecDeque<Outgoing>,
+    garbage: Vec<Garbage>,
+    /// Camera position of the last frame.
+    cam_pos: DVec3,
+    arena_grows: u32,
+    stream_errors: u32,
+    upload_ms: f64,
 
     chunks: Vec<Option<Chunk>>,
     chunk_free: Vec<u32>,
@@ -547,15 +619,31 @@ impl Renderer {
             set,
             tex: Vec::new(),
             tex_free: Vec::new(),
-            tex_ids: HashMap::new(),
+            tex_ids: HashMap::with_capacity(1 << 14),
             tex_slots,
             tex_bytes: 0,
             dropped_textures: 0,
-            chunks: Vec::new(),
-            chunk_free: Vec::new(),
+            tex_swaps: Vec::with_capacity(256),
+            tex_bias: 0,
+            tex_restreams: 0,
+            meshes: Vec::with_capacity(1 << 16),
+            mesh_free: Vec::with_capacity(1 << 16),
+            mesh_ids: HashMap::with_capacity(1 << 16),
+            mats: Vec::with_capacity(1 << 15),
+            mat_free: Vec::with_capacity(1 << 15),
+            mat_ids: HashMap::with_capacity(1 << 15),
+            incoming: VecDeque::with_capacity(64),
+            outgoing: VecDeque::with_capacity(64),
+            garbage: Vec::with_capacity(1 << 14),
+            cam_pos: DVec3::ZERO,
+            arena_grows: 0,
+            stream_errors: 0,
+            upload_ms: 0.0,
+            chunks: Vec::with_capacity(MAX_CHUNKS as usize),
+            chunk_free: Vec::with_capacity(MAX_CHUNKS as usize),
             generation: 0,
             legacy: None,
-            queue: VecDeque::new(),
+            queue: VecDeque::with_capacity(1 << 17),
             next_seq: 1,
             done_seq: 0,
             queued_bytes: 0,
@@ -870,7 +958,13 @@ impl Renderer {
 
     /// A free range of `n` elements; grows the array when none is left.
     fn alloc_range(&mut self, a: usize, n: u32, min_cap: u32) -> Result<u32> {
-        if let Some(start) = self.arenas[a].ranges.alloc(n) {
+        self.alloc_range_at(a, n, min_cap, false)
+    }
+
+    /// [`Renderer::alloc_range`]; `back` takes the range from the end of the free space.
+    pub(crate) fn alloc_range_at(&mut self, a: usize, n: u32, min_cap: u32, back: bool) -> Result<u32> {
+        let take = |r: &mut Ranges| if back { r.alloc_back(n) } else { r.alloc(n) };
+        if let Some(start) = take(&mut self.arenas[a].ranges) {
             return Ok(start);
         }
         let r = &self.arenas[a].ranges;
@@ -880,15 +974,38 @@ impl Renderer {
             bail!("scene array {} is full", ARENA_NAME[a]);
         }
         self.grow_arena(a, cap as u32)?;
-        self.arenas[a].ranges.alloc(n).ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))
+        self.arena_grows += 1;
+        take(&mut self.arenas[a].ranges).ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))
     }
 
     // ---- textures -----------------------------------------------------------
 
+    /// An image holding mips `base..` of `t`.
+    fn tex_image(&mut self, t: &CookedTexture, base: u32) -> Result<Img> {
+        self.ctx.image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk_format(t.format, t.srgb))
+                .extent(vk::Extent3D { width: (t.width >> base).max(1), height: (t.height >> base).max(1), depth: 1 })
+                .mip_levels(t.mips.len() as u32 - base)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST),
+            vk::ImageAspectFlags::COLOR,
+            "texture",
+        )
+    }
+
+    fn tex_write_descriptor(&self, slot: u32, view: vk::ImageView) {
+        let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(13).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
+        unsafe { self.ctx.device.update_descriptor_sets(&write, &[]) };
+    }
+
     /// The bindless slot of a texture, created and queued for upload when new.
-    /// `NO_TEXTURE` when every slot is taken.
-    fn tex_acquire(&mut self, t: &Arc<CookedTexture>) -> Result<u32> {
-        let key = Arc::as_ptr(t) as usize;
+    /// `NO_TEXTURE` when every slot is taken. `base` is the first mip to put on
+    /// the GPU for a streamed texture; `None` pins the whole chain.
+    pub(crate) fn tex_acquire(&mut self, key: u64, t: &Arc<CookedTexture>, base: Option<u32>) -> Result<u32> {
         if let Some(&slot) = self.tex_ids.get(&key) {
             self.tex[slot as usize].as_mut().unwrap().refs += 1;
             return Ok(slot);
@@ -900,60 +1017,95 @@ impl Renderer {
             self.dropped_textures += 1;
             return Ok(NO_TEXTURE);
         }
-        let img = self.ctx.image(
-            &vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(vk_format(t.format, t.srgb))
-                .extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 })
-                .mip_levels(t.mips.len() as u32)
-                .array_layers(1)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST),
-            vk::ImageAspectFlags::COLOR,
-            "texture",
-        )?;
+        let max_base = shared::max_base(t);
+        let first = base.unwrap_or(0).min(max_base);
+        let img = self.tex_image(t, first)?;
         let slot = self.tex_free.pop().unwrap_or_else(|| {
             self.tex.push(None);
             self.tex.len() as u32 - 1
         });
-        let info = [vk::DescriptorImageInfo::default().image_view(img.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(13).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
-        unsafe { self.ctx.device.update_descriptor_sets(&write, &[]) };
-        let bytes: u64 = t.mips.iter().map(|m| m.len() as u64).sum();
-        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone() });
+        self.tex_write_descriptor(slot, img.view);
+        let full: u64 = t.mips.iter().map(|m| m.len() as u64).sum();
+        let bytes = shared::mip_bytes(t, first);
+        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone(), key, full, base: first, max_base, pinned: base.is_none(), dist: f32::INFINITY, seq: self.next_seq, pending: None });
         self.tex_ids.insert(key, slot);
         self.tex_bytes += bytes;
-        self.push_job(NO_CHUNK, bytes, JobKind::Tex { slot, tex: t.clone(), mip: 0, row: 0, started: false });
+        let image = self.tex[slot as usize].as_ref().unwrap().img.image;
+        self.push_job(NO_CHUNK, bytes, JobKind::Tex { slot, tex: t.clone(), image, base: first, mip: first, row: 0, started: false, swap: false });
         Ok(slot)
     }
 
-    fn tex_release(&mut self, slot: u32) {
+    pub(crate) fn tex_release(&mut self, slot: u32) {
         let e = self.tex[slot as usize].as_mut().unwrap();
         e.refs -= 1;
         if e.refs > 0 {
             return;
         }
         let e = self.tex[slot as usize].take().unwrap();
-        self.tex_ids.remove(&(Arc::as_ptr(&e.tex) as usize));
+        self.tex_ids.remove(&e.key);
         self.tex_bytes -= e.bytes;
-        // Its upload may still be queued.
-        let mut cancelled = 0;
-        self.queue.retain(|j| {
-            let hit = matches!(&j.kind, JobKind::Tex { slot: s, .. } if *s == slot);
-            if hit {
-                cancelled += j.bytes;
-            }
-            !hit
-        });
-        self.queued_bytes -= cancelled;
+        // An upload may still be queued.
+        if e.seq > self.done_seq {
+            self.cancel_jobs(|j| matches!(&j.kind, JobKind::Tex { slot: s, .. } if *s == slot));
+        }
+        self.tex_swaps.retain(|s| *s != slot);
         self.ctx.free_image(e.img);
+        if let Some((img, _, _)) = e.pending {
+            self.ctx.free_image(img);
+        }
+        self.trash(Garbage::Texture(e.tex));
         self.tex_free.push(slot);
     }
 
-    fn push_job(&mut self, chunk: u32, bytes: u64, kind: JobKind) {
+    /// Replacement images whose upload has finished take over their slots.
+    /// Only between frames: the frame before has been waited for.
+    fn apply_tex_swaps(&mut self) {
+        while let Some(slot) = self.tex_swaps.pop() {
+            let Some(e) = self.tex[slot as usize].as_mut() else { continue };
+            let Some((img, base, bytes)) = e.pending.take() else { continue };
+            let old = std::mem::replace(&mut e.img, img);
+            self.tex_bytes = self.tex_bytes - e.bytes + bytes;
+            e.bytes = bytes;
+            e.base = base;
+            let view = e.img.view;
+            self.tex_write_descriptor(slot, view);
+            self.ctx.free_image(old);
+        }
+    }
+
+    pub(crate) fn push_job(&mut self, chunk: u32, bytes: u64, kind: JobKind) {
         self.queue.push_back(Job { seq: self.next_seq, chunk, bytes, kind });
         self.next_seq += 1;
         self.queued_bytes += bytes;
+    }
+
+    /// Hands a spent payload to the caller's garbage list, or frees it here.
+    pub(crate) fn trash(&mut self, g: Garbage) {
+        if self.config.defer_drops {
+            self.garbage.push(g);
+        }
+    }
+
+    fn discard(&mut self, kind: JobKind) {
+        match kind {
+            JobKind::Buffer { data, .. } | JobKind::Inst { data, .. } | JobKind::Draws { data, .. } => self.trash(Garbage::Flat(data)),
+            JobKind::Tex { tex, .. } => self.trash(Garbage::Texture(tex)),
+            _ => {}
+        }
+    }
+
+    /// Cancels every queued job `hit` picks. The slots stay in the queue as
+    /// empty jobs, so nothing is shifted.
+    pub(crate) fn cancel_jobs(&mut self, hit: impl Fn(&Job) -> bool) {
+        for i in 0..self.queue.len() {
+            if hit(&self.queue[i]) {
+                let job = &mut self.queue[i];
+                let bytes = std::mem::take(&mut job.bytes);
+                let kind = std::mem::replace(&mut job.kind, JobKind::Cancelled);
+                self.queued_bytes = self.queued_bytes.saturating_sub(bytes);
+                self.discard(kind);
+            }
+        }
     }
 
     // ---- chunks -------------------------------------------------------------
@@ -986,7 +1138,7 @@ impl Renderer {
         }
         if failed.is_none() {
             for t in &flat.textures {
-                match self.tex_acquire(t) {
+                match self.tex_acquire(Arc::as_ptr(t) as u64, t, None) {
                     Ok(slot) => {
                         slots.push(slot);
                         if slot != NO_TEXTURE {
@@ -1067,7 +1219,7 @@ impl Renderer {
             }
         }
         self.generation += 1;
-        self.chunks[slot as usize] = Some(Chunk { generation: self.generation, sector: Some(sector), ranges, textures, ready_seq: self.next_seq - 1, visible: false, info });
+        self.chunks[slot as usize] = Some(Chunk { generation: self.generation, sector: Some(sector), ranges, textures, meshes: Vec::new(), mats: Vec::new(), bases: Vec::new(), mat_index: Vec::new(), ready_seq: self.next_seq - 1, visible: false, info });
         Ok(ChunkId { slot, generation: self.generation })
     }
 
@@ -1085,16 +1237,13 @@ impl Renderer {
         true
     }
 
-    fn release(&mut self, chunk: Chunk, slot: u32) {
+    fn release(&mut self, mut chunk: Chunk, slot: u32) {
         if slot != NO_CHUNK {
-            let mut cancelled = 0;
-            self.queue.retain(|j| {
-                if j.chunk == slot {
-                    cancelled += j.bytes;
-                }
-                j.chunk != slot
-            });
-            self.queued_bytes -= cancelled;
+            self.cancel_jobs(|j| j.chunk == slot);
+            if let Some(i) = self.incoming.iter().position(|i| i.slot == slot) {
+                let inc = self.incoming.remove(i).unwrap();
+                self.trash(Garbage::Spent(inc.payload));
+            }
         }
         let (first, n) = chunk.ranges[A_DRAW];
         if n > 0 {
@@ -1103,9 +1252,14 @@ impl Renderer {
         for a in 0..8 {
             self.arenas[a].ranges.free(chunk.ranges[a].0, chunk.ranges[a].1);
         }
-        for t in chunk.textures {
+        for t in chunk.textures.drain(..) {
             self.tex_release(t);
         }
+        // Shared meshes and materials are given back over the next frames.
+        if !chunk.meshes.is_empty() || !chunk.mats.is_empty() {
+            self.outgoing.push_back(Outgoing { meshes: std::mem::take(&mut chunk.meshes), mats: std::mem::take(&mut chunk.mats) });
+        }
+        self.trash(Garbage::Tables(std::mem::take(&mut chunk.bases), std::mem::take(&mut chunk.mat_index)));
         self.sync_done();
     }
 
@@ -1128,6 +1282,7 @@ impl Renderer {
                 self.chunk_free.push(slot as u32);
             }
         }
+        self.pump_streaming(f32::INFINITY);
         self.dropped_textures = 0;
         self.casc_valid = 0;
     }
@@ -1171,7 +1326,7 @@ impl Renderer {
             self.upload_now(a, ranges[a].0, bytes)?;
         }
         self.flush_transfers(true)?;
-        self.legacy = Some(Chunk { generation: 0, sector: None, ranges, textures, ready_seq: 0, visible: true, info: flat_info(flat) });
+        self.legacy = Some(Chunk { generation: 0, sector: None, ranges, textures, meshes: Vec::new(), mats: Vec::new(), bases: Vec::new(), mat_index: Vec::new(), ready_seq: 0, visible: true, info: flat_info(flat) });
         Ok(())
     }
 
@@ -1213,6 +1368,7 @@ impl Renderer {
 
     /// Finishes every queued upload now, without drawing. For loading screens and tests.
     pub fn flush_uploads(&mut self) -> Result<()> {
+        self.pump_streaming(f32::INFINITY);
         self.flush_transfers(true)
     }
 
@@ -1227,6 +1383,7 @@ impl Renderer {
             self.submit_wait()?;
         }
         self.free_deferred();
+        self.apply_tex_swaps();
         self.update_visibility();
         Ok(())
     }
@@ -1234,6 +1391,7 @@ impl Renderer {
     /// Records the pending array copies and clears, then upload slices from
     /// the front of the queue until `budget` bytes of staging are used.
     fn record_transfers(&mut self, budget: u64) {
+        let started = Instant::now();
         let d = &self.ctx.device;
         let cb = self.cb;
         let budget = budget.min(STAGING);
@@ -1252,27 +1410,113 @@ impl Renderer {
         }
         let mut used = 0u64;
         let stage = self.staging.buf;
-        'queue: while let Some(job) = self.queue.front_mut() {
-            match &mut job.kind {
+        while let Some(mut job) = self.queue.pop_front() {
+            let before = used;
+            let finished = match &mut job.kind {
+                JobKind::Cancelled => true,
                 JobKind::Buffer { arena, dst, data, done } => {
                     let bytes = arena_bytes(data, *arena);
                     let elem = ELEM[*arena];
-                    let n = ((budget.saturating_sub(used)) / elem * elem).min(bytes.len() as u64 - *done);
-                    if n == 0 {
-                        break 'queue;
+                    let n = (budget.saturating_sub(used) / elem * elem).min(bytes.len() as u64 - *done);
+                    if n > 0 {
+                        self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
+                        let region = [vk::BufferCopy::default().src_offset(used).dst_offset(*dst + *done).size(n)];
+                        unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[*arena].buf.buf, &region) };
+                        *done += n;
+                        used += n;
                     }
-                    self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
-                    let region = [vk::BufferCopy::default().src_offset(used).dst_offset(*dst + *done).size(n)];
-                    unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[*arena].buf.buf, &region) };
-                    *done += n;
-                    used += n;
-                    self.queued_bytes = self.queued_bytes.saturating_sub(n);
-                    if *done < bytes.len() as u64 {
-                        break 'queue;
+                    *done == bytes.len() as u64
+                }
+                JobKind::Mesh { slot, part, done } => {
+                    let e = self.meshes[*slot as usize].as_ref().unwrap();
+                    let mesh = e.data.mesh();
+                    loop {
+                        if *part as usize == shared::MESH_ARENAS.len() {
+                            break true;
+                        }
+                        let a = shared::MESH_ARENAS[*part as usize];
+                        let bytes = shared::mesh_part(mesh, *part as usize);
+                        let elem = ELEM[a];
+                        let n = (budget.saturating_sub(used) / elem * elem).min(bytes.len() as u64 - *done);
+                        if n > 0 {
+                            self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
+                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(e.ranges[*part as usize].0) * elem + *done).size(n)];
+                            unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[a].buf.buf, &region) };
+                            *done += n;
+                            used += n;
+                        }
+                        if *done < bytes.len() as u64 {
+                            break false;
+                        }
+                        *part += 1;
+                        *done = 0;
                     }
                 }
-                JobKind::Tex { slot, tex, mip, row, started } => {
-                    let image = self.tex[*slot as usize].as_ref().unwrap().img.image;
+                JobKind::Mat { slot } => {
+                    let e = self.mats[*slot as usize].as_ref().unwrap();
+                    let elem = ELEM[A_MAT];
+                    if budget.saturating_sub(used) < elem {
+                        false
+                    } else {
+                        self.staging.mapped()[used as usize..(used + elem) as usize].copy_from_slice(bytemuck::bytes_of(&e.value));
+                        let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(e.element) * elem).size(elem)];
+                        unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[A_MAT].buf.buf, &region) };
+                        used += elem;
+                        true
+                    }
+                }
+                JobKind::Inst { chunk, data, done } => {
+                    let first = self.chunks[*chunk as usize].as_ref().unwrap().ranges[A_INST].0;
+                    let tag = (*chunk + 1) as f32;
+                    let elem = ELEM[A_INST];
+                    let total = data.instances.len() as u32;
+                    let n = (budget.saturating_sub(used) / elem).min(u64::from(total - *done)) as u32;
+                    if n > 0 {
+                        let size = u64::from(n) * elem;
+                        let out = &mut self.staging.mapped()[used as usize..(used + size) as usize];
+                        for (o, inst) in out.chunks_exact_mut(elem as usize).zip(&data.instances[*done as usize..(*done + n) as usize]) {
+                            let mut v = *inst;
+                            v.lo = [0.0, 0.0, 0.0, tag];
+                            o.copy_from_slice(bytemuck::bytes_of(&v));
+                        }
+                        let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(first + *done) * elem).size(size)];
+                        unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[A_INST].buf.buf, &region) };
+                        *done += n;
+                        used += size;
+                    }
+                    *done == total
+                }
+                JobKind::Draws { chunk, data, done } => {
+                    let c = self.chunks[*chunk as usize].as_ref().unwrap();
+                    let (first, inst0) = (c.ranges[A_DRAW].0, c.ranges[A_INST].0);
+                    let elem = ELEM[A_DRAW];
+                    let total = data.draws.len() as u32;
+                    let n = (budget.saturating_sub(used) / elem).min(u64::from(total - *done)) as u32;
+                    if n > 0 {
+                        let size = u64::from(n) * elem;
+                        let out = &mut self.staging.mapped()[used as usize..(used + size) as usize];
+                        for (o, item) in out.chunks_exact_mut(elem as usize).zip(&data.draws[*done as usize..(*done + n) as usize]) {
+                            // Chunk-local numbers become places in the shared arrays.
+                            let mut v = *item;
+                            let b = c.bases[v.a[3] as usize];
+                            v.a[0] += inst0;
+                            v.a[1] = c.mat_index[v.a[1] as usize];
+                            v.a[2] += b[0];
+                            v.a[3] = b[1];
+                            v.b[0] = b[2];
+                            v.b[1] = b[3];
+                            v.b[2] = b[4];
+                            o.copy_from_slice(bytemuck::bytes_of(&v));
+                        }
+                        let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(first + *done) * elem).size(size)];
+                        unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[A_DRAW].buf.buf, &region) };
+                        *done += n;
+                        used += size;
+                    }
+                    *done == total
+                }
+                JobKind::Tex { tex, image, base, mip, row, started, .. } => {
+                    let image = *image;
                     let (bd, bpb) = block(tex.format);
                     let xfer = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
                     let mut finished = false;
@@ -1299,12 +1543,11 @@ impl Renderer {
                         let y = *row * bd;
                         let region = [vk::BufferImageCopy::default()
                             .buffer_offset(at)
-                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(*mip).layer_count(1))
+                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(*mip - *base).layer_count(1))
                             .image_offset(vk::Offset3D { x: 0, y: y as i32, z: 0 })
                             .image_extent(vk::Extent3D { width: w, height: (fit * bd).min(h - y), depth: 1 })];
                         unsafe { d.cmd_copy_buffer_to_image(cb, stage, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &region) };
                         used = at + u64::from(fit) * row_bytes;
-                        self.queued_bytes = self.queued_bytes.saturating_sub(u64::from(fit) * row_bytes);
                         *row += fit;
                         if *row == rows {
                             *row = 0;
@@ -1315,28 +1558,44 @@ impl Renderer {
                             }
                         }
                     }
-                    if !finished {
-                        break 'queue;
+                    if finished {
+                        image_barrier(
+                            d,
+                            cb,
+                            image,
+                            vk::ImageAspectFlags::COLOR,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            xfer,
+                            (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
+                        );
                     }
-                    image_barrier(
-                        d,
-                        cb,
-                        image,
-                        vk::ImageAspectFlags::COLOR,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        xfer,
-                        (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
-                    );
+                    finished
                 }
+            };
+            let moved = used - before;
+            job.bytes = job.bytes.saturating_sub(moved);
+            self.queued_bytes = self.queued_bytes.saturating_sub(moved);
+            if !finished {
+                self.queue.push_front(job);
+                break;
             }
             self.done_seq = job.seq;
-            self.queue.pop_front();
+            match job.kind {
+                JobKind::Buffer { data, .. } | JobKind::Inst { data, .. } | JobKind::Draws { data, .. } => {
+                    if self.config.defer_drops {
+                        self.garbage.push(Garbage::Flat(data));
+                    }
+                }
+                JobKind::Tex { slot, swap: true, .. } => self.tex_swaps.push(slot),
+                _ => {}
+            }
         }
         if self.queue.is_empty() {
             self.done_seq = self.next_seq - 1;
             self.queued_bytes = 0;
         }
+        self.upload_ms += started.elapsed().as_secs_f64() * 1e3;
     }
 
     /// Chunks whose last slice was recorded become visible.
@@ -1682,6 +1941,14 @@ impl Renderer {
     pub fn render(&mut self, cam: &Camera) -> Result<GpuTimes> {
         wts_trace::zone!("render frame");
         let t0 = Instant::now();
+        self.cam_pos = DVec3::from_array(cam.position);
+        self.upload_ms = 0.0;
+        self.apply_tex_swaps();
+        self.pump_streaming(self.config.stream_ms_per_frame);
+        if self.frame_no % 16 == 0 {
+            self.stream_textures();
+        }
+        self.upload_ms += t0.elapsed().as_secs_f64() * 1e3;
         let mask = self.plan_cascades(cam);
         self.record(mask)?;
         self.update_visibility();
@@ -1710,7 +1977,7 @@ impl Renderer {
         self.stat_shadow_tris += self.stats.shadow_triangles();
         self.stat_camera_draws += self.stats.camera_draws();
         let cpu_ms = (before + t1.elapsed()).as_secs_f64() * 1e3;
-        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms };
+        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
         wts_trace::gpu_time("gpu shadow", t.shadow_ms);
         wts_trace::gpu_time("gpu cull", t.cull_ms);
         wts_trace::gpu_time("gpu opaque+cutout+sky", t.opaque_ms);
@@ -1803,6 +2070,7 @@ impl Drop for Renderer {
         }
         self.clear();
         self.queue.clear();
+        self.garbage.clear();
         self.free_deferred();
         let d = self.ctx.device.clone();
         unsafe {

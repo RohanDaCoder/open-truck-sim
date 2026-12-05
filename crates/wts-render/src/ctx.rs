@@ -41,6 +41,8 @@ pub struct Ctx {
     /// The texture array uses update-after-bind (larger limits).
     pub update_after_bind: bool,
     pub pool: vk::CommandPool,
+    /// Bytes of every buffer and image alive (what the allocator handed out).
+    pub live_bytes: u64,
 }
 
 pub struct Wants {
@@ -171,7 +173,7 @@ impl Ctx {
         let pool = unsafe {
             device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
-        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool })
+        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0 })
     }
 
     pub fn buffer(&mut self, size: u64, usage: vk::BufferUsageFlags, loc: MemoryLocation, name: &str) -> Result<Buf> {
@@ -186,12 +188,14 @@ impl Ctx {
             allocation_scheme: AllocationScheme::GpuAllocatorManaged,
         })?;
         unsafe { self.device.bind_buffer_memory(buf, alloc.memory(), alloc.offset())? };
+        self.live_bytes += alloc.size();
         Ok(Buf { buf, alloc: Some(alloc), size })
     }
 
     pub fn free_buffer(&mut self, mut b: Buf) {
         unsafe { self.device.destroy_buffer(b.buf, None) };
         if let Some(a) = b.alloc.take() {
+            self.live_bytes = self.live_bytes.saturating_sub(a.size());
             let _ = self.alloc.as_mut().unwrap().free(a);
         }
     }
@@ -207,6 +211,7 @@ impl Ctx {
             allocation_scheme: AllocationScheme::GpuAllocatorManaged,
         })?;
         unsafe { self.device.bind_image_memory(image, alloc.memory(), alloc.offset())? };
+        self.live_bytes += alloc.size();
         let view = unsafe {
             self.device.create_image_view(
                 &vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(info.format).subresource_range(
@@ -224,6 +229,7 @@ impl Ctx {
             self.device.destroy_image(i.image, None);
         }
         if let Some(a) = i.alloc.take() {
+            self.live_bytes = self.live_bytes.saturating_sub(a.size());
             let _ = self.alloc.as_mut().unwrap().free(a);
         }
     }
