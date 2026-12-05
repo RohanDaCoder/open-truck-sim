@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wts-trace", "crates/wts-jobs", "crates/wts-formats", "crates/wts-cook", "crates/wts-world", "crates/wts-render", "crates/wts-app", "crates/rw-hashfs", "crates/rw-scsmap", "crates/rw-catalog"]
+members = ["crates/wts-trace", "crates/wts-jobs", "crates/wts-formats", "crates/wts-cook", "crates/wts-world", "crates/wts-render", "crates/wts-app", "crates/wts-bench", "crates/rw-hashfs", "crates/rw-scsmap", "crates/rw-catalog"]
 
 [workspace.package]
 version = "0.0.1"
