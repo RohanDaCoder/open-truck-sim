@@ -891,6 +891,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-stream"
+version = "0.0.1"
+dependencies = [
+ "glam",
+ "wts-formats",
+ "wts-jobs",
+ "wts-trace",
+]
+
+[[package]]
 name = "wts-trace"
 version = "0.0.1"
 dependencies = [
