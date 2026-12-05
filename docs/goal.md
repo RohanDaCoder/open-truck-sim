@@ -119,9 +119,10 @@ Loading, streaming and view distance (owner 2026-12-05):
   the fly-through speed. Checked by the gate route and the city set.
 - View distance: one setting that runs from "potato" (shorter than the real game's minimum, for
   very weak PCs) to "ultra" (farther than its maximum). Each step changes the load radius,
-  object and shadow distances and far stand-ins together. Checked by running the gate route at
-  the lowest and highest step: both hold 33 ms on the dev PC, and the lowest step is also run
-  on the floor GPU when one is named.
+  object and shadow distances and far stand-ins together. There is no weak test PC (owner 2026-12-05), so the potato target is relative: at our lowest
+  step we are faster than the real game at its own minimum settings, at the same spots on the
+  dev PC. Checked by running the gate route at the lowest and highest step (both hold 33 ms)
+  and comparing the lowest step with the real game's minimum-settings numbers in `docs/bench.md`.
 
 Where the 2026-12-05 additions land:
 - Telemetry and data API: the data bus and first read-only channels (camera, frame stats,
