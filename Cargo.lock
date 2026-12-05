@@ -2797,10 +2797,13 @@ dependencies = [
  "anyhow",
  "glam 0.34.3",
  "png",
+ "wts-bench",
+ "wts-bus",
  "wts-cook",
  "wts-formats",
  "wts-jobs",
  "wts-render",
+ "wts-stream",
  "wts-trace",
  "wts-world",
 ]

@@ -50,6 +50,12 @@ impl ViewDistance {
         Self::ALL[step.min(4) as usize]
     }
 
+    /// GPU memory for streamed textures at this step, bytes: 256 MiB at the
+    /// lowest step, doubling up to 4 GiB.
+    pub fn texture_budget(self) -> u64 {
+        (256u64 << 20) << (self as u32)
+    }
+
     pub fn step(self) -> u32 {
         self as u32
     }
