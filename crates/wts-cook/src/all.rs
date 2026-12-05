@@ -30,7 +30,7 @@ use wts_formats::vfs::Vfs;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::blob::{self, normalize, path_hash};
-use crate::store::{self, CACHE_VERSION, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
+use crate::store::{self, CACHE_VERSION, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
 use crate::texture::cook_texture;
 
 /// Bumped when a reader learns a format. A failure recorded by an older
@@ -43,21 +43,61 @@ fn still_valid(e: &IndexEntry) -> bool {
 
 pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook";
 
+/// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
+/// source (R16G16), which has no [`Format`] of its own.
+pub const AUX_RG16: u8 = 8;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub cache: PathBuf,
     /// Stop taking new work after this long; the run is then incomplete and
     /// the next one carries on.
     pub budget: Duration,
-    /// zstd level; 0 stores blobs raw.
+    /// zstd level for textures and materials; 0 stores every blob raw.
     pub level: i32,
+    /// zstd level for meshes.
+    pub mesh_level: i32,
+    /// Meshes go through the index filter ([`crate::codec`]) before zstd.
+    pub mesh_filter: bool,
+    /// Block-compressed textures go through the block-field shuffle
+    /// ([`crate::codec::tex_shuffle`]) before zstd: 7.5% off the ATS cache
+    /// for no cook time (docs/bench-cook.md).
+
+    pub tex_shuffle: bool,
+    /// Sources that are not block-compressed are stored as they are (RGBA8 or
+    /// BGRA8, every level). Off: they are encoded to BC7, which is lossy.
+    pub exact_textures: bool,
+    /// Two-channel 16-bit sources are stored as they are ([`Format::Rg16`]).
+    /// Off: narrowed to 8 bits a channel.
+    pub rg16_exact: bool,
     /// Long-side cap for textures (top mips above it are dropped).
     pub texture_max: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { cache: PathBuf::from(DEFAULT_CACHE), budget: Duration::from_secs(540), level: 3, texture_max: 16384 }
+        // The fast setting: cold cook time counts for more than disk (owner
+        // 2026-12-05). `small()` is the measured smaller one.
+        Options {
+            cache: PathBuf::from(DEFAULT_CACHE),
+            budget: Duration::from_secs(540),
+            level: 3,
+            mesh_level: 3,
+            mesh_filter: false,
+            tex_shuffle: true,
+            exact_textures: true,
+            rg16_exact: true,
+            texture_max: 16384,
+        }
+    }
+}
+
+impl Options {
+    /// The smaller cache at about three times the cold cook time
+    /// (docs/bench-cook.md): zstd 9, and for meshes the index filter + zstd 19.
+    pub fn small(mut self) -> Self {
+        (self.level, self.mesh_level, self.mesh_filter) = (9, 19, true);
+        self
     }
 }
 
@@ -221,6 +261,7 @@ struct State {
     /// Content key to the entry that holds its blob.
     by_key: HashMap<[u64; 2], IndexEntry>,
     packs: PackWriter,
+    small: PackWriter,
     saved: Instant,
 }
 
@@ -283,11 +324,13 @@ impl<'a> Cooker<'a> {
                 let _ = std::fs::remove_dir_all(opts.cache.join("packs"));
             }
         }
-        let used = entries.values().filter(|e| e.status == STATUS_OK).map(|e| (e.pack, e.offset + u64::from(e.stored_len))).max();
+        let ends = |small: bool| entries.values().filter(move |e| e.status == STATUS_OK && (e.pack == store::SMALL_PACK) == small).map(|e| (e.pack, e.offset + u64::from(e.stored_len))).max();
+        let used = ends(false);
+        let small = PackWriter::open_small(&opts.cache, ends(true).map_or(0, |(_, end)| end))?;
         let by_key = entries.values().filter(|e| e.status == STATUS_OK).map(|e| (e.key, *e)).collect();
         let packs = PackWriter::open(&opts.cache, used)?;
         let deadline = Instant::now() + opts.budget;
-        Ok(Cooker { vfs, opts, state: Mutex::new(State { entries, by_key, packs, saved: Instant::now() }),
+        Ok(Cooker { vfs, opts, state: Mutex::new(State { entries, by_key, packs, small, saved: Instant::now() }),
             deadline,
             flight: Mutex::new(vec![None; rayon::current_num_threads() + 1]),
             done: AtomicUsize::new(0),
@@ -305,6 +348,7 @@ impl<'a> Cooker<'a> {
 
     fn save(&self, s: &mut State, complete: bool) -> Result<()> {
         s.packs.flush()?;
+        s.small.flush()?;
         store::write_index(&self.opts.cache, &s.entries, s.packs.pack_count(), complete)?;
         s.saved = Instant::now();
         Ok(())
@@ -334,6 +378,22 @@ impl<'a> Cooker<'a> {
                 return Ok((raw.len(), CODEC_RAW, raw));
             }
             wts_trace::span!("cook zstd");
+            if kind == KIND_MESH {
+                // The filter stores triangle corners in its own order, so
+                // the blob takes that order first; a cache without the
+                // filter keeps the cooker's order and skips the work.
+                let raw = if self.opts.mesh_filter { crate::codec::canonical_mesh(raw) } else { raw };
+                if let Some(packed) = self.opts.mesh_filter.then(|| self.pack_mesh(&raw)).flatten() {
+
+                    return Ok((raw.len(), CODEC_MESH, packed));
+                }
+                return Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.mesh_level)?));
+            }
+            if kind == KIND_TEXTURE && self.opts.tex_shuffle {
+                if let Some(stream) = crate::codec::tex_shuffle(&raw) {
+                    return Ok((raw.len(), store::CODEC_TEX, zstd::bulk::compress(&stream, self.opts.level)?));
+                }
+            }
             Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.level)?))
         });
         let (raw_len, codec, bytes) = match packed {
@@ -341,7 +401,8 @@ impl<'a> Cooker<'a> {
             Err(e) => return self.fail(path, kind, stamp, format!("{e:#}")),
         };
         let mut s = self.lock();
-        let (pack, offset) = match s.packs.append(&bytes) {
+        let tiny = kind == KIND_MATERIAL || bytes.len() <= store::SMALL_MAX;
+        let (pack, offset) = match if tiny { s.small.append(&bytes) } else { s.packs.append(&bytes) } {
             Ok(x) => x,
             Err(e) => return Outcome::Failed(format!("cache write: {e:#}")),
         };
@@ -366,6 +427,21 @@ impl<'a> Cooker<'a> {
             let _ = self.save(&mut s, false);
         }
         Outcome::Cooked { raw: raw_len as u64, stored: bytes.len() as u64 }
+    }
+
+    /// A mesh blob as a [`CODEC_MESH`] entry, checked: None unless decoding
+    /// the entry gives the blob back byte for byte.
+    fn pack_mesh(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let stream = crate::codec::mesh_pack(raw)?;
+        let mut check = crate::codec::aligned(raw.len());
+        let out = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut check)[..raw.len()];
+        crate::codec::mesh_unpack(&stream, out).ok()?;
+        if out != raw {
+            return None;
+        }
+        let mut packed = (stream.len() as u32).to_le_bytes().to_vec();
+        packed.extend(zstd::bulk::compress(&stream, self.opts.mesh_level).ok()?);
+        Some(packed)
     }
 
     /// Runs one item with its path on the watchdog's board.
@@ -512,13 +588,36 @@ impl<'a> Cooker<'a> {
             Ok(t) => t,
             Err(e) => return self.fail(tobj, KIND_TEXTURE, stamp, format!("{e:#}")),
         };
-        let head = [source.width, source.height, source.format.code(), u32::from(source.srgb), u32::from(source.repeat[0]), u32::from(source.repeat[1])];
+        let two_channel = !source.rg16.is_empty();
+        // How a source that is not block-compressed is stored: 0 BC7, 1 as it
+        // is, 2 as its 16-bit two-channel levels.
+        let mode = match (source.format.is_bc(), two_channel && self.opts.rg16_exact, self.opts.exact_textures) {
+            (true, ..) => 1u32,
+            (_, true, _) => 2,
+            (_, _, exact) => u32::from(exact),
+        };
+        let head = [source.width, source.height, source.format.code(), u32::from(source.srgb), u32::from(source.repeat[0]), u32::from(source.repeat[1]), mode];
         let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&head)];
         parts.extend(source.mips.iter().map(Vec::as_slice));
+        parts.extend(source.rg16.iter().map(Vec::as_slice));
         let key = key_of(KIND_TEXTURE, 0, &parts);
-        let cooked_format = if source.format.is_bc() { source.format } else { Format::Bc7 };
-        let aux = [source.format.code() as u8 | u8::from(source.srgb) << 4, cooked_format.code() as u8];
-        self.put(tobj, KIND_TEXTURE, stamp, key, aux, || Ok(blob::texture_blob(&cook_texture(&source)?)))
+        let cooked_code = match mode {
+            0 => Format::Bc7.code(),
+            2 => Format::Rg16.code(),
+            _ => source.format.code(),
+        };
+
+        let source_code = if two_channel { AUX_RG16 } else { source.format.code() as u8 };
+        let aux = [source_code | u8::from(source.srgb) << 4, cooked_code as u8];
+        self.put(tobj, KIND_TEXTURE, stamp, key, aux, || {
+            Ok(match mode {
+                0 => blob::texture_blob(&cook_texture(&source)?),
+                2 => blob::texture_blob(&crate::texture::rg16_as_it_is(&source)),
+
+                _ => blob::texture_blob(&crate::texture::as_it_is(&source)),
+            })
+        })
+
     }
 
     /// Writes the index. Call once when the cook is over.
@@ -783,7 +882,8 @@ archives not mounted ({}):
 
 /// Texture formats in the cache: (source format, sRGB, cooked format) to count.
 pub fn texture_formats(store: &store::Store) -> BTreeMap<(String, bool, String), usize> {
-    let name = |c: u8| Format::from_code(u32::from(c)).map_or_else(|| format!("code {c}"), |f| format!("{f:?}"));
+    let name = |c: u8| if c == AUX_RG16 { "Rg16".to_string() } else { Format::from_code(u32::from(c)).map_or_else(|| format!("code {c}"), |f| format!("{f:?}")) };
+
     let mut out = BTreeMap::new();
     for e in store.entries().iter().filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK) {
         *out.entry((name(e.aux[0] & 15), e.aux[0] & 16 != 0, name(e.aux[1]))).or_default() += 1;

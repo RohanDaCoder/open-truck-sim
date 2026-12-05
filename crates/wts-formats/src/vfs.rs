@@ -390,7 +390,7 @@ impl Vfs {
             let c = at(CHUNK_MIPTAIL).or(at(CHUNK_PLAIN)).ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
             (a.packed(a.payload(c)?)?, 0)
         };
-        let (format, srgb, mips) = texture::unpack_levels(&meta, &blob, first)?;
+        let (format, srgb, mips, rg16) = texture::unpack_levels(&meta, &blob, first)?;
         let mut t = Texture {
             width: (meta.width >> first).max(1),
             height: (meta.height >> first).max(1),
@@ -398,6 +398,7 @@ impl Vfs {
             srgb,
             mips,
             repeat,
+            rg16,
         };
         t.cap(max);
         Ok(t)

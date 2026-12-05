@@ -327,6 +327,7 @@ fn vk_format(f: Format, srgb: bool) -> vk::Format {
         (Format::Rgba8, false) => F::R8G8B8A8_UNORM,
         (Format::Bgra8, true) => F::B8G8R8A8_SRGB,
         (Format::Bgra8, false) => F::B8G8R8A8_UNORM,
+        (Format::Rg16, _) => F::R16G16_UNORM,
     }
 }
 
@@ -363,7 +364,8 @@ fn block(f: Format) -> (u32, u64) {
     match f {
         Format::Bc1 | Format::Bc4 => (4, 8),
         Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => (4, 16),
-        Format::Rgba8 | Format::Bgra8 => (1, 4),
+        Format::Rgba8 | Format::Bgra8 | Format::Rg16 => (1, 4),
+
     }
 }
 

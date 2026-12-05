@@ -3,6 +3,7 @@
 //! ```text
 //! <cache>/index.wtsi            flat index, memory-mapped
 //! <cache>/packs/pack-0000.wtsp  cooked blobs, appended, each on a 16-byte boundary
+//! <cache>/packs/pack-small.wtsp materials and blobs of at most 4 KiB, same form
 //! <cache>/report.txt            what the last cook skipped or failed on
 //! ```
 //!
@@ -12,12 +13,15 @@
 //! source's stamp when it was cooked, and where the blob sits. Blobs with the
 //! same content key are stored once.
 //!
-//! A blob is stored either raw or as one zstd frame ([`CODEC_ZSTD`], the
-//! default; tech-plan 2.3). Raw blobs cast straight out of the pack mapping.
-//! zstd blobs are decoded into a caller-owned [`Decoder`] buffer, which is
-//! 16-byte aligned and reused, so reading allocates nothing once the buffer
-//! has grown to the largest blob. Either way the bytes that come back are a
-//! flat blob for [`crate::blob`]'s views.
+//! A blob is stored raw, as one zstd frame ([`CODEC_ZSTD`]: textures and
+//! materials) or, for meshes, as a zstd frame of the index-filtered stream
+//! ([`CODEC_MESH`], [`crate::codec`]); tech-plan 2.3 has the numbers behind
+//! that choice. Raw blobs cast straight out of the pack mapping. The others
+//! are decoded into a caller-owned [`Decoder`] buffer, which is 16-byte
+//! aligned and reused, so reading allocates nothing once its buffers have
+//! grown to the largest blob. Either way the bytes that come back are a flat
+//! blob for [`crate::blob`]'s views.
+
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -41,6 +45,12 @@ pub const KIND_MATERIAL: u8 = 3;
 
 pub const CODEC_RAW: u8 = 0;
 pub const CODEC_ZSTD: u8 = 1;
+/// Mesh blobs: `u32` stream length, then one zstd frame of the
+/// [`crate::codec::mesh_pack`] stream.
+pub const CODEC_MESH: u8 = 2;
+/// zstd over a block-compressed texture blob whose block fields were
+/// regrouped ([`crate::codec::tex_shuffle`]).
+pub const CODEC_TEX: u8 = 3;
 
 pub const STATUS_OK: u8 = 0;
 /// The source did not parse or cook; kept so an unchanged source is not retried.
@@ -88,8 +98,55 @@ pub fn index_path(cache: &Path) -> PathBuf {
     cache.join("index.wtsi")
 }
 
+/// The pack number of the small-blob pack: every material and every other
+/// blob of at most [`SMALL_MAX`] stored bytes. Kept apart so that the
+/// thousands of tiny blobs a sector names sit close together and a loader
+/// gets them with a few reads ([`read_plan`]).
+pub const SMALL_PACK: u16 = u16::MAX;
+pub const SMALL_MAX: usize = 4096;
+
 pub fn pack_path(cache: &Path, pack: u16) -> PathBuf {
+    if pack == SMALL_PACK {
+        return cache.join("packs").join("pack-small.wtsp");
+    }
     cache.join("packs").join(format!("pack-{pack:04}.wtsp"))
+}
+
+/// One read of a pack file that covers several blobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadGroup {
+    pub pack: u16,
+    /// Start and length of the read, both multiples of 4096.
+    pub offset: u64,
+    pub len: usize,
+    /// (position in the entry list, byte offset of the stored blob in the read).
+    pub items: Vec<(usize, usize)>,
+}
+
+/// Groups the stored blobs of `entries` into reads. Blobs of one pack whose
+/// 4 KiB-aligned ranges lie within `gap` bytes of each other share a read, up
+/// to `max_len` bytes per read; the bytes between them are read and ignored.
+/// A read costs a fixed amount however small it is, so one read over a
+/// region of small blobs beats one read per blob (docs/bench-cook.md).
+pub fn read_plan(entries: &[IndexEntry], gap: u64, max_len: usize) -> Vec<ReadGroup> {
+    let mut order: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].status == STATUS_OK).collect();
+    order.sort_by_key(|&i| (entries[i].pack, entries[i].offset));
+    let mut groups: Vec<ReadGroup> = Vec::new();
+    for i in order {
+        let e = &entries[i];
+        let start = e.offset / 4096 * 4096;
+        let end = (e.offset + u64::from(e.stored_len)).next_multiple_of(4096);
+        if let Some(g) = groups.last_mut() {
+            let g_end = g.offset + g.len as u64;
+            if g.pack == e.pack && start <= g_end + gap && (end.max(g_end) - g.offset) as usize <= max_len {
+                g.len = (end.max(g_end) - g.offset) as usize;
+                g.items.push((i, (e.offset - g.offset) as usize));
+                continue;
+            }
+        }
+        groups.push(ReadGroup { pack: e.pack, offset: start, len: (end - start) as usize, items: vec![(i, (e.offset - start) as usize)] });
+    }
+    groups
 }
 
 /// Writes the index atomically (temporary file, then rename).
@@ -130,22 +187,49 @@ pub fn write_index(cache: &Path, entries: &HashMap<String, IndexEntry>, pack_cou
 pub struct Decoder {
     ctx: zstd::bulk::Decompressor<'static>,
     buf: Vec<u128>,
+    /// The filtered stream of a [`CODEC_MESH`] blob, between zstd and meshopt.
+    tmp: Vec<u8>,
 }
 
 impl Decoder {
     pub fn new() -> Result<Self> {
-        Ok(Decoder { ctx: zstd::bulk::Decompressor::new()?, buf: Vec::new() })
+        Ok(Decoder { ctx: zstd::bulk::Decompressor::new()?, buf: Vec::new(), tmp: Vec::new() })
     }
 
-    fn decode(&mut self, src: &[u8], raw_len: usize) -> Result<&[u8]> {
+    /// Decodes stored bytes of `codec` ([`CODEC_ZSTD`] or [`CODEC_MESH`]) into
+    /// the buffer: the flat blob, `raw_len` bytes, 16-byte aligned.
+    pub fn decode(&mut self, codec: u8, src: &[u8], raw_len: usize) -> Result<&[u8]> {
         wts_trace::span!("cache decode");
         let words = raw_len.div_ceil(16);
         if self.buf.len() < words {
             self.buf.resize(words, 0);
         }
         let out = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut self.buf)[..raw_len];
-        let n = self.ctx.decompress_to_buffer(src, out)?;
-        ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
+        match codec {
+            CODEC_ZSTD => {
+                let n = self.ctx.decompress_to_buffer(src, out)?;
+                ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
+            }
+            CODEC_MESH => {
+                ensure!(src.len() >= 4, "mesh entry cut short");
+                let stream_len = u32::from_le_bytes([src[0], src[1], src[2], src[3]]) as usize;
+                if self.tmp.len() < stream_len {
+                    self.tmp.resize(stream_len, 0);
+                }
+                let n = self.ctx.decompress_to_buffer(&src[4..], &mut self.tmp[..stream_len])?;
+                ensure!(n == stream_len, "decoded {n} stream bytes, entry says {stream_len}");
+                crate::codec::mesh_unpack(&self.tmp[..stream_len], out)?;
+            }
+            CODEC_TEX => {
+                if self.tmp.len() < raw_len {
+                    self.tmp.resize(raw_len, 0);
+                }
+                let n = self.ctx.decompress_to_buffer(src, &mut self.tmp[..raw_len])?;
+                ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
+                crate::codec::tex_unshuffle(&self.tmp[..raw_len], out)?;
+            }
+            c => bail!("codec {c} is not known"),
+        }
         Ok(&bytemuck::cast_slice::<u128, u8>(&self.buf)[..raw_len])
     }
 }
@@ -154,6 +238,7 @@ impl Decoder {
 pub struct Store {
     index: Mmap,
     packs: Vec<Option<Mmap>>,
+    small: Option<Mmap>,
 }
 
 /// Opens the cache whose index file is `index` (`<cache>/index.wtsi`).
@@ -163,6 +248,18 @@ pub fn open(index: &Path) -> Result<Store> {
 
 impl Store {
     pub fn open(index: &Path) -> Result<Store> {
+        Self::open_with(index, true)
+    }
+
+    /// Opens a cache written by any cooker version that shares this blob
+    /// layout ([`crate::blob::BLOB_VERSION`]). For tools that measure or
+    /// compare caches; the runtime uses [`Store::open`], because an older
+    /// cooker's blobs can differ in content though not in layout.
+    pub fn open_layout(index: &Path) -> Result<Store> {
+        Self::open_with(index, false)
+    }
+
+    fn open_with(index: &Path, strict: bool) -> Result<Store> {
         wts_trace::zone!("cache open");
         let cache = index.parent().unwrap_or(Path::new("."));
         let file = File::open(index).with_context(|| index.display().to_string())?;
@@ -173,7 +270,8 @@ impl Store {
         ensure!(map.len() >= size, "{}: too short", index.display());
         let head: IndexHeader = bytemuck::pod_read_unaligned(&map[..size]);
         ensure!(head.magic == INDEX_MAGIC && head.version == INDEX_VERSION, "{}: not a cache index", index.display());
-        ensure!(head.cache_version == CACHE_VERSION, "{}: cooked by cooker version {} (this is {CACHE_VERSION})", index.display(), head.cache_version);
+        let same = if strict { head.cache_version == CACHE_VERSION } else { head.cache_version % 1000 == crate::blob::BLOB_VERSION && head.cache_version <= CACHE_VERSION };
+        ensure!(same, "{}: cooked by cooker version {} (this is {CACHE_VERSION})", index.display(), head.cache_version);
         let end = head.strings_offset.checked_add(head.strings_len).filter(|&e| e <= map.len() as u64);
         ensure!(end.is_some() && size + head.entry_count as usize * std::mem::size_of::<IndexEntry>() <= head.strings_offset as usize, "{}: cut short", index.display());
         let mut packs = Vec::new();
@@ -185,7 +283,12 @@ impl Store {
                 _ => None,
             });
         }
-        Ok(Store { index: map, packs })
+        let small = match File::open(pack_path(cache, SMALL_PACK)) {
+            // SAFETY: as above.
+            Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => Some(unsafe { Mmap::map(&f)? }),
+            _ => None,
+        };
+        Ok(Store { index: map, packs, small })
     }
 
     pub fn header(&self) -> IndexHeader {
@@ -226,7 +329,7 @@ impl Store {
         if e.status != STATUS_OK {
             return None;
         }
-        let pack = self.packs.get(usize::from(e.pack))?.as_ref()?;
+        let pack = if e.pack == SMALL_PACK { self.small.as_ref()? } else { self.packs.get(usize::from(e.pack))?.as_ref()? };
         pack.get(e.offset as usize..e.offset as usize + e.stored_len as usize)
     }
 
@@ -236,8 +339,7 @@ impl Store {
         let stored = self.stored(e).with_context(|| format!("{}: no stored bytes", self.path(e)))?;
         match e.codec {
             CODEC_RAW => Ok(stored),
-            CODEC_ZSTD => dec.decode(stored, e.raw_len as usize),
-            c => bail!("codec {c} is not known"),
+            c => dec.decode(c, stored, e.raw_len as usize),
         }
     }
 
@@ -285,13 +387,19 @@ impl PackWriter {
         Ok(w)
     }
 
+    /// The writer of the small-blob pack ([`SMALL_PACK`]), continuing at `end`.
+    pub fn open_small(cache: &Path, end: u64) -> Result<Self> {
+        Self::open(cache, Some((SMALL_PACK, end)))
+    }
+
     pub fn pack_count(&self) -> u32 {
         u32::from(self.pack) + 1
     }
 
     /// Writes one blob; returns (pack, offset).
     pub fn append(&mut self, bytes: &[u8]) -> Result<(u16, u64)> {
-        if self.offset > 0 && self.offset + bytes.len() as u64 > PACK_ROLL {
+        if self.pack != SMALL_PACK && self.offset > 0 && self.offset + bytes.len() as u64 > PACK_ROLL {
+
             self.file.flush()?;
             self.pack += 1;
             let path = pack_path(&self.cache, self.pack);
