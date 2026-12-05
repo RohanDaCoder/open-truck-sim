@@ -31,6 +31,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+mod drive;
+mod script;
+mod straights;
+
+/// The game install read when `--game` is not given.
+const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
 /// Time between two polls of the bridge.
 const POLL: Duration = Duration::from_micros(100);
 
@@ -93,6 +100,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         "report" => report(args),
+        "drive-mod" => drive::make_mod(args),
+        "drive" => drive::drive(args),
+        "straights" => {
+            let game = take(&mut args, "--game").unwrap_or_else(|| GAME.into());
+            let lat = take(&mut args, "--lat").map_or(Ok(0.5), |s| s.parse())?;
+            let dy = take(&mut args, "--dy").map_or(Ok(0.3), |s| s.parse())?;
+            let keep = take(&mut args, "--keep").map_or(Ok(15), |s| s.parse())?;
+            let radius = take(&mut args, "--radius").map_or(Ok(0.0), |s| s.parse())?;
+            straights::main(Path::new(&game), lat, dy, radius, keep)
+        }
         _ => bail!("wts-baseline run | summarize | report (see the top of main.rs)"),
     }
 }
