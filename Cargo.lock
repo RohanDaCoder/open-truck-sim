@@ -2926,6 +2926,7 @@ name = "wts-stream"
 version = "0.0.1"
 dependencies = [
  "glam 0.34.3",
+ "windows-sys 0.61.2",
  "wts-formats",
  "wts-jobs",
  "wts-trace",
