@@ -86,6 +86,54 @@ pub struct SharedMaterial {
     pub hidden: bool,
 }
 
+/// A curve for [`SharedChunk::bend_curve`]: a Hermite curve in 32-bit from
+/// its mesh's centre, and how a model is laid along it (the fields of
+/// `wts_world::bent::BendParams`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BendCurve {
+    /// The curve's start, from the mesh centre.
+    pub start: [f32; 3],
+    /// End minus start.
+    pub span: [f32; 3],
+    pub tangent0: [f32; 3],
+    pub tangent1: [f32; 3],
+    /// 0 curve model, 1 road template on the right, 2 on the left.
+    pub kind: u32,
+    /// Copies along the whole curve.
+    pub copies: u32,
+    /// The part of the curve one copy covers, times `copies`.
+    pub cover_copies: f32,
+    pub z_hi: f32,
+    pub div: f32,
+    pub scale: f32,
+    pub offset: f32,
+    pub start_off: [f32; 2],
+    pub end_off: [f32; 2],
+}
+
+/// One draw for [`SharedChunk::draw_bent`]: every copy of one straight
+/// submesh with one material.
+#[derive(Debug, Clone, Copy)]
+pub struct BentDraw<'a> {
+    /// The straight mesh and submesh; the mesh's meshlet-vertex list also
+    /// holds the copy list (`copy number | curve << 12` each, sorted).
+    pub mesh: u32,
+    pub submesh: u32,
+    /// From [`SharedChunk::bend_bounds`].
+    pub bounds: u32,
+    pub material: u32,
+    /// The copy list: first entry in the mesh's meshlet-vertex list, and how many.
+    pub first_copy: u32,
+    pub copies: u32,
+    /// Every bent vertex is within this of the bounds' centre.
+    pub radius: f32,
+    /// Copies of the submesh's largest meshlet that fit one mesh-shader
+    /// group (64 vertices, 124 triangles).
+    pub batch: u32,
+    /// The LODs to switch between: ranges inside the mesh, errors in metres.
+    pub lods: &'a [wts_cook::Lod],
+}
+
 /// One sector's content for [`Renderer::add_chunk_shared`]. Build it off the
 /// render thread: [`SharedChunk::new`], then every instance and draw.
 pub struct SharedChunk {
@@ -159,6 +207,60 @@ impl SharedChunk {
             item.lod_error[l] = lod.error;
         }
         f.draws.push(item);
+        true
+    }
+
+    /// Starts a mesh bent in the vertex stage (`shaders/common.glsl`, "models
+    /// bent along a curve"): the point its curves are measured from. Its
+    /// curves follow at once, in order, with [`SharedChunk::bend_curve`].
+    /// Returns the instance number for [`SharedChunk::bend_bounds`].
+    pub fn bend_mesh(&mut self, center: [f32; 3]) -> u32 {
+        self.instance(center, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    }
+
+    /// Adds the next curve of the mesh started last. Two instance slots, 160 bytes.
+    pub fn bend_curve(&mut self, b: &BendCurve) {
+        let f = self.flat_mut();
+        f.instances.push(Instance {
+            hi: [b.start[0], b.start[1], b.start[2], b.copies as f32],
+            lo: [0.0; 4],
+            c0: [b.span[0], b.span[1], b.span[2], b.kind as f32],
+            c1: [b.tangent0[0], b.tangent0[1], b.tangent0[2], b.cover_copies],
+            c2: [b.tangent1[0], b.tangent1[1], b.tangent1[2], b.z_hi],
+        });
+        f.instances.push(Instance { hi: [b.div, b.scale, b.offset, 0.0], lo: [0.0; 4], c0: [b.start_off[0], b.start_off[1], b.end_off[0], b.end_off[1]], c1: [0.0; 4], c2: [0.0; 4] });
+    }
+
+    /// Adds the middle of the bounds of bent draws of the mesh at instance
+    /// `mesh` (from [`SharedChunk::bend_mesh`]), from the sector origin.
+    /// One instance slot; returns its number for [`BentDraw::bounds`].
+    pub fn bend_bounds(&mut self, mesh: u32, center: [f32; 3]) -> u32 {
+        let f = self.flat_mut();
+        let back = (f.instances.len() as u32).saturating_sub(mesh);
+        f.instances.push(Instance { hi: [center[0], center[1], center[2], 1.0], lo: [0.0; 4], c0: [0.0, 0.0, 0.0, back as f32], c1: [0.0; 4], c2: [0.0; 4] });
+        f.instances.len() as u32 - 1
+    }
+
+    /// Adds a draw of copies of one straight submesh, each bent along its
+    /// curve in the vertex stage. False when left out.
+    pub fn draw_bent(&mut self, b: &BentDraw) -> bool {
+        // The counts share a word with the LOD count; the list offset travels as a float.
+        if b.copies == 0 || b.copies >= 1 << 24 || b.first_copy >= 1 << 24 || b.lods.is_empty() {
+            return false;
+        }
+        if !self.draw(b.mesh, b.submesh, b.bounds, b.material) {
+            return false;
+        }
+        let item = self.flat_mut().draws.last_mut().expect("just pushed");
+        item.sphere = [b.first_copy as f32, 0.0, 0.0, b.radius];
+        let lods = &b.lods[..b.lods.len().min(4)];
+        item.lods = [[0; 4]; 4];
+        item.lod_error = [0.0; 4];
+        for (l, lod) in lods.iter().enumerate() {
+            item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
+            item.lod_error[l] = lod.error;
+        }
+        item.b[3] = lods.len() as u32 | b.copies << 3 | b.batch.clamp(1, 31) << 27;
         true
     }
 

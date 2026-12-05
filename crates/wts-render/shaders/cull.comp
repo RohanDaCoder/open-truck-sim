@@ -11,13 +11,15 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
     uint slot = atomicAdd(counts[bucket], 1u);
     // Statistics: triangles at the chosen LOD, per bucket.
-    atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u);
+    // A model bent on the GPU (common.glsl) is drawn once per copy.
+    uint copies = bent_copies(d);
+    atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u * max(copies, 1u));
     uint at = bucket * uint(F.params.w) + slot;
     if (F.flags.x == 0u) {
         // VkDrawIndexedIndirectCommand, then the draw item for the vertex shader.
         uint o = at * 6u;
         cmds[o] = L.y;
-        cmds[o + 1u] = 1u;
+        cmds[o + 1u] = max(copies, 1u);
         cmds[o + 2u] = d.a.w + L.x;
         cmds[o + 3u] = d.a.z;
         cmds[o + 4u] = 0u;
@@ -25,7 +27,8 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
     } else {
         // VkDrawMeshTasksIndirectCommandEXT, then draw item | lod << 28.
         uint o = at * 4u;
-        cmds[o] = (L.w + 31u) / 32u;
+        uint batch = bent_batch(d);
+        cmds[o] = (L.w * ((copies + batch - 1u) / batch + uint(copies == 0u)) + 31u) / 32u;
         cmds[o + 1u] = 1u;
         cmds[o + 2u] = 1u;
         cmds[o + 3u] = i | (lod << 28u);
@@ -49,7 +52,7 @@ void main() {
     // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
     float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
-    for (uint l = 1u; l < d.b.w; ++l) {
+    for (uint l = 1u; l < lod_count(d); ++l) {
         if (d.lod_error[l] * I.hi.w / dist * F.params.x < px) lod = l;
     }
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
@@ -63,7 +66,7 @@ void main() {
         if (!shadow_visible(k, c, r)) continue;
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
-        for (uint l = lod + 1u; l < d.b.w; ++l) {
+        for (uint l = lod + 1u; l < lod_count(d); ++l) {
             if (d.lod_error[l] * I.hi.w < F.shadow_info[k].y) sl = l;
         }
         emit(SHADOW_BUCKET + k, i, sl, d);

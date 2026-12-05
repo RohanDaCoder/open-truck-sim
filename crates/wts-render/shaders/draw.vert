@@ -14,9 +14,18 @@ void main() {
     vec3 pos, nrm;
     vec2 uv;
     fetch_vertex(uint(gl_VertexIndex), pos, nrm, uv);
-    mat3 B = basis(I);
-    o_rel = origin_rel(I) + B * pos;
-    o_nrm = B * nrm;
+    if (bent_copies(d) != 0u) {
+        // A model bent along a curve: the instance number picks the copy.
+        vec3 bp, bn;
+        uint mesh = bent_mesh(d);
+        bend_vertex(mesh, bent_entry(d, uint(gl_InstanceIndex)), pos, nrm, bp, bn);
+        o_rel = origin_rel(inst[mesh]) + bp;
+        o_nrm = bn;
+    } else {
+        mat3 B = basis(I);
+        o_rel = origin_rel(I) + B * pos;
+        o_nrm = B * nrm;
+    }
     o_uv = uv;
     o_mat = d.a.y;
     gl_Position = view_clip(o_rel);
