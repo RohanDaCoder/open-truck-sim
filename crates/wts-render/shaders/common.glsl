@@ -59,8 +59,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
-    vec4 sky_amb;       // rgb light from the sky on an up-facing surface
-    vec4 ground_amb;    // rgb bounce light on a down-facing surface
+    vec4 sky_amb;       // rgb flat ambient light
+    vec4 ground_amb;    // unused (same as sky_amb)
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
 } F;

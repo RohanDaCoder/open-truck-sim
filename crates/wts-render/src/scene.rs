@@ -94,8 +94,10 @@ fn shading(m: &Mat, load: &dyn Fn(&str) -> Option<Arc<CookedTexture>>) -> Shadin
         kind = FX_DIF;
     }
     let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);
+    // Only effects with a `spec` part, and leaves, have a highlight (docs/materials.md section 4).
+    let has_spec = kind == FX_LEAVES || m.effect.split('.').any(|p| p == "spec");
     let specular = match m.attribute("specular") {
-        Some(v) if v.len() >= 3 => [v[0], v[1], v[2]],
+        Some(v) if has_spec && v.len() >= 3 => [v[0], v[1], v[2]],
         _ => [0.0; 3],
     };
     Shading { kind, layers, add_ambient: one("add_ambient", 0.0), specular, shininess: one("shininess", 1.0) }

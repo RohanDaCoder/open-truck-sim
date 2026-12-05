@@ -51,13 +51,14 @@ vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : v
 // eut2/dif_spec_over_dif_opac/__init__.py, eut2/dif_spec_oclu/__init__.py and
 // eut2/std_node_groups/vcolor_input_ng.py; `amod` has no public graph and follows
 // our behaviour spec of the stock frame (layer by mask times vertex alpha).
-vec4 surface(Material M, bool extras) {
+vec4 surface(Material M, bool extras, out float base_a) {
     vec4 base = tex_or_white(M.m.x, i_uv);
     vec3 vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
     float va = extras ? i_col.a : 0.5;
     // A mesh with no second UV set or colour draws the base layer of any effect.
     uint kind = extras || M.k.x >= FX_LEAVES ? M.k.x : FX_DIF;
     vec4 c = base;
+    base_a = base.a;
     c.rgb *= M.tint.rgb;
     if (kind == FX_AMOD) {
         // Vertex alpha above 0.5 multiplies the over layer onto the base, below 0.5
@@ -91,7 +92,8 @@ void main() {
     bool extras = (i_mat & HAS_EXTRAS) != 0u;
     uint mat = i_mat & ~HAS_EXTRAS;
     Material M = mats[mat];
-    vec4 c = surface(M, extras);
+    float base_a;
+    vec4 c = surface(M, extras, base_a);
     if (PASS == 1u && c.a < 0.5) discard;
     if (PASS == 2u && c.a < 0.02) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
@@ -99,14 +101,41 @@ void main() {
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
     // the generated road strips and the terrain wind opposite ways.
     if (dot(n, i_rel) > 0.0) n = -n;
-    float d = dot(n, F.sun.xyz);
-    // Leaves are thin: light passes through, so both sides take the sun.
-    if (PASS == 1u || PASS == 3u) d = abs(d) * 0.8 + 0.2;
+    vec3 L = F.sun.xyz;
+    vec3 V = -normalize(i_rel);
+    float dist = length(i_rel);
+    // Highlight colour: the material's specular times the base alpha (docs/materials.md
+    // sections 3.6 and 4.2, from SCS Blender Tools eut2/dif_spec/__init__.py); zero on
+    // effects with no `spec` part.
+    vec3 spec_c = M.spec.rgb * base_a;
+    float add_amb = M.tint.a;
+    if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
+    if (M.k.x == FX_LEAVES) {
+        // Leaves (behaviour spec of the stock frame): mask green weights the highlight,
+        // mask red adds ambient, and near leaves are lit as if they faced up or the sun.
+        vec4 mask = tex_or_white(M.m.z, i_uv);
+        if (M.m.z == 0xFFFFFFFFu) mask = vec4(0.0, 1.0, 0.0, 1.0);
+        spec_c = M.spec.rgb * mask.g;
+        add_amb = 2.0 * mask.r;
+        float k = pow(0.5 + 0.5 * dot(n, L), 4.0);
+        vec3 Fv = normalize(mix(vec3(0.0, 1.0, 0.0), L, k));
+        float w = mask.r != 0.0 ? 1.0 - 0.75 * (1.0 - clamp((dist - 50.0) / 400.0, 0.0, 1.0)) : 1.0;
+        n = normalize(Fv + w * (n - Fv));
+    }
+    float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
-    vec3 amb = mix(F.ground_amb.rgb, F.sky_amb.rgb, n.y * 0.5 + 0.5);
-    vec3 col = c.rgb * (F.sun_color.rgb * max(d, 0.0) * sh + amb);
+    // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
+    // away from the sun, less on near faces seen head-on. The stock frame also multiplies
+    // by screen-space occlusion, which we do not have yet (taken as 1).
+    float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
+    float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
+        * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
+    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + F.sky_amb.rgb * A;
+    vec3 H = normalize(L + V);
+    vec3 specular = F.sun_color.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
+    vec3 col = c.rgb * (diffuse + add_amb * F.sky_amb.rgb) + spec_c * specular;
     float f = 1.0 - exp(-length(i_rel) * F.fog.w);
     col = tonemap(mix(col, F.fog.rgb, f));
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
