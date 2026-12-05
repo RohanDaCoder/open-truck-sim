@@ -182,13 +182,17 @@ fn run(mut args: Vec<String>) -> Result<()> {
             // pipe; that must outlast the capture.
             .args(["--secs", "420", "--settle", &(warm + secs + 40).to_string()])
             .args(["--cfg", &format!("r_mode_width={w}"), "--cfg", &format!("r_mode_height={h}")])
-            .args(["--cfg", "r_vsync=0", "--cfg", "r_scale_x=1", "--cfg", "r_scale_y=1"])
+            .args(["--cfg", "r_vsync=0"])
             // The game caps frames at 300 a second, and at 30 when its window is not the active one.
             .args(["--cfg", "t_limit_fps=1000", "--cfg", "t_limit_fps_inactive=1000", "--cfg", &format!("t_locked_fps={LOCKED}")])
-            // The game's own fps counter, so each picture carries a second reading.
-            .args(["--cfg", "g_fps=1"])
             .arg("--out")
             .arg(&report);
+        // Scaling 100 % unless the caller sets its own.
+        for key in ["r_scale_x", "r_scale_y"] {
+            if !cfg.iter().any(|kv| kv.starts_with(&format!("{key}="))) {
+                c.args(["--cfg", &format!("{key}=1")]);
+            }
+        }
         for kv in &cfg {
             c.args(["--cfg", kv]);
         }
@@ -326,6 +330,10 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64,
     let took = begin.elapsed();
     let after = pipe.state()?;
     drop(pipe);
+    let y = after["position"][1].as_f64().unwrap_or(f64::MIN);
+    if (y - spot.pos[1]).abs() > 20.0 {
+        bail!("the truck is at height {y:.1}, start was {:.1}: it fell through the map, no log kept", spot.pos[1]);
+    }
 
     let mut out = std::io::BufWriter::new(File::create(&path)?);
     let pose = |v: &serde_json::Value| format!("pos {} heading_turns {} speed {}", v["position"], v["heading"], v["speed"]);

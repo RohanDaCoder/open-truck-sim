@@ -11,7 +11,7 @@
     {"id": "redding", "name": "redding city centre (bench/cities rank 6)", "kind": "dense city", "pos": [-109963.625,16.5,-25959.07], "forward": [-1.0, 0.0039]},
     {"id": "beaumont", "name": "beaumont city centre (bench/cities rank 7)", "kind": "dense city", "pos": [9977.77,6.09,49984.512], "forward": [-0.344, -0.939]},
     {"id": "new_orleans", "name": "new_orleans city centre (bench/cities rank 8)", "kind": "dense city", "pos": [29974.566,7.0,49997.887], "forward": [-0.9978, 0.0657]},
-    {"id": "billings", "name": "billings city centre (bench/cities rank 9)", "kind": "dense city", "pos": [-49719.324,50.012,-42026.316], "forward": [0.4528, -0.8916]},
-    {"id": "nampa", "name": "nampa city centre (bench/cities rank 10)", "kind": "dense city", "pos": [-82334.082,44.438,-34147.801], "forward": [-0.6497, 0.7602]}
+    {"id": "billings", "name": "billings city centre (bench/cities rank 9)", "kind": "dense city", "pos": [-49719.324,50.012,-42026.316], "note": "not measured: the truck fell through the map here, at this height and 2 m higher", "forward": [0.4528, -0.8916]},
+    {"id": "nampa", "name": "nampa city centre (bench/cities rank 10)", "kind": "dense city", "pos": [-82334.082,44.438,-34147.801], "note": "not measured: the truck fell through the map here, at this height and 2 m higher", "forward": [-0.6497, 0.7602]}
   ]
 }
