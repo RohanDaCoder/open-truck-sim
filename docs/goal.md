@@ -41,8 +41,10 @@ Decompiling is used only to answer specific questions, under the clean-room rule
   - no precision errors far from the map center.
 - **Graphics:**
   - modern lighting, ambient lighting and occlusion;
-  - street lights and headlights as real lights;
-  - dynamic procedural sky, stars, clouds and weather;
+  - global illumination (owner 2026-12-05);
+  - street lights, headlights, lamp lights and lit store signs as real lights;
+  - volumetric lighting (light shafts, fog lit by lamps and headlights);
+  - dynamic procedural sky, stars, volumetric clouds and weather;
   - reflections and water;
   - better trees and scenery;
   - a photo mode.
