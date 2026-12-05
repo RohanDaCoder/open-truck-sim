@@ -1,0 +1,284 @@
+//! Terrain cross-section: heights from `terrain_profile` definitions and the
+//! per-vertex position overrides stored in a side's quad grid.
+//!
+//! # Sources
+//!
+//! - Public: TruckLib (`TruckLib/ScsMap/TerrainQuadData.cs`, `EdgeTerrain.cs`,
+//!   `RoadTerrain.cs`, MIT): the quad grid holds `Rows` x `Cols` quads, the
+//!   row widths run 1, 1, 1, 2, 6, 6, 10, 10, 10, ... metres away from the
+//!   road, `Coefficient` is the "vertical scale coefficient of the terrain
+//!   profile", and the vertex offsets are `(x: u16, y: u16, Vector3)` records
+//!   "relative to the position of the backward node" (a TODO in TruckLib says
+//!   the encoding is hard to work with).
+//! - Public: the SCS modding wiki "Definition files" / "Unit (sii) format".
+//! - Roadwright (own code, `rw-scsmap` item layout, `rw-edit` `editor/defs.rs`
+//!   reading the `step` list, `docs/format-notes.md` column counts per terrain
+//!   size).
+//! - Measured on the local ATS 1.62 install by reading its own files at test
+//!   time (nothing from it is copied here): see "Format facts".
+//!
+//! # Format facts
+//!
+//! `def/world/terrain_profile.sii` (ATS 1.62: 130 units named
+//! `terrain.profileN`, plus a few `profileNNuk`-style names) holds one unit
+//! per profile, keyed by the map token (`profile0`, `profile15`, ...):
+//!
+//! ```text
+//! terrain_profile : terrain.profile12 {
+//!     name: "hills2"
+//!     height[]: 0      step[]: 1
+//!     height[]: -0.2   step[]: 1
+//!     ...
+//! }
+//! ```
+//!
+//! `height[]` and `step[]` are paired lists (usually 16 entries, 6..38 seen).
+//! `step[i]` is the width in metres of the i-th quad column counted from the
+//! road edge outward; `height[i]` is the height, in metres above the road
+//! edge, of the OUTER edge of that column, i.e. at distance `step[0..=i]`
+//! summed. The road-edge vertex itself is at height 0. (Inferred: the one
+//! unambiguous profile, "alpine ranges 4", rises 15 m per 15 m step. Heights
+//! reach -680..395 m. 123 of 130 profiles start at 0.) The profile heights are
+//! multiplied by the road's per-side `*_profile_coef` / `TerrainSide.profile_coef`.
+//!
+//! The number of columns is the count of steps needed to reach the terrain
+//! size (`terrain_size`, metres): the last vertex is clamped to the size, its
+//! height is that column's height. So 6 and 10 m give 5 columns, 20 m gives 7,
+//! 50 m gives 10 with profile0. A `QuadInfo` has `size_x` = columns across and
+//! `size_y` = segments along the item. Vertices are therefore
+//! `(size_x + 1)` across by `(size_y + 1)` along.
+//!
+//! Vertex offsets (`QuadInfo.offsets`, only for vertices the author moved):
+//! `x` is the vertex index ALONG the item (0..=size_y), `y` the vertex index
+//! ACROSS it (0..=size_x, 0 = road edge). Measured: with `size_x = 6`,
+//! `size_y = 1` the y values reach 6 and x only 0 and 1. `value` is an
+//! absolute position, not a delta from the profile vertex: relative to the
+//! backward node (node0), in world axes (not node-local), and its Y replaces
+//! the profile height entirely (it includes road elevation). Checked: a
+//! vertex at along 0, across 2 sits at about 8.7 m right of node0 (world -x for
+//! a road running +z), at height equal to the node's, and the left side of a
+//! road running +z has +x values.
+//!
+//! # Approximated
+//!
+//! - Heights between vertices are linear; the game's row interpolation is
+//!   not known.
+//! - A missing profile gives height 0 (flat), as the game's default `profile0`
+//!   is flat.
+
+use wts_formats::sii::Unit;
+use wts_formats::map::common::QuadInfo;
+
+/// One terrain cross-section: column widths and the height at the outer edge
+/// of each column, before the per-item coefficient.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Profile {
+    pub name: String,
+    /// Width of each column, metres, from the road edge outward.
+    pub steps: Vec<f32>,
+    /// Height above the road edge at the outer end of each column, metres.
+    pub heights: Vec<f32>,
+}
+
+impl Profile {
+    /// Reads a `terrain_profile` unit. `None` when it has no steps.
+    pub fn parse(unit: &Unit) -> Option<Profile> {
+        let steps: Vec<f32> = unit.all("step").filter_map(|v| v.trim().parse().ok()).collect();
+        if steps.is_empty() {
+            return None;
+        }
+        let mut heights: Vec<f32> = unit.all("height").filter_map(|v| v.trim().parse().ok()).collect();
+        // Unpaired lists: hold the last height (or flat) for the missing ones.
+        let last = heights.last().copied().unwrap_or(0.0);
+        heights.resize(steps.len(), last);
+        Some(Profile { name: unit.get("name").unwrap_or_default().to_string(), steps, heights })
+    }
+
+    /// Cross-section vertices for a strip of `size_m`: `(distance from the
+    /// road edge, unscaled height)`, starting with `(0, 0)`. The last vertex
+    /// is clamped to `size_m`. The vertex count is the quad grid's
+    /// `size_x + 1`.
+    pub fn vertices(&self, size_m: f32) -> Vec<(f32, f32)> {
+        let mut out = vec![(0.0, 0.0)];
+        if size_m <= 0.0 || self.steps.is_empty() {
+            return out;
+        }
+        let mut reach = 0.0f32;
+        // The game's grid is capped at 63 columns (see rw-edit); no stock profile gets near it.
+        for i in 0..64 {
+            reach += self.steps[i.min(self.steps.len() - 1)];
+            let h = self.heights[i.min(self.heights.len() - 1)];
+            out.push((reach.min(size_m), h));
+            if reach >= size_m - 1e-4 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Quad columns across a strip of `size_m`.
+    pub fn columns(&self, size_m: f32) -> usize {
+        self.vertices(size_m).len() - 1
+    }
+}
+
+/// Height above the road edge at `across_m` metres from it, on a strip of
+/// `size_m`, with the item's profile coefficient `coef`. No profile (or an
+/// empty strip) is flat. Distances past the strip hold the outer height.
+/// Linear between the profile's vertices.
+pub fn height(profile: Option<&Profile>, coef: f32, across_m: f32, size_m: f32) -> f32 {
+    let Some(p) = profile else { return 0.0 };
+    let v = p.vertices(size_m);
+    let d = across_m.max(0.0);
+    let Some(i) = v.iter().position(|&(dist, _)| dist >= d) else {
+        return v.last().map_or(0.0, |l| l.1 * coef);
+    };
+    if i == 0 {
+        return 0.0;
+    }
+    let ((d0, h0), (d1, h1)) = (v[i - 1], v[i]);
+    let t = if d1 > d0 { (d - d0) / (d1 - d0) } else { 1.0 };
+    (h0 + (h1 - h0) * t) * coef
+}
+
+/// The author-moved position of one terrain vertex, if there is one:
+/// `[x, y, z]` relative to the item's backward node (node0), in world axes,
+/// y absolute (it replaces profile height and road height).
+/// `along_idx` runs 0..=`size_y`, `across_idx` 0..=`size_x` (0 = road edge).
+pub fn quad_offset(quads: &QuadInfo, along_idx: u16, across_idx: u16) -> Option<[f32; 3]> {
+    quads
+        .offsets
+        .iter()
+        .rev() // the later record wins if one is stored twice
+        .find(|o| o.x == along_idx && o.y == across_idx)
+        .map(|o| [o.value.x, o.value.y, o.value.z])
+}
+
+/// Material index of each cell of a `cols` x `rows` grid whose vertex grid
+/// (`(cols + 1) * (rows + 1)` values, row-major, material in the low four
+/// bits) is painted: the material most of the cell's four corners carry, the
+/// first corner on a tie. Matches Roadwright's painted patch, which matched
+/// game screenshots. Fewer values than vertices gives material 0 everywhere.
+pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
+    if quads.len() < (cols + 1) * (rows + 1) {
+        return vec![0; cols * rows];
+    }
+    (0..cols * rows)
+        .map(|k| {
+            let at = k / cols * (cols + 1) + k % cols;
+            let corners = [at, at + 1, at + cols + 1, at + cols + 2].map(|i| (quads[i] & 0xf) as usize);
+            corners.into_iter().rev().max_by_key(|&m| corners.iter().filter(|&&o| o == m).count()).unwrap_or(0)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_majority_rule() {
+        // 2x1 cells, 3x2 vertices.
+        let q = [1, 1, 2, 1, 2, 3u32];
+        // cell 0 corners (0,1,3,4) = 1,1,1,2 -> 1; cell 1 corners (1,2,4,5) = 1,2,2,3 -> 2
+        assert_eq!(cell_materials(&q, 2, 1), vec![1, 2]);
+        // Tie goes to the first corner: cell 0 corners 3,4,5,6.
+        assert_eq!(cell_materials(&[3, 4, 9, 5, 6, 9], 2, 1)[0], 3);
+        // Only the low four bits count.
+        assert_eq!(cell_materials(&[0x10, 0x20, 0x31, 0x41, 0x50, 0x61], 2, 1), vec![0, 0]);
+        // Clear majority with high bits set: 0x13,0x23,0x33,0x42 -> 3.
+        assert_eq!(cell_materials(&[0x13, 0x23, 0, 0x33, 0x42, 0], 2, 1)[0], 3);
+        // Too few values: material 0.
+        assert_eq!(cell_materials(&[1, 1], 2, 1), vec![0, 0]);
+    }
+
+    use wts_formats::sii;
+
+    fn unit(text: &str) -> Unit {
+        sii::parse(text, &mut |_| None).remove(0)
+    }
+
+    const HILLS: &str = r#"SiiNunit
+{
+terrain_profile : terrain.profile12
+{
+	name: "hills2"
+	height[]: 0
+	step[]: 1
+	height[]: -0.2
+	step[]: 1
+	height[]: 2
+	step[]: 2
+	height[]: 8
+	step[]: 6
+	height[]: 20
+	step[]: 100
+}
+}
+"#;
+
+    #[test]
+    fn parses_pairs() {
+        let p = Profile::parse(&unit(HILLS)).unwrap();
+        assert_eq!(p.name, "hills2");
+        assert_eq!(p.steps, [1.0, 1.0, 2.0, 6.0, 100.0]);
+        assert_eq!(p.heights, [0.0, -0.2, 2.0, 8.0, 20.0]);
+    }
+
+    #[test]
+    fn columns_match_the_stock_counts() {
+        let flat = unit("SiiNunit\n{\nterrain_profile : terrain.profile0\n{\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 2\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 27\n height[]: 0\n step[]: 40\n}\n}\n");
+        let p = Profile::parse(&flat).unwrap();
+        assert_eq!(p.columns(6.0), 5);
+        assert_eq!(p.columns(10.0), 5);
+        assert_eq!(p.columns(20.0), 7);
+        assert_eq!(p.columns(25.0), 7);
+        assert_eq!(p.columns(50.0), 10);
+        assert_eq!(p.columns(0.0), 0);
+    }
+
+    #[test]
+    fn height_edges_and_scale() {
+        let p = Profile::parse(&unit(HILLS)).unwrap();
+        assert_eq!(height(None, 1.0, 5.0, 20.0), 0.0);
+        assert_eq!(height(Some(&p), 1.0, 0.0, 20.0), 0.0);
+        // Outer end of column 1 (2 m out).
+        assert!((height(Some(&p), 1.0, 2.0, 20.0) - -0.2).abs() < 1e-6);
+        // Halfway through column 2 (2..4 m): -0.2 -> 2.0.
+        assert!((height(Some(&p), 1.0, 3.0, 20.0) - 0.9).abs() < 1e-6);
+        // Coefficient scales; far past the strip holds the last vertex.
+        assert!((height(Some(&p), 0.5, 3.0, 20.0) - 0.45).abs() < 1e-6);
+        let end = height(Some(&p), 1.0, 500.0, 20.0);
+        assert_eq!(end, 20.0);
+        assert_eq!(height(Some(&p), 1.0, 5.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn rising_profile_is_monotonic() {
+        let text = "SiiNunit\n{\nterrain_profile : terrain.profile63\n{\n height[]: 15\n step[]: 15\n height[]: 30\n step[]: 15\n height[]: 45\n step[]: 20\n height[]: 60\n step[]: 15\n}\n}\n";
+        let p = Profile::parse(&unit(text)).unwrap();
+        let mut last = -1.0;
+        for i in 0..=100 {
+            let h = height(Some(&p), 1.0, i as f32 * 0.5, 50.0);
+            assert!(h >= last, "{i}: {h} < {last}");
+            last = h;
+        }
+        // The last column is clamped to the size: 50 m reaches its height.
+        assert_eq!(height(Some(&p), 1.0, 50.0, 50.0), 45.0);
+        assert_eq!(p.columns(50.0), 3);
+    }
+
+    #[test]
+    fn offsets_index_along_then_across() {
+        use wts_formats::map::common::{Float3, QuadVector};
+        let q = QuadInfo {
+            size_x: 6,
+            size_y: 1,
+            offsets: vec![QuadVector { x: 1, y: 6, value: Float3 { x: 1.0, y: 2.0, z: 3.0 } }],
+            ..Default::default()
+        };
+        assert_eq!(quad_offset(&q, 1, 6), Some([1.0, 2.0, 3.0]));
+        assert_eq!(quad_offset(&q, 6, 1), None);
+        assert_eq!(quad_offset(&q, 0, 0), None);
+    }
+}

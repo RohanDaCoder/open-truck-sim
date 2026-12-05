@@ -1,0 +1,118 @@
+//! Textures: block-compressed sources pass through unchanged; uncompressed
+//! RGBA/BGRA sources are encoded to BC7 (Intel ISPC Texture Compressor via
+//! `intel_tex_2`).
+
+use anyhow::Result;
+use wts_formats::texture::{Format, Texture};
+
+#[derive(Debug, Clone)]
+pub struct CookedTexture {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub srgb: bool,
+    pub repeat: [bool; 2],
+    pub mips: Vec<Vec<u8>>,
+}
+
+fn to_rgba(format: Format, data: &[u8]) -> Vec<u8> {
+    match format {
+        Format::Bgra8 => data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+        _ => data.to_vec(),
+    }
+}
+
+/// Cooks one decoded texture.
+pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
+    wts_trace::span!("cook_texture");
+    if t.format.is_bc() {
+        return Ok(CookedTexture {
+            width: t.width,
+            height: t.height,
+            format: t.format,
+            srgb: t.srgb,
+            repeat: t.repeat,
+            mips: t.mips.clone(),
+        });
+    }
+    let mut mips = Vec::new();
+    let (mut w, mut h) = (t.width, t.height);
+    for level in &t.mips {
+        if w % 4 != 0 || h % 4 != 0 {
+            break;
+        }
+        let rgba = to_rgba(t.format, level);
+        let surface = intel_tex_2::RgbaSurface { data: &rgba, width: w, height: h, stride: w * 4 };
+        let has_alpha = rgba.chunks_exact(4).any(|p| p[3] < 255);
+        let settings = if has_alpha { intel_tex_2::bc7::alpha_basic_settings() } else { intel_tex_2::bc7::opaque_basic_settings() };
+        mips.push(intel_tex_2::bc7::compress_blocks(&settings, &surface));
+        w /= 2;
+        h /= 2;
+    }
+    if mips.is_empty() {
+        // Not a whole number of blocks: keep it uncompressed.
+        return Ok(CookedTexture {
+            width: t.width,
+            height: t.height,
+            format: Format::Rgba8,
+            srgb: t.srgb,
+            repeat: t.repeat,
+            mips: t.mips.iter().map(|m| to_rgba(t.format, m)).collect(),
+        });
+    }
+    Ok(CookedTexture { width: t.width, height: t.height, format: Format::Bc7, srgb: t.srgb, repeat: t.repeat, mips })
+}
+
+impl CookedTexture {
+    pub fn bytes(&self) -> usize {
+        self.mips.iter().map(Vec::len).sum()
+    }
+
+    pub fn to_bytes(&self, stamp: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"WTST");
+        b.extend_from_slice(&crate::COOK_VERSION.to_le_bytes());
+        b.extend_from_slice(&stamp.to_le_bytes());
+        for v in [self.width, self.height, self.format.code(), u32::from(self.srgb), u32::from(self.repeat[0]) | u32::from(self.repeat[1]) << 1, self.mips.len() as u32] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for m in &self.mips {
+            b.extend_from_slice(&(m.len() as u32).to_le_bytes());
+            b.extend_from_slice(m);
+        }
+        b
+    }
+
+    pub fn from_bytes(b: &[u8], stamp: u64) -> Option<Self> {
+        let u = |at: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?)) };
+        if b.get(0..4)? != b"WTST" || u(4)? != crate::COOK_VERSION || u64::from_le_bytes(b.get(8..16)?.try_into().ok()?) != stamp {
+            return None;
+        }
+        let (width, height, format, srgb, repeat, count) = (u(16)?, u(20)?, Format::from_code(u(24)?)?, u(28)? != 0, u(32)?, u(36)?);
+        let mut at = 40;
+        let mut mips = Vec::new();
+        for _ in 0..count {
+            let n = u(at)? as usize;
+            mips.push(b.get(at + 4..at + 4 + n)?.to_vec());
+            at += 4 + n;
+        }
+        Some(CookedTexture { width, height, format, srgb, repeat: [repeat & 1 != 0, repeat & 2 != 0], mips })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgba_becomes_bc7() {
+        let px: Vec<u8> = (0..16 * 16).flat_map(|i| [(i % 251) as u8, 40, 200, 255]).collect();
+        let t = Texture { width: 16, height: 16, format: Format::Rgba8, srgb: true, mips: vec![px], repeat: [true, false] };
+        let c = cook_texture(&t).unwrap();
+        assert_eq!(c.format, Format::Bc7);
+        assert_eq!(c.mips[0].len(), 16 * 16);
+        let back = CookedTexture::from_bytes(&c.to_bytes(5), 5).unwrap();
+        assert_eq!(back.repeat, [true, false]);
+        assert_eq!(back.mips, c.mips);
+    }
+}

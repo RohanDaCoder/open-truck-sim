@@ -1,0 +1,10 @@
+[package]
+name = "wts-jobs"
+description = "Work-stealing job system: one worker per core, the main thread only schedules"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-deque = { workspace = true }
+wts-trace = { workspace = true }

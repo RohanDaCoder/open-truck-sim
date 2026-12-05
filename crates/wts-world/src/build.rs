@@ -1,0 +1,699 @@
+//! Turns the map items around a spot into what the renderer draws:
+//! instances of cooked models (static models, prefabs) and meshes built at
+//! load (road templates bent along their curves, terrain strips beside roads
+//! and terrain items, bezier terrain patches).
+//!
+//! Behaviour follows what the public map docs say and what Roadwright's
+//! renderer found matches the game in side-by-side pictures:
+//! - a road look's `template_right` model is laid in copies along the road's
+//!   Hermite curve (node tangents scaled by the chord length); a divided look
+//!   also lays `template_left` turned half round; both sit `road_offset` off
+//!   the centre line;
+//! - a prefab is placed so its descriptor's origin node lands on the item's
+//!   first map node, turned by the node's rotation;
+//! - bezier patches are bicubic over 16 control points around their node.
+//!
+//! Not built yet (listed as M0 defects): terrain profiles and per-vertex quad
+//! offsets (terrain strips are flat at road height), prefab corner terrain,
+//! road-side vegetation scattering, sidewalks, Buildings and Curve items, signs.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3, Quat, Vec3};
+use wts_cook::cache::CookedModel;
+use wts_cook::{Cache, CookedMesh, MeshInput, cook_mesh};
+use wts_formats::defs::WorldDefs;
+use wts_formats::map::files::DataPayload;
+use wts_formats::map::kdop::{node_forward, node_position};
+use wts_formats::map::{ItemData, Node};
+use wts_formats::model::Model;
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+
+use crate::map::Loaded;
+use crate::terrain::{self, Profile};
+
+/// A placed object: 64-bit position, 32-bit rotation and scale.
+#[derive(Debug, Clone, Copy)]
+pub struct Instance {
+    pub position: [f64; 3],
+    /// Columns of rotation times scale.
+    pub basis: [[f32; 3]; 3],
+}
+
+/// One submesh of one mesh, drawn at one instance with one material.
+#[derive(Debug, Clone, Copy)]
+pub struct Draw {
+    pub mesh: u32,
+    pub submesh: u32,
+    pub instance: u32,
+    pub material: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    pub items: BTreeMap<&'static str, usize>,
+    pub models: usize,
+    pub prefabs: usize,
+    pub roads: usize,
+    pub terrain_strips: usize,
+    pub patches: usize,
+    pub vegetation: usize,
+    /// Buildings, Curve, Sign and FarModel items that produced geometry (see items.rs).
+    pub drawn: BTreeMap<&'static str, usize>,
+    pub missing: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub meshes: Vec<Arc<CookedMesh>>,
+    /// `.mat` paths, indexed by `Draw::material`.
+    pub materials: Vec<String>,
+    pub instances: Vec<Instance>,
+    pub draws: Vec<Draw>,
+    pub stats: Stats,
+}
+
+impl Scene {
+    fn material(&mut self, ids: &mut HashMap<String, u32>, path: &str) -> u32 {
+        if let Some(&i) = ids.get(path) {
+            return i;
+        }
+        let i = self.materials.len() as u32;
+        self.materials.push(path.to_string());
+        ids.insert(path.to_string(), i);
+        i
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.draws.iter().map(|d| self.meshes[d.mesh as usize].submeshes[d.submesh as usize].lods[0].index_count as usize / 3).sum()
+    }
+}
+
+/// Where and what to build.
+#[derive(Debug, Clone, Copy)]
+pub struct Area {
+    pub center: [f64; 3],
+    /// Items whose anchor lies within this distance (ground plane) are built.
+    pub radius: f64,
+}
+
+impl Area {
+    pub(crate) fn holds(&self, p: [f64; 3]) -> bool {
+        let (dx, dz) = (p[0] - self.center[0], p[2] - self.center[2]);
+        dx * dx + dz * dz <= self.radius * self.radius
+    }
+}
+
+pub(crate) fn dpos(n: &Node) -> DVec3 {
+    DVec3::from(node_position(n))
+}
+
+pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
+    DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0])).normalize()
+}
+
+pub(crate) fn basis(rot: Quat, scale: Vec3) -> [[f32; 3]; 3] {
+    let m = glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
+    [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]
+}
+
+const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Hermite point and tangent between two nodes (tangents are the node
+/// directions scaled by the chord length).
+pub fn hermite(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3) {
+    let (p0, p1) = (dpos(a), dpos(b));
+    let chord = p0.distance(p1);
+    let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
+    let (t2, t3) = (t * t, t * t * t);
+    let p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1;
+    let d = (6.0 * t2 - 6.0 * t) * p0 + (3.0 * t2 - 4.0 * t + 1.0) * m0 + (-6.0 * t2 + 6.0 * t) * p1 + (3.0 * t2 - 2.0 * t) * m1;
+    (p, d)
+}
+
+/// Triangles of one material, positions relative to the mesh anchor.
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub(crate) pos: Vec<[f32; 3]>,
+    pub(crate) nrm: Vec<[f32; 3]>,
+    pub(crate) uv: Vec<[f32; 2]>,
+    pub(crate) idx: Vec<u32>,
+}
+
+impl Batch {
+    fn grid(&mut self, cols: usize, rows: usize, verts: impl IntoIterator<Item = ([f32; 3], [f32; 3], [f32; 2])>) {
+        let base = self.pos.len() as u32;
+        for (p, n, t) in verts {
+            self.pos.push(p);
+            self.nrm.push(n);
+            self.uv.push(t);
+        }
+        let w = (cols + 1) as u32;
+        for r in 0..rows {
+            for c in 0..cols {
+                let i = base + (r * (cols + 1) + c) as u32;
+                self.idx.extend_from_slice(&[i, i + w, i + 1, i + 1, i + w, i + w + 1]);
+            }
+        }
+    }
+}
+
+/// A mesh built at load: an anchor and per-material batches.
+pub(crate) struct Built {
+    pub(crate) anchor: DVec3,
+    pub(crate) batches: BTreeMap<String, Batch>,
+}
+
+/// The local frame along a road at `t`: point, right, up, forward.
+pub(crate) fn frame(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
+    let (p, d) = hermite(a, b, t);
+    let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+    let right = DVec3::new(-flat.z, 0.0, flat.x);
+    let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
+    let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+    (p, right, up, fwd)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Right,
+    Left,
+}
+
+/// Bends a road template along a road (see the module doc).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, out: &mut Built) {
+    let look = template.look_index(look);
+    let variant = template.variant_index(variant);
+    let Some(mats) = template.desc.materials.get(look) else { return };
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part)).collect();
+    // One copy is as long as the pieces shown (the model box can be longer).
+    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
+    for p in shown.iter().flat_map(|p| &p.positions) {
+        z_lo = z_lo.min(p[2]);
+        z_hi = z_hi.max(p[2]);
+    }
+    if z_lo >= z_hi {
+        return;
+    }
+    let (z0, span) = (z_hi, (z_hi - z_lo).max(1.0));
+    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    for piece in shown {
+        let Some(mat) = mats.get(piece.material) else { continue };
+        let batch = out.batches.entry(mat.clone()).or_default();
+        for k in 0..copies {
+            let base = batch.pos.len() as u32;
+            for (i, v) in piece.positions.iter().enumerate() {
+                let n = piece.normals[i];
+                let along = f64::from(((z0 - v[2]) / span).clamp(0.0, 1.0));
+                let (along, x, nx, nz) = if side == Side::Left {
+                    (1.0 - along, -(v[0] + offset), -n[0], -n[2])
+                } else {
+                    (along, v[0] + offset, n[0], n[2])
+                };
+                let t = (k as f64 + along) / copies as f64;
+                let (p, right, up, fwd) = frame(a, b, t);
+                let world = p + right * f64::from(x) + up * f64::from(v[1]);
+                let nn = right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz);
+                batch.pos.push((world - out.anchor).as_vec3().to_array());
+                batch.nrm.push(nn.as_vec3().to_array());
+                batch.uv.push(piece.uvs[i]);
+            }
+            batch.idx.extend(piece.indices.iter().map(|i| base + i));
+        }
+    }
+}
+
+/// Half the width a template covers right of its centre line, counting only
+/// the parts the road's `variant` shows.
+fn template_half_width(template: &Model, variant: u64, offset: f32) -> f32 {
+    let variant = template.variant_index(variant);
+    template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions).map(|p| (p[0] + offset).abs()).fold(0.0, f32::max)
+}
+
+/// The cross-section of a terrain strip: profile, its coefficient.
+#[derive(Clone, Copy)]
+pub(crate) struct Section<'a> {
+    pub(crate) profile: Option<&'a Profile>,
+    pub(crate) coef: f32,
+}
+
+/// A terrain strip beside a curve: from `inner` metres off the centre line,
+/// `size` metres outward, on `side`. Columns follow the terrain profile (the
+/// quad grid's `size_x`), heights follow the profile along the frame's up, and
+/// author-moved vertices (`quad_offset`, absolute, relative to `a`) replace
+/// the computed position. Material per cell is the majority of the cell's
+/// corner values in `quads` (see `terrain::cell_materials`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], out: &mut Built) {
+    if size <= 0.1 || mats.is_empty() {
+        return;
+    }
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    // Cross-section vertices: (distance from the strip's inner edge, height).
+    let cross: Vec<(f32, f32)> = match sec.profile {
+        Some(p) => p.vertices(size as f32).into_iter().map(|(d, _)| (d, terrain::height(Some(p), sec.coef, d, size as f32))).collect(),
+        None => {
+            let n = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
+            (0..=n).map(|c| (size as f32 * c as f32 / n as f32, 0.0)).collect()
+        }
+    };
+    let across = cross.len() - 1;
+    // Moved vertices need the stored grid; otherwise subdivide long strips.
+    let moved = qy > 0 && !quads.offsets.is_empty();
+    let along = if moved { qy } else { ((length / 4.0).ceil() as usize).max(qy).clamp(1, 256) };
+    let sign = if side == Side::Right { 1.0 } else { -1.0 };
+    let a0 = dpos(a);
+    let mut pts = Vec::with_capacity((along + 1) * (across + 1));
+    for r in 0..=along {
+        let t = r as f64 / along as f64;
+        let (p, right, up, _f) = frame(a, b, t);
+        for (c, &(d, h)) in cross.iter().enumerate() {
+            let mut w = p + right * (sign * (inner + f64::from(d))) + up * f64::from(h);
+            if moved && c <= qx {
+                if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
+                    let moved_to = a0 + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                    // Ignore wild records (a different encoding than measured).
+                    if moved_to.distance(w) < size + 30.0 {
+                        w = moved_to;
+                    }
+                }
+            }
+            pts.push(w);
+        }
+    }
+    // Material of each cell: majority of its corners on the stored grid.
+    let cells: Vec<usize> = if qx > 0 && qy > 0 && quads.quads.len() >= (qx + 1) * (qy + 1) {
+        terrain::cell_materials(&quads.quads, qx, qy)
+    } else if qx > 0 && qy > 0 && quads.quads.len() >= qx * qy {
+        quads.quads[..qx * qy].iter().map(|q| (q & 0xf) as usize).collect()
+    } else {
+        Vec::new()
+    };
+    let cell_mat = |r: usize, c: usize| -> usize {
+        if cells.is_empty() {
+            return 0;
+        }
+        let qr = (r * qy / along).min(qy - 1);
+        let qc = (c * qx / across).min(qx - 1);
+        cells[qr * qx + qc]
+    };
+    for r in 0..along {
+        for c in 0..across {
+            let m = mats.get(cell_mat(r, c)).unwrap_or(&mats[0]);
+            let batch = out.batches.entry(m.clone()).or_default();
+            let base = batch.pos.len() as u32;
+            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
+            // Face normal from the cell diagonals, kept pointing up.
+            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
+            let n = if n.y < 0.0 { -n } else { n };
+            for w in quad {
+                batch.pos.push((w - out.anchor).as_vec3().to_array());
+                batch.nrm.push(n.as_vec3().to_array());
+                batch.uv.push([(w.x / 8.0) as f32, (w.z / 8.0) as f32]);
+            }
+            // Wind both sides consistently (up-facing).
+            let flip = (quad[1] - quad[0]).cross(quad[2] - quad[0]).y < 0.0;
+            if !flip {
+                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+            } else {
+                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+            }
+        }
+    }
+}
+
+/// Tessellates a bezier patch into per-material batches.
+fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String], out: &mut Built) {
+    if mats.is_empty() {
+        return;
+    }
+    let origin = dpos(node);
+    let rot = dquat(node.rotation);
+    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + rot * DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
+    let bern = |t: f64| {
+        let u = 1.0 - t;
+        [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+    };
+    let dbern = |t: f64| {
+        let u = 1.0 - t;
+        [-3.0 * u * u, 3.0 * u * u - 6.0 * u * t, 6.0 * u * t - 3.0 * t * t, 3.0 * t * t]
+    };
+    let (nx, nz) = (usize::from(p.x_tessellation.clamp(2, 16)), usize::from(p.z_tessellation.clamp(2, 16)));
+    let mut verts = Vec::with_capacity((nx + 1) * (nz + 1));
+    for r in 0..=nz {
+        for c in 0..=nx {
+            let (s, t) = (c as f64 / nx as f64, r as f64 / nz as f64);
+            let (bs, bt, ds, dt) = (bern(s), bern(t), dbern(s), dbern(t));
+            let (mut pt, mut du, mut dv) = (DVec3::ZERO, DVec3::ZERO, DVec3::ZERO);
+            for j in 0..4 {
+                for i in 0..4 {
+                    let q = cp[j * 4 + i];
+                    pt += q * bs[i] * bt[j];
+                    du += q * ds[i] * bt[j];
+                    dv += q * bs[i] * dt[j];
+                }
+            }
+            let mut n = dv.cross(du).try_normalize().unwrap_or(DVec3::Y);
+            if n.y < 0.0 {
+                n = -n;
+            }
+            verts.push(((pt - out.anchor).as_vec3().to_array(), n.as_vec3().to_array(), [(pt.x / 8.0) as f32, (pt.z / 8.0) as f32]));
+        }
+    }
+    // Keep triangles facing up whichever way the control grid runs.
+    let mut mesh = Batch::default();
+    mesh.grid(nx, nz, verts);
+    if mesh.idx.len() >= 3 {
+        let i = &mesh.idx;
+        let (p0, p1, p2) = (Vec3::from(mesh.pos[i[0] as usize]), Vec3::from(mesh.pos[i[1] as usize]), Vec3::from(mesh.pos[i[2] as usize]));
+        if (p1 - p0).cross(p2 - p0).y < 0.0 {
+            for tri in mesh.idx.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+        }
+    }
+    // Painted: each cell goes to the material most of its corners carry.
+    let cells = if mats.len() >= 2 && p.terrain.quads.len() == (nx + 1) * (nz + 1) { terrain::cell_materials(&p.terrain.quads, nx, nz) } else { vec![0; nx * nz] };
+    for (m, name) in mats.iter().enumerate() {
+        if !cells.contains(&m) {
+            continue;
+        }
+        let b = out.batches.entry(name.clone()).or_default();
+        let base = b.pos.len() as u32;
+        b.pos.extend_from_slice(&mesh.pos);
+        b.nrm.extend_from_slice(&mesh.nrm);
+        b.uv.extend_from_slice(&mesh.uv);
+        // Six indices a cell, in the order `grid` wrote them.
+        for (cell, tris) in cells.iter().zip(mesh.idx.chunks_exact(6)) {
+            if *cell == m {
+                b.idx.extend(tris.iter().map(|i| base + i));
+            }
+        }
+    }
+}
+
+/// Ground used when a terrain token does not resolve, so quad indices keep their
+/// meaning and the patch still draws.
+const FALLBACK_GROUND: &str = "/umatlib/ground/ground/grass_01_dry_w_tg0.mat";
+
+fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> {
+    defs.terrain_profiles.get(token).and_then(Profile::parse)
+}
+
+pub(crate) fn terrain_mat(defs: &WorldDefs, token: &str) -> String {
+    defs.terrain_materials.get(token).and_then(|u| u.get("path")).map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
+}
+
+pub(crate) struct ModelWant {
+    pub(crate) pmd: String,
+    pub(crate) look: u64,
+    pub(crate) variant: u64,
+    pub(crate) parts: Vec<u64>,
+    pub(crate) instance: Instance,
+}
+
+/// Builds the scene for `area` from loaded sectors.
+pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Scene {
+    wts_trace::zone!("world build");
+    let mut scene = Scene::default();
+    let mut missing: HashSet<String> = HashSet::new();
+    let mut wants: Vec<ModelWant> = Vec::new();
+    let mut prefabs = Vec::new();
+    let mut roads = Vec::new();
+    let mut terrains = Vec::new();
+    let mut patches = Vec::new();
+    {
+        wts_trace::zone!("world collect");
+        for item in &map.items {
+            match &item.data {
+                ItemData::Model(m) => {
+                    let Some(node) = map.node(m.node_uid) else { continue };
+                    if !area.holds(node_position(node)) {
+                        continue;
+                    }
+                    *scene.stats.items.entry("Model").or_default() += 1;
+                    let token = m.model.to_string();
+                    let Some(lods) = defs.model_lods(&token) else {
+                        missing.insert(format!("model def {token}"));
+                        continue;
+                    };
+                    let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
+                    let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
+                    wants.push(ModelWant {
+                        pmd: lods[0].1.clone(),
+                        look: m.look.0,
+                        variant: m.variant.0,
+                        // Static models show no optional parts (matches the checked rw-render output).
+                        parts: Vec::new(),
+                        instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
+                    });
+                }
+                ItemData::Prefab(p) => {
+                    let Some(node) = p.head.node_uids.first().and_then(|u| map.node(*u)) else { continue };
+                    if !area.holds(node_position(node)) {
+                        continue;
+                    }
+                    *scene.stats.items.entry("Prefab").or_default() += 1;
+                    let token = p.head.model.to_string();
+                    let Some(u) = defs.prefabs.get(&token) else {
+                        missing.insert(format!("prefab def {token}"));
+                        continue;
+                    };
+                    let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
+                    let look = match map.data.get(&item.header.uid) {
+                        Some(DataPayload::Prefab(d)) => d.look.0,
+                        _ => 0,
+                    };
+                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look));
+                }
+                ItemData::Road(r) => {
+                    let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
+                    if !area.holds(node_position(a)) && !area.holds(node_position(b)) {
+                        continue;
+                    }
+                    *scene.stats.items.entry("Road").or_default() += 1;
+                    let data = match map.data.get(&item.header.uid) {
+                        Some(DataPayload::Road(d)) => Some(d.clone()),
+                        _ => None,
+                    };
+                    roads.push((r.clone(), a.clone(), b.clone(), data));
+                }
+                ItemData::Terrain(t) => {
+                    let (Some(a), Some(b)) = (map.node(t.node0_uid), map.node(t.node1_uid)) else { continue };
+                    if !area.holds(node_position(a)) && !area.holds(node_position(b)) {
+                        continue;
+                    }
+                    *scene.stats.items.entry("Terrain").or_default() += 1;
+                    terrains.push((t.clone(), a.clone(), b.clone()));
+                }
+                ItemData::BezierPatch(p) => {
+                    let Some(n) = map.node(p.node_uid) else { continue };
+                    if !area.holds(node_position(n)) {
+                        continue;
+                    }
+                    *scene.stats.items.entry("BezierPatch").or_default() += 1;
+                    patches.push((p.clone(), n.clone()));
+                }
+                other => {
+                    let anchor = other.node_uids().first().and_then(|u| map.node_pos(*u));
+                    if anchor.is_some_and(|p| area.holds(p)) {
+                        *scene.stats.items.entry(other.name()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Prefab placement from each descriptor's origin node.
+    {
+        wts_trace::zone!("world prefabs");
+        let ppds: Vec<String> = prefabs.iter().map(|p| p.3.clone()).collect::<HashSet<_>>().into_iter().collect();
+        let descs: HashMap<String, Option<wts_formats::ppd::Descriptor>> = ppds
+            .iter()
+            .cloned()
+            .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
+            .collect();
+        for (p, node, pmd, ppd, look) in &prefabs {
+            let Some(Some(desc)) = descs.get(ppd) else {
+                missing.insert(format!("ppd {ppd}"));
+                continue;
+            };
+            let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else { continue };
+            let dir = Vec3::from(origin.direction);
+            let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
+            let rot = dquat(node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
+            let at = dpos(node) - rot * DVec3::from(Vec3::from(origin.position).as_dvec3());
+            wants.push(ModelWant {
+                pmd: pmd.clone(),
+                look: *look,
+                variant: p.head.variant.0,
+                parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
+                instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
+            });
+            scene.stats.prefabs += 1;
+        }
+    }
+    // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
+    {
+        wts_trace::zone!("world vegetation");
+        for v in crate::vegetation::scatter(defs, map, area) {
+            let rot = Quat::from_rotation_y(v.yaw);
+            wants.push(ModelWant {
+                pmd: v.model_pmd,
+                look: 0,
+                variant: 0,
+                parts: Vec::new(),
+                instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
+            });
+            scene.stats.vegetation += 1;
+        }
+    }
+    // Buildings, curves, signs and far models (see items.rs).
+    let item_builds = {
+        let it = crate::items::collect(vfs, jobs, cache, defs, map, area);
+        wants.extend(it.wants);
+        missing.extend(it.missing);
+        scene.stats.drawn = it.counts;
+        it.builds
+    };
+    // Sidewalks, kerbs and shoulders along roads; prefab corners and their ground (see sidewalk.rs).
+    let sidewalk_builds = {
+        let g = crate::sidewalk::collect(vfs, jobs, defs, map, area);
+        wants.extend(g.wants);
+        missing.extend(g.missing);
+        g.builds
+    };
+    // Every model once, cooked or read from the cache, in parallel.
+    let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
+    let models: HashMap<String, Option<Arc<CookedModel>>> = {
+        wts_trace::zone!("world models");
+        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p))).collect()
+    };
+    let mut mesh_ids: HashMap<String, u32> = HashMap::new();
+    let mut mat_ids: HashMap<String, u32> = HashMap::new();
+    for w in &wants {
+        let Some(Some(m)) = models.get(&w.pmd) else {
+            missing.insert(format!("model {}", w.pmd));
+            continue;
+        };
+        let mesh = *mesh_ids.entry(w.pmd.clone()).or_insert_with(|| {
+            scene.meshes.push(m.mesh.clone());
+            scene.meshes.len() as u32 - 1
+        });
+        let instance = scene.instances.len() as u32;
+        scene.instances.push(w.instance);
+        let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
+        let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
+        for (si, s) in m.mesh.submeshes.iter().enumerate() {
+            let part = s.part as usize;
+            if !(m.shows(variant, part) || extra.contains(&part)) {
+                continue;
+            }
+            let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
+            let material = scene.material(&mut mat_ids, mat);
+            scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
+        }
+        scene.stats.models += 1;
+    }
+    scene.stats.models -= scene.stats.prefabs.min(scene.stats.models);
+    // Roads and terrain, one built mesh per item, built on the jobs.
+    let template_paths: Vec<String> = roads
+        .iter()
+        .filter_map(|(r, ..)| defs.road_looks.get(&r.road_look.to_string()))
+        .flat_map(|u| u.get("template_right").into_iter().chain(u.get("template_left")).map(str::to_string))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let templates: HashMap<String, Option<Model>> = {
+        wts_trace::zone!("world templates");
+        template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
+    };
+    let road_builds: Vec<Option<Built>> = {
+        wts_trace::zone!("world roads");
+        jobs.map(&roads, 4, &|(r, a, b, data)| {
+            let look = defs.road_looks.get(&r.road_look.to_string())?;
+            let mut out = Built { anchor: dpos(a), batches: BTreeMap::new() };
+            let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
+            let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+            let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
+            let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
+            let mut half = [0.0f32; 2];
+            if let Some(t) = right {
+                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, &mut out);
+                half[0] = template_half_width(t, r.right_template_variant.0, offset);
+                half[1] = half[0];
+            }
+            if let Some(t) = left {
+                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, &mut out);
+                half[1] = template_half_width(t, r.left_template_variant.0, offset);
+            }
+            if let Some(d) = data {
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
+                    let profile = terrain_profile(defs, &prof.to_string());
+                    let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut out);
+                }
+            }
+            Some(out)
+        })
+    };
+    let terrain_builds: Vec<Built> = {
+        wts_trace::zone!("world terrain");
+        let mut v = jobs.map(&terrains, 4, &|(t, a, b)| {
+            let mut out = Built { anchor: dpos(a), batches: BTreeMap::new() };
+            let length = f64::from(t.length).max(dpos(a).distance(dpos(b)));
+            for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
+                let profile = terrain_profile(defs, &ts.profile.to_string());
+                let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, &mut out);
+            }
+            out
+        });
+        v.extend(jobs.map(&patches, 8, &|(p, n)| {
+            let mut out = Built { anchor: dpos(n), batches: BTreeMap::new() };
+            let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            patch(p, n, &mats, &mut out);
+            out
+        }));
+        v
+    };
+    scene.stats.roads = road_builds.iter().flatten().count();
+    scene.stats.terrain_strips = terrains.len();
+    scene.stats.patches = patches.len();
+    for (r, ..) in &roads {
+        if !defs.road_looks.contains_key(&r.road_look.to_string()) {
+            missing.insert(format!("road look {}", r.road_look));
+        }
+    }
+    // Cook the built meshes (LODs, meshlets) on the jobs.
+    let builds: Vec<Built> = road_builds.into_iter().flatten().chain(terrain_builds).chain(item_builds).chain(sidewalk_builds).filter(|b| !b.batches.is_empty()).collect();
+    let cooked: Vec<(CookedMesh, Vec<String>)> = {
+        wts_trace::zone!("world cook built");
+        jobs.map(&builds, 1, &|b| {
+            let names: Vec<String> = b.batches.keys().cloned().collect();
+            let inputs: Vec<MeshInput<'_>> = b
+                .batches
+                .values()
+                .enumerate()
+                .map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx })
+                .collect();
+            (cook_mesh(&inputs), names)
+        })
+    };
+    for (b, (mesh, names)) in builds.iter().zip(cooked) {
+        let instance = scene.instances.len() as u32;
+        scene.instances.push(Instance { position: b.anchor.to_array(), basis: IDENTITY });
+        let mesh_id = scene.meshes.len() as u32;
+        for (si, s) in mesh.submeshes.iter().enumerate() {
+            let material = scene.material(&mut mat_ids, &names[s.material as usize]);
+            scene.draws.push(Draw { mesh: mesh_id, submesh: si as u32, instance, material });
+        }
+        scene.meshes.push(Arc::new(mesh));
+    }
+    let mut missing: Vec<String> = missing.into_iter().collect();
+    missing.sort();
+    scene.stats.missing = missing;
+    scene
+}

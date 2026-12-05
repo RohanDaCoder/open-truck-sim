@@ -1,0 +1,36 @@
+#version 460
+// Mesh path: one task group covers 32 meshlets of a draw item's LOD and
+// keeps the ones inside the frustum.
+#extension GL_EXT_mesh_shader : require
+#include "common.glsl"
+layout(local_size_x = 32) in;
+
+struct Payload { uint draw; uint meshlets[32]; };
+taskPayloadSharedEXT Payload P;
+shared uint n_visible;
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    if (lid == 0u) n_visible = 0u;
+    barrier();
+    uint packed = cmds[(pc.bucket * uint(F.params.w) + uint(gl_DrawID)) * 4u + 3u];
+    uint di = packed & 0x0FFFFFFFu;
+    uint lod = packed >> 28u;
+    DrawItem d = draws[di];
+    Instance I = inst[d.a.x];
+    uvec4 L = d.lods[lod];
+    uint k = gl_WorkGroupID.x * 32u + lid;
+    if (k < L.w) {
+        uint mi = d.b.x + L.z + k;
+        Meshlet m = meshlets[mi];
+        vec3 c = origin_rel(I) + basis(I) * m.sphere.xyz;
+        // Cone (back-face) culling waits for M1: SCS winding is not verified yet.
+        if (sphere_visible(c, m.sphere.w * I.hi.w)) {
+            uint s = atomicAdd(n_visible, 1u);
+            P.meshlets[s] = mi;
+        }
+    }
+    if (lid == 0u) P.draw = di;
+    barrier();
+    EmitMeshTasksEXT(n_visible, 1u, 1u);
+}

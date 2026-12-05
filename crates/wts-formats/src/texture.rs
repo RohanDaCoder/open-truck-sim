@@ -1,0 +1,257 @@
+//! Textures: packed HashFS v2 `.tobj` entries (image metadata plus a GDeflate
+//! pixel stream) and loose `.tobj` + `.dds` pairs.
+//!
+//! Sources (public): the DDS header layout from Microsoft's DDS documentation
+//! (`DDS_HEADER`, `DDS_HEADER_DXT10`, DXGI_FORMAT numbers); the `.tobj` layout
+//! and the packed image words from the SCS modding wiki ("Tobj") and sk-zk's
+//! TruckLib (MIT); the GDeflate tile stream from Microsoft DirectStorage (MIT).
+
+use anyhow::{Result, anyhow, bail, ensure};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc4,
+    Bc5,
+    Bc7,
+    Rgba8,
+    Bgra8,
+}
+
+impl Format {
+    /// (format, sRGB) for a DXGI format number.
+    pub fn from_dxgi(n: u32) -> Option<(Format, bool)> {
+        Some(match n {
+            70 | 71 => (Format::Bc1, false),
+            72 => (Format::Bc1, true),
+            73 | 74 => (Format::Bc2, false),
+            75 => (Format::Bc2, true),
+            76 | 77 => (Format::Bc3, false),
+            78 => (Format::Bc3, true),
+            79..=81 => (Format::Bc4, false),
+            82..=84 => (Format::Bc5, false),
+            97 | 98 => (Format::Bc7, false),
+            99 => (Format::Bc7, true),
+            27 | 28 => (Format::Rgba8, false),
+            29 => (Format::Rgba8, true),
+            87 | 88 | 90 => (Format::Bgra8, false),
+            91 | 93 => (Format::Bgra8, true),
+            _ => return None,
+        })
+    }
+
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    pub fn from_code(c: u32) -> Option<Format> {
+        use Format::*;
+        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8].get(c as usize).copied()
+    }
+
+    /// Bytes per 4x4 block (BC) or per pixel (plain).
+    pub fn block_bytes(self) -> usize {
+        match self {
+            Format::Bc1 | Format::Bc4 => 8,
+            Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => 16,
+            Format::Rgba8 | Format::Bgra8 => 4,
+        }
+    }
+
+    pub fn block_dim(self) -> usize {
+        match self {
+            Format::Rgba8 | Format::Bgra8 => 1,
+            _ => 4,
+        }
+    }
+
+    pub fn is_bc(self) -> bool {
+        self.block_dim() == 4
+    }
+
+    /// (bytes per row, rows) of one tight mip level.
+    pub fn level_size(self, w: u32, h: u32) -> (usize, usize) {
+        let d = self.block_dim();
+        let bw = (w as usize).div_ceil(d);
+        let bh = (h as usize).div_ceil(d);
+        (bw * self.block_bytes(), bh)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub srgb: bool,
+    /// Tight mip levels, top first.
+    pub mips: Vec<Vec<u8>>,
+    /// Wrap (true) or clamp, in u and v.
+    pub repeat: [bool; 2],
+}
+
+impl Texture {
+    /// Drops top mips until the long side is at most `max`, and keeps only
+    /// levels whose size is whole blocks (BC on the GPU needs that).
+    pub fn cap(&mut self, max: u32) {
+        while self.mips.len() > 1 && self.width.max(self.height) > max {
+            self.mips.remove(0);
+            self.width = (self.width / 2).max(1);
+            self.height = (self.height / 2).max(1);
+        }
+        if self.format.is_bc() {
+            let mut keep = 0;
+            let (mut w, mut h) = (self.width, self.height);
+            while keep < self.mips.len() && w.is_multiple_of(4) && h.is_multiple_of(4) {
+                keep += 1;
+                w /= 2;
+                h /= 2;
+            }
+            self.mips.truncate(keep.max(1));
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.mips.iter().map(Vec::len).sum()
+    }
+}
+
+/// DirectStorage GDeflate tile stream: `u8` 4, `u8` 0xfb, `u16` tiles, `u32`
+/// {tile size index: 2 bits, last tile size: 18 bits}, `u32` offsets[tiles]
+/// (offsets[0] is the compressed size of the last tile), then the 64 KiB tiles.
+pub fn gdeflate_stream(b: &[u8]) -> Result<Vec<u8>> {
+    ensure!(b.len() >= 8 && b[0] == 4 && b[1] == 0xfb, "not a GDeflate stream");
+    let n = usize::from(u16::from_le_bytes([b[2], b[3]]));
+    let w = u32::from_le_bytes(b[4..8].try_into()?);
+    let last = (w >> 2) & 0x3ffff;
+    ensure!(b.len() >= 8 + n * 4, "GDeflate header cut short");
+    let offs: Vec<u32> = (0..n).map(|i| u32::from_le_bytes(b[8 + i * 4..12 + i * 4].try_into().expect("4"))).collect();
+    let data = &b[8 + n * 4..];
+    let tiles: Vec<gdeflate::Tile> = (0..n)
+        .map(|i| {
+            let start = if i > 0 { offs[i] } else { 0 };
+            gdeflate::Tile {
+                compressed_size: if i + 1 < n { offs[i + 1] - start } else { offs[0] },
+                uncompressed_size: if i + 1 < n || last == 0 { 65536 } else { last },
+            }
+        })
+        .collect();
+    let mut d = gdeflate::Decompressor::new().map_err(|e| anyhow!("gdeflate init {e:?}"))?;
+    d.decompress(gdeflate::CompressionResult::new(data, &tiles, 65536)).map_err(|e| anyhow!("gdeflate {e:?}"))
+}
+
+/// The packed image chunk's two words.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub mips: u32,
+    pub dxgi: u32,
+    pub faces: u32,
+    pub count: u32,
+    pub pitch_align: usize,
+    pub image_align: usize,
+}
+
+impl ImageMeta {
+    pub fn parse(w0: u32, w1: u32) -> Self {
+        ImageMeta {
+            width: (w0 & 0xffff) + 1,
+            height: (w0 >> 16) + 1,
+            mips: (w1 & 0xf) + 1,
+            dxgi: (w1 >> 4) & 0xff,
+            faces: if (w1 >> 12) & 3 != 0 { 6 } else { 1 },
+            count: ((w1 >> 14) & 0x3f) + 1,
+            pitch_align: 1 << ((w1 >> 20) & 0xf),
+            image_align: 1 << ((w1 >> 24) & 0xf),
+        }
+    }
+}
+
+/// Repeat flags from the sample chunk word: 3-bit address modes from bit 4
+/// (0 = repeat).
+pub fn sample_repeat(word: u32) -> [bool; 2] {
+    [(word >> 4) & 7 == 0, (word >> 7) & 7 == 0]
+}
+
+/// Splits a packed pixel blob into tight mip levels of the first face. Rows
+/// are padded to `pitch_align` (not the last row), levels start on
+/// `image_align`.
+pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(Format, bool, Vec<Vec<u8>>)> {
+    let (format, srgb) = Format::from_dxgi(meta.dxgi).ok_or_else(|| anyhow!("DXGI format {} is not supported", meta.dxgi))?;
+    let mut at = 0usize;
+    let mut mips = Vec::new();
+    for m in first_mip..meta.mips {
+        let (w, h) = ((meta.width >> m).max(1), (meta.height >> m).max(1));
+        let (row, rows) = format.level_size(w, h);
+        let pitch = row.next_multiple_of(meta.pitch_align);
+        at = at.next_multiple_of(meta.image_align);
+        let size = (rows - 1) * pitch + row;
+        if at + size > blob.len() {
+            break;
+        }
+        let mut tight = Vec::with_capacity(row * rows);
+        for r in 0..rows {
+            tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
+        }
+        mips.push(tight);
+        at += size;
+    }
+    ensure!(!mips.is_empty(), "texture blob too short ({} bytes)", blob.len());
+    Ok((format, srgb, mips))
+}
+
+/// A loose `.tobj`: the `.dds` it points at and its address modes.
+pub fn loose_tobj(b: &[u8]) -> Result<(String, [bool; 2])> {
+    ensure!(b.len() >= 0x30 && b[0..4] == [0x01, 0x0a, 0xb1, 0x70], "not a .tobj");
+    let len = u32::from_le_bytes(b[0x28..0x2c].try_into()?) as usize;
+    ensure!(b.len() >= 0x30 + len, ".tobj path cut short");
+    let path = String::from_utf8_lossy(&b[0x30..0x30 + len]).into_owned();
+    Ok((path, [b[0x1a] == 3 || b[0x1a] == 0, b[0x1b] == 3 || b[0x1b] == 0]))
+}
+
+/// A `.dds` file: legacy header (RGBA8/BGRA8, DXT1/3/5, ATI1/2) or DX10.
+pub fn dds(b: &[u8]) -> Result<Texture> {
+    ensure!(b.len() >= 128 && &b[0..4] == b"DDS ", "not a DDS file");
+    let u = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+    let height = u(12);
+    let width = u(16);
+    let mips = u(28).max(1);
+    let pf_flags = u(80);
+    let fourcc = &b[84..88];
+    let mut at = 128;
+    let (format, srgb) = if pf_flags & 4 != 0 {
+        match fourcc {
+            b"DXT1" => (Format::Bc1, false),
+            b"DXT3" => (Format::Bc2, false),
+            b"DXT5" => (Format::Bc3, false),
+            b"ATI1" | b"BC4U" => (Format::Bc4, false),
+            b"ATI2" | b"BC5U" => (Format::Bc5, false),
+            b"DX10" => {
+                ensure!(b.len() >= 148, "DX10 header cut short");
+                at = 148;
+                Format::from_dxgi(u(128)).ok_or_else(|| anyhow!("DXGI format {} is not supported", u(128)))?
+            }
+            f => bail!("DDS fourcc {:?} is not supported", String::from_utf8_lossy(f)),
+        }
+    } else {
+        let bits = u(88);
+        ensure!(bits == 32, "DDS with {bits}-bit pixels is not supported");
+        if u(92) == 0x00ff_0000 { (Format::Bgra8, false) } else { (Format::Rgba8, false) }
+    };
+    let mut levels = Vec::new();
+    for m in 0..mips {
+        let (w, h) = ((width >> m).max(1), (height >> m).max(1));
+        let (row, rows) = format.level_size(w, h);
+        let size = row * rows;
+        if at + size > b.len() {
+            break;
+        }
+        levels.push(b[at..at + size].to_vec());
+        at += size;
+    }
+    ensure!(!levels.is_empty(), "DDS has no pixel data");
+    Ok(Texture { width, height, format, srgb, mips: levels, repeat: [true, true] })
+}

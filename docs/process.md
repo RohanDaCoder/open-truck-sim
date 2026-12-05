@@ -10,3 +10,28 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
   them from the desktop app.
 - 2026-12-04: Python Ghidra bridges (pyghidra, LaurieWired GhidraMCP) are slow and against the
   owner's rule. Fix: use Java GhidraScripts headless, a Java-native MCP and Rust bulk tools.
+- 2026-12-05: A `python3 -` call in Bash hung on stdin (and Python is banned here anyway).
+  Fix: edit files with the Edit tool, perl or sed; never call python.
+- 2026-12-05: An outer `timeout` around `spira-tool heavy` also counts the queue wait, so a
+  build can be killed before it starts. Fix: use only `spira-tool heavy -t`, run it in the
+  background, and don't wrap it.
+- 2026-12-05: With spira gaming mode on, builds get one slot at IDLE priority and wait behind
+  every other session's jobs; GPU jobs are held. Fix: batch changes into few `cargo check`
+  runs, compile shaders straight with `glslc` (seconds, no queue) while the Rust build waits,
+  and use SwiftShader for render checks.
+- 2026-12-05: `bytemuck::pod_collect_to_vec` needs the `extern_crate_alloc` feature. Fix: the
+  workspace enables it.
+2026-12-05: in-game shots (rw-run) need absolute --home/--mod/--repo; truck spawns ~11 m W, 9 m N of --start (settled at -95845,23.65,12551); console goto does not move the visible camera, so no free-cam pose; extra goto launch wasted.
+- 2026-12-05: gpu-allocator 0.28 with `default-features = false` fails to build without `std`
+  (or `hashbrown`). Fix: the workspace enables `["vulkan", "std"]`.
+- 2026-12-05: The SwiftShader ICD on this PC (installed by LGHUB) is Vulkan 1.0, too old for the
+  renderer (1.3). Fix: render checks run on the RTX 4090 through `spira-tool heavy --gpu`.
+- 2026-12-05: glam 0.34 moved camera matrices to `glam::camera::rh::{view, proj}`; the old
+  `Mat4::look_to_rh` / `perspective_infinite_reverse_rh` are gone. Fix: use the module
+  functions (the Vulkan projection already flips Y).
+- 2026-12-05: White areas in a render were missing geometry, not bad textures. Fix: check with
+  `WTS_DEBUG=1` (UV view) first: sky-coloured areas there have no geometry at all.
+- 2026-12-05: Typed `python -` by accident again inside a Bash edit and it hung 2 min on stdin.
+  Fix: write sed/perl edits only; read a command before sending it.
+2026-12-05: bridge has no HUD-hide (buttons: screenshot, parkingbrake, engine, pause, activate, menu, navmap, attach, cam1-3); pressing cam2 at +30 s avoids the spawn damage pop-up; on a straight road the truck spawns within 0.3 m of --start.
+- 2026-12-05: A session reported DXGI numbers from memory as if measured, and they went into the specs before it corrected them. Fix: findings sent to the coordinator say "measured" or "from memory" for each number, and specs take only measured values.

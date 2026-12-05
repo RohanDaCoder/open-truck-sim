@@ -79,7 +79,7 @@ Before calling any render or screenshot good:
 - Rust only. Graphics through Vulkan via `ash`.
 - Build through `spira-tool heavy`, each session with its own `CARGO_TARGET_DIR` on A:.
 - Real-game launches go through Roadwright's `rw-runner` only:
-  - muted, one game at a time;
+  - muted, several games at once is fine (owner 12-05; rw-runner caps them);
   - with its own home under `run/`;
   - never the owner's Documents profiles.
 - Heavy runs at BelowNormal priority, 10 minutes max. Kill only your own PIDs.

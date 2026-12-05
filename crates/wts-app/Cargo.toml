@@ -1,0 +1,21 @@
+[package]
+name = "wts-app"
+description = "The wts binary: headless shots, benchmarks and map probes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wts"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+glam = { workspace = true }
+wts-cook = { workspace = true }
+wts-formats = { workspace = true }
+wts-jobs = { workspace = true }
+wts-trace = { workspace = true }
+wts-world = { workspace = true }
+png = { workspace = true }
+wts-render = { workspace = true }

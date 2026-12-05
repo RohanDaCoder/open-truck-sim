@@ -1,0 +1,42 @@
+#version 460
+// One thread per draw item: frustum test of its bounding sphere, LOD pick by
+// projected error, then one indirect command appended to its material bucket.
+#include "common.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(F.params.z)) return;
+    DrawItem d = draws[i];
+    Instance I = inst[d.a.x];
+    vec3 c = origin_rel(I) + basis(I) * d.sphere.xyz;
+    float r = d.sphere.w * I.hi.w;
+    if (!sphere_visible(c, r)) return;
+    float dist = max(length(c) - r, 0.05);
+    uint lod = 0u;
+    for (uint l = 1u; l < d.b.w; ++l) {
+        if (d.lod_error[l] * I.hi.w / dist * F.params.x < F.params.y) lod = l;
+    }
+    uvec4 L = d.lods[lod];
+    uint flags = mats[d.a.y].m.y;
+    uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
+    uint slot = atomicAdd(counts[bucket], 1u);
+    uint at = bucket * uint(F.params.w) + slot;
+    if (F.flags.x == 0u) {
+        // VkDrawIndexedIndirectCommand, then the draw item for the vertex shader.
+        uint o = at * 6u;
+        cmds[o] = L.y;
+        cmds[o + 1u] = 1u;
+        cmds[o + 2u] = d.a.w + L.x;
+        cmds[o + 3u] = d.a.z;
+        cmds[o + 4u] = 0u;
+        cmds[o + 5u] = i;
+    } else {
+        // VkDrawMeshTasksIndirectCommandEXT, then draw item | lod << 28.
+        uint o = at * 4u;
+        cmds[o] = (L.w + 31u) / 32u;
+        cmds[o + 1u] = 1u;
+        cmds[o + 2u] = 1u;
+        cmds[o + 3u] = i | (lod << 28u);
+    }
+}

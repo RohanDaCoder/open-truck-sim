@@ -1,0 +1,210 @@
+//! Models: `.pmd` descriptor (looks, variants, per-part attributes, material
+//! paths) and `.pmg` geometry (version 0x15: parts, pieces, interleaved vertex
+//! streams, 16-bit indices).
+//!
+//! Sources (public): mwl4's ConverterPIX (open source, `prefab/model.cpp`,
+//! `structs/pmg_0x15.h`, `structs/pmd_0x04.h`) and sk-zk's TruckLib model
+//! reader (MIT). Written from Roadwright's `rw-prefab` reader, which follows
+//! the same sources.
+
+use anyhow::{Context, Result, anyhow, ensure};
+
+use crate::vfs::Vfs;
+
+fn u32_at(b: &[u8], at: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(b.get(at..at + 4).ok_or_else(|| anyhow!("cut short at {at:#x}"))?.try_into()?))
+}
+fn i32_at(b: &[u8], at: usize) -> Result<i32> {
+    Ok(u32_at(b, at)? as i32)
+}
+fn u64_at(b: &[u8], at: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(b.get(at..at + 8).ok_or_else(|| anyhow!("cut short at {at:#x}"))?.try_into()?))
+}
+fn f32_at(b: &[u8], at: usize) -> Result<f32> {
+    Ok(f32::from_bits(u32_at(b, at)?))
+}
+fn f32x3(b: &[u8], at: usize) -> Result<[f32; 3]> {
+    Ok([f32_at(b, at)?, f32_at(b, at + 4)?, f32_at(b, at + 8)?])
+}
+
+/// `.pmd` version 4.
+#[derive(Debug, Clone, Default)]
+pub struct Descriptor {
+    pub looks: Vec<u64>,
+    pub variants: Vec<u64>,
+    /// `visible[variant][part]` from the `visible` part attribute.
+    pub visible: Vec<Vec<bool>>,
+    /// `materials[look][material]`: `.mat` path.
+    pub materials: Vec<Vec<String>>,
+}
+
+impl Descriptor {
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        ensure!(u32_at(data, 0)? == 4, "pmd version {}", u32_at(data, 0)?);
+        let h: Vec<usize> = (0..15).map(|i| u32_at(data, 4 + 4 * i).map(|v| v as usize)).collect::<Result<_>>()?;
+        let (material_count, look_count, variant_count, part_count, attrib_count, value_size) = (h[0], h[1], h[3], h[4], h[5], h[6]);
+        let (looks_at, variants_at, ranges_at, values_at, attribs_at, table_at) = (h[8], h[9], h[10], h[11], h[12], h[13]);
+        let mut d = Descriptor::default();
+        for i in 0..look_count {
+            d.looks.push(u64_at(data, looks_at + 8 * i)?);
+        }
+        for i in 0..variant_count {
+            d.variants.push(u64_at(data, variants_at + 8 * i)?);
+        }
+        let visible_token = crate::token("visible");
+        let mut attribs = Vec::new();
+        for i in 0..attrib_count {
+            let p = attribs_at + 16 * i;
+            attribs.push((u64_at(data, p)?, u32_at(data, p + 12)? as usize));
+        }
+        let mut ranges = Vec::new();
+        for i in 0..part_count {
+            ranges.push((u32_at(data, ranges_at + 8 * i)? as usize, u32_at(data, ranges_at + 8 * i + 4)? as usize));
+        }
+        for v in 0..variant_count {
+            let row = ranges
+                .iter()
+                .map(|&(a, b)| {
+                    (a..b).filter_map(|k| attribs.get(k)).find(|at| at.0 == visible_token).is_none_or(|at| {
+                        let o = values_at + v * value_size + at.1;
+                        data.get(o..o + 4).is_none_or(|b| b != [0, 0, 0, 0])
+                    })
+                })
+                .collect();
+            d.visible.push(row);
+        }
+        for look in 0..look_count {
+            let mut row = Vec::new();
+            for mat in 0..material_count {
+                let at = u32_at(data, table_at + 4 * (look * material_count + mat))? as usize;
+                let end = data.get(at..).and_then(|s| s.iter().position(|&b| b == 0)).ok_or_else(|| anyhow!("material path not terminated"))?;
+                row.push(String::from_utf8_lossy(&data[at..at + end]).into_owned());
+            }
+            d.materials.push(row);
+        }
+        Ok(d)
+    }
+}
+
+/// One drawable piece of a model.
+#[derive(Debug, Clone, Default)]
+pub struct Piece {
+    pub part: usize,
+    pub material: usize,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+/// A model ready to cook: pieces of every part, with per-variant visibility.
+#[derive(Debug, Clone, Default)]
+pub struct Model {
+    pub path: String,
+    pub pieces: Vec<Piece>,
+    pub part_names: Vec<u64>,
+    pub desc: Descriptor,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// A part the game collides with and never draws (`coll`, `coll_*`).
+fn is_collision_part(name: u64) -> bool {
+    let n = crate::token_text(name);
+    n == "coll" || n.starts_with("coll_")
+}
+
+const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
+const PMG_PART: usize = 24;
+const PMG_PIECE: usize = 100;
+
+impl Model {
+    /// Parses a `.pmg` (version 0x15) with its descriptor.
+    pub fn parse(path: &str, pmd: &[u8], pmg: &[u8]) -> Result<Self> {
+        let desc = Descriptor::parse(pmd).with_context(|| format!("{path} (pmd)"))?;
+        ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "{path}: not a 0x15 pmg ({:#x})", u32_at(pmg, 0)?);
+        let piece_count = u32_at(pmg, 4)? as usize;
+        let part_count = u32_at(pmg, 8)? as usize;
+        let part_off = u32_at(pmg, 0x4c)? as usize;
+        let piece_off = u32_at(pmg, 0x54)? as usize;
+        let index_off = u32_at(pmg, 0x68)? as usize;
+        let index_size = u32_at(pmg, 0x6c)? as usize;
+        ensure!(index_off + index_size <= pmg.len(), "{path}: index pool out of range");
+        let mut m = Model {
+            path: path.to_string(),
+            desc,
+            min: f32x3(pmg, 0x30)?,
+            max: f32x3(pmg, 0x3c)?,
+            ..Default::default()
+        };
+        let mut piece_part = vec![0usize; piece_count];
+        for i in 0..part_count {
+            let p = part_off + i * PMG_PART;
+            m.part_names.push(u64_at(pmg, p)?);
+            let (n, first) = (u32_at(pmg, p + 8)? as usize, u32_at(pmg, p + 12)? as usize);
+            for k in first..first + n {
+                if let Some(s) = piece_part.get_mut(k) {
+                    *s = i;
+                }
+            }
+        }
+        for (i, &part) in piece_part.iter().enumerate() {
+            let p = piece_off + i * PMG_PIECE;
+            let index_count = u32_at(pmg, p)? as usize;
+            let vertex_count = u32_at(pmg, p + 4)? as usize;
+            let uv_count = u32_at(pmg, p + 12)?;
+            let material = u32_at(pmg, p + 16)? as usize;
+            let stride = u32_at(pmg, p + 0x3c)? as usize;
+            let streams: Vec<i32> = (0..8).map(|s| i32_at(pmg, p + 0x40 + 4 * s)).collect::<Result<_>>()?;
+            let index_at = u32_at(pmg, p + 0x60)? as usize;
+            // Collision pieces have no uv stream: nothing to draw. Road
+            // templates keep collision in a `coll` part that still has uvs.
+            if streams[0] < 0 || streams[1] < 0 || streams[2] < 0 || uv_count == 0 {
+                continue;
+            }
+            if m.part_names.get(part).is_some_and(|&n| is_collision_part(n)) {
+                continue;
+            }
+            let (sp, sn, su) = (streams[0] as usize, streams[1] as usize, streams[2] as usize);
+            let end = sp.max(sn).max(su) + vertex_count.saturating_sub(1) * stride + 12;
+            ensure!(end <= pmg.len(), "{path}: piece {i} vertices out of range");
+            let mut piece = Piece { part, material, ..Default::default() };
+            for v in 0..vertex_count {
+                piece.positions.push(f32x3(pmg, sp + v * stride)?);
+                piece.normals.push(f32x3(pmg, sn + v * stride)?);
+                piece.uvs.push([f32_at(pmg, su + v * stride)?, f32_at(pmg, su + v * stride + 4)?]);
+            }
+            ensure!(index_at + 2 * index_count <= pmg.len(), "{path}: piece {i} indices out of range");
+            piece.indices = pmg[index_at..index_at + 2 * index_count]
+                .chunks_exact(2)
+                .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+                .filter(|&ix| (ix as usize) < vertex_count)
+                .collect();
+            piece.indices.truncate(piece.indices.len() / 3 * 3);
+            if !piece.indices.is_empty() {
+                m.pieces.push(piece);
+            }
+        }
+        Ok(m)
+    }
+
+    /// Reads `<stem>.pmd` and `<stem>.pmg` through the file system.
+    pub fn load(vfs: &Vfs, pmd: &str) -> Result<Self> {
+        let stem = pmd.trim_end_matches(".pmd");
+        let pmg = format!("{stem}.pmg");
+        Self::parse(pmd, &vfs.read(pmd)?, &vfs.read(&pmg).with_context(|| pmg.clone())?)
+    }
+
+    pub fn look_index(&self, look: u64) -> usize {
+        self.desc.looks.iter().position(|&l| l == look).unwrap_or(0)
+    }
+
+    pub fn variant_index(&self, variant: u64) -> usize {
+        self.desc.variants.iter().position(|&v| v == variant).unwrap_or(0)
+    }
+
+    /// Whether `part` shows in `variant`.
+    pub fn shows(&self, variant: usize, part: usize) -> bool {
+        self.desc.visible.get(variant).and_then(|v| v.get(part)).copied().unwrap_or(true)
+    }
+}

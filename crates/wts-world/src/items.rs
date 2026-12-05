@@ -1,0 +1,405 @@
+//! Scenery items beyond plain models: Buildings (a scheme's models repeated
+//! along a curve), Curve (a model bent along a curve: fences, rails, walls,
+//! wires), Sign (a sign model on a post) and FarModel (a distant backdrop).
+//!
+//! Formats (public): the SCS modding wiki "Map format" item pages and TruckLib's
+//! `Building`, `Curve`, `Sign` and `FarModel` items; the definitions come from
+//! `def/world/building_scheme`, `building_model`, `curve_model`, `sign` and
+//! `far_model` (unit fields as listed in the game's own def files).
+//!
+//! What is built:
+//! - Buildings: the scheme's model (first of `models[]`, picked per copy by the
+//!   item's random seed when several) is set on the Hermite curve between the two
+//!   nodes, upright, its `-Z` axis along the curve, as many copies as fit (the
+//!   spacing is stretched to fill the length). The model's origin sits on the curve.
+//! - Curve: each subcurve bends its model like a road template (see
+//!   `build::bend_template`): copies of the model length along the curve, the start
+//!   and end copies using the start/end parts, the middle copies a part of the
+//!   centre variation picked by weight from the item's seed. `scale` scales width
+//!   and height; `start_offset`/`end_offset` slide the model sideways and up.
+//! - Sign: the sign model at its node, turned by the node's rotation. No boards,
+//!   no text.
+//! - FarModel: each far model at the item's matching node.
+//!
+//! Approximated: heights offsets, stretch coefficient, fixed steps beyond the
+//! spacing rule above, terrain under curves, board text.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use glam::{DQuat, DVec3, Vec3};
+use wts_cook::Cache;
+use wts_formats::defs::WorldDefs;
+use wts_formats::map::kdop::node_position;
+use wts_formats::map::{ItemData, Node};
+use wts_formats::model::Model;
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+
+use crate::build::{Area, Batch, Built, Instance, ModelWant, basis, dpos, dquat, frame, hermite};
+use crate::map::Loaded;
+
+/// What the item pass found.
+#[derive(Default)]
+pub(crate) struct Items {
+    pub wants: Vec<ModelWant>,
+    pub builds: Vec<Built>,
+    /// Counts by item kind that produced something drawable.
+    pub counts: BTreeMap<&'static str, usize>,
+    pub missing: HashSet<String>,
+}
+
+/// Cell size for merging bent curve meshes (metres).
+const CELL: f64 = 256.0;
+
+fn rng(seed: u32, k: u32) -> f32 {
+    let mut x = u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(k).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 32;
+    (x & 0xFF_FFFF) as f32 / 16_777_216.0
+}
+
+fn arc_length(a: &Node, b: &Node) -> f64 {
+    let mut prev = hermite(a, b, 0.0).0;
+    let mut len = 0.0;
+    for i in 1..=24 {
+        let p = hermite(a, b, f64::from(i) / 24.0).0;
+        len += p.distance(prev);
+        prev = p;
+    }
+    len
+}
+
+/// Splits `"name | a,b : 1.0 | c : 2.0"` into the name and (parts, weight) groups.
+fn parse_variation(s: &str) -> (String, Vec<(Vec<u64>, f32)>) {
+    let mut it = s.split('|').map(str::trim);
+    let name = it.next().unwrap_or("").to_string();
+    let groups = it
+        .map(|g| {
+            let (parts, w) = g.rsplit_once(':').unwrap_or((g, "1"));
+            (parts.split(',').map(|p| wts_formats::token(p.trim())).collect(), w.trim().parse().unwrap_or(1.0))
+        })
+        .collect();
+    (name, groups)
+}
+
+struct CurveDef {
+    model: Model,
+    variations: Vec<(String, Vec<(Vec<u64>, f32)>)>,
+    start: Vec<u64>,
+    end: Vec<u64>,
+}
+
+impl CurveDef {
+    /// Parts to show for copy `k` of `n`.
+    fn parts(&self, k: usize, n: usize, first: u64, last: u64, center: u64, seed: u32) -> HashSet<u64> {
+        let named: HashSet<u64> = self.variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(self.start.iter().copied()).chain(self.end.iter().copied()).collect();
+        let mut out: HashSet<u64> = self.model.part_names.iter().copied().filter(|p| !named.contains(p)).collect();
+        let find = |t: u64, fallback: &str| -> Option<usize> {
+            self.variations.iter().position(|v| wts_formats::token(&v.0) == t && t != 0).or_else(|| self.variations.iter().position(|v| v.0 == fallback))
+        };
+        let pick = |vi: usize, r: f32| -> Vec<u64> {
+            let groups = &self.variations[vi].1;
+            let total: f32 = groups.iter().map(|g| g.1.max(0.0)).sum();
+            let mut x = r * total;
+            for g in groups {
+                x -= g.1.max(0.0);
+                if x <= 0.0 {
+                    return g.0.clone();
+                }
+            }
+            groups.last().map(|g| g.0.clone()).unwrap_or_default()
+        };
+        let r = rng(seed, k as u32);
+        let mut chosen: Vec<u64> = Vec::new();
+        if k == 0 && n > 1 {
+            if first != 0 && self.model.part_names.contains(&first) {
+                chosen.push(first);
+            } else if let Some(&s) = self.start.first() {
+                chosen.push(s);
+            } else if let Some(vi) = find(first, "start") {
+                chosen = pick(vi, r);
+            }
+        } else if k + 1 == n && n > 1 {
+            if last != 0 && self.model.part_names.contains(&last) {
+                chosen.push(last);
+            } else if let Some(&e) = self.end.first() {
+                chosen.push(e);
+            } else if let Some(vi) = find(last, "end") {
+                chosen = pick(vi, r);
+            }
+        }
+        if chosen.is_empty() {
+            let vi = find(center, "").or_else(|| self.variations.iter().position(|v| v.0 != "start" && v.0 != "end"));
+            if let Some(vi) = vi {
+                chosen = pick(vi, r);
+            }
+        }
+        out.extend(chosen);
+        out
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bend_curve(
+    a: &Node,
+    b: &Node,
+    len: f64,
+    def: &CurveDef,
+    look: u64,
+    sub: &wts_formats::map::items::Subcurve,
+    cells: &mut HashMap<(i32, i32), Built>,
+) {
+    let model = &def.model;
+    let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
+    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
+    for p in model.pieces.iter().flat_map(|p| &p.positions) {
+        z_lo = z_lo.min(p[2]);
+        z_hi = z_hi.max(p[2]);
+    }
+    if z_lo >= z_hi {
+        return;
+    }
+    let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
+    let span = f64::from(z_hi - z_lo);
+    let fixed = f64::from(sub.fixed_step);
+    let copies = if fixed > 0.1 { (len / fixed).round() as usize } else { (len / span).round() as usize }.clamp(1, 4000);
+    let cover = if fixed > 0.1 { (span / len).min(1.0 / copies as f64) } else { 1.0 / copies as f64 };
+    let mid = (dpos(a) + dpos(b)) * 0.5;
+    let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32);
+    let out = cells.entry(key).or_insert_with(|| Built { anchor: DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL), batches: BTreeMap::new() });
+    let anchor = out.anchor;
+    for k in 0..copies {
+        let show = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
+        let t0 = k as f64 / copies as f64;
+        for piece in model.pieces.iter().filter(|p| show.contains(&model.part_names[p.part])) {
+            let Some(mat) = mats.get(piece.material) else { continue };
+            let batch: &mut Batch = out.batches.entry(mat.clone()).or_default();
+            let base = batch.pos.len() as u32;
+            for (i, v) in piece.positions.iter().enumerate() {
+                let n = piece.normals[i];
+                let along = f64::from(((z_hi - v[2]) / (z_hi - z_lo)).clamp(0.0, 1.0));
+                let t = (t0 + along * cover).min(1.0);
+                let u = t; // fraction along the whole subcurve
+                let off = [
+                    f64::from(sub.start_offset[0]) * (1.0 - u) + f64::from(sub.end_offset[0]) * u,
+                    f64::from(sub.start_offset[1]) * (1.0 - u) + f64::from(sub.end_offset[1]) * u,
+                ];
+                let (p, right, up, fwd) = frame(a, b, t);
+                let world = p + right * (f64::from(v[0] * scale) + off[0]) + up * (f64::from(v[1] * scale) + off[1]);
+                let nn = right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]);
+                batch.pos.push((world - anchor).as_vec3().to_array());
+                batch.nrm.push(nn.as_vec3().to_array());
+                batch.uv.push(piece.uvs[i]);
+            }
+            batch.idx.extend(piece.indices.iter().map(|i| base + i));
+        }
+    }
+}
+
+/// Collects every building, curve, sign and far model of `area`.
+pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Items {
+    wts_trace::zone!("world items");
+    let debug = std::env::var_os("WTS_ITEMS_DEBUG").is_some();
+    let mut out = Items::default();
+    // Pass 1: what each item wants.
+    struct Bld<'a> {
+        b: &'a wts_formats::map::items::Buildings,
+        a: &'a Node,
+        c: &'a Node,
+    }
+    struct Crv<'a> {
+        c: &'a wts_formats::map::items::CurveMulti,
+        a: &'a Node,
+        d: &'a Node,
+    }
+    let mut buildings: Vec<Bld<'_>> = Vec::new();
+    let mut curves: Vec<Crv<'_>> = Vec::new();
+    let mut single_curves = Vec::new();
+    for item in &map.items {
+        match &item.data {
+            ItemData::Buildings(b) => {
+                let (Some(a), Some(c)) = (map.node(b.node_uids[0]), map.node(b.node_uids[1])) else { continue };
+                if area.holds(node_position(a)) || area.holds(node_position(c)) {
+                    buildings.push(Bld { b, a, c });
+                }
+            }
+            ItemData::Curve(c) => match &**c {
+                wts_formats::map::items::Curve::Multi(m) => {
+                    let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1])) else { continue };
+                    if debug && curves.len() < 5 {
+                        eprintln!("curve nodes {:?} mask {:#x} subs {}", m.node_uids, m.subcurve_mask, m.subcurves.len());
+                    }
+                    if area.holds(node_position(a)) || area.holds(node_position(d)) {
+                        curves.push(Crv { c: m, a, d });
+                    }
+                }
+                wts_formats::map::items::Curve::Single(s) => single_curves.push(s),
+            },
+            ItemData::Sign(s) => {
+                let Some(node) = map.node(s.node_uid) else { continue };
+                if !area.holds(node_position(node)) {
+                    continue;
+                }
+                let token = s.model.to_string();
+                let Some(u) = defs.signs.get(&token) else {
+                    out.missing.insert(format!("sign def {token}"));
+                    continue;
+                };
+                let Some(pmd) = u.get("model_desc") else { continue };
+                let look = if s.look.0 != 0 { s.look.0 } else { u.get("look_name").map_or(0, wts_formats::token) };
+                out.wants.push(ModelWant {
+                    pmd: pmd.to_string(),
+                    look,
+                    variant: s.variant.0,
+                    parts: Vec::new(),
+                    instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
+                });
+                *out.counts.entry("Sign").or_default() += 1;
+            }
+            ItemData::FarModel(f) => {
+                let anchor = f.node_uids.first().and_then(|u| map.node(*u));
+                let Some(anchor) = anchor else { continue };
+                if !area.holds(node_position(anchor)) {
+                    continue;
+                }
+                for (i, e) in f.models.iter().enumerate() {
+                    let node = f.node_uids.get(i).and_then(|u| map.node(*u)).unwrap_or(anchor);
+                    let token = e.model.to_string();
+                    let Some(pmd) = defs.far_models.get(&token).and_then(|u| u.get("model_desc")) else {
+                        out.missing.insert(format!("far model {token}"));
+                        continue;
+                    };
+                    let s = Vec3::new(e.scale.x, e.scale.y, e.scale.z);
+                    let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
+                    out.wants.push(ModelWant {
+                        pmd: pmd.to_string(),
+                        look: 0,
+                        variant: 0,
+                        parts: Vec::new(),
+                        instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
+                    });
+                    *out.counts.entry("FarModel").or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = single_curves;
+    // Buildings: models need their size, so cook them (the cache serves the world pass again).
+    let bld_models: Vec<Vec<(String, u64)>> = buildings
+        .iter()
+        .map(|x| {
+            let Some(s) = defs.building_schemes.get(&x.b.scheme.to_string()) else { return Vec::new() };
+            s.all("models")
+                .filter_map(|m| defs.building_models.get(m.split_once('.').map_or(m, |p| p.1)))
+                .filter_map(|u| u.get("model_desc").map(|p| (p.to_string(), u.get("look_name").map_or(0, wts_formats::token))))
+                .collect()
+        })
+        .collect();
+    let paths: Vec<String> = bld_models.iter().flatten().map(|m| m.0.clone()).collect::<HashSet<_>>().into_iter().collect();
+    let sizes: HashMap<String, Option<([f32; 3], [f32; 3])>> =
+        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)))).collect();
+    for (x, models) in buildings.iter().zip(&bld_models) {
+        if models.is_empty() {
+            if defs.building_schemes.contains_key(&x.b.scheme.to_string()) {
+                continue; // invisible wall, dead end and the like
+            }
+            out.missing.insert(format!("building scheme {}", x.b.scheme));
+            continue;
+        }
+        if debug {
+            eprintln!("building scheme {} models {:?} len {:.1}", x.b.scheme, models, arc_length(x.a, x.c));
+        }
+        let len = arc_length(x.a, x.c);
+        // Smallest model decides the grid; a mix of models alternates by seed.
+        let mut at = 0.0;
+        let mut k = 0u32;
+        let mut guard = 0;
+        let mut placed = false;
+        while at < len - 0.05 && guard < 2000 {
+            guard += 1;
+            let (pmd, look) = &models[(rng(x.b.random_seed, k) * models.len() as f32) as usize % models.len()];
+            k += 1;
+            let Some(Some((min, max))) = sizes.get(pmd) else {
+                out.missing.insert(format!("model {pmd}"));
+                break;
+            };
+            let m_len = f64::from(max[2] - min[2]).max(0.5);
+            let remaining = len - at;
+            if remaining < m_len * 0.5 && placed {
+                break;
+            }
+            let c = at + m_len * 0.5;
+            let (p, d) = hermite(x.a, x.c, (c / len).clamp(0.0, 1.0));
+            let yaw = (-d.x).atan2(-d.z);
+            let rot = DQuat::from_rotation_y(yaw);
+            let centre = DVec3::new(f64::from(min[0] + max[0]) * 0.5, 0.0, f64::from(min[2] + max[2]) * 0.5);
+            let pos = p - rot * centre;
+            out.wants.push(ModelWant {
+                pmd: pmd.clone(),
+                look: *look,
+                variant: 0,
+                parts: Vec::new(),
+                instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
+            });
+            placed = true;
+            at += m_len;
+        }
+        if placed {
+            *out.counts.entry("Buildings").or_default() += 1;
+        }
+    }
+    // Curves: load each distinct curve model once, then bend per subcurve.
+    let curve_tokens: Vec<String> = curves
+        .iter()
+        .flat_map(|c| c.c.subcurves.iter().map(|s| s.model.to_string()))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let loaded: Vec<Option<CurveDef>> = jobs.map(&curve_tokens, 1, &|t| {
+        let u = defs.curve_models.get(t)?;
+        let model = Model::load(vfs, u.get("model_desc")?).ok()?;
+        Some(CurveDef {
+            model,
+            variations: u.all("variation").map(parse_variation).filter(|v| !v.1.is_empty()).collect(),
+            start: u.all("start_part").map(wts_formats::token).collect(),
+            end: u.all("end_part").map(wts_formats::token).collect(),
+        })
+    });
+    let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
+    let mut cells: HashMap<(i32, i32), Built> = HashMap::new();
+    for c in &curves {
+        let len = arc_length(c.a, c.d);
+        if len < 0.5 {
+            continue;
+        }
+        let mut any = false;
+        for s in &c.c.subcurves {
+            let token = s.model.to_string();
+            let Some(def) = defs_by_token.get(&token) else {
+                if defs.curve_models.get(&token).is_some_and(|u| u.get("model_desc").is_none()) {
+                    continue; // vegetation-only curve
+                }
+                out.missing.insert(format!("curve model {token}"));
+                continue;
+            };
+            if std::env::var("WTS_ITEMS_SKIP").is_ok_and(|k| def.model.path.contains(&k)) {
+                continue;
+            }
+            if debug {
+                eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale);
+            }
+            bend_curve(c.a, c.d, len, def, s.look.0, s, &mut cells);
+            any = true;
+        }
+        if any {
+            *out.counts.entry("Curve").or_default() += 1;
+        }
+    }
+    let mut cells: Vec<_> = cells.into_iter().collect();
+    cells.sort_by_key(|c| c.0);
+    out.builds = cells.into_iter().map(|c| c.1).collect();
+    out
+}
+

@@ -1,0 +1,367 @@
+//! The game's files as one read-only tree over memory-mapped HashFS v2
+//! archives, plus loose folders (mods) in front of them.
+//!
+//! Format sources (public):
+//! - HashFS v2 layout: the doc comment of `rw-hashfs` (Roadwright), which
+//!   follows the open readers in sk-zk's TruckLib (`TruckLib.HashFs`, MIT)
+//!   and the SCS modding wiki page "Game file system".
+//! - Packed texture entries (image, sample and pixel chunks, GDeflate tiles):
+//!   TruckLib's `HashFsV2Reader` and DirectStorage's GDeflate tile stream
+//!   description (Microsoft DirectStorage, MIT).
+//!
+//! Lookup order (which archive wins when several hold one path) follows how
+//! the game mounts them: DLC archives over the base ones, so DLC map sectors
+//! replace the base copies at state borders. Within each group, later names
+//! win. This is an assumption checked only by the pictures so far.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use memmap2::Mmap;
+
+use crate::texture::{self, Texture};
+
+const CHUNK_IMAGE: u8 = 0x01;
+const CHUNK_SAMPLE: u8 = 0x02;
+const CHUNK_PLAIN: u8 = 0x80;
+const CHUNK_DIRECTORY: u8 = 0x81;
+const CHUNK_MIP0: u8 = 0x82;
+const CHUNK_MIP1: u8 = 0x83;
+const CHUNK_MIPTAIL: u8 = 0x84;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    first: u32,
+    count: u16,
+}
+
+struct Archive {
+    name: String,
+    map: Mmap,
+    salt: u16,
+    entries: HashMap<u64, Entry>,
+    metadata: Vec<u32>,
+}
+
+fn le16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().expect("4"))
+}
+fn le64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().expect("8"))
+}
+
+fn inflate(raw: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(expected);
+    flate2::read::ZlibDecoder::new(raw).read_to_end(&mut out)?;
+    ensure!(out.len() == expected, "inflated {} bytes, expected {expected}", out.len());
+    Ok(out)
+}
+
+/// Where a payload sits in its archive and how it is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Payload {
+    pub compression: u8,
+    pub stored: u32,
+    pub size: u32,
+    pub offset: u64,
+}
+
+impl Archive {
+    fn open(path: &Path) -> Result<Self> {
+        let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
+        // SAFETY: the game's archives are not written while we run.
+        let map = unsafe { Mmap::map(&file)? };
+        ensure!(map.len() >= 0x2c && &map[0..4] == b"SCS#", "{}: not a HashFS archive", path.display());
+        ensure!(le16(&map, 4) == 2, "{}: HashFS version {} (only 2)", path.display(), le16(&map, 4));
+        let salt = le16(&map, 6);
+        let entry_count = le32(&map, 0x0c) as usize;
+        let entry_len = le32(&map, 0x10) as usize;
+        let words = le32(&map, 0x14) as usize;
+        let meta_len = le32(&map, 0x18) as usize;
+        let entry_at = le64(&map, 0x1c) as usize;
+        let meta_at = le64(&map, 0x24) as usize;
+        ensure!(entry_at + entry_len <= map.len() && meta_at + meta_len <= map.len(), "{}: tables out of range", path.display());
+        let table = inflate(&map[entry_at..entry_at + entry_len], entry_count * 16)?;
+        let meta = inflate(&map[meta_at..meta_at + meta_len], words * 4)?;
+        let metadata = meta.chunks_exact(4).map(|c| le32(c, 0)).collect();
+        let entries = table
+            .chunks_exact(16)
+            .map(|e| (le64(e, 0), Entry { first: le32(e, 8), count: le16(e, 12) }))
+            .collect();
+        Ok(Archive {
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            map,
+            salt,
+            entries,
+            metadata,
+        })
+    }
+
+    fn hash(&self, path: &str) -> u64 {
+        let path = path.trim_matches('/');
+        if self.salt == 0 {
+            rw_hashfs::city_hash64(path.as_bytes())
+        } else {
+            rw_hashfs::city_hash64(format!("{}{path}", self.salt).as_bytes())
+        }
+    }
+
+    fn chunks(&self, e: Entry) -> Vec<(u8, usize)> {
+        (0..usize::from(e.count))
+            .filter_map(|i| self.metadata.get(e.first as usize + i))
+            .map(|&r| ((r >> 24) as u8, (r & 0x00ff_ffff) as usize))
+            .collect()
+    }
+
+    fn payload(&self, at: usize) -> Result<Payload> {
+        ensure!(at + 3 < self.metadata.len(), "metadata index out of range");
+        let w0 = self.metadata[at];
+        Ok(Payload {
+            compression: (w0 >> 28) as u8,
+            stored: w0 & 0x0fff_ffff,
+            size: self.metadata[at + 1] & 0x0fff_ffff,
+            offset: u64::from(self.metadata[at + 3]) * 16,
+        })
+    }
+
+    fn raw(&self, p: Payload, len: u32) -> Result<&[u8]> {
+        let at = p.offset as usize;
+        self.map.get(at..at + len as usize).ok_or_else(|| anyhow!("{}: payload out of range", self.name))
+    }
+
+    /// A texture pixel chunk: GDeflate tiles when the low compression bit is set.
+    fn packed(&self, p: Payload) -> Result<Vec<u8>> {
+        if p.compression & 1 != 0 {
+            texture::gdeflate_stream(self.raw(p, p.stored)?)
+        } else {
+            Ok(self.raw(p, p.size)?.to_vec())
+        }
+    }
+
+    fn bytes(&self, p: Payload) -> Result<Vec<u8>> {
+        match p.compression {
+            0 => Ok(self.raw(p, p.size)?.to_vec()),
+            1 => inflate(self.raw(p, p.stored)?, p.size as usize),
+            k => bail!("compression {k} is not supported"),
+        }
+    }
+}
+
+/// Mount priority of an archive name (higher wins).
+fn priority(name: &str) -> i32 {
+    let n = name.to_ascii_lowercase();
+    if n.starts_with("dlc_") {
+        3
+    } else if n == "def.scs" || n.starts_with("base_") {
+        2
+    } else if n == "base.scs" {
+        1
+    } else {
+        0
+    }
+}
+
+pub struct Vfs {
+    /// Loose folders first (mods).
+    dirs: Vec<PathBuf>,
+    /// Highest priority first.
+    archives: Vec<Archive>,
+}
+
+/// A stable identity for a file's content, used by the cooker to see which
+/// files changed after a game update: the archive it came from plus where and
+/// how big it is there (a changed file moves or changes size), or the loose
+/// file's length and time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Stamp(pub String);
+
+impl Vfs {
+    /// Opens every `.scs` archive in the game folder.
+    pub fn open(game: &Path) -> Result<Self> {
+        wts_trace::zone!("vfs open");
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(game)
+            .with_context(|| game.display().to_string())?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "scs"))
+            .collect();
+        paths.sort();
+        let mut archives = Vec::new();
+        for p in &paths {
+            match Archive::open(p) {
+                Ok(a) => archives.push(a),
+                // Old HashFS v1 archives (none in current releases) are skipped.
+                Err(e) => eprintln!("skipping {}: {e:#}", p.display()),
+            }
+        }
+        ensure!(!archives.is_empty(), "no HashFS v2 archives in {}", game.display());
+        // Stable sort: equal priority keeps name order; reverse so later names win.
+        archives.reverse();
+        archives.sort_by_key(|a| -priority(&a.name));
+        Ok(Vfs { dirs: Vec::new(), archives })
+    }
+
+    /// Puts a loose folder (a mod) in front of the archives.
+    pub fn mount_dir(&mut self, dir: &Path) {
+        self.dirs.insert(0, dir.to_path_buf());
+    }
+
+    pub fn archive_names(&self) -> Vec<&str> {
+        self.archives.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn find(&self, path: &str) -> Option<(&Archive, Entry)> {
+        self.archives.iter().find_map(|a| a.entries.get(&a.hash(path)).map(|e| (a, *e)))
+    }
+
+    fn loose(&self, path: &str) -> Option<PathBuf> {
+        let rel = path.trim_matches('/');
+        self.dirs.iter().map(|d| d.join(rel)).find(|p| p.is_file())
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.loose(path).is_some() || self.find(path).is_some()
+    }
+
+    /// See [`Stamp`]. None when the path is not found.
+    pub fn stamp(&self, path: &str) -> Option<Stamp> {
+        if let Some(p) = self.loose(path) {
+            let m = std::fs::metadata(&p).ok()?;
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            return Some(Stamp(format!("loose:{}:{}", m.len(), t)));
+        }
+        let (a, e) = self.find(path)?;
+        let mut s = a.name.clone();
+        for (kind, at) in a.chunks(e) {
+            if let Ok(p) = a.payload(at) {
+                s += &format!(":{kind:x}@{:x}+{:x}/{:x}", p.offset, p.stored, p.size);
+            }
+        }
+        Some(Stamp(s))
+    }
+
+    /// A plain file.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        if let Some(p) = self.loose(path) {
+            return Ok(std::fs::read(p)?);
+        }
+        let (a, e) = self.find(path).ok_or_else(|| anyhow!("{path}: not found"))?;
+        let at = a
+            .chunks(e)
+            .into_iter()
+            .find(|(k, _)| *k == CHUNK_PLAIN || *k == CHUNK_DIRECTORY)
+            .map(|(_, at)| at)
+            .ok_or_else(|| anyhow!("{path}: not a plain file"))?;
+        a.bytes(a.payload(at)?).with_context(|| path.to_string())
+    }
+
+    /// Names directly under `dir` (files, and subfolders without the leading
+    /// slash), merged over all archives and loose folders.
+    pub fn list(&self, dir: &str) -> (Vec<String>, Vec<String>) {
+        let mut files = std::collections::BTreeSet::new();
+        let mut dirs = std::collections::BTreeSet::new();
+        for a in &self.archives {
+            let Some(e) = a.entries.get(&a.hash(dir)) else { continue };
+            let Some((_, at)) = a.chunks(*e).into_iter().find(|(k, _)| *k == CHUNK_DIRECTORY) else { continue };
+            let Ok(data) = a.payload(at).and_then(|p| a.bytes(p)) else { continue };
+            if data.len() < 4 {
+                continue;
+            }
+            let count = le32(&data, 0) as usize;
+            let Some(lengths) = data.get(4..4 + count) else { continue };
+            let mut pos = 4 + count;
+            for &len in lengths {
+                let Some(b) = data.get(pos..pos + usize::from(len)) else { break };
+                pos += usize::from(len);
+                let name = String::from_utf8_lossy(b).into_owned();
+                match name.strip_prefix('/') {
+                    Some(d) => {
+                        dirs.insert(d.to_string());
+                    }
+                    None => {
+                        files.insert(name);
+                    }
+                }
+            }
+        }
+        for d in &self.dirs {
+            if let Ok(rd) = std::fs::read_dir(d.join(dir.trim_matches('/'))) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if e.path().is_dir() {
+                        dirs.insert(n);
+                    } else {
+                        files.insert(n);
+                    }
+                }
+            }
+        }
+        (files.into_iter().collect(), dirs.into_iter().collect())
+    }
+
+    /// The texture a `.tobj` path stands for: a loose `.tobj` + `.dds`, or a
+    /// packed archive entry. Top mips are skipped while the long side is over
+    /// `max`, and split entries only decode the chunks needed.
+    pub fn texture(&self, tobj: &str, max: u32) -> Result<Texture> {
+        let from_dds = |b: &[u8]| -> Result<Texture> {
+            let (dds, repeat) = texture::loose_tobj(b)?;
+            let mut t = texture::dds(&self.read(&dds).with_context(|| dds.clone())?)?;
+            t.repeat = repeat;
+            t.cap(max);
+            Ok(t)
+        };
+        if self.loose(tobj).is_some() {
+            return from_dds(&self.read(tobj)?);
+        }
+        let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let chunks = a.chunks(e);
+        let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
+        let Some(image) = at(CHUNK_IMAGE) else {
+            return from_dds(&self.read(tobj)?);
+        };
+        ensure!(image + 1 < a.metadata.len(), "{tobj}: image chunk out of range");
+        let meta = texture::ImageMeta::parse(a.metadata[image], a.metadata[image + 1]);
+        let repeat = at(CHUNK_SAMPLE).and_then(|s| a.metadata.get(s)).map(|&w| texture::sample_repeat(w)).unwrap_or([true, true]);
+        let mut skip = 0;
+        while skip + 1 < meta.mips && (meta.width.max(meta.height) >> skip) > max {
+            skip += 1;
+        }
+        let (blob, first) = if at(CHUNK_MIP0).is_some() {
+            let (kind, first) = match skip {
+                0 => (CHUNK_MIP0, 0),
+                1 => (CHUNK_MIP1, 1),
+                _ => (CHUNK_MIPTAIL, 2),
+            };
+            let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
+            let mut blob = a.packed(p)?;
+            for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
+                if k > kind {
+                    if let Some(c) = at(k) {
+                        let pad = blob.len().next_multiple_of(meta.image_align);
+                        blob.resize(pad, 0);
+                        blob.extend(a.packed(a.payload(c)?)?);
+                    }
+                }
+            }
+            (blob, first)
+        } else {
+            let c = at(CHUNK_MIPTAIL).or(at(CHUNK_PLAIN)).ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
+            (a.packed(a.payload(c)?)?, 0)
+        };
+        let (format, srgb, mips) = texture::unpack_levels(&meta, &blob, first)?;
+        let mut t = Texture {
+            width: (meta.width >> first).max(1),
+            height: (meta.height >> first).max(1),
+            format,
+            srgb,
+            mips,
+            repeat,
+        };
+        t.cap(max);
+        Ok(t)
+    }
+}

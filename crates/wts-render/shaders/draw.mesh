@@ -1,0 +1,40 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+struct Payload { uint draw; uint meshlets[32]; };
+taskPayloadSharedEXT Payload P;
+
+layout(location = 0) out vec3 o_rel[];
+layout(location = 1) out vec3 o_nrm[];
+layout(location = 2) out vec2 o_uv[];
+layout(location = 3) flat out uint o_mat[];
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    DrawItem d = draws[P.draw];
+    Instance I = inst[d.a.x];
+    Meshlet m = meshlets[P.meshlets[gl_WorkGroupID.x]];
+    uint vc = m.m.z & 0xFFu;
+    uint tc = (m.m.z >> 8u) & 0xFFu;
+    SetMeshOutputsEXT(vc, tc);
+    mat3 B = basis(I);
+    vec3 o = origin_rel(I);
+    for (uint k = lid; k < vc; k += 64u) {
+        vec3 pos, nrm;
+        vec2 uv;
+        fetch_vertex(d.a.z + mverts[d.b.y + m.m.x + k], pos, nrm, uv);
+        vec3 rel = o + B * pos;
+        o_rel[k] = rel;
+        o_nrm[k] = B * nrm;
+        o_uv[k] = uv;
+        o_mat[k] = d.a.y;
+        gl_MeshVerticesEXT[k].gl_Position = F.view_proj * vec4(rel, 1.0);
+    }
+    for (uint t = lid; t < tc; t += 64u) {
+        uint p = mtris[d.b.z + m.m.y + t];
+        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(p & 0xFFu, (p >> 8u) & 0xFFu, (p >> 16u) & 0xFFu);
+    }
+}

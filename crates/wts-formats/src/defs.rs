@@ -1,0 +1,105 @@
+//! World definitions (`def/world/<stem>.sii` plus every `<stem>.<suffix>.sii`
+//! that DLCs add), parsed with `rw_catalog`'s `.sii` reader and resolved
+//! through our [`Vfs`] so includes and DLC files come from the same tree.
+//!
+//! Source (public): the SCS modding wiki pages "Unit (sii) format" and
+//! "Definition files".
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::sii::{self, Unit};
+use crate::vfs::Vfs;
+
+/// Parses one `.sii` file, resolving `@include` relative to its folder.
+pub fn units(vfs: &Vfs, path: &str) -> Vec<Unit> {
+    let Ok(bytes) = vfs.read(path) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let base = path.trim_matches('/').rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    sii::parse(&text, &mut |inc| {
+        let target = match inc.strip_prefix('/') {
+            Some(a) => a.to_string(),
+            None => format!("{base}/{inc}"),
+        };
+        vfs.read(&target).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    })
+}
+
+/// Units of every `<dir>/<stem>.sii` and `<dir>/<stem>.*.sii`, keyed by the
+/// unit name's part after the first dot (the token the map uses).
+pub fn definitions(vfs: &Vfs, dir: &str, stem: &str) -> BTreeMap<String, Unit> {
+    let (files, _) = vfs.list(dir);
+    let mut out = BTreeMap::new();
+    for f in files {
+        let ok = f.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".sii"));
+        if ok {
+            for u in units(vfs, &format!("{dir}/{f}")) {
+                out.insert(u.short_name().to_string(), u);
+            }
+        }
+    }
+    out
+}
+
+/// The definitions a world build needs, each keyed by map token.
+#[derive(Default)]
+pub struct WorldDefs {
+    pub models: BTreeMap<String, Unit>,
+    pub vegetation_models: HashMap<String, Unit>,
+    pub vegetation: BTreeMap<String, Unit>,
+    pub prefabs: BTreeMap<String, Unit>,
+    pub road_looks: BTreeMap<String, Unit>,
+    pub terrain_materials: BTreeMap<String, Unit>,
+    pub terrain_profiles: BTreeMap<String, Unit>,
+    pub sidewalks: BTreeMap<String, Unit>,
+    /// Scenery item definitions: `building_scheme` (building items), `building_model`,
+    /// `curve_model` (curve items), `sign` (sign models), `far_model`.
+    pub building_schemes: BTreeMap<String, Unit>,
+    pub building_models: BTreeMap<String, Unit>,
+    pub curve_models: BTreeMap<String, Unit>,
+    pub signs: BTreeMap<String, Unit>,
+    pub far_models: BTreeMap<String, Unit>,
+}
+
+impl WorldDefs {
+    pub fn load(vfs: &Vfs) -> Self {
+        wts_trace::zone!("defs load");
+        let d = |stem: &str| definitions(vfs, "def/world", stem);
+        WorldDefs {
+            models: d("model"),
+            vegetation_models: d("vegetation_model").into_iter().collect(),
+            vegetation: d("vegetation"),
+            prefabs: d("prefab"),
+            road_looks: d("road_look"),
+            terrain_materials: d("terrain_material"),
+            terrain_profiles: d("terrain_profile"),
+            sidewalks: d("sidewalk"),
+            building_schemes: d("building_scheme"),
+            building_models: d("building_model"),
+            curve_models: d("curve_model"),
+            signs: d("sign"),
+            far_models: d("far_model"),
+        }
+    }
+
+    /// LOD chain of a model token: (distance it starts at, `.pmd`), near first.
+    /// Vegetation models give their hi-poly model, then the sprite card.
+    pub fn model_lods(&self, token: &str) -> Option<Vec<(f32, String)>> {
+        let u = self.models.get(token)?;
+        let mut lods = Vec::new();
+        if let Some(pmd) = u.get("model_desc") {
+            lods.push((0.0, pmd.to_string()));
+            let descs: Vec<&str> = u.all("dynamic_lod_desc").filter(|v| v.starts_with('/')).collect();
+            let dists: Vec<f32> = u.all("dynamic_lod_dist").filter_map(|v| v.parse().ok()).collect();
+            let dists = &dists[dists.len().saturating_sub(descs.len())..];
+            for (p, &dist) in descs.iter().zip(dists) {
+                lods.push((dist, p.to_string()));
+            }
+        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1))) {
+            if let Some(hi) = v.get("hi_poly_model") {
+                lods.push((0.0, hi.to_string()));
+            }
+        }
+        lods.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!lods.is_empty()).then_some(lods)
+    }
+}

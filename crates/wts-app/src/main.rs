@@ -1,0 +1,297 @@
+//! `wts`: the World Truck Sim binary.
+//!
+//! ```text
+//! wts probe cities                 every City item of the map, with its position
+//! wts probe near X Z R             item counts and prefabs within R metres
+//! wts probe ls DIR | cat PATH      the game's virtual file system
+//! wts probe extract PATH OUT       copy one game file out (for local test homes only)
+//! wts build X Z R                  load and build the world around a spot, print stats
+//! wts shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
+//! wts bench [shot opts] [--frames N]
+//! wts compare GAME.png OURS.png OUT.png   side by side, game left
+//!
+//! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
+//!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
+//! ```
+//! Yaw 0 looks north (-Z), 90 east (+X). Pitch is degrees down.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use wts_cook::Cache;
+use wts_formats::defs::WorldDefs;
+use wts_formats::map::ItemData;
+use wts_formats::map::kdop::node_position;
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+use wts_world::map::{self, MapIndex};
+use wts_world::{Area, SECTOR_SIZE, Scene};
+
+mod compare;
+mod shot;
+
+const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
+pub struct Common {
+    pub game: PathBuf,
+    pub cache: PathBuf,
+    pub map: String,
+    pub jobs: usize,
+}
+
+/// Takes `--name value` out of `args`.
+pub fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    if i + 1 >= args.len() {
+        return None;
+    }
+    let v = args.remove(i + 1);
+    args.remove(i);
+    Some(v)
+}
+
+pub fn floats(text: &str, n: usize, what: &str) -> Result<Vec<f64>> {
+    let v: Vec<f64> = text.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("{what}: {text}"))?;
+    if v.len() != n {
+        bail!("{what} wants {n} comma-separated numbers, got {text}");
+    }
+    Ok(v)
+}
+
+impl Common {
+    fn parse(args: &mut Vec<String>) -> Self {
+        let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
+        Common {
+            game: game.into(),
+            cache: take(args, "--cache").unwrap_or_else(|| "cache".into()).into(),
+            map: take(args, "--map").unwrap_or_else(|| "usa".into()),
+            jobs: take(args, "--jobs").and_then(|j| j.parse().ok()).unwrap_or(0),
+        }
+    }
+}
+
+/// Everything loaded once per run.
+pub struct World {
+    pub vfs: Vfs,
+    pub jobs: Jobs,
+    pub cache: Cache,
+    pub defs: WorldDefs,
+    pub index: MapIndex,
+}
+
+impl World {
+    pub fn open(c: &Common) -> Result<Self> {
+        wts_trace::zone!("world open");
+        let vfs = Vfs::open(&c.game).with_context(|| c.game.display().to_string())?;
+        let jobs = Jobs::new(c.jobs);
+        let cache = Cache::new(&c.cache)?;
+        let defs = WorldDefs::load(&vfs);
+        let index = MapIndex::open(&vfs, &c.map);
+        if index.sectors.is_empty() {
+            bail!("map {} has no sectors", c.map);
+        }
+        Ok(World { vfs, jobs, cache, defs, index })
+    }
+
+    /// Loads the sectors around `area` (plus one sector of margin for items
+    /// whose nodes sit across a border) and builds the scene.
+    pub fn scene(&self, map: &str, area: Area) -> Result<(Scene, map::Loaded)> {
+        let m = area.radius + 200.0;
+        let (x, z) = (area.center[0], area.center[2]);
+        let sectors = self.index.sectors_in([x - m, z - m, x + m, z + m]);
+        let loaded = map::load(&self.vfs, &self.jobs, map, &sectors)?;
+        let scene = wts_world::build(&self.vfs, &self.jobs, &self.cache, &self.defs, &loaded, area);
+        Ok((scene, loaded))
+    }
+}
+
+fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
+    let what = if args.is_empty() { String::new() } else { args.remove(0) };
+    match what.as_str() {
+        "ls" => {
+            let vfs = Vfs::open(&c.game)?;
+            let (files, dirs) = vfs.list(args.first().map_or("", String::as_str));
+            for d in dirs {
+                println!("{d}/");
+            }
+            for f in files {
+                println!("{f}");
+            }
+        }
+        "cat" => {
+            let vfs = Vfs::open(&c.game)?;
+            let b = vfs.read(args.first().context("cat PATH")?)?;
+            println!("{}", String::from_utf8_lossy(&b));
+        }
+        "extract" => {
+            // A game file copied out to a local test folder (never into the repo).
+            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
+            let vfs = Vfs::open(&c.game)?;
+            let b = vfs.read(src)?;
+            if let Some(dir) = std::path::Path::new(dst).parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(dst, &b)?;
+            println!("{src}: {} bytes to {dst}", b.len());
+        }
+        "cities" => {
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for s in &index.sectors {
+                (x0, z0, x1, z1) = (x0.min(s.x), z0.min(s.z), x1.max(s.x), z1.max(s.z));
+            }
+            println!("{} sectors, x {x0}..{x1}, z {z0}..{z1}", index.sectors.len());
+            let t = Instant::now();
+            let all: Vec<&map::SectorName> = index.sectors.iter().collect();
+            let loaded = map::load(&vfs, &jobs, &c.map, &all)?;
+            println!("loaded {} items, {} nodes in {:.1} s", loaded.items.len(), loaded.nodes.len(), t.elapsed().as_secs_f64());
+            // Check the sector size: every node should sit in or near its sector.
+            let mut cities = Vec::new();
+            for item in &loaded.items {
+                if let ItemData::City(city) = &item.data
+                    && let Some(n) = loaded.node(city.node_uid)
+                {
+                    let p = node_position(n);
+                    cities.push((city.city.to_string(), p, city.width, city.height));
+                }
+            }
+            cities.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, p, w, h) in cities {
+                println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
+            }
+        }
+        "near" => {
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("near X Z R")?;
+            let [x, z, r] = v[..] else { bail!("near X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            println!("sectors: {}", sectors.iter().map(|s| s.stem.as_str()).collect::<Vec<_>>().join(" "));
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+            let mut prefabs = std::collections::BTreeMap::<String, (usize, [f64; 3])>::new();
+            for item in &loaded.items {
+                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                *counts.entry(item.data.name()).or_default() += 1;
+                match &item.data {
+                    ItemData::Prefab(pf) => {
+                        let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
+                        e.0 += 1;
+                    }
+                    ItemData::City(city) => println!("city {} at {:.1} {:.1} {:.1}", city.city, p[0], p[1], p[2]),
+                    _ => {}
+                }
+            }
+            println!("{counts:?}");
+            for (m, (n, p)) in prefabs {
+                println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+            }
+        }
+        "roads" => {
+            // Road items near a spot: both nodes, each node's forward (x, z) and the look,
+            // so a start pose can sit on a road facing along it.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("roads X Z R")?;
+            let [x, z, r] = v[..] else { bail!("roads X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let fwd = |n: &wts_formats::map::Node| {
+                let q = n.rotation; // scalar first
+                let rot = glam::DQuat::from_xyzw(q[1].into(), q[2].into(), q[3].into(), q[0].into()).normalize();
+                rot * glam::DVec3::NEG_Z
+            };
+            for item in &loaded.items {
+                let ItemData::Road(road) = &item.data else { continue };
+                let (Some(a), Some(b)) = (loaded.node(road.node0_uid), loaded.node(road.node1_uid)) else { continue };
+                let (pa, pb) = (node_position(a), node_position(b));
+                if (pa[0] - x).hypot(pa[2] - z) > r && (pb[0] - x).hypot(pb[2] - z) > r {
+                    continue;
+                }
+                let (fa, fb) = (fwd(a), fwd(b));
+                println!(
+                    "road {:016x} look {:10} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    item.header.uid,
+                    road.road_look.to_string(),
+                    road.length,
+                    pa[0],
+                    pa[1],
+                    pa[2],
+                    fa.x,
+                    fa.z,
+                    pb[0],
+                    pb[1],
+                    pb[2],
+                    fb.x,
+                    fb.z
+                );
+            }
+        }
+        _ => bail!("probe cities | near X Z R | roads X Z R | ls DIR | cat PATH | extract PATH OUT"),
+    }
+    Ok(())
+}
+
+fn build(c: &Common, args: Vec<String>) -> Result<()> {
+    let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("build X Z R")?;
+    let [x, z, r] = v[..] else { bail!("build X Z R") };
+    let t = Instant::now();
+    let world = World::open(c)?;
+    let t_open = t.elapsed();
+    let (scene, loaded) = world.scene(&c.map, Area { center: [x, 0.0, z], radius: r })?;
+    let t_build = t.elapsed() - t_open;
+    println!("open {:.2} s, load+build {:.2} s", t_open.as_secs_f64(), t_build.as_secs_f64());
+    println!("{} sectors, {} items, {} nodes", loaded.sectors, loaded.items.len(), loaded.nodes.len());
+    let s = &scene.stats;
+    println!("items in area: {:?}", s.items);
+    println!("drawn items (buildings, curves, signs, far): {:?}", s.drawn);
+    println!(
+        "models {} prefabs {} roads {} terrain {} patches {} vegetation {} | meshes {} instances {} draws {} materials {} triangles {}",
+        s.models,
+        s.prefabs,
+        s.roads,
+        s.terrain_strips,
+        s.patches,
+        s.vegetation,
+        scene.meshes.len(),
+        scene.instances.len(),
+        scene.draws.len(),
+        scene.materials.len(),
+        scene.triangle_count()
+    );
+    println!("cache {:?}", world.cache.stats());
+    for m in s.missing.iter().take(40) {
+        println!("missing {m}");
+    }
+    if s.missing.len() > 40 {
+        println!("... {} more missing", s.missing.len() - 40);
+    }
+    print!("{}", wts_trace::report_table());
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    wts_trace::init("main");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let c = Common::parse(&mut args);
+    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    match cmd.as_str() {
+        "probe" => probe(&c, args),
+        "build" => build(&c, args),
+        "shot" => shot::shot(&c, args),
+        "bench" => shot::bench(&c, args),
+        "compare" => compare::compare(&args),
+        _ => {
+            eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
+            std::process::exit(2);
+        }
+    }
+}
