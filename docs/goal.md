@@ -38,11 +38,16 @@ Decompiling is used only to answer specific questions, under the clean-room rule
   - ATS, ETS2 and community map mods merged into one world;
   - variable map scale;
   - a connected globe, plus room for fictional areas;
+  - far endgame (owner 2026-12-05): the whole US at real scale from open data, stored locally
+    when the player has the space and streamed otherwise; an engine that can then carry other
+    sims on the same world, such as a flight sim;
   - no precision errors far from the map center.
 - **Graphics:**
   - modern lighting, ambient lighting and occlusion;
-  - street lights and headlights as real lights;
-  - dynamic procedural sky, stars, clouds and weather;
+  - global illumination (owner 2026-12-05);
+  - street lights, headlights, lamp lights and lit store signs as real lights;
+  - volumetric lighting (light shafts, fog lit by lamps and headlights);
+  - dynamic procedural sky, stars, volumetric clouds and weather;
   - reflections and water;
   - better trees and scenery;
   - a photo mode.

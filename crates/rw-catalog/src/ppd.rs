@@ -165,6 +165,48 @@ impl Bytes<'_> {
     }
 }
 
+/// The words of a navigation curve block that [`NavCurve`] does not carry, one
+/// entry per curve in file order. Field positions follow the curve struct of
+/// the LGPL-3.0 ConverterPIX (`ppd_curve_t`) and the SCS modding wiki's prefab
+/// descriptor page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CurveExtra {
+    /// Curve name token.
+    pub name: String,
+    /// Word after the flags (ConverterPIX: `leads_to_nodes`), raw.
+    pub leads_to_nodes: u32,
+    /// Index into the prefab's semaphore table, -1 for none.
+    pub semaphore_id: i32,
+    /// Traffic rule token, empty for none.
+    pub traffic_rule: String,
+    /// Last word of the block (navigation node index), raw.
+    pub nav_node_index: u32,
+}
+
+/// Reads [`CurveExtra`] for every navigation curve of a descriptor.
+pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
+    let b = Bytes(data);
+    let version = b.u32(0)?;
+    if version != SUPPORTED_VERSION {
+        return Err(Error::PrefabVersion(version));
+    }
+    let token = |at: usize| -> Result<String, Error> {
+        Ok(crate::token_text(u64::from(b.u32(at)?) | u64::from(b.u32(at + 4)?) << 32))
+    };
+    b.table(b.u32(0x34)? as usize, b.u32(0x08)?, CURVE_SIZE)?
+        .into_iter()
+        .map(|at| {
+            Ok(CurveExtra {
+                name: token(at)?,
+                leads_to_nodes: b.u32(at + 0x0c)?,
+                semaphore_id: b.u32(at + 0x74)? as i32,
+                traffic_rule: token(at + 0x78)?,
+                nav_node_index: b.u32(at + 0x80)?,
+            })
+        })
+        .collect()
+}
+
 pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let b = Bytes(data);
     let version = b.u32(0)?;
