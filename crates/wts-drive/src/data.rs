@@ -376,7 +376,8 @@ impl TruckSpec {
         let residual = nums(&chassis, "residual_travel");
         let powered: Vec<bool> = chassis.all("powered_axle").map(|v| v.trim() == "true").collect();
         ensure!(kerb.len() >= 2, "{chassis_path}: {} kerb weights", kerb.len());
-        let model = chassis.get("model").with_context(|| format!("{chassis_path}: no model"))?;
+        // ETS2 chassis files of trucks that ship one model for every distance name it `detail_model` only.
+        let model = chassis.get("model").or_else(|| chassis.get("detail_model")).with_context(|| format!("{chassis_path}: no model"))?;
         let variant = chassis.get("variant").unwrap_or("default");
         let (body_min, body_max) = model_box(vfs, model)?;
 
