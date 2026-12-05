@@ -101,3 +101,55 @@ cargo run --release -p wts-lab-ideas --example missing_mats -- --cache <scratch 
 ```
 
 9 to 14 s for the 46 sectors.
+
+## 2. The two start spots where the truck fell through the map (Billings, Nampa)
+
+### Result
+
+Both spots sat on the last node of the road graph: the road ends under the middle of the truck,
+so the truck starts half off the end of the driving surface and drops. The fall happens in the
+real game (`wts-baseline run`, start pose passed to `rw-run`), not in our engine. Nothing is
+missing from the map there: sectors, terrain and the road item are all present, and neither road
+has the "no collision" header bit.
+
+| Spot | Old start (x, y, z) | What is there (from `spot_probe`) | New start | Height in the game after 40 s |
+|---|---|---|---|---|
+| Billings | -49719.324, 50.012, -42026.316 | last node of a Road item, look `rl_tmpl3` (rail track, low-poly, one rail lane), nothing connected past it | -49691.747, 50.012, -42079.776 (60 m along the route) | 50.06 m (start 50.01), 343.9 fps |
+| Nampa | -82334.082, 44.438, -34147.801 | last node of a Road item, look `us_tmpl62` (1+1 country road, low-poly), nothing connected past it | -82293.581, 44.886, -34196.39 (63 m back along the route) | 44.88 m (start 44.89), 606 fps |
+
+The game screenshots at the new starts show the truck standing on the surface: on rail ballast
+beside trees and buildings at Billings, on a plain low-poly road in flat ground at Nampa.
+
+### Fix
+
+`crates/wts-bench/src/generate.rs`: the city generator picks the road node nearest the sector
+centre as the start. When that node has fewer than two neighbours in the road graph, the start
+now moves along the route until it is at least 50 m (`START_CLEAR_M`) from it, forward if the
+route allows and back otherwise. Routes are not changed: all ten route files came out
+byte-identical. `bench/cities/index.json` and `bench/ats-spots.json` carry the new starts.
+
+The rule also moved Beaumont's start 50 m (its old start is a graph end too). The truck did hold
+at Beaumont's old spot, so its row in `docs/bench.md` stays valid for the old spot; the spot list
+says so.
+
+### What this does not prove, and what is left
+
+- The two game checks were short captures (15 s after a 25 s warm-up) to see the truck hold. The
+  `docs/bench.md` rows for Billings and Nampa still need the normal full baseline run by whoever
+  owns the baseline.
+- "Road graph end" is the one thing the two failing spots share and the working spots (other
+  than Beaumont) do not, and moving off it fixed both. Why Beaumont's graph end holds was not
+  found; the 50 m rule covers it either way.
+- Both starts are on scenery, not city streets: Billings on a rail track, Nampa on a low-poly
+  road. The generator's road graph takes every Road item, so city routes can run along rail and
+  far-scenery roads. An attempt to keep only drivable roads (look lanes plus header bits) changed
+  all ten routes and the city set, and the "hide in UI map" bit is set on 31 % of real roads, so
+  it was reverted. A filter by look lane type (`traffic_lane.road*` only) is the likely rule; it
+  would change the bench set, so it is the bench owner's call.
+
+### Rerun
+
+```
+cargo run --release -p wts-lab-ideas --example spot_probe -- <x> <z>       # map items at a position
+cargo run --release -p wts-bench -- cities --generate --out-dir <scratch dir>   # city index and routes
+```
