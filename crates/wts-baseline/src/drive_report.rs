@@ -210,7 +210,7 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     let _ = writeln!(out, "\n## One setting changed at a time\n");
     let _ = writeln!(
         out,
-        "\"Stock change\" and \"ours change\" compare the run with its own side's default run. \"Ours has it\" says whether our tuning has that setting; where it says no, our column is our default run.\n"
+        "\"Stock change\" and \"ours change\" compare the run with its own side's default run from the same place in a launch (same brake heat at the start). \"Ours has it\" says whether our tuning has that setting; where it says no, our column is our default run.\n"
     );
     let _ = writeln!(out, "| setting | script | number | stock | stock change, % | ours | ours change, % | ours vs stock, % |\n|---|---|---|---:|---:|---:|---:|---:|");
     let mut ours_has = Vec::new();
@@ -222,7 +222,8 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
             let s = metrics(*script, &sc.samples);
             let s0 = load(&stock, &reference(label, *script), *script).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
             let oc = load(&ours, label, *script);
-            let o0 = load(&ours, "default", *script).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
+            // Our reference is our run under the same label as the stock reference (same place in the launch, same carried brake heat) when we have it.
+            let o0 = load(&ours, &reference(label, *script), *script).or_else(|| load(&ours, "default", *script)).map(|c| metrics(*script, &c.samples)).unwrap_or_default();
             let o = oc.as_ref().map_or_else(|| o0.clone(), |c| metrics(*script, &c.samples));
             for name in *names {
                 let Some(m) = find(&s, name) else { continue };

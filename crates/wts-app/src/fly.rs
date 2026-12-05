@@ -56,7 +56,7 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
 use wts_render::scene::{MaterialInfo, material_info_of};
-use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
+use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
@@ -174,6 +174,17 @@ struct MatRec {
     tint: [f32; 3],
     hidden: bool,
     texture: Option<String>,
+    kind: u32,
+    mask: Option<String>,
+    add_ambient: f32,
+    specular: [f32; 3],
+    shininess: f32,
+}
+
+impl MatRec {
+    fn of(i: MaterialInfo) -> Self {
+        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, mask: i.mask, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess }
+    }
 }
 
 /// The assets of one kind that are in memory or on their way there.
@@ -483,8 +494,7 @@ impl Assets {
                     let (i, e) = &want[n];
                     let (file, hex) = split[*i];
                     if let Some(v) = self.store.decode(e, stored, dec).ok().and_then(MaterialView::new) {
-                        let info = material_info_of(&v.to_material(file), hex);
-                        recs[*i] = Some(Arc::new(MatRec { flags: info.flags, tint: info.tint, hidden: info.hidden, texture: info.texture }));
+                        recs[*i] = Some(Arc::new(MatRec::of(material_info_of(&v.to_material(file), hex))));
                     }
                 })
             });
@@ -497,20 +507,25 @@ impl Assets {
                     // Not in the cache, or its `.mat` did not parse: hidden, as a
                     // material that would not load from the archives was.
                     self.missing_materials.fetch_add(1, Ordering::Relaxed);
-                    let info = MaterialInfo::hidden();
-                    *rec = Some(Arc::new(MatRec { flags: info.flags, tint: info.tint, hidden: info.hidden, texture: info.texture }));
+                    *rec = Some(Arc::new(MatRec::of(MaterialInfo::hidden())));
                 }
                 known.entry(*key).or_insert_with(|| rec.clone().unwrap());
             }
         }
         let recs: Vec<Arc<MatRec>> = recs.into_iter().flatten().collect();
-        let tobjs: Vec<Option<&str>> = recs.iter().map(|r| r.texture.as_deref().filter(|_| !r.hidden)).collect();
+        // Base textures, then the leaves masks, fetched as one batch.
+        let n = recs.len();
+        let mut tobjs: Vec<Option<&str>> = recs.iter().map(|r| r.texture.as_deref().filter(|_| !r.hidden)).collect();
+        tobjs.extend(recs.iter().map(|r| r.mask.as_deref().filter(|_| !r.hidden)));
         let textures = self.textures(&tobjs);
+        let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
         recs.iter()
             .zip(&keys)
-            .zip(textures)
-            .zip(&tobjs)
-            .map(|(((rec, key), tex), tobj)| SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: tex.map(|tex| SharedTexture { key: tobj.map_or(0, path_hash), tex }), hidden: rec.hidden })
+            .enumerate()
+            .map(|(i, (rec, key))| {
+                let shading = SharedShading { kind: rec.kind, mask: shared(n + i), add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+                SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
+            })
             .collect()
     }
 }

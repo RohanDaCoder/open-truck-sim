@@ -17,3 +17,4 @@ wts-jobs = { workspace = true }
 wts-stream = { workspace = true }
 wts-trace = { workspace = true }
 wts-world = { workspace = true }
+glam = { workspace = true }
