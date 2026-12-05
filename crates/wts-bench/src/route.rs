@@ -19,6 +19,14 @@ pub const GATE_SECONDS: f64 = 600.0;
 pub const GATE_SPEED_SCALE: f64 = 4.0;
 /// Shortest gate route accepted by `route --check` (kilometres of map).
 pub const GATE_MIN_KM: f64 = 40.0;
+/// A city route must fly in at most this many seconds at its speed scale.
+pub const CITY_SECONDS: f64 = 300.0;
+/// City routes fly at this multiple of the truck-like speeds in the file.
+pub const CITY_SPEED_SCALE: f64 = 2.0;
+/// Shortest city route accepted by the checks (kilometres of map).
+pub const CITY_MIN_KM: f64 = 3.0;
+/// Names of city routes start with this; `route --check` then uses the city limits.
+pub const CITY_PREFIX: &str = "ats-city-";
 /// The M0 compare spot at Barstow (x, z).
 pub const BARSTOW: [f64; 2] = [-95850.0, 12555.0];
 
@@ -166,6 +174,11 @@ impl Route {
             std::fs::create_dir_all(dir).ok();
         }
         std::fs::write(path, s).with_context(|| path.display().to_string())
+    }
+
+    /// Distance along the route at point `i` (map metres).
+    pub fn distance_at(&self, i: usize) -> f64 {
+        self.cum[i]
     }
 
     /// Polyline length measured from the points (not the stored field).

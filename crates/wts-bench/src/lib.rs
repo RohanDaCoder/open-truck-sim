@@ -29,6 +29,16 @@
 //! Axes are the map's: x east, y up, z south; the unit is the metre. `points`
 //! is a connected polyline: consume it as `&[[f64; 3]]` ([`route::Route::points`]).
 //!
+//! # City set (`bench/cities/`)
+//!
+//! One short route per dense city centre, each its own run of at most 300 s
+//! at `speed_scale` 2 and at least 3 km of map. `index.json` (format
+//! `wts-bench-cities`, version 1) lists per city: `rank`, `name`, `file`,
+//! `sector` (x, z; 4000 m sectors), `items` in that sector, `map_length_km`,
+//! `flight_s`, `speed_scale`, and `start`: a road node on the route with
+//! `position`, unit `forward`, `yaw_deg` (0 north = -Z, 90 east = +X) and
+//! `route_m`, so the real game and the engine can be measured at one place.
+//!
 //! # Distances
 //!
 //! Every length in this crate is map distance: metres as stored in the map
