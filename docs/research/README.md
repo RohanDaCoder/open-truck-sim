@@ -27,7 +27,7 @@ Rules:
 | `../idea-board.md` | Owner's long-range ideas. Not scheduled. | 2026-12-05 |
 
 Kept outside the repo (clean room, never pushed): `wts-re/specs/truck-drivetrain.md` and
-`wts-re/specs/render-frame.md` (frame capture, in progress).
+`wts-re/specs/render-frame.md` (frame capture: day and night frames, 373 lines, 14 open questions; done 2026-12-05).
 
 ## Ledger: tested on our data
 
@@ -53,7 +53,6 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 | Route-aware prefetch and memory-adaptive budget | owner; Dot 6; Muse 9, 14 | worker `wts-stream2` | four `stream_fly` runs |
 | BC7/BC5 textures, zstd against LZ4, GDeflate, zstd plus BCn shuffle, first load-time number | internal-surveys; Muse 11; Dot survey 21 | worker `wts-cook3` | baseline and after tables |
 | Truck physics from the drivetrain spec | wts-re spec | worker `wts-drive2` | `drive_test` output |
-| How the real game draws a frame | frame capture | subagent, `wts-re/specs/render-frame.md` | spec with confidence marks |
 
 ## Ledger: not tested
 
