@@ -6,6 +6,11 @@
 //!                  [--cfg k=v]...
 //! wts-baseline summarize LOG...            mean, p50, p95, p99 and max of raw logs
 //! wts-baseline report --spots FILE --out docs/bench.md --section TITLE=RUN_DIR=NAME ...
+//! wts-baseline straights [--game DIR] [--lat M] [--dy M] [--radius M] [--keep N]   longest level lane runs
+//! wts-baseline drive-mod --out MOD [--truck ..] [--chassis ..] [--engine ..] [--transmission ..]
+//! wts-baseline drive --runner RW-RUN.EXE --repo ROADWRIGHT --mod MOD --run-dir DIR --out DIR --label NAME
+//!                    --start x,y,z,fx,fz [--strip M] [--scripts a,b] [--set CVAR=VALUE]...   (see drive.rs)
+//! wts-baseline drive-report [--stock DIR] [--ours DIR] [--doc FILE] [--repeat LABEL=LABEL]...
 //! ```
 //!
 //! How a spot is measured. `rw-run launch --bridge --preview MAP --start ...` puts the truck on
@@ -30,6 +35,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+
+mod drive;
+mod drive_report;
+mod script;
+mod straights;
+
+/// The game install read when `--game` is not given.
+const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
 /// Time between two polls of the bridge.
 const POLL: Duration = Duration::from_micros(100);
@@ -93,6 +106,17 @@ fn main() -> Result<()> {
             Ok(())
         }
         "report" => report(args),
+        "drive-mod" => drive::make_mod(args),
+        "drive" => drive::drive(args),
+        "drive-report" => drive_report::main(args),
+        "straights" => {
+            let game = take(&mut args, "--game").unwrap_or_else(|| GAME.into());
+            let lat = take(&mut args, "--lat").map_or(Ok(0.5), |s| s.parse())?;
+            let dy = take(&mut args, "--dy").map_or(Ok(0.3), |s| s.parse())?;
+            let keep = take(&mut args, "--keep").map_or(Ok(15), |s| s.parse())?;
+            let radius = take(&mut args, "--radius").map_or(Ok(0.0), |s| s.parse())?;
+            straights::main(Path::new(&game), lat, dy, radius, keep)
+        }
         _ => bail!("wts-baseline run | summarize | report (see the top of main.rs)"),
     }
 }

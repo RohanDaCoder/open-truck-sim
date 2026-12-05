@@ -2817,8 +2817,11 @@ name = "wts-baseline"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "flate2",
  "serde",
  "serde_json",
+ "wts-formats",
+ "wts-nav",
 ]
 
 [[package]]
@@ -2867,6 +2870,7 @@ name = "wts-drive"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "flate2",
  "rapier3d",
  "serde_json",
  "wts-cook",

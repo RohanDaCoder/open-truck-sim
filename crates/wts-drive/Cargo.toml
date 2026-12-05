@@ -21,3 +21,5 @@ xxhash-rust = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# For the curve files of the `drive_scripts` example.
+flate2 = { workspace = true }

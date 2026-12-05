@@ -55,7 +55,7 @@ use crate::ctx::{Buf, Ctx, Img, Wants};
 use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
-pub use crate::shared::{Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
+pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
 pub use crate::occlusion::{HiddenReport, Tally};
 pub use crate::timing::{BAND_EDGES_M, BandClass, BindCounts, MeasureBand, PassTimes};
 pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};

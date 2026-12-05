@@ -175,6 +175,93 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
     uv = vec2(verts[o + 4u], verts[o + 5u]);
 }
 
+// ---- models bent along a curve in the vertex stage (--gpu-bend) ----------------
+// A bent draw is every copy of one straight piece (a submesh) with one
+// material in one recipe mesh. Its instance marks it (c0.w not zero) and its
+// sphere keeps, as whole numbers, x: where its copy list starts, y: the number
+// of copies, z: the copies per mesh-shader group (w is the radius as ever).
+// Each copy is one entry of a list in mverts, at b.y + uint(sphere.x):
+// copy number k in bits 0..11, the curve's number within its mesh above;
+// the list is sorted. Instances:
+//   the draw's (a.x): hi = middle of its bounds (sector-local), 1; basis zero;
+//           c0.w = how many instances before it the mesh's instance sits
+//   the mesh's: hi = mesh centre (sector-local), 1; then two per curve:
+//   curve 0: hi = start - mesh centre, copies along the curve;  c0 = end - start, kind;
+//           c1 = start tangent, cover * copies;  c2 = end tangent, z_hi
+//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset
+// The math is wts-world/src/bent.rs (BendParams::bend) in 32-bit, relative to
+// the mesh centre; wts-world/src/bent_gpu.rs (bend_f32) is its Rust twin.
+// Copies of a bent draw; 0 for every other draw.
+uint bent_copies(DrawItem d) { return inst[d.a.x].c0.w != 0.0 ? uint(d.sphere.y) : 0u; }
+uint bent_batch(DrawItem d) { return max(uint(d.sphere.z), 1u); }
+// The instance of a bent draw's mesh, and entry `i` of its copy list.
+uint bent_mesh(DrawItem d) { return d.a.x - uint(inst[d.a.x].c0.w); }
+uint bent_entry(DrawItem d, uint i) { return mverts[d.b.y + uint(d.sphere.x) + i]; }
+
+// Position (relative to the mesh centre) and normal of straight vertex `v`,
+// normal `n`, in the copy of list entry `e` of the mesh at instance `mesh`.
+void bend_vertex(uint mesh, uint e, vec3 v, vec3 n, out vec3 pos, out vec3 nrm) {
+    Instance A = inst[mesh + 1u + 2u * (e >> 12u)];
+    Instance B = inst[mesh + 2u + 2u * (e >> 12u)];
+    float k = float(e & 0xFFFu);
+    float copies = A.hi.w;
+    float along = clamp((A.c2.w - v.z) / B.hi.x, 0.0, 1.0);
+    // A GPU division may be an ulp short of 1; the end of a copy must be exactly the start of the next.
+    if (along > 0.999999) along = 1.0;
+    float t, x, y;
+    vec3 nn = n;
+    if (A.c0.w == 0.0) {
+        t = min((k + along * A.c1.w) / copies, 1.0);
+        x = v.x * B.hi.y + B.c0.x * (1.0 - t) + B.c0.z * t;
+        y = v.y * B.hi.y + B.c0.y * (1.0 - t) + B.c0.w * t;
+    } else {
+        x = v.x + B.hi.z;
+        if (A.c0.w == 2.0) {
+            along = 1.0 - along;
+            x = -x;
+            nn.xz = -n.xz;
+        }
+        t = (k + along) / copies;
+        y = v.y;
+    }
+    float t2 = t * t, t3 = t2 * t;
+    vec3 p = A.hi.xyz + (3.0 * t2 - 2.0 * t3) * A.c0.xyz + (t3 - 2.0 * t2 + t) * A.c1.xyz + (t3 - t2) * A.c2.xyz;
+    vec3 dv = (6.0 * t - 6.0 * t2) * A.c0.xyz + (3.0 * t2 - 4.0 * t + 1.0) * A.c1.xyz + (3.0 * t2 - 2.0 * t) * A.c2.xyz;
+    float fl = length(dv.xz);
+    vec2 flat2 = fl > 1e-12 ? dv.xz / fl : vec2(0.0, -1.0);
+    vec3 right = vec3(-flat2.y, 0.0, flat2.x);
+    float dl = length(dv);
+    vec3 fwd = dl > 1e-12 ? dv / dl : vec3(0.0, 0.0, -1.0);
+    vec3 up = cross(right, fwd);
+    float ul = length(up);
+    up = ul > 1e-12 ? up / ul : vec3(0.0, 1.0, 0.0);
+    pos = p + right * x + up * y;
+    nrm = right * nn.x + up * nn.y - fwd * nn.z;
+}
+
+// A sphere (relative to the mesh centre) around the copies from list entry
+// `e0` to `e1` (same curve, e0 <= e1) of a straight meshlet with bounds
+// `sphere`: the middle of their stretch of the curve, half the stretch at the
+// curve's top speed, and the cross-section.
+vec4 bent_bounds(uint mesh, uint e0, uint e1, vec4 sphere) {
+    Instance A = inst[mesh + 1u + 2u * (e0 >> 12u)];
+    Instance B = inst[mesh + 2u + 2u * (e0 >> 12u)];
+    float copies = A.hi.w;
+    float ta = float(e0 & 0xFFFu) / copies, tb = min(float((e1 & 0xFFFu) + 1u) / copies, 1.0);
+    float t = 0.5 * (ta + tb);
+    float t2 = t * t, t3 = t2 * t;
+    vec3 p = A.hi.xyz + (3.0 * t2 - 2.0 * t3) * A.c0.xyz + (t3 - 2.0 * t2 + t) * A.c1.xyz + (t3 - t2) * A.c2.xyz;
+    // The derivative is a quadratic Bezier of these three: none of it is faster.
+    float top = max(length(A.c1.xyz), max(length(A.c2.xyz), length(3.0 * A.c0.xyz - A.c1.xyz - A.c2.xyz)));
+    vec2 e = abs(sphere.xy) + sphere.w;
+    if (A.c0.w == 0.0) {
+        e = e * abs(B.hi.y) + max(abs(B.c0.xy), abs(B.c0.zw));
+    } else {
+        e.x += abs(B.hi.z);
+    }
+    return vec4(p, 0.5 * (tb - ta) * top * 1.001 + length(e) + 0.01);
+}
+
 // Colour (as stored, 0..1) and UV sets 1 and 2 of vertex `i`. `offset` is the
 // draw's extras offset (DrawItem.b.w >> 3): the extras of a mesh follow its
 // vertices in the same array, 6 words each. Zero means the mesh has none; the

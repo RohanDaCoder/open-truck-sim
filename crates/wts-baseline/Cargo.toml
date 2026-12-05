@@ -9,3 +9,6 @@ publish.workspace = true
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+wts-nav = { path = "../wts-nav" }
+wts-formats = { workspace = true }
+flate2 = { workspace = true }

@@ -654,6 +654,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         models: Mutex::new(Default::default()),
         missing_models: AtomicU32::new(0),
         missing_textures: AtomicU32::new(0),
+        // Play draws the CPU-bent meshes: its collision reads the same data.
+        gpu_bend: false,
+        generated: Default::default(),
     });
 
     // ---- the truck's data and the lanes
