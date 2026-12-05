@@ -1,5 +1,6 @@
 //! Route generation: walks road items and prefab nodes of the map's sectors
-//! and lays a road-following polyline through a chosen spot.
+//! and lays a short road-following polyline through a chosen spot and the
+//! densest sectors around it.
 //!
 //! Map files (public format): sectors are `map/<map>/sec<x><z>.base` and
 //! `.aux`; a Road item joins two nodes, a Prefab item (junction, interchange)
@@ -10,12 +11,13 @@
 //! 1. Load every sector of the map and build a graph: one vertex
 //!    per map node, one edge per road item, and an edge between every two nodes
 //!    of a prefab.
-//! 2. Waypoints by farthest-point sampling over road distance, starting with the
-//!    spot, so they spread over everything its roads reach.
-//! 3. A tour: from the waypoint furthest from the spot, fly the shortest road
-//!    path to the nearest waypoint not yet visited, with roads already flown
-//!    costing four times their length. Waypoints are added until the tour is
-//!    as long as asked.
+//! 2. Rank the sectors within road reach of the spot by how many items they
+//!    hold; each one's waypoint is its road node nearest the sector centre.
+//! 3. A tour: densest sectors first, a sector joins if it is not next to one
+//!    already chosen and the flight still fits the time budget. The tour flies
+//!    the shortest road path to the nearest waypoint not yet visited, with
+//!    roads already flown costing four times their length. The legs between
+//!    dense sectors are the open-road stretches.
 //! 4. Sample each road as the Hermite curve between its nodes (node forward
 //!    vectors as tangents, scaled by the chord, as the world build does) and
 //!    each prefab crossing as a straight chord, at most 20 m apart.
@@ -47,8 +49,14 @@ pub struct Options {
     pub name: String,
     pub map: String,
     pub map_scale: f64,
-    /// Wanted route length in kilometres of map (not game distance).
-    pub map_km: f64,
+    /// Longest flight allowed, in seconds at `speed_scale`.
+    pub seconds: f64,
+    /// The camera flies at this multiple of the truck-like speed profile.
+    pub speed_scale: f64,
+    /// Waypoints are picked within this road distance of the spot (km of map).
+    pub reach_km: f64,
+    /// Waypoints are at least this far apart on the ground (km of map).
+    pub min_apart_km: f64,
     /// Ground position (x, z) the route passes through.
     pub through: [f64; 2],
 }
@@ -62,6 +70,8 @@ pub struct Stats {
     pub cities: usize,
     pub route_nodes: usize,
     pub waypoints: usize,
+    /// Sector coordinates and item counts of the dense sectors on the route.
+    pub dense: Vec<((i32, i32), usize)>,
     pub town_points: usize,
     pub load_ms: f64,
     pub path_ms: f64,
@@ -73,9 +83,12 @@ struct Links {
     roads: Vec<(u64, u64, f32)>,
     prefabs: Vec<Vec<u64>>,
     cities: Vec<(u64, f32)>,
+    /// Items of every kind, compound children included.
+    items: usize,
 }
 
 fn collect(items: &[Item], nodes: &[Node], out: &mut Links) {
+    out.items += items.len();
     out.nodes.extend(nodes.iter().map(|n| (n.uid, node_position(n), n.rotation)));
     for item in items {
         match &item.data {
@@ -246,8 +259,10 @@ fn dijkstra(g: &Graph, src: u32, used: Option<&[Vec<bool>]>, tree: &mut Tree) {
 }
 
 const USED_PENALTY: f64 = 4.0;
-/// Waypoint counts tried in turn until the tour is long enough.
-const WAYPOINT_STEPS: [usize; 10] = [12, 16, 20, 24, 32, 40, 48, 64, 96, 128];
+/// Sector edge in metres (same as `wts_world::map::SECTOR_SIZE`).
+const SECTOR_SIZE: f64 = 4000.0;
+/// Dense sectors tried as waypoints before giving up on adding more.
+const MAX_TRIES: usize = 24;
 
 /// A tour over the first `count` waypoints: starts at the waypoint furthest
 /// from the spot, then always flies to the nearest waypoint not yet visited.
@@ -289,17 +304,19 @@ pub fn generate(vfs: &Vfs, jobs: &Jobs, opt: &Options) -> Result<(Route, Stats)>
     wts_trace::zone!("bench route generate");
     let mut stats = Stats::default();
     let t0 = Instant::now();
-    let want_m = opt.map_km * 1000.0;
 
     let (files, _) = vfs.list(&format!("map/{}", opt.map));
-    let stems: Vec<String> = files.iter().filter_map(|f| sector_coords(f)).map(|(_, _, stem)| stem.to_string()).collect();
-    if stems.is_empty() {
+    let sectors: Vec<(i32, i32, String)> = files.iter().filter_map(|f| sector_coords(f)).map(|(x, z, stem)| (x, z, stem.to_string())).collect();
+    if sectors.is_empty() {
         bail!("map '{}' has no sectors", opt.map);
     }
-    let parts = jobs.map(&stems, 1, &|stem| load_sector(vfs, &opt.map, stem).with_context(|| stem.clone()));
+    let parts = jobs.map(&sectors, 1, &|s| load_sector(vfs, &opt.map, &s.2).with_context(|| s.2.clone()));
     let mut links = Links::default();
-    for p in parts {
+    // Items per sector: the density the waypoints are ranked by.
+    let mut density: HashMap<(i32, i32), usize> = HashMap::new();
+    for (p, s) in parts.into_iter().zip(&sectors) {
         let p = p?;
+        density.insert((s.0, s.1), p.items);
         links.nodes.extend(p.nodes);
         links.roads.extend(p.roads);
         links.prefabs.extend(p.prefabs);
@@ -355,41 +372,63 @@ pub fn generate(vfs: &Vfs, jobs: &Jobs, opt: &Options) -> Result<(Route, Stats)>
         .min_by(|&a, &b| ground(a).total_cmp(&ground(b)))
         .context("no road nodes loaded")? as u32;
 
-    // Waypoints by farthest-point sampling over road distance: the spot first,
-    // then always the road node furthest from every waypoint so far. That
-    // spreads them over everything the roads through the spot can reach.
+    // One candidate waypoint per sector within road reach of the spot: the
+    // road node nearest the sector's centre.
     let n = g.pos.len();
     let mut tree = Tree { best: vec![0.0; n], parent: vec![(NONE, 0); n] };
     dijkstra(&g, root, None, &mut tree);
-    let mut nearest = tree.best.clone();
-    let mut waypoints = vec![root];
-    let mut picked: Option<(Vec<[f64; 3]>, usize)> = None;
-    for &count in &WAYPOINT_STEPS {
-        while waypoints.len() < count {
-            let far = (0..n)
-                .filter(|&i| on_road[i] && nearest[i].is_finite())
-                .max_by(|&a, &b| nearest[a].total_cmp(&nearest[b]))
-                .context("the spot's roads lead nowhere")? as u32;
-            waypoints.push(far);
-            dijkstra(&g, far, None, &mut tree);
-            for (near, d) in nearest.iter_mut().zip(&tree.best) {
-                *near = near.min(*d);
-            }
+    let mut anchor: HashMap<(i32, i32), (u32, f64)> = HashMap::new();
+    for i in 0..n {
+        if !on_road[i] || tree.best[i] > opt.reach_km * 1000.0 {
+            continue;
         }
-        let (points, length, crossed) = tour(&g, &waypoints, &mut tree);
-        stats.waypoints = count;
-        if length >= want_m * 1.01 {
-            picked = Some((points, crossed));
+        let key = ((g.pos[i][0] / SECTOR_SIZE).floor() as i32, (g.pos[i][2] / SECTOR_SIZE).floor() as i32);
+        let centre = [(f64::from(key.0) + 0.5) * SECTOR_SIZE, (f64::from(key.1) + 0.5) * SECTOR_SIZE];
+        let d2 = (g.pos[i][0] - centre[0]).powi(2) + (g.pos[i][2] - centre[1]).powi(2);
+        let slot = anchor.entry(key).or_insert((i as u32, d2));
+        if d2 < slot.1 {
+            *slot = (i as u32, d2);
+        }
+    }
+    let mut ranked: Vec<(usize, (i32, i32), u32)> =
+        anchor.iter().filter_map(|(key, (node, _))| density.get(key).map(|&items| (items, *key, *node))).collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+
+    // Densest first: a sector joins the tour if it is not next to one already
+    // in it and the flight still fits the time budget.
+    let mut waypoints = vec![root];
+    let mut picked: Option<(Route, usize, usize)> = None;
+    let mut tries = 0;
+    for &(items, key, node) in &ranked {
+        if tries == MAX_TRIES {
             break;
         }
+        let p = g.pos[node as usize];
+        if waypoints.iter().any(|&w| (g.pos[w as usize][0] - p[0]).hypot(g.pos[w as usize][2] - p[2]) < opt.min_apart_km * 1000.0) {
+            continue;
+        }
+        tries += 1;
+        waypoints.push(node);
+        let (mut points, _, crossed) = tour(&g, &waypoints, &mut tree);
+        points.dedup_by(|b, a| dist(*a, *b) < 0.01);
+        for p in &mut points {
+            *p = p.map(|v| (v * 1000.0).round() / 1000.0);
+        }
+        let mut counted = Stats::default();
+        let speed = speeds(&points, &towns, &mut counted);
+        let mut route = Route::new(&opt.name, &opt.map, opt.map_scale, points, speed);
+        route.speed_scale = opt.speed_scale;
+        if route.duration_s() <= opt.seconds {
+            picked = Some((route, crossed, counted.town_points));
+            stats.dense.push((key, items));
+        } else {
+            waypoints.pop();
+        }
     }
-    let (mut points, crossed) = picked.with_context(|| format!("a tour of {} waypoints is still under {} km", stats.waypoints, opt.map_km))?;
+    let (route, crossed, town_points) = picked.with_context(|| format!("no dense sector within {} km fits a {} s flight", opt.reach_km, opt.seconds))?;
     stats.route_nodes = crossed;
-    points.dedup_by(|b, a| dist(*a, *b) < 0.01);
-    for p in &mut points {
-        *p = p.map(|v| (v * 1000.0).round() / 1000.0);
-    }
-    let speed = speeds(&points, &towns, &mut stats);
+    stats.town_points = town_points;
+    stats.waypoints = waypoints.len();
     stats.path_ms = t1.elapsed().as_secs_f64() * 1e3;
-    Ok((Route::new(&opt.name, &opt.map, opt.map_scale, points, speed), stats))
+    Ok((route, stats))
 }

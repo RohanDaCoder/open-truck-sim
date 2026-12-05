@@ -5,7 +5,7 @@
 //! It does not depend on the renderer. The caller hands [`runner::fly`] a
 //! callback that does one frame of work (stream, cull, draw) for a camera pose.
 //!
-//! # Route file (`bench/route-ats-805km.json`, format version 1)
+//! # Route file (`bench/route-ats-gate.json`, format version 1)
 //!
 //! Our own data: positions only, no game content. One JSON object:
 //!
@@ -23,7 +23,8 @@
 //! | `map_length_mi` | `length_m / 1609.344`: statute miles of map |
 //! | `game_length_mi` | `length_m * map_scale / 1609.344`: the miles the game would show |
 //! | `points` | `[[x, y, z], ...]` f64 world metres, on the road surface, in travel order |
-//! | `speed_mps` | one speed per point, map metres per second |
+//! | `speed_mps` | one truck-like speed per point, map metres per second |
+//! | `speed_scale` | the camera flies at `speed_mps * speed_scale` (1 if absent) |
 //!
 //! Axes are the map's: x east, y up, z south; the unit is the metre. `points`
 //! is a connected polyline: consume it as `&[[f64; 3]]` ([`route::Route::points`]).
@@ -31,13 +32,15 @@
 //! # Distances
 //!
 //! Every length in this crate is map distance: metres as stored in the map
-//! files. The M1 route target is 500 statute miles of map, 804.7 km (owner,
-//! 2026-12-05), and `route --check` requires that. Route miles printed by the
+//! files. The gate route is short on purpose (owner, 2026-12-05): the densest
+//! sectors around Barstow and the roads between them, flown at 4 times truck
+//! speed in at most 10 minutes. `route --check` requires at least 40 km of map
+//! and at most 600 s of flight. Route miles printed by the
 //! gate are map miles too (`route_m / 1609.344`).
 //!
 //! Game miles are a different, larger number, kept only as `game_length_mi`:
 //! the ATS map is built at 1:20 outside cities, so one map metre stands for 20
-//! real metres and 804.7 km of map reads as about 10,000 mi in the game.
+//! real metres.
 //! Source: SCS Software's statements of the ATS map scale as collected on the
 //! Truck Simulator Wiki page "American Truck Simulator" (1:20; ETS2 is 1:19).
 //!
