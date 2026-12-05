@@ -1,0 +1,18 @@
+{
+  "map": "usa",
+  "note": "World metres: X east, Y up, Z south. forward = (x, z) unit vector along the road; heading_deg: 0 north (-Z), 90 east (+X). Each spot is the middle of one stock road item, read from the map with `wts probe roads`.",
+  "spots": [
+    {"id": "barstow", "name": "Barstow, CA downtown T-junction", "kind": "small town", "pos": [-95851.8, 23.3, 12555.4], "forward": [0.903, -0.430]},
+    {"id": "san_francisco", "name": "San Francisco, CA city street", "kind": "dense city", "pos": [-115259.0, 11.3, -9254.7], "forward": [-0.966, 0.259]},
+    {"id": "los_angeles", "name": "Los Angeles, CA city street", "kind": "dense city", "pos": [-103036.4, 8.0, 16917.8], "forward": [0.242, -0.970]},
+    {"id": "seattle", "name": "Seattle, WA ramp", "kind": "dense city", "pos": [-100564.2, 30.65, -62275.8], "forward": [0.985, 0.156]},
+    {"id": "las_vegas", "name": "Las Vegas, NV", "kind": "dense city", "pos": [-85771.0, 39.4, 6265.75], "forward": [0.978, 0.208]},
+    {"id": "denver", "name": "Denver, CO", "kind": "dense city", "pos": [-35693.2, 93.75, -6484.9], "forward": [0.0, -1.0]},
+    {"id": "dallas_interchange", "name": "Dallas, TX elevated freeway at an interchange", "kind": "big interchange", "pos": [-5266.9, 15.8, 34836.7], "forward": [0.0, 1.0]},
+    {"id": "tonopah", "name": "Tonopah, NV", "kind": "small town", "pos": [-93741.1, 94.45, -5776.3], "forward": [-0.661, -0.751]},
+    {"id": "desert_i15", "name": "I-15 east of Barstow, CA", "kind": "open desert", "pos": [-91561.2, 22.3, 10763.9], "forward": [0.997, -0.080]},
+    {"id": "desert_kingman", "name": "Desert road north-west of Kingman, AZ", "kind": "open desert", "pos": [-80725.4, 59.1, 11926.9], "forward": [-1.0, 0.031]},
+    {"id": "truckee", "name": "Truckee, CA (Sierra Nevada)", "kind": "forest/mountain", "pos": [-106059.7, 68.2, -16139.2], "forward": [0.928, 0.371]},
+    {"id": "bend", "name": "Bend, OR", "kind": "forest/mountain", "pos": [-101042.4, 62.7, -43009.7], "forward": [-0.122, 0.992]}
+  ]
+}
