@@ -1,6 +1,6 @@
 #version 460
 // Sky: drawn after the opaque passes at the far plane, so it shades only the
-// pixels nothing covered. Gradient, sun disc and glow, and one cloud layer
+// pixels nothing covered. Fog colour, sun disc and glow, and one cloud layer
 // from value noise on a flat sheet.
 #include "common.glsl"
 layout(location = 0) in vec2 i_ndc;
@@ -32,8 +32,8 @@ void main() {
     // Reverse-Z: depth 1 is the near plane, so this point lies on the view ray.
     vec4 p = F.inv_view_proj * vec4(i_ndc, 1.0, 1.0);
     vec3 dir = normalize(p.xyz / p.w);
-    float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(F.horizon.rgb, F.zenith.rgb, pow(h, 0.35));
+    // The stock dome shows the fog colour (common.glsl); clouds and the sun disc are ours.
+    vec3 sky = fog_color(dir);
     float sd = max(dot(dir, F.sun.xyz), 0.0);
     sky += F.sun_color.rgb * (pow(sd, 2000.0) * 8.0 + pow(sd, 24.0) * 0.06);
     if (dir.y > 0.01) {

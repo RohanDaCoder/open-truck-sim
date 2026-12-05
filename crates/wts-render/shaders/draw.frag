@@ -136,8 +136,7 @@ void main() {
     vec3 H = normalize(L + V);
     vec3 specular = F.sun_color.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
     vec3 col = c.rgb * (diffuse + add_amb * F.sky_amb.rgb) + spec_c * specular;
-    float f = 1.0 - exp(-length(i_rel) * F.fog.w);
-    col = tonemap(mix(col, F.fog.rgb, f));
+    col = tonemap(apply_fog(col, i_rel));
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
     // 4 = sun shadow term, 5 = vertex normal, 6 = facing (green front, red back).
     if (F.flags.y == 1u) col = vec3(fract(i_uv), 0.0);

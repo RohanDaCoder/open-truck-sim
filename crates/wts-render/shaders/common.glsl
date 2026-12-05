@@ -50,9 +50,9 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cam_lo;
     vec4 planes[5];     // camera-relative, inside when dot(n, p) + d >= 0
     vec4 sun;           // xyz towards the sun; w ambient
-    vec4 fog;           // rgb haze; w density per metre
-    vec4 horizon;
-    vec4 zenith;
+    vec4 fog;           // rgb fog colour away from the sun; w clear distance (m)
+    vec4 horizon;       // rgb fog colour towards the sun; w halvings per metre
+    vec4 zenith;        // x fog height offset (m), y halvings of fog density per metre up
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
     uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use,
                         // w: bit k set = cascade k is redrawn this frame
@@ -124,6 +124,22 @@ bool view_visible(vec3 c, float r) {
 vec4 view_clip(vec3 rel) {
     if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
+}
+
+// Distance fog of the stock game's clear day (behaviour spec of the stock frame): none for
+// the first F.fog.w metres, then the light let through halves every 1 / F.horizon.w
+// metres, thinner with height above the camera. The fog colour leans from F.fog.rgb to
+// F.horizon.rgb as the view turns to the sun. The sky dome shows the fog colour itself.
+vec3 fog_color(vec3 dir) {
+    float s = clamp(dot(dir, F.sun.xyz), 0.0, 1.0);
+    return mix(F.fog.rgb, F.horizon.rgb, s * s);
+}
+
+vec3 apply_fog(vec3 col, vec3 rel) {
+    float dist = length(rel);
+    float thin = min(exp2(-F.zenith.y * (rel.y + F.zenith.x)), 1.0);
+    float t = min(exp2(-F.horizon.w * max(dist - F.fog.w, 0.0) * thin), 1.0);
+    return mix(fog_color(rel / max(dist, 1e-4)), col, t);
 }
 
 // Scene-linear radiance to display-linear (the target is sRGB-encoded).

@@ -1849,9 +1849,9 @@ impl Renderer {
             cam_lo: [lx, ly, lz, 0.0],
             planes,
             sun: [sun.x, sun.y, sun.z, 0.0],
-            fog: [FOG[0], FOG[1], FOG[2], 0.00012],
-            horizon: [FOG[0], FOG[1], FOG[2], 1.0],
-            zenith: [0.386, 1.10, 3.64, 1.0],
+            fog: [FOG[0], FOG[1], FOG[2], FOG_CURVE[0]],
+            horizon: [FOG_SUN[0], FOG_SUN[1], FOG_SUN[2], FOG_CURVE[1]],
+            zenith: [FOG_CURVE[2], FOG_CURVE[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
             flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
             shadow_vp,
@@ -2128,7 +2128,11 @@ fn debug_view() -> u32 {
 const SUN: [f32; 3] = [23.14, 19.54, 15.24];
 const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
 const GROUND_AMB: [f32; 4] = SKY_AMB;
-const FOG: [f32; 3] = [3.03, 4.30, 6.61];
+/// Fog colour looking away from the sun and towards it (same spec).
+const FOG: [f32; 3] = [1.233, 2.220, 4.723];
+const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
+/// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
+const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
 /// Interim: keeps a sunlit white where the old sun level put it, until the stock tone curve lands.
 const EXPOSURE: f32 = 0.1815;
 /// Sun for the same frame: azimuth clockwise from north and elevation, degrees.
