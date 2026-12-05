@@ -16,7 +16,7 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 ## Short version
 
 - 40 candidates were written down before any was judged. 14 web searches covered 15 of them.
-- Eight measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F, G and H were added later for the outside reports.
+- Nine measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F, G, H and I were added later for the outside reports.
 - Two ideas came out well supported: visibility lists per stretch of road, and loading by road
   ribbon in place of square sectors.
 - Four ideas were killed by their measurement: baking scenery from one side only, trimming
@@ -25,6 +25,10 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 - (H) Reusing one hiding proof at every copy of a building or bridge was killed too: solid models
   with 5 or more copies hide 0.77 % of the objects terrain leaves visible (8.40 % if every big
   box counted as a filled wall), against a 10 % kill line.
+- (I) Plants as hiders: counted as filled boxes they would hide 73.31 % of the objects terrain
+  leaves visible (ceiling), but the parts of a plant that are sure to be opaque hide an estimated
+  0.88 % (0.42 % of triangles), under the 2 % line. Small, parked: plants are kept only as a
+  guess for draw and load order.
 - Nothing below is claimed to be new to the world. Where a search found nothing close, the text
   says "found nothing close" and names the search. That is weaker than "new".
 
@@ -444,6 +448,170 @@ Left out, and what could not be told:
   could do better; it was not measured.
 
 What survives: nothing for reuse. Terrain (C) remains the hider worth baking.
+
+### I. What vegetation could hide from the road
+
+Under test: the experiment in section 5 of `docs/research/foliage-occlusion-research.md`. H left
+plants out as hiders. This run asks how much they could hide, with a ceiling (B) and a floor
+estimate (C). Decision lines, set before the run:
+
+- B under 10 %: parked for this desert route.
+- B at 10 % or more and C under 2 %: small, parked, ordering uses only.
+- C at 10 % or more: a checker for one stretch is worth building.
+
+A fourth tool, `crates/wts-lab-ideas/examples/foliage_census.rs`, takes the same arguments as
+`occluder_census` and runs in 23 to 33 s (two runs; the sight-line pass takes 13 to 22 s on 24
+threads). Cameras, the every-fourth-object sample, the terrain test, the six sight lines per
+object and the unit are H's. The denominator is the same 866,110 (object, 200 m stretch) pairs
+that terrain leaves visible, and the tool reproduces H's 1.01 % row for solid models as a check.
+
+- A, height census: a plant placement counts as tall when the top of its box is more than
+  3.5 m (the camera height) above the point it is placed at.
+- B, ceiling: every plant placement is a filled box, the box of its model file. A sight line is
+  blocked when it passes through any plant box between the camera and the object. Each of the
+  six lines may be blocked by a different plant. A plant never hides itself.
+- C, floor estimate: each plant model is drawn into two side views in 0.25 m cells, top detail
+  level only. A cell is kept when all 16 sample points in it lie behind a trunk triangle or
+  behind a leaf-card texel whose alpha is above 0.05 at every mip level. The kept set is then
+  shrunk by one cell, which stands in for wind and sampling. A sight line is blocked by a plant
+  when it crosses a kept cell of the side view that faces it. Lines add up as in B.
+- Hidden from a 200 m stretch, as in H: at each of its camera spots the object is behind terrain
+  or behind the hider, and terrain alone does not hide it from the stretch.
+- A 16 m grid over the 1,864,722 plant boxes keeps the pass fast: 1.9 billion grid cells
+  walked, 6.8 billion cheap plant tests, 1.7 billion box tests.
+
+```
+box top above  2.2 m:  1404688 placements,  75.3 %
+box top above  3.5 m:   933508 placements,  50.1 %
+box top above  8.0 m:   601574 placements,  32.3 %
+by distance from the route:
+       0-250 m:   122956 placements,  45.9 % above 3.5 m
+     250-500 m:   117879 placements,  56.3 % above 3.5 m
+    500-1000 m:   179506 placements,  48.9 % above 3.5 m
+   1000-1500 m:   120093 placements,  48.6 % above 3.5 m
+   over 1500 m:  1324288 placements,  50.2 % above 3.5 m
+
+  #   placed  wide m  deep m  tall m    top m >3.5 m %  model
+  1    42660     2.6     3.6     3.1      2.7      3.9  /model/vegetation/desert/bush_group_small1_far.pmd
+  2    37783     3.8     5.1     4.1      2.9     14.1  /model/vegetation/coniferous/salt_cedar/salt_cedar_semidry_2.pmd
+  3    37708     4.4     7.0     5.8      4.4     85.6  /model/vegetation/coniferous/salt_cedar/salt_cedar_semidry_3.pmd
+  4    37571     3.5     4.0     4.1      3.1     21.7  /model/vegetation/coniferous/salt_cedar/salt_cedar_semidry_1.pmd
+  5    37530     6.6     8.3     5.4      4.8     90.1  /model/vegetation/coniferous/salt_cedar/salt_cedar_semidry_4.pmd
+  6    33784     0.0     0.0     3.1      2.5      0.2  /model/vegetation/desert/bush_juniper_small_far.pmd
+  7    33427     0.0     0.0     3.5      3.3     22.9  /model/vegetation/desert/bush_juniper2_small_far.pmd
+  8    33305     0.0     0.0     1.6      1.4      0.0  /model/vegetation/desert/bush_juniper1_small2_far.pmd
+  9    32868     3.3     3.1     2.0      1.8      0.0  /model/vegetation/bushes/dry/shrub_dry2_dark.pmd
+ 10    32826     4.8     2.6     2.6      2.3      0.0  /model/vegetation/bushes/dry/shrub_dry1_dark.pmd
+ 11    31592    16.7    19.6    17.0     15.7    100.0  /asset/vegetation/deciduous/cottonwood/cottonwood_medium_2.pmd
+ 12    31419    16.3    15.9    16.7     15.9    100.0  /asset/vegetation/deciduous/cottonwood/cottonwood_medium_1.pmd
+ 13    30744     3.3     3.1     2.0      1.8      0.0  /model/vegetation/bushes/dry/shrub_dry2_bright.pmd
+ 14    30721     4.8     2.6     2.6      2.3      0.0  /model/vegetation/bushes/dry/shrub_dry1_bright.pmd
+ 15    29664    19.5    19.8    20.5     17.6    100.0  /asset/vegetation/deciduous/cottonwood/cottonwood_medium_3.pmd
+ 16    25682     5.5     4.3     6.3      6.0    100.0  /model/vegetation/desert/bush_group_big1_far.pmd
+ 17    25653     4.6     4.6     6.9      6.4    100.0  /asset/vegetation/coniferous/fir/fir_small2.pmd
+ 18    25584     0.0     0.0     3.2      3.0     16.9  /model/vegetation/desert/bush1b_far.pmd
+ 19    25464     2.6     2.6     3.6      3.3     38.6  /asset/vegetation/coniferous/fir/fir_small1.pmd
+ 20    25447     0.0     0.0     4.1      3.8     68.6  /model/vegetation/desert/bush1_far.pmd
+```
+
+Wide, deep and tall are the box of the model file. "top m" is the mean height of the box top
+above the placement point. These 20 models are 34.4 % of the plant placements; there are 1,021
+plant models in all, and the mean top is above 3.5 m for 639 of them. A (50.1 %) is exact for
+what it counts. The research report expected mostly low shrubs here. That holds for the
+commonest models, but cottonwoods 16 to 20 m tall are in the top 20 too.
+
+```
+plant draws by material: opaque (trunks) 0.1 %, alpha-tested 99.8 %, blended 0.1 %
+leaf textures read: 174 (0 could not be read)
+  Bc1: 2 textures; texels above 0.05 at the top level 100.0 %, at every level 100.0 %
+  Bc3: 172 textures; texels above 0.05 at the top level 36.9 %, at every level 19.9 %
+models and placements with at least one kept cell, and kept share of the side-view box area
+  trunks + sure leaf cells, shrunk       289 models,  24.8 % of placements,   1.00 % of box side area
+  trunks only, shrunk                     10 models,   0.1 % of placements,   0.02 % of box side area
+  trunks + sure leaf cells, no shrink    642 models,  45.3 % of placements,   3.79 % of box side area
+  trunks only, no shrink                  19 models,   0.1 % of placements,   0.02 % of box side area
+
+share of the pairs terrain leaves visible that are hidden from the whole stretch
+hider                                     all % models % plants % curves %   tris % no terr. % median %   90th % 1 spot %  plants in plant tris
+B  plants as filled boxes                 73.31    56.46    75.36    41.11    65.48      72.13    77.79    93.28    79.22       92.0       75.4
+C  trunks + sure leaf cells, shrunk        0.88     0.49     0.93     0.08     0.42       0.54     0.03     1.37     2.03       94.4       92.3
+C  trunks only, shrunk                     0.01     0.00     0.01     0.00     0.01       0.00     0.00     0.00     0.03       97.1       99.0
+   trunks + sure leaf cells, no shrink     6.28     4.12     6.55     1.01     4.74       5.29     0.84    12.19    11.62       93.3       88.3
+   trunks only, no shrink                  0.02     0.00     0.02     0.00     0.01       0.01     0.00     0.00     0.04       97.0       98.9
+H' solid model boxes, added up             1.06     4.41     0.69     0.03     0.71       0.79     0.18     3.35     2.55       57.9       26.5
+B + H' together                           73.89    58.84    75.74    41.60    66.06      72.72    77.79    93.42    79.96       91.7       74.9
+C + H' together                            1.99     5.01     1.66     0.11     1.17       1.38     0.52     4.22     4.67       74.5       50.8
+H  solid model, one box (H's rule)         1.01     4.02     0.67     0.00     0.61       0.74     0.17     3.15     2.48       59.8       30.0
+
+by distance of the object from the route (all kinds)
+from route m      visible      B %        C %   C trunks %  C no shrink %   B + H' %
+       0-250       343103    67.46      0.548        0.000          4.012      68.11
+     250-500       245973    79.67      0.661        0.001          7.325      80.03
+    500-1000       224092    73.98      1.444        0.025          7.808      74.71
+   1000-1500        52942    78.76      1.702        0.021          9.709      79.30
+```
+
+"all %" lets terrain help at some camera spots of the stretch; "no terr. %" needs the hider at
+every spot. "tris %" weights each pair by the object's triangles. "1 spot %" is single camera
+spots. "plants in" is the share of the hidden pairs whose object is itself a plant, and "plant
+tris" is the same share by triangles. H' is H's solid boxes with lines adding up, so that they
+can be joined with plants line by line.
+
+Result: small, parked, ordering uses only. B is 73.31 % of the pairs (65.48 % of the
+triangles), far over the 10 % line, so plants do stand between the road and what is drawn.
+C is 0.88 % of the pairs (0.42 % of the triangles), under the 2 % line. Size and cost:
+
+- The gain a proof could reach here is about 0.9 % of the visible pairs and 0.4 % of their
+  triangles. 94.4 % of those pairs are plants hidden behind other plants, which are cheap
+  instanced draws.
+- The cost is the step 5 checker of the research report, a wind bound taken from a behavior
+  spec, a pass per detail level and a proof store keyed by content hashes. None of it is built.
+- The one-cell shrink decides the size. Without it C would be 6.28 % (4.74 % of triangles),
+  still under 10 %. A plant model keeps 3.79 % of its side-view area before the shrink and
+  1.00 % after.
+- Trunks give nothing: 0.01 %. Only 0.1 % of plant draws use an opaque material, because bark
+  is drawn with the same alpha-tested materials as leaves. The trunk rows also count the 3
+  textures that are solid at every texel and level. Bark that shares a texture with leaves is
+  in the "sure leaf cells" rows.
+- With H's solid models added, B goes from 73.31 to 73.89 % and C from 0.88 to 1.99 %.
+- For the ordering uses (section 4 of the research report, no proof needed) the single-spot
+  column is the guide: a per-frame depth test could find at most 79.22 % of terrain-visible
+  pairs hidden behind plants at one camera spot (B), and this estimate puts 2.03 % there (C).
+  The real figure lies between and was not measured.
+
+Which way each number is off:
+
+- B is meant as an upper bound, and four things push it up. Boxes are far more solid than
+  plants. Six lines stand in for the whole object, and each may be blocked by a different
+  plant. Four camera spots stand in for a stretch. Plants hide at any distance, with no plant
+  draw range and no fade.
+- Two things push B down, so it is not a strict bound. 269,726 placements (14.5 % of plant
+  boxes, 95 models) are flat models, far-distance cards by their names; their model box is
+  under 0.25 m wide and blocks almost nothing here. 42,968 plant placements have no box at all
+  and hide nothing. Neither can move B near the 10 % line.
+- C is an estimate, not a bound. Pushing it up: the six lines and four spots as in B; each
+  side view flattens cards at different depths into one plane; only the top detail level is
+  drawn, where a proof must hold for every level; one cell of shrink is a guess for wind; alpha
+  is taken from the texture alone, with no vertex alpha or distance fade; no plant draw range.
+- Pushing C down: the flat card models and the plants with no box add nothing; a cell must be
+  covered at all 16 sample points; a line is tested at one plane per plant.
+- Placement scale is ignored in C (cells are 0.25 m in the model's own units), which can go
+  either way.
+- The denominator follows C and H: terrain test to the top of the object only, 8 m height
+  grid, terrain 1 m above the sight line.
+
+Left out:
+
+- Only the first placement of each plant model per sector supplied the material list for its
+  side views. Other looks of the same model were not drawn.
+- Texture alpha was read exactly: all 174 plant textures are BC1 or BC3. The tool's coarser
+  BC7 path (lowest endpoint per block) was not used by any of them.
+- Shadows, lamps and mirror views of hidden objects, which a real skip must still handle.
+- Only the 46 gate-route sectors and the route's own camera spots. A forest or hedge-lined
+  route was not measured, and half the plants on this route are already taller than the camera.
+
+What survives: plants as a guess for draw order, load order and phase assignment, where a
+wrong guess costs time and never a pixel. A proof that removes draws behind plants is parked.
 
 ## Ranked shortlist
 
