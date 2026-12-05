@@ -18,9 +18,11 @@
 //!   (`wts-drive`'s `CollisionWorld`, built on jobs). While a sector under
 //!   the truck is not in yet, no step is issued: the truck waits.
 //! - The spawn pose and the reset pose are the nearest lane of `wts-nav`.
-//! - The truck is drawn as plain boxes and cylinders sized from the truck's
-//!   own data (axle positions, tire sizes, chassis box), not the game's
-//!   model: the real model needs the accessory and variant assembly.
+//! - The truck is the game's own model, assembled from its definition files
+//!   at start-up (`truck_model.rs`, `docs/truck-model.md`) and drawn as one
+//!   moving object: body, spinning and steering wheels, an interior from the
+//!   driver's seat. `--boxes` (or a truck that fails to load) draws plain
+//!   boxes and cylinders sized from the truck's data instead.
 //! - The frame goes to the window through `wts_render::present::Presenter`.
 //!
 //! `--script` drives by itself for `--seconds` (default 60): it follows the
@@ -55,12 +57,15 @@ use wts_jobs::io::Io;
 use wts_nav::Graph;
 use wts_nav::query::LanePoint;
 use wts_render::present::Presenter;
-use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
+use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, ViewDistance};
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
 use super::{Assets, FOV, Flight, HEIGHT, Handoff, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
+
+#[path = "truck_model.rs"]
+mod truck_model;
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -103,7 +108,7 @@ keyboard.pedal_rate = 3.0
 
 const HELP: &str = "\
 ots play [--game DIR] [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--cook DIR] [--sector-cache DIR]
+         [--script] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--cook DIR] [--sector-cache DIR] [--boxes] [--orbit DEG]
 
 Opens a window on the streamed world with a truck on the nearest lane of the spot.
 
@@ -123,7 +128,8 @@ Keyboard                         Gamepad
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
 --hidden   keeps the window off the screen (the frames are still presented to it).
---truck-texture TOBJ   puts that cooked texture on the truck's painted boxes (a check that a texture format reaches the screen).
+--boxes    draws the stand-in boxes instead of the game's truck model.
+--orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 ";
 
 // ---- the truck's shape ----------------------------------------------------
@@ -187,37 +193,41 @@ const M_GLASS: u32 = 2;
 const M_TIRE: u32 = 3;
 const M_HUB: u32 = 4;
 
-/// Where each wheel's two instances (tire, hub bar) are, for the per-frame update.
-#[derive(Clone, Copy)]
+/// One wheel for the per-frame update: its instances (number, basis at rest),
+/// its centre at the design load and its suspension compression there.
 struct WheelDraw {
-    tire: usize,
-    hub: usize,
+    parts: Vec<(usize, Mat3)>,
     center: Vec3,
-    tire_size: Vec3,
-    hub_size: Vec3,
     steered: bool,
+    rest: f32,
 }
 
-struct TruckShape {
-    chunk: SharedChunk,
+/// The truck as the frame loop moves it: the game's model
+/// (`truck_model::load`) or the stand-in boxes ([`truck_shape`]).
+struct TruckDraw {
+    chunk: Option<SharedChunk>,
     wheels: Vec<WheelDraw>,
-    /// Instances hidden in the interior view (cab and windshield): index, centre, size.
-    cab: Vec<(usize, Vec3, Vec3)>,
-    /// The driver's eye in the chassis frame.
+    /// Instances drawn only in the chase view, and only from the driver's seat: number, position, basis.
+    outside: Vec<(usize, Vec3, Mat3)>,
+    inside: Vec<(usize, Vec3, Mat3)>,
+    /// The steering wheel in the cab (drawn from the driver's seat): it turns about its own Z.
+    steering_wheel: Option<(usize, Vec3, Mat3)>,
+    /// The driver's eye in the chassis frame, the interior camera's vertical angle and its pitch down, degrees.
     eye: Vec3,
+    fov: f32,
+    pitch_down: f32,
 }
 
 fn diag(size: Vec3) -> [[f32; 3]; 3] {
     [[size.x, 0.0, 0.0], [0.0, size.y, 0.0], [0.0, 0.0, size.z]]
 }
 
-/// The truck as boxes and cylinders in the chassis frame (+X right, +Y up,
-/// -Z forward, origin on the ground), sized from the truck's data.
-/// `paint` puts a cooked texture on the painted boxes (`--truck-texture`, a check that a texture format reaches the screen).
-fn truck_shape(spec: &TruckSpec, paint: Option<SharedTexture>) -> TruckShape {
+/// The stand-in when the game's model cannot be put together: boxes and
+/// cylinders in the chassis frame (+X right, +Y up, -Z forward, origin on
+/// the ground), sized from the truck's data.
+fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
     let material = |name: &str, tint: [f32; 3]| SharedMaterial { key: path_hash(&format!("/play/truck/{name}")), flags: 0, tint, texture: None, hidden: false, shading: Default::default() };
-    let painted = SharedMaterial { tint: if paint.is_some() { [1.0; 3] } else { [0.55, 0.06, 0.05] }, texture: paint, ..material("paint", [0.0; 3]) };
-    let materials = vec![painted, material("frame", [0.12, 0.12, 0.13]), material("glass", [0.05, 0.07, 0.09]), material("tire", [0.03, 0.03, 0.03]), material("hub", [0.6, 0.6, 0.62])];
+    let materials = vec![material("paint", [0.55, 0.06, 0.05]), material("frame", [0.12, 0.12, 0.13]), material("glass", [0.05, 0.07, 0.09]), material("tire", [0.03, 0.03, 0.03]), material("hub", [0.6, 0.6, 0.62])];
     let meshes = vec![SharedMesh { key: path_hash("/play/truck/box"), data: Arc::new(box_mesh()) }, SharedMesh { key: path_hash("/play/truck/cylinder"), data: Arc::new(cylinder_mesh(24)) }];
     let mut chunk = SharedChunk::new(meshes, materials, 32, 32);
 
@@ -235,7 +245,7 @@ fn truck_shape(spec: &TruckSpec, paint: Option<SharedTexture>) -> TruckShape {
         let (center, size) = ((lo + hi) * 0.5, hi - lo);
         let i = chunk.instance(center.to_array(), diag(size));
         chunk.draw(0, 0, i, mat);
-        (i as usize, center, size)
+        (i as usize, center, Mat3::from_diagonal(size))
     };
     // Frame rails, bumper, hood, cab, windshield.
     part(&mut chunk, Vec3::new(-0.45, top - 0.45, z0 + 0.3), Vec3::new(0.45, top - 0.1, z1), M_FRAME);
@@ -254,10 +264,11 @@ fn truck_shape(spec: &TruckSpec, paint: Option<SharedTexture>) -> TruckShape {
             chunk.draw(1, 0, tire, M_TIRE);
             let hub = chunk.instance(center.to_array(), diag(hub_size));
             chunk.draw(0, 0, hub, M_HUB);
-            wheels.push(WheelDraw { tire: tire as usize, hub: hub as usize, center, tire_size, hub_size, steered: a.steered });
+            let rest = rest.get(wheels.len()).copied().unwrap_or(0.0);
+            wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckShape { chunk, wheels, cab: vec![cab, glass], eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9) }
+    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -606,7 +617,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let script = flag(&mut args, "--script");
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
-    let truck_texture = take(&mut args, "--truck-texture");
+    let boxes = flag(&mut args, "--boxes");
+    let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot").unwrap_or_else(|| "barstow".into());
     let at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map(|v| [v[0], v[1], v[2]]);
     let view_step: u32 = take(&mut args, "--view").map(|s| s.parse()).transpose().context("--view")?.unwrap_or(2);
@@ -666,7 +678,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the truck's data and the lanes
     let wanted = TruckChoice { truck: &truck_name, chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") };
-    let spec = TruckSpec::load(&vfs, &wanted).or_else(|_| TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None })).with_context(|| format!("truck {truck_name}"))?;
+    let (spec, chassis) = match TruckSpec::load(&vfs, &wanted) {
+        Ok(s) => (s, wanted.chassis),
+        Err(_) => (TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None }).with_context(|| format!("truck {truck_name}"))?, None),
+    };
     let nav_path = wts_nav::cache::path_for(&c.game)?;
     let graph = match wts_nav::cache::load(&nav_path) {
         Ok(g) => g,
@@ -768,9 +783,21 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     );
 
     // ---- the truck's shape, then everything around the start drawn and solid
-    let shape = truck_shape(&spec, truck_texture.as_deref().map(|t| f.assets.texture(t).with_context(|| format!("--truck-texture {t}: not in the cook store"))).transpose()?);
-    let TruckShape { chunk, wheels, cab, eye } = shape;
-    let truck_chunk = f.renderer.add_dynamic(chunk)?;
+    // Suspension compression at the design load, where the wheel locators are.
+    let rest: Vec<f32> = {
+        let t = Truck::new(spec.clone(), Tuning::default(), lane, heading);
+        (0..spec.axles.len() * 2).map(|i| t.suspension_limits(i).0).collect()
+    };
+    let mut shape = if boxes {
+        truck_shape(&spec, &rest)
+    } else {
+        truck_model::load(&vfs, &f.jobs, &spec, chassis, &rest).unwrap_or_else(|e| {
+            println!("ots play: the game's truck model was not put together ({e:#}); drawing boxes");
+            truck_shape(&spec, &rest)
+        })
+    };
+    let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
+    let TruckDraw { wheels, outside, inside, steering_wheel, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
     f.renderer.set_camera_hint(start_eye);
@@ -921,13 +948,22 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
             let turn = Mat3::from_quat(if w.steered { steer } else { Quat::IDENTITY } * Quat::from_rotation_x(-spin[i]));
-            let basis = |size: Vec3| (turn * Mat3::from_diagonal(size)).to_cols_array_2d();
-            f.renderer.set_dynamic_instance(w.tire, w.center.to_array(), basis(w.tire_size));
-            f.renderer.set_dynamic_instance(w.hub, w.center.to_array(), basis(w.hub_size));
+            // The wheel rides up by what the suspension is compressed past its design load.
+            let center = w.center + Vec3::Y * (cur.suspension[i] - w.rest).clamp(-0.25, 0.25);
+            for (instance, basis) in &w.parts {
+                f.renderer.set_dynamic_instance(*instance, center.to_array(), (turn * *basis).to_cols_array_2d());
+            }
         }
-        for (i, center, size) in &cab {
-            let size = if view_mode == View::Interior { Vec3::ZERO } else { *size };
-            f.renderer.set_dynamic_instance(*i, center.to_array(), diag(size));
+        let seated = view_mode == View::Interior;
+        for (shown, list) in [(!seated, &outside), (seated, &inside)] {
+            for (i, center, basis) in list {
+                f.renderer.set_dynamic_instance(*i, center.to_array(), if shown { *basis } else { Mat3::ZERO }.to_cols_array_2d());
+            }
+        }
+        if let Some((i, center, basis)) = &steering_wheel {
+            // Lock to lock is taken as 900 degrees (not read from the game yet).
+            let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
+            f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
         }
 
         // ---- the camera
@@ -936,11 +972,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         chase_yaw = wrap(chase_yaw + wrap(truck_yaw - chase_yaw) * (1.0 - (-5.0 * dt).exp()));
         let cam = match view_mode {
             View::Chase => {
-                let a = chase_yaw.to_radians();
+                let a = (chase_yaw + orbit).to_radians();
                 let back = DVec3::new(-a.sin(), 0.0, a.cos());
-                camera((pos + back * 13.0 + DVec3::Y * 4.6).to_array(), chase_yaw, 11.0, FOV)
+                camera((pos + back * 13.0 + DVec3::Y * 4.6).to_array(), chase_yaw + orbit, 11.0, FOV)
             }
-            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees()) + 4.0, 62.0),
+            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch), eye_fov),
         };
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
 

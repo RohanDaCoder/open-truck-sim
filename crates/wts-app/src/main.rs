@@ -4,6 +4,7 @@
 //! ots probe cities                 every City item of the map, with its position
 //! ots probe near X Z R             item counts and prefabs within R metres
 //! ots probe ls DIR | cat PATH      the game's virtual file system
+//! ots probe model PATH.pmd        parts, variants, looks, materials and locators of one model
 //! ots probe extract PATH OUT       copy one game file out (for local test homes only)
 //! ots build X Z R                  load and build the world around a spot, print stats
 //! ots shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
@@ -129,6 +130,40 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let vfs = Vfs::open(&c.game)?;
             let b = vfs.read(args.first().context("cat PATH")?)?;
             println!("{}", String::from_utf8_lossy(&b));
+        }
+        "model" => {
+            // Parts, variants, looks, materials and locators of one model.
+            let vfs = Vfs::open(&c.game)?;
+            let pmd = args.first().context("model PATH.pmd")?.trim_start_matches('/');
+            let m = wts_formats::model::Model::load(&vfs, pmd)?;
+            let names = |v: &[u64]| v.iter().map(|t| wts_formats::token_text(*t)).collect::<Vec<_>>().join(" ");
+            println!("{pmd}: box {:?} .. {:?}, {} pieces, {} triangles", m.min, m.max, m.pieces.len(), m.pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>());
+            println!("parts: {}", names(&m.part_names));
+            println!("variants: {}", names(&m.desc.variants));
+            println!("looks: {}", names(&m.desc.looks));
+            for (v, row) in m.desc.visible.iter().enumerate() {
+                println!("  variant {} shows: {}", wts_formats::token_text(m.desc.variants[v]), row.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+            }
+            // The materials of one look (second argument; the first look without it), as the renderer reads them.
+            let look = args.get(1).map_or(0, |l| m.look_index(wts_formats::token(l)));
+            for (index, mat) in m.desc.materials.get(look).into_iter().flatten().enumerate() {
+                // Mean vertex colour of the pieces that use it (128 is neutral in the game's files).
+                let (mut sum, mut n) = ([0u64; 4], 0u64);
+                for c in m.pieces.iter().filter(|p| p.material as usize == index).flat_map(|p| &p.colors) {
+                    (0..4).for_each(|k| sum[k] += c[k] as u64);
+                    n += 1;
+                }
+                let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
+                print!("  vertex colour mean {mean:?} of {n};");
+                let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
+                match wts_formats::material::Material::load(&vfs, &path) {
+                    Ok(x) => println!("  material {path}: {} diffuse {:?} class {:?} base {}", x.effect, x.diffuse(), x.class(), x.base_texture().unwrap_or("-")),
+                    Err(e) => println!("  material {path}: {e:#}"),
+                }
+            }
+            for l in wts_formats::locator::load(&vfs, pmd)? {
+                println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
+            }
         }
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).

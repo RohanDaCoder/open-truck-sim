@@ -23,8 +23,8 @@ use crate::gpu_types::Instance;
 use crate::shared::SharedChunk;
 use crate::{A_INST, Camera, ELEM, Renderer};
 
-/// Most instances the moving object may have (body parts and wheels).
-pub const MAX_DYNAMIC_INSTANCES: usize = 64;
+/// Most instances the moving object may have (a truck is one per part model and wheel part: about 80).
+pub const MAX_DYNAMIC_INSTANCES: usize = 256;
 
 pub(crate) struct Dynamic {
     chunk: Option<ChunkId>,
