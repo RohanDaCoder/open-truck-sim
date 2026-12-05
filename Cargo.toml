@@ -6,6 +6,11 @@ members = ["crates/*"]
 version = "0.0.1"
 edition = "2024"
 publish = false
+license = "GPL-3.0-only"
+repository = "https://github.com/finalpantasy/open-truck-sim"
+homepage = "https://github.com/finalpantasy/open-truck-sim"
+keywords = ["truck-simulator", "ats", "ets2", "game-engine", "vulkan"]
+categories = ["game-engines", "games", "rendering::engine", "simulation"]
 
 [workspace.dependencies]
 wts-trace = { path = "crates/wts-trace" }
