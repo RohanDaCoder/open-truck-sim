@@ -13,9 +13,9 @@ device = ["dep:cpal"]
 [dependencies]
 anyhow = { workspace = true }
 # Apache-2.0. WASAPI, ALSA, CoreAudio output.
-cpal = { version = "0.16", optional = true }
+cpal = { version = "0.18", optional = true }
 # MIT OR Apache-2.0. Wait-free single-producer single-consumer ring.
-rtrb = "0.3"
+rtrb = "0.4"
 # MIT OR Apache-2.0. Pure Rust Ogg Vorbis decoder.
 lewton = "0.10"
 tracy-client = { workspace = true }

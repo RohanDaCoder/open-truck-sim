@@ -8,6 +8,7 @@
 //! - [`device`]: sound card output (feature `device`, on by default).
 //! - [`decode`]: WAV, Ogg Vorbis and FSB5 sample decoders.
 //! - [`fsb5`]: the sample table of an FMOD Studio `.bank` file.
+//! - [`vorbis_setup`]: the Vorbis setup headers those samples need.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -27,5 +28,6 @@ pub mod device;
 pub mod fsb5;
 pub mod limiter;
 pub mod mixer;
+pub mod vorbis_setup;
 
 pub use mixer::{Command, Config, Handle, Listener, Mixer, QueueFull, Sound, Spatial, Stats, VoiceId, VoiceParams};

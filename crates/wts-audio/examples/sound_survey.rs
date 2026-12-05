@@ -52,10 +52,28 @@ fn main() -> Result<()> {
 
     if let Some(path) = take("--chunks") {
         let b = vfs.read(&path)?;
-        println!("{path}: {} bytes, form {:?}", b.len(), String::from_utf8_lossy(&b[8..12]));
-        for (id, r) in riff_chunks(&b)? {
-            let kind = if &id == b"LIST" { String::from_utf8_lossy(&b[r.start..r.start + 4]).into_owned() } else { String::new() };
-            println!("  {:?} {kind} at {:#x}, {} bytes", String::from_utf8_lossy(&id), r.start, r.len());
+        println!("{path}: {} bytes, form {:?}, format version {}", b.len(), String::from_utf8_lossy(&b[8..12]), if b.len() >= 0x18 { u32::from_le_bytes([b[0x14], b[0x15], b[0x16], b[0x17]]) } else { 0 });
+        // Chunk ids with their count and total size, LIST chunks opened to any depth.
+        fn walk_chunks(b: &[u8], mut at: usize, end: usize, prefix: &str, out: &mut BTreeMap<String, (u64, u64)>) {
+            while at + 8 <= end {
+                let id = String::from_utf8_lossy(&b[at..at + 4]).into_owned();
+                let size = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
+                let stop = (at + 8 + size).min(end);
+                if id == "LIST" && size >= 4 {
+                    let kind = String::from_utf8_lossy(&b[at + 8..at + 12]).into_owned();
+                    walk_chunks(b, at + 12, stop, &format!("{prefix}{kind}/"), out);
+                } else {
+                    let e = out.entry(format!("{prefix}{id}")).or_default();
+                    e.0 += 1;
+                    e.1 += size as u64;
+                }
+                at = stop + (size & 1);
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk_chunks(&b, 12, b.len(), "", &mut out);
+        for (id, (count, bytes)) in out {
+            println!("  {id:40} x{count:<5} {bytes} bytes");
         }
         return Ok(());
     }

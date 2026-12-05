@@ -15,6 +15,7 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
+use crate::fsb5::{Codec, Fsb5};
 use crate::mixer::Sound;
 
 /// Interleaved samples of any channel count to at most two channels.
@@ -186,4 +187,30 @@ pub fn fsb5_pcm16(bytes: &[u8], rate: u32, channels: u32, frames: u32) -> Result
     data.truncate(whole);
     let (channels, data) = fold(channels, data);
     Ok(Sound::new(rate, channels, data))
+}
+
+/// One sample of an FSB5 image (`image` is the slice [`Fsb5::parse`] read).
+///
+/// Vorbis and 16-bit PCM are decoded; they are the only codecs the two games
+/// use. A Vorbis sample needs its setup header in [`crate::vorbis_setup`].
+pub fn fsb5_sample(image: &[u8], fsb: &Fsb5, index: usize) -> Result<Sound> {
+    let s = fsb.samples.get(index).with_context(|| format!("FSB5 has no sample {index}"))?;
+    let bytes = image.get(s.data.clone()).context("FSB5 sample data out of range")?;
+    let mut sound = match fsb.codec {
+        Codec::Vorbis => {
+            let crc = s.vorbis_setup_crc.context("FSB5 Vorbis sample without a setup id")?;
+            let setup = crate::vorbis_setup::lookup(crc).with_context(|| format!("no Vorbis setup header {crc:08x} (make it with tools/vorbis-setup)"))?;
+            fsb5_vorbis(bytes, s.rate, s.channels, s.frames, setup)?
+        }
+        Codec::Pcm16 => fsb5_pcm16(bytes, s.rate, s.channels, s.frames)?,
+        other => bail!("FSB5 codec {other:?} is not supported"),
+    };
+    if let Some((start, end)) = s.loop_frames {
+        let frames = sound.frames();
+        let end = end.saturating_add(1).min(frames);
+        if start < end {
+            sound.loop_frames = (start, end);
+        }
+    }
+    Ok(sound)
 }

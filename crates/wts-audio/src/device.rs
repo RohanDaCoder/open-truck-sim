@@ -27,26 +27,26 @@ pub struct Output {
 pub fn open(config: Config) -> Result<(Handle, Output)> {
     let host = cpal::default_host();
     let device = host.default_output_device().context("no sound output device")?;
-    let device_name = device.name().unwrap_or_else(|_| "?".into());
+    let device_name = device.description().map_or_else(|_| "?".into(), |d| d.name().to_string());
     let supported = device.default_output_config().with_context(|| format!("{device_name}: no default output format"))?;
     let format = supported.sample_format();
     let stream_config: cpal::StreamConfig = supported.into();
-    let rate = stream_config.sample_rate.0;
+    let rate = stream_config.sample_rate;
     let channels = stream_config.channels;
     let (handle, mixer) = mixer::new(Config { rate, ..config });
     let on_error = |e| eprintln!("audio device: {e}");
     let stream = match format {
         cpal::SampleFormat::F32 => {
             let mut feed = Feed::new(mixer, channels);
-            device.build_output_stream(&stream_config, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s), on_error, None)
+            device.build_output_stream(stream_config.clone(), move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s), on_error, None)
         }
         cpal::SampleFormat::I16 => {
             let mut feed = Feed::new(mixer, channels);
-            device.build_output_stream(&stream_config, move |out: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| (s * 32767.0) as i16), on_error, None)
+            device.build_output_stream(stream_config.clone(), move |out: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| (s * 32767.0) as i16), on_error, None)
         }
         cpal::SampleFormat::U16 => {
             let mut feed = Feed::new(mixer, channels);
-            device.build_output_stream(&stream_config, move |out: &mut [u16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16), on_error, None)
+            device.build_output_stream(stream_config.clone(), move |out: &mut [u16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16), on_error, None)
         }
         other => bail!("{device_name}: sample format {other:?} is not supported"),
     }
