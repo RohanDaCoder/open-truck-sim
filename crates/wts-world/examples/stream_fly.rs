@@ -4,12 +4,14 @@
 //! ```text
 //! stream_fly [--route FILE] [--game DIR] [--cook DIR] [--cache DIR]
 //!            [--accel N] [--deadline SECONDS] [--clear] [--jobs N]
+//!            [--budget-gib N] [--lookahead SECONDS]
 //! ```
 //!
 //! The camera moves along the route at the route's own speed. Time is
 //! accelerated: one second of wall clock is `--accel` seconds of flight
 //! (default 4), so the loader gets `1 / accel` of the time it has in a real
-//! flight. `--clear` deletes this map's sector cache first (a cold run).
+//! flight. `--budget-gib` and `--lookahead` replace the streamer's memory
+//! budget and look-ahead time (defaults: the streamer's own). `--clear` deletes this map's sector cache first (a cold run).
 //! The process ends itself with exit code 3 after `--deadline` seconds
 //! (default 540).
 //!
@@ -103,6 +105,8 @@ fn main() -> Result<()> {
     let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(540);
     let workers: usize = take(&mut args, "--jobs").and_then(|a| a.parse().ok()).unwrap_or(0);
     let clear = flag(&mut args, "--clear");
+    let budget_gib: Option<f64> = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok());
+    let lookahead: Option<f64> = take(&mut args, "--lookahead").and_then(|a| a.parse().ok());
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
@@ -128,11 +132,17 @@ fn main() -> Result<()> {
         }
     }
     let index = SectorIndex::from_ids(builder.sectors());
-    let cfg = StreamConfig::default();
+    let mut cfg = StreamConfig::default();
+    if let Some(g) = budget_gib {
+        cfg.budget_bytes = (g * 1073741824.0) as u64;
+    }
+    if let Some(s) = lookahead {
+        cfg.lookahead_s = s;
+    }
     let mut streamer = Streamer::new(&index, cfg.clone());
     let mut loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
     println!(
-        "route {} ({:.1} km, {:.0} s of flight), map {} with {} sectors, {} workers, accel {accel}, load radius {:.0} m, cache {}",
+        "route {} ({:.1} km, {:.0} s of flight), map {} with {} sectors, {} workers, accel {accel}, load radius {:.0} m, look-ahead {:.0} s (at most {:.0} m), budget {:.1} GiB, cache {}",
         route.name,
         route.measured_m() / 1000.0,
         route.duration_s(),
@@ -140,6 +150,9 @@ fn main() -> Result<()> {
         index.len(),
         jobs.worker_count(),
         cfg.load_radius,
+        cfg.lookahead_s,
+        cfg.max_lookahead,
+        cfg.budget_bytes as f64 / 1073741824.0,
         if clear { "cleared (cold run)" } else { "kept" },
     );
 
@@ -174,6 +187,8 @@ fn main() -> Result<()> {
     }
     let warm_s = warm.elapsed().as_secs_f64();
     let warm_loads = loader.log().len();
+    // The warm-up sectors are not part of the head-start measurement.
+    let mut seen_ready: Vec<SectorId> = loader.take_fresh().collect();
 
     // The flight.
     let length = route.measured_m();
@@ -184,7 +199,6 @@ fn main() -> Result<()> {
     // The smallest head start: flight seconds between a sector turning Ready
     // and the camera reaching its load radius.
     let mut waiting: Vec<(SectorId, f64)> = Vec::new();
-    let mut seen_ready: Vec<SectorId> = Vec::with_capacity(256);
     let mut min_head_start = f64::INFINITY;
     let mut prev = p0;
     while s < length {
