@@ -18,6 +18,9 @@ gate route `bench/route-ats-gate.json`, at commit `20fd42a` of `claude/m1-gpu-ti
   about 0.05 ms of CPU and the submit about 0.03 ms.
 - **Pass timing changes no pixel.** With a fixed draw order, timing on against timing off
   differs by 0 pixels at all 5 spots.
+- **Over the whole route** the frame carries 5.8 M camera triangles on average, and 57% of
+  them are things other than plants more than 1,500 m away. Route times were taken under load
+  (other GPU jobs running) and are not quotable yet; the counts and shares are.
 - **Repeat check:** two separate runs of the 5 spots agree within 10% on 58 of 60 rows
   (per-config minimum); the worst row is 13.3%. On medians, 45 of 60 rows agree within 10%;
   the two worst spots were disturbed in run B (see "Repeat check").
@@ -200,7 +203,7 @@ Only camera passes shrink; shadows are untouched. The masked culling pass itself
 
 ### Size and cost to build two-phase Hi-Z
 
-Not built. What it would take:
+It is not built. Building it would take:
 
 1. A per-draw "visible last frame" bit buffer, keyed by draw slot (slots are stable).
 2. Culling split in two dispatches. Phase 1 emits the draws visible last frame. Phase 2 tests
@@ -229,7 +232,71 @@ and the hidden triangles are.
 
 ## Whole route
 
-ROUTE_SECTION
+**Every time in this section is "under load".** The owner stopped exclusive GPU runs for the
+night, so both route flights ran outside the queue beside other sessions' GPU and game jobs.
+Whole stretches show it: in the plain flight the culling pass, which costs 0.14 to 0.25 ms
+everywhere else, reads 7 to 10 ms from 70% of the route on, and that flight logged 3,055
+frames over 33 ms (the band-split flight 732). Those are not gate verdicts. The draw and
+triangle counts do not depend on load; the times need a quiet-PC run before anyone builds on
+them.
+
+Plain flight (`wts fly --gpu-times`, 52,984 frames in 539.2 s, 49.3 km at 4x speed), under load:
+
+| stretch | culling | shadows | opaque | cut-out | sky | blend | GPU total p50 | GPU total min | opaque draws | cut-out draws | blend draws | camera tris | shadow tris |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| whole route | 0.222 | 0.152 | 2.354 | 1.157 | 0.011 | 0.278 | 4.777 | 0.736 | 10,420 | 7,803 | 2,479 | 5,775,012 | 915,274 |
+| 0 to 10% | 0.227 | 0.393 | 2.381 | 1.180 | 0.010 | 0.630 | 5.383 | 1.549 | 11,904 | 11,980 | 3,250 | 6,975,633 | 1,465,101 |
+| 10 to 20% | 0.245 | 0.117 | 2.263 | 1.339 | 0.011 | 0.166 | 4.502 | 1.349 | 7,009 | 10,885 | 1,523 | 5,942,286 | 408,813 |
+| 20 to 30% | 0.218 | 0.165 | 1.967 | 1.253 | 0.011 | 0.138 | 4.345 | 1.188 | 6,083 | 9,300 | 1,319 | 4,874,093 | 1,442,739 |
+| 30 to 40% | 0.225 | 0.131 | 2.851 | 1.135 | 0.009 | 0.249 | 5.241 | 1.701 | 11,477 | 9,662 | 2,367 | 4,821,053 | 379,695 |
+| 40 to 50% | 0.210 | 0.479 | 5.038 | 0.936 | 0.002 | 0.822 | 7.763 | 2.065 | 17,264 | 4,479 | 3,340 | 7,516,741 | 1,099,502 |
+| 50 to 60% | 0.208 | 0.129 | 1.759 | 0.261 | 0.011 | 0.122 | 2.902 | 0.736 | 7,192 | 2,542 | 1,778 | 3,584,674 | 596,650 |
+| 60 to 70% | 0.218 | 0.106 | 2.587 | 0.386 | 0.010 | 0.504 | 4.248 | 1.883 | 17,703 | 4,591 | 5,529 | 8,195,491 | 750,979 |
+| 70 to 80% | 7.410 | 13.419 | 11.845 | 9.219 | 0.312 | 1.103 | 55.130 | 16.695 | 8,101 | 5,425 | 2,323 | 5,347,768 | 997,349 |
+| 80 to 90% | 8.174 | 7.972 | 10.387 | 3.311 | 0.014 | 1.108 | 41.675 | 16.233 | 11,479 | 5,811 | 2,735 | 5,401,122 | 578,084 |
+| 90 to 100% | 9.705 | 14.670 | 15.773 | 9.486 | 0.256 | 1.417 | 59.715 | 24.760 | 28,747 | 9,296 | 4,580 | 9,296,311 | 511,354 |
+
+Times are p50 ms; counts are means per frame. The pass times in the 70 to 100% rows are another
+job's GPU time, not ours: 8,101 opaque draws cannot cost 11.8 ms where 17,703 cost 2.6 ms.
+
+Read with that caution:
+
+- In motion the frame carries more than at the parked spots: 5.8 M camera triangles on
+  average against 2.6 to 4.8 M at the spots, and up to 9.3 M in the last tenth (28,747 opaque
+  draws per frame).
+- Opaque is the largest pass on every stretch, then cut-out. Culling stays flat.
+- CPU: recording the frame took 0.087 ms (p50) and the submit 0.038 ms over the whole route,
+  under load. State changes per frame were the same as at the spots: 3 descriptor set binds, 6
+  pipeline binds, 0 vertex and 0 index buffer binds.
+- Uploads (streaming new sectors into GPU buffers) are 0.000 ms at p50 and 0.041 ms at p95.
+
+Band split over the whole route (`--gpu-bands`: each frame draws one band and class, taking
+turns, 153,649 frames in 539.5 s), under load:
+
+| band, class | drawing time p50 ms | opaque draws | cut-out draws | blend draws | camera tris | share of camera tris | shadow tris |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 to 250 m, plants | 0.073 | 1 | 213 | 0 | 48,794 | 0.8% | 114,279 |
+| 0 to 250 m, rest | 0.141 | 263 | 36 | 68 | 266,837 | 4.2% | 633,473 |
+| 250 to 750 m, plants | 0.135 | 5 | 2,327 | 0 | 469,599 | 7.5% | 0 |
+| 250 to 750 m, rest | 0.104 | 874 | 113 | 266 | 430,449 | 6.8% | 208,184 |
+| 750 to 1,500 m, plants | 0.638 | 6 | 3,911 | 0 | 736,653 | 11.7% | 0 |
+| 750 to 1,500 m, rest | 0.158 | 1,729 | 229 | 452 | 739,720 | 11.7% | 16,783 |
+| beyond 1,500 m, plants | 0.018 | 0 | 0 | 0 | 0 | 0% | 0 |
+| beyond 1,500 m, rest | 1.687 | 9,059 | 1,358 | 2,067 | 3,608,629 | 57.3% | 4,250 |
+| all | 3.665 | 11,937 | 8,188 | 2,854 | 6,300,742 | 100% | 976,895 |
+
+Drawing time is shadows + opaque + cut-out + blend; an empty band costs about 0.018 ms here.
+Because of the load the band times do not sum to the "all" row, so use the shares, not the
+milliseconds.
+
+- **57% of all camera triangles and 54% of camera draws over the route are "beyond 1,500 m,
+  not plants".** It is also the most expensive band by a wide margin. This agrees with the
+  parked spots and is the first place to look for time.
+- **Plants at 750 to 1,500 m are the second cost** (0.64 ms under load, 3,911 cut-out draws per
+  frame), three times what the plants in the nearer 750 m cost together.
+- Everything within 250 m is 5% of the camera triangles; it carries most of the shadow
+  triangles (748,000 of 977,000).
+
 
 ## Picture check
 
