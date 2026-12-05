@@ -26,7 +26,7 @@ use rapier3d::math::Vector;
 use rapier3d::parry::query::{Ray, RayCast};
 use rapier3d::parry::shape::TriMesh;
 use wts_cook::blob::MeshView;
-use wts_cook::{Decoder, Store, Submesh, Vertex};
+use wts_cook::{CookedMesh, Decoder, Store, Submesh, Vertex};
 use wts_jobs::{Handle, Jobs};
 use wts_stream::SectorId;
 use wts_world::{SectorDraw, SectorPackage};
@@ -46,13 +46,13 @@ pub const GROUND_MODEL_WORDS: [&str; 5] = ["/prefab", "bridge", "overpass", "tun
 /// (cosine; 0.35 is about 70 degrees).
 pub const MAX_SLOPE_COS: f32 = 0.35;
 
-/// The one place that reads a generated mesh out of a package. When
-/// `SectorPackage::decode_mesh` lands, only this function changes.
-fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) {
+/// The one place that reads a generated mesh out of a package. `scratch` is
+/// the decode buffer, reused from mesh to mesh.
+fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, scratch: &mut CookedMesh, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) {
     if let Some(i) = pkg.generated_index(mesh) {
-        let mut m = Default::default();
-        pkg.decode_mesh(i, &mut m);
-        f(&m.vertices, &m.indices, &m.submeshes);
+
+        pkg.decode_mesh(i, scratch);
+        f(&scratch.vertices, &scratch.indices, &scratch.submeshes);
     }
 }
 
@@ -131,8 +131,11 @@ impl Soup {
 impl SectorCollision {
     /// Builds the ground of a package. `store` is the cooked-asset store the
     /// package's models are read from; without it only generated meshes are
-    /// ground. Blocks: call it from a job.
-    pub fn build(pkg: &SectorPackage, store: Option<&Store>) -> SectorCollision {
+    /// ground. It decodes every ground mesh, so it only runs on a job:
+    /// [`CollisionWorld::submit`] is the way in.
+    pub(crate) fn build(pkg: &SectorPackage, store: Option<&Store>) -> SectorCollision {
+        wts_trace::span!("collision_build");
+        let mut scratch = CookedMesh::default();
         let started = Instant::now();
         let mut soup = Soup::default();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| GROUND_MODEL_WORDS.iter().any(|w| m.contains(w))).collect();
@@ -165,7 +168,7 @@ impl SectorCollision {
                     place(view.vertices(), view.indices(), view.submeshes());
                 }
             } else {
-                with_generated_mesh(pkg, mesh, &mut place);
+                with_generated_mesh(pkg, mesh, &mut scratch, &mut place);
             }
         }
         soup.finish(pkg.id, pkg.origin, started)

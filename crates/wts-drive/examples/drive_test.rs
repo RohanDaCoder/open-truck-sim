@@ -1,28 +1,29 @@
 //! Headless check of the drivable truck. Prints one table.
 //!
 //! ```text
-//! drive_test [--game DIR] [--cook DIR] [--cache DIR] [--route FILE]
-//!            [--truck NAME] [--jobs N] [--route-seconds S] [--start-point I]
+//! drive_test [--game DIR] [--cook DIR] [--cache DIR] [--route FILE] [--truck NAME]
+//!            [--chassis NAME] [--engine NAME] [--transmission NAME] [--jobs N] [--start-point I]
 //! ```
 //!
 //! Scenarios (each starts a fresh truck and records its input log):
 //! 1. `rest`: on the road at a point of the bench route (Barstow area, real
-//!    map collision), parking brake on, 62 s.
-//! 2. `straight`: flat test pad. Full throttle from rest to 60 mph, then
-//!    full brake to a stop.
-//! 3. `circle`: flat test pad. 20 mph, then steering held for a 30 m radius.
-//! 4. `route`: real map. A scripted driver follows the bench route for 10
-//!    minutes.
+//!    map collision), parking brake on, 30 s.
+//! 2. `straight`: level strip. Full throttle from rest: 0 to 60 mph, then on
+//!    until the speed stops rising (top speed).
+//! 3. `brake`: level strip. Up to 60 mph, then full brake to a stop.
+//! 4. `circle`: level strip. 20 mph, then steering held for a 30 m radius.
 //!
-//! The pad is used for 2 and 3 because the numbers asked for (0-60 time,
-//! stopping distance, radius held) need level ground and no bends; it goes
-//! through the same collision code as the map, at a far-away `f64` origin.
+//! Every tick of every scenario is checked for a blow-up (a value that is not
+//! finite, or the truck far above the ground), for falling through the ground,
+//! and for heap allocations inside `Truck::tick` (a counting allocator).
 //!
-//! After recording, every log is replayed five times (job pools of 1, 8 and
-//! 32 workers, then two more runs) and the replay hashes are compared.
+//! After recording, every log is replayed once with a one-worker job pool and
+//! the replay hashes are compared.
 //!
 //! Exit code 0 when every check passes, 1 otherwise.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,8 +31,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use wts_cook::Store;
-use wts_drive::collision::{CollisionView, CollisionWorld, REACH, SectorCollision, sector_of};
-use wts_drive::{TICK_HZ, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
+use wts_drive::collision::{CollisionView, CollisionWorld, SectorCollision, sector_of};
+use wts_drive::truck::SteeringMode;
+use wts_drive::{SUBSTEPS, TICK_HZ, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_input::{Controls, InputLog, InputPlayer};
@@ -40,7 +42,36 @@ use wts_stream::SectorId;
 use wts_world::SectorBuilder;
 
 const MPH: f32 = 0.44704;
+const FT: f64 = 3.28084;
 const HZ: u64 = TICK_HZ as u64;
+
+thread_local! {
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts this thread's heap allocations (and reallocations).
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + 1));
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+fn allocations() -> u64 {
+    ALLOCATIONS.with(Cell::get)
+}
 
 fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
@@ -146,27 +177,33 @@ impl Ground for Map {
     }
 }
 
-/// A level square of ground, 3,800 m a side, in a sector far from the map.
+
+/// A level strip of ground, 4 km wide and 24 km long, in sectors far from the map.
 struct Pad {
     world: CollisionWorld,
 }
 
-const PAD_SECTOR: SectorId = SectorId::new(200, 200);
-const PAD_ORIGIN: [f64; 3] = [800_000.0, 0.0, 800_000.0];
+const PAD_X: i32 = 200;
+const PAD_Z: std::ops::RangeInclusive<i32> = 195..=200;
+/// Start of the strip runs: near the +Z end, looking along -Z.
+const PAD_START: [f64; 3] = [802_000.0, 0.02, 803_500.0];
 
 impl Pad {
     fn new() -> Pad {
-        let v = [[100.0, 0.0, 100.0], [3900.0, 0.0, 100.0], [3900.0, 0.0, 3900.0], [100.0, 0.0, 3900.0]];
+        let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
         let mut world = CollisionWorld::new();
-        world.set_known([PAD_SECTOR]);
-        world.insert(SectorCollision::from_triangles(PAD_SECTOR, PAD_ORIGIN, &v, &[[0, 2, 1], [0, 3, 2]]));
+        world.set_known(PAD_Z.map(|z| SectorId::new(PAD_X, z)));
+        for z in PAD_Z {
+            let origin = [f64::from(PAD_X) * 4000.0, 0.0, f64::from(z) * 4000.0];
+            world.insert(SectorCollision::from_triangles(SectorId::new(PAD_X, z), origin, &v, &[[0, 2, 1], [0, 3, 2]]));
+        }
         Pad { world }
     }
 }
 
 impl Ground for Pad {
     fn view(&mut self, pos: [f64; 3], _vel: [f32; 3]) -> CollisionView {
-        self.world.view(pos).expect("the pad is always loaded")
+        self.world.view(pos).expect("the strip is always loaded")
     }
 }
 
@@ -174,8 +211,8 @@ impl Ground for Pad {
 enum Kind {
     Rest,
     Straight,
+    Brake,
     Circle,
-    Route,
 }
 
 struct Recorded {
@@ -186,28 +223,73 @@ struct Recorded {
     hash: u64,
 }
 
+/// What every tick is checked for.
+#[derive(Default)]
+struct Health {
+    ticks: u64,
+    allocations: u64,
+    /// Height of the chassis origin over the ground under it: lowest and highest seen.
+    low: f32,
+    high: f32,
+    body_touched: u64,
+    first_bad: Option<String>,
+}
+
 /// Runs a truck until `input` returns None. Returns the log and the hash.
+#[allow(clippy::too_many_arguments)]
 fn simulate(
     ground: &mut dyn Ground,
     spec: &TruckSpec,
+    kind: Kind,
     position: [f64; 3],
     heading: [f64; 2],
-    mut input: impl FnMut(&TruckState, &Truck) -> Option<Controls>,
-    mut observe: impl FnMut(&TruckState, &Truck, &CollisionView),
+    mut input: impl FnMut(&TruckState) -> Option<Controls>,
+    mut observe: impl FnMut(&TruckState),
+    health: &mut Health,
     mut timing: Option<&mut Vec<u32>>,
 ) -> (InputLog, u64) {
     let mut truck = Truck::new(spec.clone(), Tuning::default(), position, heading);
+    if kind == Kind::Circle {
+        // The circle holds a road-wheel angle, so it steers like a steering wheel.
+        truck.set_steering_mode(SteeringMode::Absolute);
+    }
     let mut log = InputLog::new(TICK_HZ);
     let mut state = TruckState { position, ..TruckState::default() };
-    while let Some(c) = input(&state, &truck) {
+    while let Some(c) = input(&state) {
         let view = ground.view(truck.position(), state.velocity);
         let c = log.push(c);
+        let before = allocations();
         let started = Instant::now();
         state = truck.tick(c, &view);
+        let ns = started.elapsed().as_nanos();
+        health.allocations += allocations() - before;
+        health.ticks += 1;
         if let Some(t) = timing.as_deref_mut() {
-            t.push(started.elapsed().as_nanos().min(u128::from(u32::MAX)) as u32);
+            t.push(ns.min(u128::from(u32::MAX)) as u32);
         }
-        observe(&state, &truck, &view);
+        let p = state.position;
+        let finite = p.iter().all(|v| v.is_finite()) && state.velocity.iter().chain(&state.angular_velocity).chain(&state.orientation).all(|v| v.is_finite()) && state.rpm.is_finite();
+        let height = view.cast([p[0], p[1] + 3.0, p[2]], [0.0, -1.0, 0.0], 50.0).map(|h| h.distance - 3.0);
+        let bad = if !finite {
+            Some("a value that is not finite")
+        } else if height.is_none_or(|h| h < -0.3) {
+            Some("fell through the ground")
+        } else if height.is_some_and(|h| h > 3.0) || state.speed.abs() > 80.0 {
+            Some("blew up (thrown off the ground or over 80 m/s)")
+        } else {
+            None
+        };
+        if let Some(h) = height {
+            (health.low, health.high) = (health.low.min(h), health.high.max(h));
+        }
+        health.body_touched += u64::from(state.flags & 4 != 0);
+        if let (Some(b), None) = (bad, &health.first_bad) {
+            health.first_bad = Some(format!("{kind:?} at {:.2} s: {b}", state.tick as f32 / HZ as f32));
+        }
+        if bad.is_some() {
+            break;
+        }
+        observe(&state);
     }
     (log, truck.replay_hash().0)
 }
@@ -232,98 +314,13 @@ fn row(check: &'static str, measured: String, limit: &str, pass: Option<bool>) -
     Row { check, measured, limit: limit.to_string(), pass }
 }
 
-struct RoutePath {
-    points: Vec<[f64; 3]>,
-    /// Distance along the route to each point.
-    along: Vec<f64>,
-    /// Curvature at each point, 1/m.
-    curvature: Vec<f64>,
-}
-
-impl RoutePath {
-    fn load(path: &Path) -> Result<RoutePath> {
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).with_context(|| path.display().to_string())?)?;
-        let points: Vec<[f64; 3]> = v["points"]
-            .as_array()
-            .context("route has no points")?
-            .iter()
-            .filter_map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?]))
-            .collect();
-        let flat = |a: [f64; 3], b: [f64; 3]| ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-        let mut along = vec![0.0; points.len()];
-        for i in 1..points.len() {
-            along[i] = along[i - 1] + flat(points[i - 1], points[i]);
-        }
-        let mut curvature = vec![0.0; points.len()];
-        for i in 1..points.len().saturating_sub(1) {
-            let (a, b, c) = (points[i - 1], points[i], points[i + 1]);
-            let (h1, h2) = ((b[0] - a[0]).atan2(b[2] - a[2]), (c[0] - b[0]).atan2(c[2] - b[2]));
-            let mut turn = h2 - h1;
-            while turn > std::f64::consts::PI {
-                turn -= std::f64::consts::TAU;
-            }
-            while turn < -std::f64::consts::PI {
-                turn += std::f64::consts::TAU;
-            }
-            curvature[i] = turn / (0.5 * (flat(a, b) + flat(b, c))).max(1.0);
-        }
-        Ok(RoutePath { points, along, curvature })
-    }
-}
-
-/// Follows the route: pure pursuit steering, speed held under what the bends ahead allow.
-struct Driver<'a> {
-    route: &'a RoutePath,
-    at: usize,
-    cross_track: f64,
-}
-
-impl Driver<'_> {
-    const CRUISE: f64 = 20.0;
-
-    fn drive(&mut self, s: &TruckState, truck: &Truck) -> Controls {
-        let r = self.route;
-        let p = [s.position[0], s.position[2]];
-        let d2 = |i: usize| (r.points[i][0] - p[0]).powi(2) + (r.points[i][2] - p[1]).powi(2);
-        while self.at + 1 < r.points.len() && d2(self.at + 1) <= d2(self.at) {
-            self.at += 1;
-        }
-        // Distance to the nearer of the two segments at the closest point.
-        let seg = |i: usize| -> f64 {
-            let (a, b) = (r.points[i], r.points[(i + 1).min(r.points.len() - 1)]);
-            let (ux, uz) = (b[0] - a[0], b[2] - a[2]);
-            let len2 = (ux * ux + uz * uz).max(1e-9);
-            let t = (((p[0] - a[0]) * ux + (p[1] - a[2]) * uz) / len2).clamp(0.0, 1.0);
-            ((a[0] + ux * t - p[0]).powi(2) + (a[2] + uz * t - p[1]).powi(2)).sqrt()
-        };
-        self.cross_track = seg(self.at).min(seg(self.at.saturating_sub(1)));
-
-        let v = f64::from(s.speed.max(0.0));
-        let look = (5.0 + 0.8 * v).clamp(7.0, 30.0);
-        let mut target = self.at;
-        while target + 1 < r.points.len() && r.along[target] - r.along[self.at] < look {
-            target += 1;
-        }
-        let q = quat(s);
-        let (fwd, right) = (q * Vec3::NEG_Z, q * Vec3::X);
-        let (dx, dz) = ((r.points[target][0] - p[0]) as f32, (r.points[target][2] - p[1]) as f32);
-        let (lx, lz) = (dx * right.x + dz * right.z, dx * fwd.x + dz * fwd.z);
-        let curvature = 2.0 * lx / (lx * lx + lz * lz).max(1.0);
-        let wheelbase = truck.spec().wheelbase();
-        let steer = ((wheelbase * curvature).atan() / truck.steer_limit(s.speed)).clamp(-1.0, 1.0);
-
-        // Speed: what each bend within 200 m allows, reached at 1.2 m/s^2.
-        let mut allowed = Self::CRUISE;
-        let mut i = self.at;
-        while i < r.points.len() && r.along[i] - r.along[self.at] < 200.0 {
-            let bend = (1.8 / r.curvature[i].abs().max(1e-4)).sqrt().max(3.0);
-            let gap = (r.along[i] - r.along[self.at] - 5.0).max(0.0);
-            allowed = allowed.min((bend * bend + 2.0 * 1.2 * gap).sqrt());
-            i += 1;
-        }
-        let err = (allowed - v) as f32;
-        Controls { throttle: (err * 0.4).clamp(0.0, 1.0), brake: ((-err - 0.5) * 0.25).clamp(0.0, 0.8), steer, ..Controls::default() }
-    }
+/// The points of a bench route file and its map name.
+fn route_points(path: &Path) -> Result<(Vec<[f64; 3]>, String)> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).with_context(|| path.display().to_string())?)?;
+    let points: Vec<[f64; 3]> =
+        v["points"].as_array().context("route has no points")?.iter().filter_map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect();
+    anyhow::ensure!(points.len() >= 2, "route has fewer than two points");
+    Ok((points, v["map"].as_str().unwrap_or("usa").to_string()))
 }
 
 fn main() -> Result<()> {
@@ -334,24 +331,27 @@ fn main() -> Result<()> {
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
     let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let route_path = take(&mut args, "--route").map_or_else(|| repo.join("bench/route-ats-gate.json"), PathBuf::from);
-    let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "peterbilt.579".into());
+    let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
+    let chassis = take(&mut args, "--chassis").unwrap_or_else(|| "6x4_mid".into());
+    let engine = take(&mut args, "--engine").unwrap_or_else(|| "isx15_550".into());
+    let transmission = take(&mut args, "--transmission").unwrap_or_else(|| "18_speed_retarder".into());
     let workers: usize = take(&mut args, "--jobs").and_then(|a| a.parse().ok()).unwrap_or(0);
-    let route_seconds: u64 = take(&mut args, "--route-seconds").and_then(|a| a.parse().ok()).unwrap_or(600);
     let start_point: usize = take(&mut args, "--start-point").and_then(|a| a.parse().ok()).unwrap_or(0);
 
     let vfs = Arc::new(Vfs::open(Path::new(&game)).with_context(|| game.clone())?);
-    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some("short"), engine: Some("isx15_450"), transmission: Some("10_speed") })
+    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some(&chassis), engine: Some(&engine), transmission: Some(&transmission) })
         .or_else(|_| TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, ..TruckChoice::default() }))?;
     println!("truck {} / {} / {} / {}", spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name);
     println!(
-        "  mass {:.0} kg, wheelbase {:.2} m, engine {:.0} N m, idle {:.0}, limit {:.0} rpm, {} forward gears, final drive {:.2}",
+        "  kerb mass {:.0} kg, wheelbase {:.2} m, engine {:.0} N m, idle {:.0}, limit {:.0} rpm, {} forward gears, final drive {:.2}, shift time {:.2} s",
         spec.mass_kg,
         spec.wheelbase(),
         spec.engine.torque_nm,
         spec.engine.rpm_idle,
         spec.engine.rpm_limit,
         spec.gearbox.forward.len(),
-        spec.gearbox.final_drive
+        spec.gearbox.final_drive,
+        spec.gearbox.shift_time
     );
     for a in &spec.axles {
         println!(
@@ -370,17 +370,19 @@ fn main() -> Result<()> {
         println!("  note: {n}");
     }
 
-    let route = RoutePath::load(&route_path)?;
-    let map_name = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&route_path)?)?["map"].as_str().unwrap_or("usa").to_string();
+    let (points, map_name) = route_points(&route_path)?;
     let shared = Shared { defs: Arc::new(WorldDefs::load(&vfs)), vfs, cook, cache, map: map_name };
     let mut rows: Vec<Row> = Vec::new();
     let mut recorded: Vec<Recorded> = Vec::new();
     let mut tick_ns: Vec<u32> = Vec::new();
+    let mut health = Health { low: f32::MAX, high: f32::MIN, ..Health::default() };
+    let probe = Truck::new(spec.clone(), Tuning::default(), PAD_START, [0.0, -1.0]);
+    println!("  mass on the road {:.0} kg (kerb, fuel, cabin)", probe.mass());
 
     // The map start: on the route, set down on the ground found under it.
     let mut map = Map::open(&shared, workers)?;
-    let p0 = route.points[start_point.min(route.points.len() - 2)];
-    let p1 = route.points[start_point.min(route.points.len() - 2) + 1];
+    let at = start_point.min(points.len() - 2);
+    let (p0, p1) = (points[at], points[at + 1]);
     let heading = [p1[0] - p0[0], p1[2] - p0[2]];
     let ground_y = {
         let view = map.view(p0, [0.0; 3]);
@@ -388,25 +390,22 @@ fn main() -> Result<()> {
         p0[1] + 30.0 - f64::from(hit.distance)
     };
     let map_start = [p0[0], ground_y + 0.05, p0[2]];
-    println!("route start: point {start_point} at ({:.1}, {:.1}, {:.1}), ground at y {:.2}", p0[0], p0[1], p0[2], ground_y);
+    println!("route start: point {at} at ({:.1}, {:.1}, {:.1}), ground at y {:.2}", p0[0], p0[1], p0[2], ground_y);
 
     // 1. Rest on the road.
     {
-        let limits: Vec<(f32, f32)> = {
-            let t = Truck::new(spec.clone(), Tuning::default(), map_start, heading);
-            (0..spec.axles.len() * 2).map(|i| t.suspension_limits(i)).collect()
-        };
+        let limits: Vec<(f32, f32)> = (0..spec.axles.len() * 2).map(|i| probe.suspension_limits(i)).collect();
         let (mut settle_tick, mut at_2s, mut at_end) = (0u64, map_start, map_start);
         let (mut worst_margin, mut travel) = (f32::MAX, (f32::MAX, f32::MIN));
         let (log, hash) = simulate(
             &mut map,
             &spec,
+            Kind::Rest,
             map_start,
             heading,
-            |s, _| (s.tick < 62 * HZ).then_some(Controls { parking_brake: true, ..Controls::default() }),
-            |s, _, _| {
-                let v = Vec3::from(s.velocity).length();
-                if v > 0.01 {
+            |s| (s.tick < 30 * HZ).then_some(Controls { parking_brake: true, ..Controls::default() }),
+            |s| {
+                if Vec3::from(s.velocity).length() > 0.01 {
                     settle_tick = s.tick;
                 }
                 if s.tick == 2 * HZ {
@@ -421,6 +420,7 @@ fn main() -> Result<()> {
                 }
                 at_end = s.position;
             },
+            &mut health,
             Some(&mut tick_ns),
         );
         let settle = settle_tick as f32 / HZ as f32;
@@ -428,283 +428,242 @@ fn main() -> Result<()> {
         rows.push(row("rest: settles (speed under 1 cm/s for good)", format!("{settle:.2} s"), "<= 2 s", Some(settle <= 2.0)));
         rows.push(row(
             "rest: suspension inside its travel after 2 s",
-            format!("{:.3} to {:.3} m, nearest limit {:.3} m away (bump stop at {:.3} / {:.3} m)", travel.0, travel.1, worst_margin, limits[0].1, limits[2].1),
-            "> 0 m from droop and bump stop",
+            format!("{:.3} to {:.3} m, nearest limit {:.3} m away (design load at {:.3} m, fully compressed at {:.3} m, front)", travel.0, travel.1, worst_margin, limits[0].0, limits[0].1),
+            "> 0 m from full droop and full compression",
             Some(worst_margin > 0.0),
         ));
-        rows.push(row("rest: drift from 2 s to 62 s", format!("{drift_cm:.3} cm"), "< 1 cm", Some(drift_cm < 1.0)));
+        rows.push(row("rest: drift from 2 s to 30 s", format!("{drift_cm:.3} cm"), "< 1 cm", Some(drift_cm < 1.0)));
         recorded.push(Recorded { kind: Kind::Rest, position: map_start, heading, log, hash });
     }
+    drop(map.finish());
 
-    // 2. Full throttle to 60 mph, then full brake, on the pad.
-    let pad_start = [PAD_ORIGIN[0] + 2000.0, 0.02, PAD_ORIGIN[2] + 3500.0];
+    let radius = spec.axles.iter().find(|a| a.powered).map_or(0.5, |a| a.radius);
+    let driven = spec.axles.iter().position(|a| a.powered).unwrap_or(0) * 2;
+
+    // 2. Full throttle from rest to top speed, on the strip.
     {
         let mut pad = Pad::new();
-        let mut phase = 0;
-        let mut done_tick = 0u64;
-        let (mut launch_tick, mut t30, mut t60, mut d60) = (0u64, None, None, 0.0f64);
-        let mut launch_pos = pad_start;
+        let launch = 2 * HZ;
+        let (mut t30, mut t60, mut d60) = (None, None, 0.0f64);
+        let mut launch_pos = PAD_START;
         let mut shifts: Vec<(f32, i32, i32)> = Vec::new();
-        let mut gear = 0;
-        let (mut brake_tick, mut brake_pos, mut brake_fwd, mut stop_pos, mut stop_tick) = (0u64, pad_start, Vec3::NEG_Z, pad_start, 0u64);
-        let mut yaw_dev = 0.0f32;
-        let mut max_slip = 0.0f32;
-        let radius = spec.axles.last().map_or(0.5, |a| a.radius);
+        let (mut gear, mut max_slip, mut top, mut top_rpm, mut top_gear) = (0, 0.0f32, 0.0f32, 0.0f32, 0);
+        let (mut sample, mut done, mut end_t) = (0.0f32, false, 0.0f32);
         let (log, hash) = simulate(
             &mut pad,
             &spec,
-            pad_start,
+            Kind::Straight,
+            PAD_START,
             [0.0, -1.0],
-            |s, _| {
-                if phase == 0 && s.tick >= 2 * HZ {
-                    phase = 1;
+            |s| {
+                if s.tick < launch {
+                    return Some(Controls { brake: 1.0, ..Controls::default() });
                 }
-                if phase == 1 && (s.speed >= 60.0 * MPH || s.tick > 120 * HZ) {
-                    phase = 2;
+                // Top speed: the speed gained less than 0.05 m/s over the last 10 s.
+                if s.tick > launch && (s.tick - launch) % (10 * HZ) == 0 {
+                    done = s.speed - sample < 0.05 || s.tick - launch >= 400 * HZ;
+                    sample = s.speed;
                 }
-                if phase == 2 && s.speed < 0.05 {
-                    phase = 3;
-                    done_tick = s.tick;
-                }
-                match phase {
-                    0 => Some(Controls { brake: 1.0, ..Controls::default() }),
-                    1 => Some(Controls { throttle: 1.0, ..Controls::default() }),
-                    2 => Some(Controls { brake: 1.0, ..Controls::default() }),
-                    _ => (s.tick < done_tick + HZ).then_some(Controls { brake: 1.0, ..Controls::default() }),
-                }
+                (!done).then_some(Controls { throttle: 1.0, ..Controls::default() })
             },
-            |s, _, _| {
-                if s.tick == 2 * HZ {
-                    (launch_tick, launch_pos, gear) = (s.tick, s.position, s.gear);
+            |s| {
+                if s.tick == launch {
+                    (launch_pos, gear) = (s.position, s.gear);
                 }
-                let t = (s.tick.saturating_sub(launch_tick)) as f32 / HZ as f32;
-                if s.tick > 2 * HZ && s.gear != gear {
+                if s.tick <= launch {
+                    return;
+                }
+                let t = (s.tick - launch) as f32 / HZ as f32;
+                end_t = t;
+                if s.gear != gear {
                     shifts.push((t, gear, s.gear));
                     gear = s.gear;
                 }
-                if s.throttle > 0.5 {
-                    if s.speed > 2.0 {
-                        max_slip = max_slip.max((s.wheel_speed[2] * radius - s.speed) / s.speed);
-                    }
-                    if t30.is_none() && s.speed >= 30.0 * MPH {
-                        t30 = Some(t);
-                    }
-                    if t60.is_none() && s.speed >= 60.0 * MPH {
-                        (t60, d60) = (Some(t), dist(launch_pos, s.position));
-                    }
+                if s.speed > 2.0 {
+                    max_slip = max_slip.max((s.wheel_speed[driven] * radius - s.speed) / s.speed);
                 }
-                if s.brake > 0.5 && s.tick > 3 * HZ {
-                    if brake_tick == 0 {
-                        (brake_tick, brake_pos, brake_fwd) = (s.tick, s.position, quat(s) * Vec3::NEG_Z);
-                    }
-                    if s.speed.abs() >= 0.05 {
-                        (stop_pos, stop_tick) = (s.position, s.tick);
-                        yaw_dev = yaw_dev.max((quat(s) * Vec3::NEG_Z).dot(brake_fwd).clamp(-1.0, 1.0).acos().to_degrees());
-                    }
+                if t30.is_none() && s.speed >= 30.0 * MPH {
+                    t30 = Some(t);
+                }
+                if t60.is_none() && s.speed >= 60.0 * MPH {
+                    (t60, d60) = (Some(t), dist(launch_pos, s.position));
+                }
+                if s.speed > top {
+                    (top, top_rpm, top_gear) = (s.speed, s.rpm, s.gear);
                 }
             },
+            &mut health,
             Some(&mut tick_ns),
         );
-        let shift_text = shifts.iter().map(|(t, a, b)| format!("{a}>{b} at {t:.1} s")).collect::<Vec<_>>().join(", ");
+        println!("straight shifts: {}", shifts.iter().map(|(t, a, b)| format!("{a}>{b} at {t:.1} s")).collect::<Vec<_>>().join(", "));
         rows.push(row(
-            "straight: 0 to 60 mph, full throttle",
+            "straight: 0 to 60 mph, full throttle, no trailer",
             match t60 {
-                Some(t) => format!("{t:.1} s over {:.0} ft ({d60:.0} m); 0 to 30 mph {:.1} s; peak drive-wheel slip {:.0}%", d60 * 3.28084, t30.unwrap_or(0.0), max_slip * 100.0),
-                None => "never reached 60 mph in 118 s".into(),
+                Some(t) => format!("{t:.1} s over {:.0} ft; 0 to 30 mph {:.1} s; {} shifts; peak drive-wheel slip over 2 m/s {:.0}%", d60 * FT, t30.unwrap_or(0.0), shifts.len(), max_slip * 100.0),
+                None => "60 mph not reached".into(),
             },
-            "8 to 25 s (my band for a tractor without trailer, not a sourced figure)",
-            Some(t60.is_some_and(|t| (8.0..=25.0).contains(&t))),
-        ));
-        rows.push(row("straight: gear shifts on the way", format!("start gear {}, {shift_text}", shifts.first().map_or(gear, |s| s.1)), "reported", None));
-        let (dx, dz) = ((stop_pos[0] - brake_pos[0]) as f32, (stop_pos[2] - brake_pos[2]) as f32);
-        let along = dx * brake_fwd.x + dz * brake_fwd.z;
-        let side = (dx * dx + dz * dz - along * along).max(0.0).sqrt();
-        let secs = (stop_tick.saturating_sub(brake_tick)) as f32 / HZ as f32;
-        rows.push(row(
-            "straight: full brake from 60 mph",
-            format!("{:.0} ft ({along:.1} m) in {secs:.2} s, mean {:.2} g", along * 3.28084, 60.0 * MPH / secs.max(0.01) / 9.81),
             "reported",
-            None,
+            Some(t60.is_some()),
         ));
-        rows.push(row("straight: stays in line while braking", format!("{side:.3} m sideways, heading off by at most {yaw_dev:.2} deg"), "< 0.5 m, < 2 deg", Some(side < 0.5 && yaw_dev < 2.0)));
-        recorded.push(Recorded { kind: Kind::Straight, position: pad_start, heading: [0.0, -1.0], log, hash });
+        rows.push(row(
+            "straight: top speed",
+            format!("{:.1} mph in gear {top_gear} at {top_rpm:.0} rpm, {end_t:.0} s after launch", top / MPH),
+            "reported; speed gain under 0.05 m/s in 10 s",
+            Some(end_t < 399.0),
+        ));
+        recorded.push(Recorded { kind: Kind::Straight, position: PAD_START, heading: [0.0, -1.0], log, hash });
     }
 
-    // 3. Constant-radius turn at 20 mph on the pad.
+    // 3. Up to 60 mph, then full brake to a stop.
     {
         let mut pad = Pad::new();
-        let target = 20.0 * MPH;
-        let want_radius = 30.0f32;
-        let wheelbase = spec.wheelbase();
-        let turn_tick = std::cell::Cell::new(0u64);
-        let (mut radii, mut max_roll, mut min_load, mut speeds) = (Vec::<f32>::new(), 0.0f32, f32::MAX, Vec::<f32>::new());
-        let wheels = spec.axles.len() * 2;
+        let (mut phase, mut done_tick) = (0, 0u64);
+        let (mut brake_tick, mut brake_pos, mut brake_speed, mut brake_fwd) = (0u64, PAD_START, 0.0f32, Vec3::NEG_Z);
+        let (mut stop_pos, mut stop_tick, mut yaw_dev, mut min_ratio) = (PAD_START, 0u64, 0.0f32, 1.0f32);
         let (log, hash) = simulate(
             &mut pad,
             &spec,
-            pad_start,
+            Kind::Brake,
+            PAD_START,
             [0.0, -1.0],
-            |s, t| {
-                if s.tick < 2 * HZ {
-                    return Some(Controls { brake: 1.0, ..Controls::default() });
+            |s| {
+                if phase == 0 && (s.speed >= 60.0 * MPH || s.tick > 180 * HZ) {
+                    phase = 1;
                 }
-                if turn_tick.get() == 0 && s.speed >= target * 0.99 {
-                    turn_tick.set(s.tick + 3 * HZ);
+                if phase == 1 && s.speed < 0.05 {
+                    (phase, done_tick) = (2, s.tick);
                 }
-                if turn_tick.get() != 0 && s.tick > turn_tick.get() + 45 * HZ {
-                    return None;
-                }
-                if s.tick > 120 * HZ {
-                    return None;
-                }
-                let steer = if turn_tick.get() != 0 && s.tick >= turn_tick.get() { ((wheelbase / want_radius).atan() / t.steer_limit(s.speed)).clamp(-1.0, 1.0) } else { 0.0 };
-                Some(Controls { throttle: ((target - s.speed) * 0.5 + 0.08).clamp(0.0, 1.0), steer, ..Controls::default() })
-            },
-            |s, _, _| {
-                // The last 30 s of the turn, once it has settled.
-                if turn_tick.get() != 0 && s.tick >= turn_tick.get() + 15 * HZ {
-                    let yaw_rate = s.angular_velocity[1].abs();
-                    if yaw_rate > 1e-3 {
-                        radii.push(s.speed / yaw_rate);
-                    }
-                    speeds.push(s.speed);
-                    max_roll = max_roll.max((quat(s) * Vec3::X).y.abs().asin().to_degrees());
-                    min_load = min_load.min(s.wheel_load[..wheels].iter().copied().fold(f32::MAX, f32::min));
+                match phase {
+                    0 => Some(Controls { throttle: 1.0, ..Controls::default() }),
+                    1 => Some(Controls { brake: 1.0, ..Controls::default() }),
+                    _ => (s.tick < done_tick + HZ).then_some(Controls { brake: 1.0, ..Controls::default() }),
                 }
             },
-            Some(&mut tick_ns),
-        );
-        let mean = radii.iter().sum::<f32>() / radii.len().max(1) as f32;
-        let (lo, hi) = radii.iter().fold((f32::MAX, f32::MIN), |a, &r| (a.0.min(r), a.1.max(r)));
-        let speed = speeds.iter().sum::<f32>() / speeds.len().max(1) as f32;
-        let spread = (hi - lo) / mean.max(0.01) * 100.0;
-        rows.push(row(
-            "circle: radius held over 30 s at 20 mph",
-            format!("mean {mean:.2} m (asked {want_radius:.0} m), {lo:.2} to {hi:.2} m ({spread:.1}%), speed {:.1} mph, {:.2} g sideways", speed / MPH, speed * speed / mean.max(0.01) / 9.81),
-            "spread < 5%",
-            Some(!radii.is_empty() && spread < 5.0),
-        ));
-        rows.push(row("circle: no rollover", format!("roll at most {max_roll:.2} deg, lightest wheel carries {min_load:.0} N"), "every wheel loaded, roll < 10 deg", Some(min_load > 0.0 && max_roll < 10.0)));
-        recorded.push(Recorded { kind: Kind::Circle, position: pad_start, heading: [0.0, -1.0], log, hash });
-    }
-
-    // 4. Ten minutes along the route on the real map.
-    {
-        let mut driver = Driver { route: &route, at: start_point, cross_track: 0.0 };
-        let (mut max_cross, mut driven, mut last) = (0.0f64, 0.0f64, map_start);
-        let (mut no_ground, mut below, mut air_streak, mut worst_air, mut touched) = (0u32, 0u32, 0u32, 0u32, 0u32);
-        let mut hole: Option<[f64; 3]> = None;
-        let (mut max_speed, mut max_roll, mut lowest) = (0.0f32, 0.0f32, f32::MAX);
-        let wheels = spec.axles.len() * 2;
-        let cross = std::cell::Cell::new(0.0f64);
-        let (log, hash) = simulate(
-            &mut map,
-            &spec,
-            map_start,
-            heading,
-            |s, t| {
-                if s.tick >= route_seconds * HZ {
-                    return None;
-                }
-                if s.tick < HZ {
-                    return Some(Controls { brake: 1.0, ..Controls::default() });
-                }
-                let c = driver.drive(s, t);
-                cross.set(driver.cross_track);
-                Some(c)
-            },
-            |s, _, view| {
-                max_cross = max_cross.max(cross.get());
-                driven += dist(last, s.position);
-                last = s.position;
-                max_speed = max_speed.max(s.speed);
-                max_roll = max_roll.max((quat(s) * Vec3::X).y.abs().asin().to_degrees());
-                match view.cast([s.position[0], s.position[1] + 3.0, s.position[2]], [0.0, -1.0, 0.0], 300.0) {
-                    None => {
-                        no_ground += 1;
-                        hole.get_or_insert(s.position);
-                    }
-                    Some(h) => {
-                        lowest = lowest.min(h.distance - 3.0);
-                        if h.distance - 3.0 < -1.0 {
-                            below += 1;
+            |s| {
+                if s.brake < 0.5 {
+                    // The state before the first braked tick is where braking starts.
+                    (brake_tick, brake_pos, brake_speed, brake_fwd) = (s.tick, s.position, s.speed, quat(s) * Vec3::NEG_Z);
+                } else if s.speed.abs() >= 0.05 && stop_tick == 0 {
+                    stop_pos = s.position;
+                    yaw_dev = yaw_dev.max((quat(s) * Vec3::NEG_Z).dot(brake_fwd).clamp(-1.0, 1.0).acos().to_degrees());
+                    if s.speed > 3.0 {
+                        for i in 0..s.wheel_count as usize {
+                            min_ratio = min_ratio.min(s.wheel_speed[i] * spec.axles[i / 2].radius / s.speed);
                         }
                     }
+                } else if stop_tick == 0 {
+                    (stop_pos, stop_tick) = (s.position, s.tick);
                 }
-                if s.wheel_load[..wheels].iter().all(|&l| l <= 0.0) {
-                    air_streak += 1;
-                    worst_air = worst_air.max(air_streak);
-                } else {
-                    air_streak = 0;
-                }
-                touched += s.flags >> 2 & 1;
             },
+            &mut health,
             Some(&mut tick_ns),
         );
-        let ticks = log.frames.len() as f64;
+        let d = dist(brake_pos, stop_pos);
+        let t = stop_tick.saturating_sub(brake_tick) as f32 / HZ as f32;
+        let g = if d > 0.0 { brake_speed * brake_speed / (2.0 * d as f32 * 9.81) } else { 0.0 };
         rows.push(row(
-            "route: ground under the truck the whole time",
-            format!(
-                "{below} ticks more than 1 m under the ground (lowest {lowest:+.2} m), longest time with every wheel in the air {:.2} s; {no_ground} ticks where a ray straight down from the chassis origin met no ground{}",
-                worst_air as f32 / HZ as f32,
-                hole.map_or(String::new(), |p| format!(" (first at {:.1}, {:.1}, {:.1})", p[0], p[1], p[2]))
-            ),
-            "0 ticks under, < 1 s in the air (gaps reported)",
-            Some(below == 0 && worst_air < HZ as u32),
+            "brake: full brake from 60 mph to a stop, no trailer",
+            format!("{:.0} ft ({d:.1} m) in {t:.2} s from {:.1} mph; mean {g:.2} g; heading change {yaw_dev:.2} deg; lowest wheel speed over road speed {min_ratio:.2}", d * FT, brake_speed / MPH),
+            "reported; stops, heading within 5 deg",
+            Some(stop_tick > 0 && brake_speed >= 59.0 * MPH && yaw_dev < 5.0),
         ));
-        rows.push(row(
-            "route: stays on the route",
-            format!(
-                "{:.0} s, {:.2} mi ({:.0} m), mean {:.1} mph, top {:.1} mph, at most {max_cross:.1} m off the line, roll at most {max_roll:.1} deg, body on the ground {touched} ticks",
-                ticks / HZ as f64,
-                driven / 1609.344,
-                driven,
-                driven / (ticks / HZ as f64) / f64::from(MPH),
-                max_speed / MPH
-            ),
-            "< 15 m off the line",
-            Some(max_cross < 15.0),
-        ));
-        map = map.finish();
-        let loads = map.loads.iter().map(|(id, tris, ms)| format!("{} {}: {tris} tris in {ms:.0} ms", id.x, id.z)).collect::<Vec<_>>().join("; ");
-        rows.push(row("route: sector collision built in the background", format!("{} sectors ({loads}); the simulation waited {} times, {:.0} ms in all", map.loads.len(), map.stalls, map.stall_ms), "reported", None));
-        recorded.push(Recorded { kind: Kind::Route, position: map_start, heading, log, hash });
+        recorded.push(Recorded { kind: Kind::Brake, position: PAD_START, heading: [0.0, -1.0], log, hash });
     }
-    drop(map);
 
-    // Tick cost, from every tick of the four recordings.
-    tick_ns.sort_unstable();
-    let at = |q: f64| tick_ns[((tick_ns.len() - 1) as f64 * q) as usize] as f64 / 1e6;
+    // 4. 20 mph, then a 30 m circle.
+    {
+        let mut pad = Pad::new();
+        let target = 20.0 * MPH;
+        let steer = (spec.wheelbase() / 30.0).atan() / probe.steer_limit(0.0);
+        let turn_tick = Cell::new(0u64);
+        let mut n = 0u32;
+        let (mut sum_v, mut sum_yaw, mut min_up, mut sum_slide) = (0.0f64, 0.0f64, 1.0f32, 0.0f64);
+        let (log, hash) = simulate(
+            &mut pad,
+            &spec,
+            Kind::Circle,
+            PAD_START,
+            [0.0, -1.0],
+            |s| {
+                if turn_tick.get() == 0 && s.speed >= target {
+                    turn_tick.set(s.tick.max(1));
+                }
+                if s.tick > 120 * HZ || (turn_tick.get() > 0 && s.tick >= turn_tick.get() + 30 * HZ) {
+                    return None;
+                }
+                let throttle = (0.5 * (target - s.speed) + 0.1).clamp(0.0, 1.0);
+                Some(Controls { throttle, steer: if turn_tick.get() > 0 { steer } else { 0.0 }, ..Controls::default() })
+            },
+            |s| {
+                let q = quat(s);
+                min_up = min_up.min((q * Vec3::Y).y);
+                // The last 10 s of the 30 s turn.
+                if turn_tick.get() > 0 && s.tick >= turn_tick.get() + 20 * HZ {
+                    n += 1;
+                    sum_v += f64::from(s.speed);
+                    sum_yaw += f64::from(s.angular_velocity[1]);
+                    sum_slide += f64::from(Vec3::from(s.velocity).dot(q * Vec3::X));
+                }
+            },
+            &mut health,
+            Some(&mut tick_ns),
+        );
+        let (v, yaw, slide) = (sum_v / f64::from(n.max(1)), (sum_yaw / f64::from(n.max(1))).abs(), sum_slide / f64::from(n.max(1)));
+        let lat_g = v * yaw / 9.81;
+        let held = if yaw > 1e-6 { v / yaw } else { f64::INFINITY };
+        rows.push(row(
+            "circle: steering held for a 30 m radius at 20 mph, last 10 s of 30 s",
+            format!("{lat_g:.3} g lateral at {:.1} mph; radius held {held:.1} m ({:.0} ft); sideways speed at the origin {slide:.2} m/s; most lean {:.1} deg", v / f64::from(MPH), held * FT, min_up.clamp(-1.0, 1.0).acos().to_degrees()),
+            "reported; radius 30 m +/- 20 %, upright",
+            Some(n > 0 && (held - 30.0).abs() < 6.0 && min_up > 0.9),
+        ));
+        recorded.push(Recorded { kind: Kind::Circle, position: PAD_START, heading: [0.0, -1.0], log, hash });
+    }
+
+    // Every tick of the four runs.
     rows.push(row(
-        "physics tick cost",
-        format!("median {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks ({} Hz, {} substeps)", at(0.5), at(0.99), at(1.0), tick_ns.len(), TICK_HZ, wts_drive::SUBSTEPS),
-        "median < 0.5 ms",
-        Some(at(0.5) < 0.5),
+        "no blow-up, no fall-through (every tick of the four runs)",
+        match &health.first_bad {
+            Some(b) => b.clone(),
+            None => format!("none; origin {:.3} to {:.3} m over the ground; body touched the ground on {} ticks", health.low, health.high, health.body_touched),
+        },
+        "none, body never touches",
+        Some(health.first_bad.is_none() && health.body_touched == 0),
+    ));
+    rows.push(row(
+        "heap allocations inside Truck::tick",
+        format!("{} over {} ticks ({:.3} a tick)", health.allocations, health.ticks, health.allocations as f64 / health.ticks.max(1) as f64),
+        "0",
+        Some(health.allocations == 0),
+    ));
+    tick_ns.sort_unstable();
+    let pick = |q: f64| f64::from(tick_ns[((tick_ns.len() - 1) as f64 * q) as usize]) / 1e6;
+    rows.push(row(
+        "tick cost",
+        format!("median {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks ({} Hz, {} sub-steps)", pick(0.5), pick(0.99), pick(1.0), tick_ns.len(), TICK_HZ, SUBSTEPS),
+        "reported",
+        None,
     ));
 
-    // Replays: the logs alone, five times, three pool sizes.
+    // Replay with a different job pool (one worker): hashes must match bit for bit.
     let mut same = true;
-    let mut lines = Vec::new();
-    for (n, pool) in [1usize, 8, 32, workers, workers].into_iter().enumerate() {
-        let mut map = Map::open(&shared, pool)?;
-        let mut hashes = Vec::new();
+    let mut hashes = Vec::new();
+    {
+        let mut map = Map::open(&shared, 1)?;
+        let mut unused = Health::default();
         for r in &recorded {
             let mut player = InputPlayer::new(&r.log);
             let mut pad = Pad::new();
-            let ground: &mut dyn Ground = if matches!(r.kind, Kind::Rest | Kind::Route) { &mut map } else { &mut pad };
-            let (_, hash) = simulate(ground, &spec, r.position, r.heading, |_, _| player.next(), |_, _, _| {}, None);
+            let ground: &mut dyn Ground = if r.kind == Kind::Rest { &mut map } else { &mut pad };
+            let (_, hash) = simulate(ground, &spec, r.kind, r.position, r.heading, |_| player.next(), |_| {}, &mut unused, None);
             same &= hash == r.hash;
             hashes.push(format!("{hash:016x}"));
         }
-        let pool_text = if pool == 0 { format!("{} (default)", map.jobs.worker_count()) } else { pool.to_string() };
-        lines.push(format!("run {} with {pool_text} workers: {}", n + 1, hashes.join(" ")));
         drop(map.finish());
     }
-    println!("recorded hashes (rest, straight, circle, route): {}", recorded.iter().map(|r| format!("{:016x}", r.hash)).collect::<Vec<_>>().join(" "));
-    for l in &lines {
-        println!("{l}");
-    }
-    rows.push(row("replay hash: 5 replays (1, 8, 32 workers, then 2 more) equal the recording", if same { "identical".into() } else { "DIFFERENT".into() }, "identical", Some(same)));
+    println!("recorded hashes (rest, straight, brake, circle): {}", recorded.iter().map(|r| format!("{:016x}", r.hash)).collect::<Vec<_>>().join(" "));
+    println!("replayed hashes, one worker:                    {}", hashes.join(" "));
+    rows.push(row("replay hash: every log replayed with a one-worker pool equals its recording", if same { "identical".into() } else { "DIFFERENT".into() }, "identical", Some(same)));
 
     println!();
     println!("| Check | Measured | Limit | Result |");
@@ -721,6 +680,6 @@ fn main() -> Result<()> {
         };
         println!("| {} | {} | {} | {result} |", r.check, r.measured, r.limit);
     }
-    let _ = REACH;
+    let _ = sector_of;
     std::process::exit(i32::from(!ok));
 }

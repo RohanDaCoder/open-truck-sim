@@ -4,17 +4,18 @@
 //! tire models of the local install: nothing is stored in the repo.
 //!
 //! Sources (public):
-//! - `.sii` units: SCS modding wiki, "Units" and "Documentation/Engine/Units"
-//!   pages for `accessory_chassis_data`, `accessory_engine_data`,
-//!   `accessory_transmission_data` and `physics_data`.
+//! - `.sii` units: SCS modding wiki, "Documentation/Engine/Units" pages for
+//!   `accessory_engine_data`, `accessory_transmission_data`,
+//!   `accessory_chassis_data`, `accessory_wheel_data`. `physics_data` has no
+//!   wiki page; its field names are the ones in the game's own
+//!   `def/vehicle/physics.sii`.
 //! - `.pmg` header, part table and locators (version 0x15): SCS modding wiki
 //!   "PMG" page and the open ConverterPIX project. A locator record is 44
 //!   bytes: name token, position, scale, rotation, hookup offset.
 //!
-//! What the files do not hold, and is therefore assumed elsewhere in this
-//! crate (see [`crate::truck::Tuning`]): centre-of-mass height, inertia,
-//! spring and damper rates, tire curve, engine inertia and friction, brake
-//! torque.
+//! A field a file leaves out takes the default the drivetrain spec lists
+//! (sections 1.1 to 1.7); the load-time corrections of its section 3.2 are
+//! applied here.
 
 use anyhow::{Context, Result, bail, ensure};
 use wts_formats::defs::units;
@@ -34,14 +35,22 @@ pub struct AxleSpec {
     pub half_track: f32,
     /// Tire radius, from the tire model's box.
     pub radius: f32,
+    /// Tire width, from the tire model's box (both tires of a dual).
+    pub width: f32,
     /// Two tires a side (from the tire model's width).
     pub dual: bool,
     pub powered: bool,
     pub steered: bool,
     /// `kerb_weight[]`: mass carried by this axle with the truck empty, kg.
     pub kerb_load_kg: f32,
-    /// `residual_travel[]`, metres. Used as the bump travel left at kerb weight.
+    /// `residual_travel[]`, metres.
     pub residual_travel: f32,
+    /// `suspension_damping_factor[]`, when the chassis sets it.
+    pub damping_factor: Option<f32>,
+    /// `brake_rotor_diameter[]`, when the chassis sets it.
+    pub brake_rotor_diameter: Option<f32>,
+    /// `disc_brake[]`.
+    pub disc_brake: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,15 +60,31 @@ pub struct EngineSpec {
     pub torque_nm: f32,
     /// `torque_curve[]`: (rpm, fraction of peak), rising rpm.
     pub curve: Vec<(f32, f32)>,
+    /// `volume`, liters.
+    pub volume: f32,
+    /// `resistance_torque`, N m at 2000 rev/min.
+    pub resistance_torque: f32,
     pub rpm_idle: f32,
     pub rpm_limit: f32,
+    pub rpm_limit_hysteresis: f32,
     pub rpm_limit_neutral: f32,
-    /// `rpm_range_power`: where the engine makes its power, used for full-throttle shifts.
-    pub rpm_range_power: (f32, f32),
-    /// `rpm_range_high_gear`: the cruising band, used for light-throttle shifts.
+    pub rpm_limit_neutral_hysteresis: f32,
+    /// Automatic downshift and upshift speeds: low gears, high gears, power, engine brake.
+    pub rpm_range_low_gear: (f32, f32),
     pub rpm_range_high_gear: (f32, f32),
-    /// `engine_brake`: strength of the engine brake (not used yet).
+    pub rpm_range_power: (f32, f32),
+    pub rpm_range_engine_brake: (f32, f32),
+    /// `engine_brake`: strength relative to an exhaust brake of the same size.
     pub engine_brake: f32,
+    pub engine_brake_positions: u32,
+    /// `flywheel_inertia`, kg m^2.
+    pub flywheel_inertia: f32,
+    /// `drivetrain_loss`, N m taken off the peak torque.
+    pub drivetrain_loss: f32,
+    /// `engine_aspiration` is `turbocharger`.
+    pub turbo: bool,
+    /// `type` is `electric` (not simulated: the diesel path is used).
+    pub electric: bool,
 }
 
 impl EngineSpec {
@@ -78,12 +103,6 @@ impl EngineSpec {
         }
         c[c.len() - 1].1 * self.torque_nm
     }
-
-    /// Lowest rpm at which the curve is at its highest.
-    pub fn peak_torque_rpm(&self) -> f32 {
-        let top = self.curve.iter().map(|p| p.1).fold(0.0, f32::max);
-        self.curve.iter().find(|p| p.1 >= top).map_or(self.rpm_idle * 1.7, |p| p.0)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,22 +114,72 @@ pub struct GearboxSpec {
     pub reverse: Vec<f32>,
     /// `differential_ratio`.
     pub final_drive: f32,
+    /// `shift_time`, seconds.
+    pub shift_time: f32,
+    /// `retarder`: number of levels.
+    pub retarder: u32,
+    /// `transmission_class` is `standard` (else heavy).
+    pub standard_class: bool,
+    /// `stall_torque_ratio`; above 0 means a torque converter (not simulated).
+    pub stall_torque_ratio: f32,
 }
 
-/// Values of `def/vehicle/physics.sii` this crate uses.
+/// `suspension_class` of the chassis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspensionClass {
+    Heavy,
+    Bus,
+    Standard,
+    Sport,
+}
+
+/// Values of `def/vehicle/physics.sii` this crate uses. A field the file
+/// leaves out has the game's built-in value (spec 1.7, "compiled").
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsSii {
-    /// `air_resistance`: drag force is this times speed squared (N, m/s).
-    pub air_resistance: f32,
-    /// `brake_balance`: front brakes are stronger by this factor.
-    pub brake_balance: f32,
-    /// `brake_torque_factor`.
+    pub steering_speed_coef: f32,
+    pub steering_angle_coef: f32,
+    pub steering_ratio_coef: f32,
+    /// `steering_sensitivity_multiplier_*`: at 0 km/h, at 100 km/h, minimum, maximum.
+    pub steering_sensitivity: [f32; 4],
     pub brake_torque_factor: f32,
+    pub braking_curve_peak_rel: f32,
+    pub brake_characteristic_rpm: f32,
+    pub brake_balance: f32,
+    pub max_brake_temperature: f32,
+    pub brake_cooling_rate: f32,
+    pub brake_friction_warming_rate: f32,
+    pub cabin_mass: f32,
+    pub damping_scaling_front_factor: f32,
+    pub damping_scaling_rear_factor: f32,
+    pub sway_bar_stiffness_factor: f32,
+    pub thrust_characteristic_viscosity_factor: f32,
+    pub transmission_viscosity_factor: f32,
+    pub transmission_viscosity_retarder_factor: f32,
+    pub wheel_viscosity_factor: f32,
+    pub clutch_viscosity_factor: f32,
+    pub clutch_connected_viscosity_factor: f32,
+    pub inertia_scaling_const: f32,
+    pub transmission_rel_flywheel_inertia: f32,
+    /// Drag force is this times speed squared (N, m/s).
+    pub air_resistance: f32,
+    /// `bristle_stiffness_*_factor`, `bristle_damping_*_factor`, `slip_*_factor`: longitudinal, lateral.
+    pub bristle_stiffness: [f32; 2],
+    pub bristle_damping: [f32; 2],
+    pub slip: [f32; 2],
+}
+
+/// Means of the truck's tire files (`accessory_wheel_data`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TireSpec {
+    pub roll_resistance: f32,
+    pub grip_factor: f32,
+    pub wet_grip: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TruckSpec {
-    /// Folder name under `def/vehicle/truck`, for example `peterbilt.579`.
+    /// Folder name under `def/vehicle/truck`, for example `kenworth.w900`.
     pub truck: String,
     pub chassis: String,
     /// Sum of the axle kerb weights, kg.
@@ -120,6 +189,17 @@ pub struct TruckSpec {
     pub engine: EngineSpec,
     pub gearbox: GearboxSpec,
     pub physics: PhysicsSii,
+    pub tires: TireSpec,
+    /// `cog_height`, metres (0.9 when the chassis has none).
+    pub cog_height: f32,
+    /// Chassis `air_resistance`, when it sets one.
+    pub air_resistance: Option<f32>,
+    /// `max_steering_angle`, degrees.
+    pub max_steering_angle: f32,
+    pub sway_bar_stiffness: f32,
+    pub suspension_class: SuspensionClass,
+    /// `tank_size`, liters.
+    pub tank_liters: f32,
     /// Box of the chassis model (model frame).
     pub body_min: [f32; 3],
     pub body_max: [f32; 3],
@@ -270,13 +350,19 @@ impl TruckSpec {
             sets.values().find(|s| s.len() == kerb.len() * 2).cloned().with_context(|| format!("{model}: no wheel locator set with {} axles", kerb.len()))?
         };
 
-        let tire = |slot: &str| -> Result<(f32, bool)> {
+        let tire = |slot: &str| -> Result<(f32, f32, [f32; 3])> {
             let path = pick(vfs, "def/vehicle", &data, slot, None)?;
             let u = unit(vfs, &path, "accessory_wheel_data")?;
             let (min, max) = model_box(vfs, u.get("model").with_context(|| format!("{path}: no model"))?)?;
-            Ok(((max[1] - min[1]).max(max[2] - min[2]) * 0.5, max[0] - min[0] > 0.45))
+            let label = [num(&u, "roll_resistance").unwrap_or(5.5), num(&u, "grip_factor").unwrap_or(1.0), num(&u, "wet_grip").unwrap_or(1.0)];
+            Ok(((max[1] - min[1]).max(max[2] - min[2]) * 0.5, max[0] - min[0], label))
         };
         let (front_tire, rear_tire) = (tire("f_tire")?, tire("r_tire")?);
+        let tires = TireSpec {
+            roll_resistance: (front_tire.2[0] + rear_tire.2[0]) * 0.5,
+            grip_factor: (front_tire.2[1] + rear_tire.2[1]) * 0.5,
+            wet_grip: (front_tire.2[2] + rear_tire.2[2]) * 0.5,
+        };
 
         let mut axles = Vec::new();
         for front in [true, false] {
@@ -288,68 +374,194 @@ impl TruckSpec {
                 if p.len() != 2 {
                     bail!("{model}: an axle with {} wheel locators", p.len());
                 }
-                let (radius, dual) = if front { front_tire } else { rear_tire };
+                let (radius, width, _) = if front { front_tire } else { rear_tire };
                 axles.push(AxleSpec {
                     z: (p[0][2] + p[1][2]) * 0.5,
                     y: (p[0][1] + p[1][1]) * 0.5,
                     half_track: (p[0][0] - p[1][0]).abs() * 0.5,
                     radius,
-                    dual,
+                    width,
+                    dual: width > 0.45,
                     powered: false,
-                    steered: front,
+                    steered: false,
                     kerb_load_kg: 0.0,
                     residual_travel: 0.1,
+                    damping_factor: None,
+                    brake_rotor_diameter: None,
+                    disc_brake: false,
                 });
             }
         }
         axles.sort_by(|a, b| a.z.total_cmp(&b.z));
+        // `steerable_axle[]`: anything but `false` steers; with no array the first axle does (spec 7.6).
+        let steerable: Vec<bool> = chassis.all("steerable_axle").map(|v| v.trim() != "false").collect();
+        let damping = nums(&chassis, "suspension_damping_factor");
+        let rotors = nums(&chassis, "brake_rotor_diameter");
+        let discs: Vec<bool> = chassis.all("disc_brake").map(|v| matches!(v.trim(), "true" | "1")).collect();
         for (i, a) in axles.iter_mut().enumerate() {
             a.kerb_load_kg = kerb[i];
             a.powered = powered.get(i).copied().unwrap_or(i > 0);
+            a.steered = if steerable.is_empty() { i == 0 } else { steerable.get(i).copied().unwrap_or(false) };
             a.residual_travel = residual.get(i).copied().unwrap_or(0.1);
+            a.damping_factor = damping.get(i).copied();
+            a.brake_rotor_diameter = rotors.get(i).copied().filter(|d| *d > 0.0);
+            a.disc_brake = discs.get(i).copied().unwrap_or(false);
         }
 
         let engine_path = pick(vfs, &base, &data, "engine", choice.engine)?;
         let e = unit(vfs, &engine_path, "accessory_engine_data")?;
         let mut curve: Vec<(f32, f32)> = e.all("torque_curve").filter_map(pair).collect();
         curve.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let rpm_limit = num(&e, "rpm_limit").unwrap_or(2100.0);
         if curve.is_empty() {
-            notes.push("engine has no torque_curve: flat torque assumed".into());
-            curve = vec![(300.0, 0.5), (1000.0, 1.0), (rpm_limit, 0.8), (rpm_limit + 400.0, 0.0)];
+            notes.push("engine has no torque_curve: the built-in curve is used".into());
+            curve = vec![(0.0, 0.0), (440.0, 0.5), (1000.0, 1.0), (1300.0, 1.0), (1900.0, 0.77), (2400.0, 0.4), (2600.0, 0.0)];
         }
+        let kind = e.get("type").map_or("diesel", str::trim).trim_matches('"').to_string();
+        let electric = kind == "electric";
+        if electric {
+            notes.push("electric engine: simulated with the diesel path".into());
+        }
+        // Load-time corrections, spec 3.2.
+        let mut torque_nm = num(&e, "torque").unwrap_or(0.0);
+        if torque_nm <= 0.0 {
+            torque_nm = 2000.0;
+        }
+        let mut volume = num(&e, "volume").unwrap_or(0.0);
+        if volume <= 0.8 {
+            volume = if kind == "petrol" { 2.0 } else { 12.0 };
+        }
+        let mut resistance_torque = num(&e, "resistance_torque").unwrap_or(-1.0);
+        if resistance_torque < 0.0 {
+            resistance_torque = 20.0 * volume;
+        }
+        let mut flywheel_inertia = num(&e, "flywheel_inertia").unwrap_or(-1.0);
+        if flywheel_inertia < 0.0 {
+            flywheel_inertia = 4.071505 * (volume / 12.0).max(0.2);
+        }
+        let mut drivetrain_loss = num(&e, "drivetrain_loss").unwrap_or(0.0);
+        if drivetrain_loss < 0.0 || drivetrain_loss >= torque_nm {
+            drivetrain_loss = 0.0;
+        }
+        let rpm_idle = num(&e, "rpm_idle").unwrap_or(550.0).clamp(0.0, 1200.0);
+        let rpm_limit = num(&e, "rpm_limit").unwrap_or(2500.0);
+        let band = |v: f32| v.clamp(rpm_idle, rpm_limit.max(rpm_idle));
+        let range = |key: &str, d: (f32, f32)| {
+            let r = e.get(key).and_then(pair).unwrap_or(d);
+            (band(r.0), band(r.1))
+        };
         let engine = EngineSpec {
             name: e.name.clone(),
-            torque_nm: num(&e, "torque")?,
+            torque_nm,
             curve,
-            rpm_idle: num(&e, "rpm_idle").unwrap_or(650.0),
+            volume,
+            resistance_torque,
+            rpm_idle,
             rpm_limit,
-            rpm_limit_neutral: num(&e, "rpm_limit_neutral").unwrap_or(rpm_limit),
-            rpm_range_power: e.get("rpm_range_power").and_then(pair).unwrap_or((rpm_limit * 0.75, rpm_limit)),
-            rpm_range_high_gear: e.get("rpm_range_high_gear").and_then(pair).unwrap_or((rpm_limit * 0.55, rpm_limit * 0.75)),
-            engine_brake: num(&e, "engine_brake").unwrap_or(0.0),
+            rpm_limit_hysteresis: num(&e, "rpm_limit_hysteresis").unwrap_or(0.0).max(0.0),
+            rpm_limit_neutral: band(num(&e, "rpm_limit_neutral").unwrap_or(2500.0)),
+            rpm_limit_neutral_hysteresis: num(&e, "rpm_limit_neutral_hysteresis").unwrap_or(0.0).max(0.0),
+            rpm_range_low_gear: range("rpm_range_low_gear", (700.0, 1500.0)),
+            rpm_range_high_gear: range("rpm_range_high_gear", (1000.0, 1350.0)),
+            rpm_range_power: range("rpm_range_power", (1400.0, 1900.0)),
+            rpm_range_engine_brake: range("rpm_range_engine_brake", (1500.0, 2500.0)),
+            engine_brake: num(&e, "engine_brake").unwrap_or(1.0),
+            engine_brake_positions: num(&e, "engine_brake_positions").map_or(3, |v| v as u32),
+            flywheel_inertia,
+            drivetrain_loss,
+            turbo: e.get("engine_aspiration").is_none_or(|v| v.trim().trim_matches('"') == "turbocharger"),
+            electric,
         };
 
         let gearbox_path = pick(vfs, &base, &data, "transmission", choice.transmission)?;
         let t = unit(vfs, &gearbox_path, "accessory_transmission_data")?;
-        let gearbox = GearboxSpec { name: t.name.clone(), forward: nums(&t, "ratios_forward"), reverse: nums(&t, "ratios_reverse"), final_drive: num(&t, "differential_ratio")? };
+        let gearbox = GearboxSpec {
+            name: t.name.clone(),
+            forward: nums(&t, "ratios_forward"),
+            reverse: nums(&t, "ratios_reverse"),
+            final_drive: num(&t, "differential_ratio").unwrap_or(1.0),
+            shift_time: num(&t, "shift_time").unwrap_or(1.0),
+            retarder: num(&t, "retarder").map_or(0, |v| v as u32),
+            standard_class: t.get("transmission_class").is_some_and(|v| v.trim().trim_matches('"') == "standard"),
+            stall_torque_ratio: num(&t, "stall_torque_ratio").unwrap_or(-1.0),
+        };
         ensure!(!gearbox.forward.is_empty(), "{gearbox_path}: no forward gears");
+        if gearbox.stall_torque_ratio > 0.0 {
+            notes.push("torque converter gearbox: simulated as an automatic clutch".into());
+        }
 
         let p = unit(vfs, "def/vehicle/physics.sii", "physics_data")?;
-        let physics = PhysicsSii { air_resistance: num(&p, "air_resistance").unwrap_or(3.0), brake_balance: num(&p, "brake_balance").unwrap_or(1.0), brake_torque_factor: num(&p, "brake_torque_factor").unwrap_or(1.0) };
+        let f = |key: &str, compiled: f32| num(&p, key).unwrap_or(compiled);
+        let physics = PhysicsSii {
+            steering_speed_coef: f("steering_speed_coef", 4.0),
+            steering_angle_coef: f("steering_angle_coef", 2.0),
+            steering_ratio_coef: f("steering_ratio_coef", 0.95),
+            steering_sensitivity: [
+                f("steering_sensitivity_multiplier_0kmh", 1.0),
+                f("steering_sensitivity_multiplier_100kmh", 0.4),
+                f("steering_sensitivity_multiplier_minimum", 0.2),
+                f("steering_sensitivity_multiplier_maximum", 10.0),
+            ],
+            brake_torque_factor: f("brake_torque_factor", 1.0),
+            braking_curve_peak_rel: f("braking_curve_peak_rel", 1.5),
+            brake_characteristic_rpm: f("brake_characteristic_rpm", 250.0),
+            brake_balance: f("brake_balance", 1.1),
+            max_brake_temperature: f("max_brake_temperature", 200.0),
+            brake_cooling_rate: f("brake_cooling_rate", 0.01),
+            brake_friction_warming_rate: f("brake_friction_warming_rate", 4.0),
+            cabin_mass: f("cabin_mass", 650.0),
+            damping_scaling_front_factor: f("damping_scaling_front_factor", 0.68),
+            damping_scaling_rear_factor: f("damping_scaling_rear_factor", 1.25),
+            sway_bar_stiffness_factor: f("sway_bar_stiffness_factor", 2.0),
+            thrust_characteristic_viscosity_factor: f("thrust_characteristic_viscosity_factor", 1.0),
+            transmission_viscosity_factor: f("transmission_viscosity_factor", 1.0),
+            transmission_viscosity_retarder_factor: f("transmission_viscosity_retarder_factor", 1.0),
+            wheel_viscosity_factor: f("wheel_viscosity_factor", 1.0),
+            clutch_viscosity_factor: f("clutch_viscosity_factor", 1.0),
+            clutch_connected_viscosity_factor: f("clutch_connected_viscosity_factor", 10.0),
+            inertia_scaling_const: f("inertia_scaling_const", 1.0),
+            transmission_rel_flywheel_inertia: f("transmission_rel_flywheel_inertia", 0.5),
+            air_resistance: f("air_resistance", 3.0),
+            bristle_stiffness: [f("bristle_stiffness_longitudinal_factor", 1.0), f("bristle_stiffness_lateral_factor", 1.0)],
+            bristle_damping: [f("bristle_damping_longitudinal_factor", 1.0), f("bristle_damping_lateral_factor", 1.0)],
+            slip: [f("slip_longitudinal_factor", 1.0), f("slip_lateral_factor", 1.0)],
+        };
 
-        Ok(TruckSpec { truck: choice.truck.to_string(), chassis: chassis.name.clone(), mass_kg: kerb.iter().sum(), axles, engine, gearbox, physics, body_min, body_max, notes })
+        let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
+        let lock = num(&chassis, "max_steering_angle").unwrap_or(40.0);
+        let suspension_class = match chassis.get("suspension_class").map_or("heavy", str::trim).trim_matches('"') {
+            "bus" => SuspensionClass::Bus,
+            "standard" => SuspensionClass::Standard,
+            "sport" => SuspensionClass::Sport,
+            _ => SuspensionClass::Heavy,
+        };
+        Ok(TruckSpec {
+            truck: choice.truck.to_string(),
+            chassis: chassis.name.clone(),
+            mass_kg: kerb.iter().sum(),
+            axles,
+            engine,
+            gearbox,
+            physics,
+            tires,
+            cog_height: if cog < 0.0 { 0.9 } else { cog },
+            air_resistance: num(&chassis, "air_resistance").ok().filter(|a| *a >= 0.0),
+            max_steering_angle: if lock <= 0.0 || lock > 70.0 { 40.0 } else { lock },
+            sway_bar_stiffness: num(&chassis, "sway_bar_stiffness").unwrap_or(1.0),
+            suspension_class,
+            tank_liters: num(&chassis, "tank_size").unwrap_or(0.0),
+            body_min,
+            body_max,
+            notes,
+        })
     }
 
-    /// Distance from the front axle to the middle of the rear axles, metres.
+    /// Distance from the frontmost steered axle to the reference line of the
+    /// steering (the mean of the non-steered axles; spec 7.6), metres.
     pub fn wheelbase(&self) -> f32 {
         let rear: Vec<f32> = self.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
-        let front = self.axles.iter().filter(|a| a.steered).map(|a| a.z).fold(f32::MAX, f32::min);
-        if rear.is_empty() { 4.0 } else { rear.iter().sum::<f32>() / rear.len() as f32 - front }
-    }
-
-    /// Where the kerb weights balance along Z (model frame).
-    pub fn com_z(&self) -> f32 {
-        self.axles.iter().map(|a| a.z * a.kerb_load_kg).sum::<f32>() / self.mass_kg
+        let steered: Vec<f32> = self.axles.iter().filter(|a| a.steered).map(|a| a.z).collect();
+        let front = steered.iter().copied().fold(f32::MAX, f32::min);
+        let reference = if rear.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { rear.iter().sum::<f32>() / rear.len() as f32 };
+        reference - front
     }
 }
