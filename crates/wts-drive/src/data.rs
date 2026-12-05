@@ -260,15 +260,15 @@ impl TruckSpec {
             let k = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
             sets.entry(k).or_default().push((front, n, l.pos, l.shown));
         }
-        let fits = |set: &Vec<(bool, u32, [f32; 3], bool)>| set.len() == kerb.len() * 2;
-        let chosen = sets
-            .values()
-            .find(|s| fits(s) && s.iter().all(|w| w.3))
-            .or_else(|| {
-                notes.push(format!("wheel set not decided by variant '{variant}': took the first set with {} axles", kerb.len()));
-                sets.values().find(|s| fits(s))
-            })
-            .with_context(|| format!("{model}: no wheel locator set with {} axles", kerb.len()))?;
+        // The wheels of this chassis are the ones in parts its variant shows
+        // (front and rear wheels can carry different suffixes).
+        let shown: Vec<(bool, u32, [f32; 3], bool)> = sets.values().flatten().filter(|w| w.3).copied().collect();
+        let chosen = if shown.len() == kerb.len() * 2 {
+            shown
+        } else {
+            notes.push(format!("wheel set not decided by variant '{variant}' ({} wheels shown): took the first set with {} axles", shown.len(), kerb.len()));
+            sets.values().find(|s| s.len() == kerb.len() * 2).cloned().with_context(|| format!("{model}: no wheel locator set with {} axles", kerb.len()))?
+        };
 
         let tire = |slot: &str| -> Result<(f32, bool)> {
             let path = pick(vfs, "def/vehicle", &data, slot, None)?;

@@ -444,9 +444,10 @@ impl Truck {
                     target = g;
                 }
             }
-        } else if now < down_rpm && self.gear > 1 {
+        } else if now < down_rpm && self.gear > start {
+            // Never below the pull-away gear: the clutch slips there instead.
             target = self.gear - 1;
-            while target > 1 && self.gear - target < 3 && rpm_in(target - 1) < up_rpm - 250.0 {
+            while target > start && self.gear - target < 3 && rpm_in(target - 1) < up_rpm - 250.0 {
                 target -= 1;
             }
         }

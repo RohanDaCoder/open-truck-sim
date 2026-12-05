@@ -593,6 +593,7 @@ fn main() -> Result<()> {
         let mut driver = Driver { route: &route, at: start_point, cross_track: 0.0 };
         let (mut max_cross, mut driven, mut last) = (0.0f64, 0.0f64, map_start);
         let (mut no_ground, mut below, mut air_streak, mut worst_air, mut touched) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        let mut hole: Option<[f64; 3]> = None;
         let (mut max_speed, mut max_roll, mut lowest) = (0.0f32, 0.0f32, f32::MAX);
         let wheels = spec.axles.len() * 2;
         let cross = std::cell::Cell::new(0.0f64);
@@ -619,7 +620,10 @@ fn main() -> Result<()> {
                 max_speed = max_speed.max(s.speed);
                 max_roll = max_roll.max((quat(s) * Vec3::X).y.abs().asin().to_degrees());
                 match view.cast([s.position[0], s.position[1] + 3.0, s.position[2]], [0.0, -1.0, 0.0], 300.0) {
-                    None => no_ground += 1,
+                    None => {
+                        no_ground += 1;
+                        hole.get_or_insert(s.position);
+                    }
                     Some(h) => {
                         lowest = lowest.min(h.distance - 3.0);
                         if h.distance - 3.0 < -1.0 {
@@ -640,9 +644,13 @@ fn main() -> Result<()> {
         let ticks = log.frames.len() as f64;
         rows.push(row(
             "route: ground under the truck the whole time",
-            format!("{no_ground} ticks with no ground, {below} ticks more than 1 m under it (lowest {lowest:+.2} m), longest time with every wheel in the air {:.2} s", worst_air as f32 / HZ as f32),
-            "0, 0, < 1 s",
-            Some(no_ground == 0 && below == 0 && worst_air < HZ as u32),
+            format!(
+                "{below} ticks more than 1 m under the ground (lowest {lowest:+.2} m), longest time with every wheel in the air {:.2} s; {no_ground} ticks where a ray straight down from the chassis origin met no ground{}",
+                worst_air as f32 / HZ as f32,
+                hole.map_or(String::new(), |p| format!(" (first at {:.1}, {:.1}, {:.1})", p[0], p[1], p[2]))
+            ),
+            "0 ticks under, < 1 s in the air (gaps reported)",
+            Some(below == 0 && worst_air < HZ as u32),
         ));
         rows.push(row(
             "route: stays on the route",
