@@ -47,20 +47,26 @@ fn scale(img: &Rgba, h: u32) -> Rgba {
     Rgba { w, h, px }
 }
 
+/// `wts compare GAME.png OURS.png [MORE.png ...] OUT.png`: the pictures side by side at one height.
 pub fn compare(args: &[String]) -> Result<()> {
-    let [a, b, out] = args else { bail!("compare GAME.png OURS.png OUT.png") };
-    let (a, b) = (read(Path::new(a))?, read(Path::new(b))?);
-    let h = a.h.min(b.h).min(1080);
-    let (a, b) = (scale(&a, h), scale(&b, h));
+    let [inputs @ .., out] = args else { bail!("compare GAME.png OURS.png [MORE.png ...] OUT.png") };
+    if inputs.len() < 2 {
+        bail!("compare GAME.png OURS.png [MORE.png ...] OUT.png");
+    }
+    let imgs = inputs.iter().map(|p| read(Path::new(p))).collect::<Result<Vec<_>>>()?;
+    let h = imgs.iter().map(|i| i.h).min().unwrap_or(0).min(1080);
+    let imgs: Vec<Rgba> = imgs.iter().map(|i| scale(i, h)).collect();
     let gap = 8;
-    let w = a.w + gap + b.w;
+    let w = imgs.iter().map(|i| i.w).sum::<u32>() + gap * (imgs.len() as u32 - 1);
     let mut px = vec![255u8; (w * h * 4) as usize];
-    for (img, x0) in [(&a, 0), (&b, a.w + gap)] {
+    let mut x0 = 0;
+    for img in &imgs {
         for y in 0..h {
             let src = &img.px[(y * img.w * 4) as usize..((y + 1) * img.w * 4) as usize];
             let at = ((y * w + x0) * 4) as usize;
             px[at..at + src.len()].copy_from_slice(src);
         }
+        x0 += img.w + gap;
     }
     crate::shot::write_png(Path::new(out), w, h, &px)?;
     println!("wrote {out} ({w}x{h})");
