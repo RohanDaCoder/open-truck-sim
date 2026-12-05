@@ -1,7 +1,7 @@
 //! The truck, following the M2 drivetrain behavior spec (a plain-language
 //! document kept outside the repo; section numbers below are its sections).
 //!
-//! Stepping (2.1 to 2.3): a fixed step of 16,666 microseconds (60 Hz), at most
+//! Stepping (2.1 to 2.3): a fimap_or(0.5, |x| x.radius * tuning.rolling_radius);ed step of 16,666 microseconds (60 Hz), at most
 //! seven steps a frame ([`FrameClock`]), and three explicit vehicle sub-steps
 //! a step. Each sub-step: steering, ground probes, suspension, powertrain
 //! (engine torque from the last sub-step's engine speed, brakes, wheel spin
@@ -104,8 +104,18 @@ pub struct Tuning {
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
     pub clutch_range: f32,
-    /// Gear the automatic pulls away in. 4.9, section 9 row 8 `[inferred]`: first.
-    pub start_gear: i32,
+    /// The automatic pulls away in the highest gear whose full-torque drive force still gives
+    /// the whole rig this acceleration, m/s2. The rule is ours (4.9, section 9 row 8 did not read
+    /// the game's). Fitted by `accel`: the stock W900 with the 18-speed and no trailer pulls
+    /// away in 5th (9.4 m/s2 by this measure), not 6th (8.0).
+    pub start_accel: f32,
+    /// Share of the gap the throttle the engine sees closes each step toward the pedal.
+    /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
+    pub throttle_follow: f32,
+    /// Rolling radius of a tire over the radius of its model's box. Fitted by `coast_gear`:
+    /// stock's road speed over engine speed in 17th gives 0.5076 m for the W900's rear tires,
+    /// whose box is 0.5136 m; the same ratio shows under power in 18th (`accel`).
+    pub rolling_radius: f32,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -151,7 +161,9 @@ impl Default for Tuning {
             abs_turn_steer: 0.05,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
-            start_gear: 1,
+            start_accel: 8.7,
+            throttle_follow: 0.5,
+            rolling_radius: 0.988,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -244,6 +256,10 @@ pub struct Truck {
     // Engine.
     engine_omega: f32,
     throttle_eff: f32,
+    /// The pedal as the engine sees it: filtered, and 0 through an automatic gear change.
+    pedal: f32,
+    /// A gear-to-gear change is under way: set when it begins, cleared once the clutch is closed again.
+    shifting: bool,
     limiter_cut: bool,
     stalled: bool,
     /// Clutch output-side speed and its filtered copy (3.7).
@@ -450,7 +466,7 @@ impl Truck {
             for side in [-1.0f32, 1.0] {
                 wheels[n] = Wheel {
                     mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
-                    radius: axle.radius,
+                    radius: axle.radius * tuning.rolling_radius,
                     l_free,
                     travel: axle.residual_travel,
                     spring,
@@ -532,6 +548,8 @@ impl Truck {
             body_points,
             engine_omega: idle,
             throttle_eff: 0.0,
+            pedal: 0.0,
+            shifting: false,
             limiter_cut: false,
             stalled: false,
             w_c: 0.0,
@@ -774,6 +792,20 @@ impl Truck {
         best
     }
 
+    /// The gear the automatic pulls away in from rest (see `Tuning::start_accel`).
+    fn start_gear(&self) -> i32 {
+        let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
+        let mass = self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass);
+        let per_ratio = self.c.t_max * self.c.final_drive / radius / mass;
+        let mut gear = 1;
+        for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
+            if ratio * per_ratio >= self.tuning.start_accel {
+                gear = i as i32 + 1;
+            }
+        }
+        gear
+    }
+
     fn driven_omega(&self) -> f32 {
         let mut sum = 0.0;
         for w in self.wheels[..self.wheel_count].iter().filter(|w| w.powered) {
@@ -783,6 +815,7 @@ impl Truck {
     }
 
     fn begin_shift(&mut self, target: i32) {
+        self.shifting = target != 0 && self.gear != 0;
         self.target_gear = target;
         self.phase = Phase::Opening;
         self.lockout = 1.5;
@@ -856,7 +889,7 @@ impl Truck {
                 let g = if want < 0 {
                     -1
                 } else if slow || speed < 0.0 {
-                    self.tuning.start_gear.clamp(1, n_max)
+                    self.start_gear()
                 } else {
                     self.gear = 1;
                     let g = self.search(1, n_max, 0.3, f, grade, speed);
@@ -869,8 +902,11 @@ impl Truck {
         }
         let rpm = self.engine_omega * RPM;
         let e = &self.spec.engine;
-        // Stopping (4.8).
-        if rpm < 0.8 * e.rpm_idle {
+        // Stopping (4.8). Not while the driver is pulling away: in `accel` stock keeps its gear
+        // from the tick the pedal goes down, where this rule alone drops ours to neutral for a
+        // moment as the closing clutch pulls the engine under 0.8 x idle.
+        let pulling_away = self.clutch > 0.0 && input.throttle > self.tuning.start_throttle && input.brake <= 0.0;
+        if rpm < 0.8 * e.rpm_idle && !pulling_away {
             self.begin_shift(0);
             return;
         }
@@ -909,6 +945,14 @@ impl Truck {
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);
+        // The throttle the engine sees. Stock takes it to 0 for the whole of an automatic gear
+        // change (from the decision until the clutch is closed again) and filters the pedal;
+        // both measured in `accel`, where the spec (4.8) had "no throttle cut" as `[inferred]`.
+        if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
+            self.shifting = false;
+        }
+        let asked = if self.shifting { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
+        self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs, self.steer, self.tuning.abs_turn_steer);
@@ -1029,7 +1073,7 @@ impl Truck {
         let rpm_e = self.engine_omega * RPM;
         let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
         let u_idle = (((e.rpm_idle - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
-        let asked = if self.tuning.anti_slip { input.throttle.clamp(0.0, 1.0).min(self.throttle_limit) } else { input.throttle.clamp(0.0, 1.0) };
+        let asked = if self.tuning.anti_slip { self.pedal.min(self.throttle_limit) } else { self.pedal };
         let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
         let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
         let hysteresis = if in_gear { e.rpm_limit_hysteresis } else { e.rpm_limit_neutral_hysteresis };
@@ -1153,7 +1197,9 @@ impl Truck {
                 self.clutch = (self.clutch + rate * H).min(1.0);
                 if self.clutch >= 1.0 {
                     self.phase = Phase::Waiting;
-                    self.wait = if self.target_gear == 0 { 0.0 } else { 0.5 * shift_time };
+                    // Out of neutral the gear engages at once: stock shows the pull-away gear on the tick
+                    // the pedal goes down (`accel`); the spec's wait is for a change between gears.
+                    self.wait = if self.target_gear == 0 || self.gear == 0 { 0.0 } else { 0.5 * shift_time };
                 }
             }
             Phase::Waiting => {
