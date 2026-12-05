@@ -1,0 +1,293 @@
+//! Lane-level navigation graph of a whole map, built from the player's install.
+//!
+//! An [`Edge`] is one drivable lane segment: a road item's lane between its two
+//! nodes, or one navigation curve of a prefab. Ferry and train links are edges
+//! without drivable geometry. Each edge lists what may follow it: lane
+//! continuations and prefab turns, and the neighbor lane of the same road
+//! ([`link`]).
+//!
+//! Storage: edges are grouped by the 4,000 m sector their first point falls in
+//! ([`SectorInfo`] gives each sector's edge and point ranges), and points are
+//! `f32` offsets from that sector's corner, so a world position is an `f64`
+//! sector origin plus a small offset and keeps its precision anywhere on the
+//! map. The file written by [`cache`] stores the same arrays.
+//!
+//! Sources of the format knowledge (see `build.rs` for the details):
+//! the SCS modding wiki (map format, prefab descriptor, unit files),
+//! ts-map (MIT), ConverterPIX (LGPL-3.0) and truckermudgeon/maps (GPL-3.0).
+
+pub mod alt;
+pub mod build;
+pub mod cache;
+pub mod query;
+pub mod svg;
+
+use bytemuck::{Pod, Zeroable};
+
+/// Sector edge in meters.
+pub const SECTOR_SIZE: f64 = 4000.0;
+/// Cells of the nearest-lane grid along one sector edge.
+pub const CELLS: i32 = 64;
+/// Edge of one grid cell in meters.
+pub const CELL_SIZE: f64 = SECTOR_SIZE / CELLS as f64;
+pub const NONE: u32 = u32::MAX;
+
+/// [`Edge::kind`] values.
+pub mod kind {
+    /// A lane of a road item.
+    pub const ROAD: u8 = 0;
+    /// A navigation curve of a prefab.
+    pub const PREFAB: u8 = 1;
+    /// A ferry link between two ports; no drivable geometry.
+    pub const FERRY: u8 = 2;
+    /// A train link between two terminals; no drivable geometry.
+    pub const TRAIN: u8 = 3;
+}
+
+/// [`Edge::flags`] bits.
+pub mod eflag {
+    /// Road lane that runs from the item's second node to its first.
+    pub const REVERSE: u16 = 1;
+    /// Road lane of a left-hand-traffic road.
+    pub const LEFT_HAND: u16 = 2;
+    /// The road has lanes in one direction only.
+    pub const ONE_WAY: u16 = 4;
+    /// The lane's type is not one road vehicles use (rails, trams and such).
+    pub const NOT_ROAD_LANE: u16 = 8;
+    /// Nothing continues this lane.
+    pub const DEAD_END: u16 = 16;
+    /// Nothing leads into this lane.
+    pub const NO_PREDECESSOR: u16 = 32;
+    /// A continuation of this lane was matched by the wide tolerance (a merge
+    /// or a lane that starts beside the road), not end to start.
+    pub const LOOSE_LINK: u16 = 64;
+    /// The lane's item is not joined to the main network by the map's own
+    /// node topology (scenery roads, closed-off areas).
+    pub const OFF_NETWORK: u16 = 128;
+    /// The lane is in the largest group of lanes that can all reach each other
+    /// driving forward (ferry and train links included): the drivable network.
+    pub const MAIN: u16 = 256;
+    /// Driving forward from the drivable network gets to this lane.
+    pub const FROM_MAIN: u16 = 512;
+    /// Driving forward from this lane gets to the drivable network.
+    pub const TO_MAIN: u16 = 1024;
+}
+
+/// Successor entries pack an edge id (low 30 bits) with how it is reached.
+pub mod link {
+    pub const CONTINUE: u32 = 0;
+    /// The neighbor lane to the left in the direction of travel.
+    pub const CHANGE_LEFT: u32 = 1;
+    /// The neighbor lane to the right in the direction of travel.
+    pub const CHANGE_RIGHT: u32 = 2;
+    pub const SHIFT: u32 = 30;
+    pub const MASK: u32 = (1 << SHIFT) - 1;
+    pub fn edge(v: u32) -> u32 {
+        v & MASK
+    }
+    pub fn kind(v: u32) -> u32 {
+        v >> SHIFT
+    }
+}
+
+/// Prefab navigation curve flag bits, as named by SCS Blender Tools
+/// (`io_scs_tools/consts.py`, class `PNCF`) and ConverterPIX. Bits not listed
+/// here stay available raw in [`Edge::curve_flags`].
+pub mod curve {
+    pub const FORCE_NO_BLINKER: u32 = 0x0000_0004;
+    pub const RIGHT_BLINKER: u32 = 0x0000_0008;
+    pub const LEFT_BLINKER: u32 = 0x0000_0010;
+    pub const SMALL_VEHICLES: u32 = 0x0000_0020;
+    pub const LARGE_VEHICLES: u32 = 0x0000_0040;
+    pub const PRIORITY_MASK: u32 = 0x000F_0000;
+    pub const PRIORITY_SHIFT: u32 = 16;
+    pub const LOW_PROBABILITY: u32 = 0x0000_2000;
+    pub const LIMIT_DISPLACEMENT: u32 = 0x0000_4000;
+    pub const ADDITIVE_PRIORITY: u32 = 0x0000_8000;
+}
+
+/// One lane segment. 44 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Edge {
+    /// First point in [`Graph::points`].
+    pub first_point: u32,
+    /// First entry in [`Graph::succ`].
+    pub succ_start: u32,
+    /// Centerline length in meters. For ferry and train links: the crossing's
+    /// distance, never less than the straight line between the ports.
+    pub length: f32,
+    /// Index into [`Graph::items`]: the road, prefab or ferry map item.
+    pub item: u32,
+    /// Raw flag word of the prefab curve ([`curve`]); 0 for other kinds.
+    pub curve_flags: u32,
+    /// Index into [`Graph::sectors`]; points are relative to its corner.
+    pub sector: u32,
+    pub point_count: u16,
+    /// [`eflag`] bits.
+    pub flags: u16,
+    /// Road: index into [`Graph::looks`]. Prefab: name index of the prefab
+    /// model token. Ferry: name index of the destination port.
+    pub def: u16,
+    /// Road: name index of the lane type (`traffic_lane...`), else `u16::MAX`.
+    pub lane_type: u16,
+    /// Prefab curve: name index of its traffic rule token, `u16::MAX` for none.
+    pub traffic_rule: u16,
+    /// Road: lane number counted from the road's center line, 0 innermost.
+    /// Prefab: the curve's index in the descriptor.
+    pub lane: i16,
+    pub succ_count: u8,
+    /// [`kind`].
+    pub kind: u8,
+    /// Speed limit for cars in km/h, 0 where the data gives none.
+    pub speed_kph: u8,
+    /// Prefab curve: slot in the prefab's semaphore table, -1 for none.
+    pub semaphore: i8,
+    /// Speed limit for trucks in km/h, 0 where the data gives none.
+    pub truck_kph: u8,
+    /// Country id from the map node the lane starts at (`country_id` in
+    /// `def/country`), 0 for none.
+    pub country: u8,
+    pub reserved: [u8; 2],
+}
+
+impl Edge {
+    /// Priority value of a prefab curve (the four `PRIORITY_MASK` bits).
+    pub fn priority(&self) -> u32 {
+        (self.curve_flags & curve::PRIORITY_MASK) >> curve::PRIORITY_SHIFT
+    }
+    /// Blinker hint of a prefab curve: -1 left, 1 right, 0 none.
+    pub fn blinker(&self) -> i32 {
+        if self.curve_flags & curve::LEFT_BLINKER != 0 {
+            -1
+        } else if self.curve_flags & curve::RIGHT_BLINKER != 0 {
+            1
+        } else {
+            0
+        }
+    }
+    pub fn has_signal(&self) -> bool {
+        self.semaphore >= 0
+    }
+}
+
+/// The map item an edge belongs to.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct ItemInfo {
+    pub uid: u64,
+    /// Road: the road's own flag word, raw. Prefab and ferry: the item header's
+    /// flag word, raw.
+    pub flags: u32,
+    /// Road: the item header's flag word, raw. Prefab: name index of the map
+    /// item's semaphore profile (`u32::MAX` for none). Ferry: name index of the port.
+    pub aux: u32,
+}
+
+/// Road look of a road item (`def/world/road_look*.sii`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct LookInfo {
+    /// Name index of the look token.
+    pub name: u32,
+    pub lanes_left: u16,
+    pub lanes_right: u16,
+    /// `road_offset`: gap between the two directions, meters.
+    pub offset: f32,
+    /// `shoulder_size_left` / `shoulder_size_right`, -1 when absent.
+    pub shoulder_left: f32,
+    pub shoulder_right: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct SectorInfo {
+    pub x: i32,
+    pub z: i32,
+    pub edge_start: u32,
+    pub edge_count: u32,
+    pub point_start: u32,
+    pub point_count: u32,
+}
+
+/// One slot of the nearest-lane hash grid (open addressing, `count == 0` is empty).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Cell {
+    pub key: u64,
+    pub start: u32,
+    pub count: u32,
+}
+
+/// A centerline segment as the grid stores it: both ends relative to the
+/// corner of the sector the cell lies in.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Seg {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub edge: u32,
+    /// Distance along the edge at `a`.
+    pub s0: f32,
+}
+
+#[derive(Default)]
+pub struct Graph {
+    pub map: String,
+    /// Sorted by (x, z).
+    pub sectors: Vec<SectorInfo>,
+    pub edges: Vec<Edge>,
+    pub succ: Vec<u32>,
+    pub points: Vec<[f32; 3]>,
+    pub items: Vec<ItemInfo>,
+    pub looks: Vec<LookInfo>,
+    pub names: Vec<String>,
+    pub cells: Vec<Cell>,
+    pub segs: Vec<Seg>,
+    /// Landmark distances, [`alt::WIDTH`] per edge; empty when not built.
+    pub alt: Vec<f32>,
+    /// The build's table, as `wts-nav stats` prints it.
+    pub report: String,
+}
+
+impl Graph {
+    /// World position of a sector's corner (x, z).
+    #[inline]
+    pub fn origin(&self, sector: u32) -> [f64; 2] {
+        let s = &self.sectors[sector as usize];
+        [f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE]
+    }
+
+    /// The edge's centerline, relative to its sector's corner.
+    #[inline]
+    pub fn local_points(&self, edge: u32) -> &[[f32; 3]] {
+        let e = &self.edges[edge as usize];
+        &self.points[e.first_point as usize..e.first_point as usize + e.point_count as usize]
+    }
+
+    /// World position of point `i` of an edge.
+    #[inline]
+    pub fn point(&self, edge: u32, i: usize) -> [f64; 3] {
+        let e = &self.edges[edge as usize];
+        let o = self.origin(e.sector);
+        let p = self.points[e.first_point as usize + i];
+        [o[0] + f64::from(p[0]), f64::from(p[1]), o[1] + f64::from(p[2])]
+    }
+
+    /// Packed successor entries of an edge ([`link`]).
+    #[inline]
+    pub fn successors(&self, edge: u32) -> &[u32] {
+        let e = &self.edges[edge as usize];
+        &self.succ[e.succ_start as usize..e.succ_start as usize + e.succ_count as usize]
+    }
+
+    pub fn name(&self, index: u32) -> &str {
+        self.names.get(index as usize).map_or("", String::as_str)
+    }
+
+    /// Bytes held by the arrays.
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of_val as sz;
+        sz(&self.sectors[..]) + sz(&self.edges[..]) + sz(&self.succ[..]) + sz(&self.points[..]) + sz(&self.items[..]) + sz(&self.looks[..]) + sz(&self.cells[..]) + sz(&self.segs[..]) + sz(&self.alt[..])
+    }
+}

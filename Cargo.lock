@@ -2892,6 +2892,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-nav"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "wts-formats",
+ "wts-jobs",
+ "wts-trace",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "wts-render"
 version = "0.0.1"
 dependencies = [
