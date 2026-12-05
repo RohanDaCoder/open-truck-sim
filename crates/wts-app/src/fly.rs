@@ -264,7 +264,7 @@ impl Assets {
         Some(mesh)
     }
 
-    fn texture(&self, tobj: &str) -> Option<SharedTexture> {
+    pub(crate) fn texture(&self, tobj: &str) -> Option<SharedTexture> {
         let key = path_hash(tobj);
         wts_trace::load::note("texture use", key);
         if let Some(tex) = self.textures.lock().unwrap().get(&key).and_then(Weak::upgrade) {

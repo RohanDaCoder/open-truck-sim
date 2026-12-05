@@ -55,7 +55,7 @@ use wts_jobs::io::Io;
 use wts_nav::Graph;
 use wts_nav::query::LanePoint;
 use wts_render::present::Presenter;
-use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, ViewDistance};
+use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, ViewDistance};
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -123,13 +123,14 @@ Keyboard                         Gamepad
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
 --hidden   keeps the window off the screen (the frames are still presented to it).
+--truck-texture TOBJ   puts that cooked texture on the truck's painted boxes (a check that a texture format reaches the screen).
 ";
 
 // ---- the truck's shape ----------------------------------------------------
 
 /// A cube of edge 1 around the origin, one normal per face.
 fn box_mesh() -> CookedMesh {
-    let (mut pos, mut nrm, mut idx) = (Vec::with_capacity(24), Vec::with_capacity(24), Vec::with_capacity(36));
+    let (mut pos, mut nrm, mut idx, mut uvs) = (Vec::with_capacity(24), Vec::with_capacity(24), Vec::with_capacity(36), Vec::<[f32; 2]>::with_capacity(24));
     // Each face: normal n and two edges u, v with u x v = n.
     let faces: [[[f32; 3]; 3]; 6] = [
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -145,10 +146,11 @@ fn box_mesh() -> CookedMesh {
         for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             pos.push(((n + u * a + v * b) * 0.5).to_array());
             nrm.push(n.to_array());
+            // Each face shows a whole texture (only `--truck-texture` puts one on).
+            uvs.push([(a + 1.0) * 0.5, (1.0 - b) * 0.5]);
         }
         idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    let uvs = vec![[0.0f32; 2]; pos.len()];
     cook_mesh(&[MeshInput { material: 0, part: 0, positions: &pos, normals: &nrm, uvs: &uvs, indices: &idx }])
 }
 
@@ -211,9 +213,11 @@ fn diag(size: Vec3) -> [[f32; 3]; 3] {
 
 /// The truck as boxes and cylinders in the chassis frame (+X right, +Y up,
 /// -Z forward, origin on the ground), sized from the truck's data.
-fn truck_shape(spec: &TruckSpec) -> TruckShape {
+/// `paint` puts a cooked texture on the painted boxes (`--truck-texture`, a check that a texture format reaches the screen).
+fn truck_shape(spec: &TruckSpec, paint: Option<SharedTexture>) -> TruckShape {
     let material = |name: &str, tint: [f32; 3]| SharedMaterial { key: path_hash(&format!("/play/truck/{name}")), flags: 0, tint, texture: None, hidden: false };
-    let materials = vec![material("paint", [0.55, 0.06, 0.05]), material("frame", [0.12, 0.12, 0.13]), material("glass", [0.05, 0.07, 0.09]), material("tire", [0.03, 0.03, 0.03]), material("hub", [0.6, 0.6, 0.62])];
+    let painted = SharedMaterial { tint: if paint.is_some() { [1.0; 3] } else { [0.55, 0.06, 0.05] }, texture: paint, ..material("paint", [0.0; 3]) };
+    let materials = vec![painted, material("frame", [0.12, 0.12, 0.13]), material("glass", [0.05, 0.07, 0.09]), material("tire", [0.03, 0.03, 0.03]), material("hub", [0.6, 0.6, 0.62])];
     let meshes = vec![SharedMesh { key: path_hash("/play/truck/box"), data: Arc::new(box_mesh()) }, SharedMesh { key: path_hash("/play/truck/cylinder"), data: Arc::new(cylinder_mesh(24)) }];
     let mut chunk = SharedChunk::new(meshes, materials, 32, 32);
 
@@ -602,6 +606,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let script = flag(&mut args, "--script");
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
+    let truck_texture = take(&mut args, "--truck-texture");
     let spot = take(&mut args, "--spot").unwrap_or_else(|| "barstow".into());
     let at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map(|v| [v[0], v[1], v[2]]);
     let view_step: u32 = take(&mut args, "--view").map(|s| s.parse()).transpose().context("--view")?.unwrap_or(2);
@@ -761,7 +766,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     );
 
     // ---- the truck's shape, then everything around the start drawn and solid
-    let shape = truck_shape(&spec);
+    let shape = truck_shape(&spec, truck_texture.as_deref().map(|t| f.assets.texture(t).with_context(|| format!("--truck-texture {t}: not in the cook store"))).transpose()?);
     let TruckShape { chunk, wheels, cab, eye } = shape;
     let truck_chunk = f.renderer.add_dynamic(chunk)?;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
