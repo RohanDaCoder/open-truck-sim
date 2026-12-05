@@ -1,8 +1,8 @@
-# World Truck Sim: open-source truck simulator engine for ATS and ETS2 content
+# World Truck Sim: source-available truck simulator engine for ATS and ETS2 content
 
 World Truck Sim is a GPU-driven, fully multithreaded truck-driving game engine written in Rust. It plays the maps, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs, the way OpenMW plays Morrowind.
 
-Keywords: open-source truck simulator, game engine, Vulkan, GPU-driven rendering, American Truck Simulator, ATS, Euro Truck Simulator 2, ETS2, map mod, real-world map, procedural, Rust.
+Keywords: source-available truck simulator, game engine, Vulkan, GPU-driven rendering, American Truck Simulator, ATS, Euro Truck Simulator 2, ETS2, map mod, real-world map, procedural, Rust.
 
 > Not affiliated with, endorsed by or sponsored by SCS Software. Bring your own legal copy of ATS or ETS2. This repository contains no game files, and the engine reads them from your install.
 
@@ -85,13 +85,13 @@ The project follows a clean-room rule: no decompiled code, no pseudo-code from d
 
 ## License
 
-License: TBD
+License: [PolyForm Noncommercial 1.0.0](LICENSE). You may use, change and share it for noncommercial purposes, as long as you keep the Required Notice that links back to this repo. Selling it, or anything built from it, is reserved for the author.
 
 ## Support
 
 If you want to see this engine reach M5, you can support its development.
 
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20World%20Truck%20Sim-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/finalpantasy)
-[![Follow on X](https://img.shields.io/badge/X-Follow-000000?logo=x&logoColor=white)](X_LINK_TODO)
+[![Follow on X](https://img.shields.io/badge/X-Follow-000000?logo=x&logoColor=white)](https://x.com/final_pantasy)
 
 All game content and both game trademarks belong to SCS Software.
