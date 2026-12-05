@@ -2,6 +2,15 @@
 
 Read `docs/goal.md` first. It holds the goal, the performance rules and the milestones.
 
+## Every tool is Rust (owner 2026-12-04)
+
+The engine, the cooker, RE helpers, converters, test harnesses and one-off scripts are all
+written in Rust and built in release mode. No Python, not even for a quick script. Shell is
+allowed only for a few lines of glue.
+
+The one exception is Ghidra scripts. They are Java because that is Ghidra's own API.
+Anything heavy they find gets exported, and the Rust tools do the work on it.
+
 ## Clean room (this project will be public)
 
 - No SCS code goes into this repo, in any form:
