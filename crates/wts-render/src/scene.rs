@@ -38,6 +38,7 @@ struct Resolved {
     class: MaterialClass,
     tint: [f32; 3],
     texture: Option<Arc<CookedTexture>>,
+    vegetation: bool,
 }
 
 /// Loads every material and its base texture (cooked through the cache) on the jobs.
@@ -55,14 +56,15 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Resol
                 let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
                 eprintln!("mat {p} | {} | {:?} | tex {:?} {t}", m.effect, m.diffuse(), m.base_texture());
             }
-            Resolved { class: m.class(), tint: m_tint, texture }
+            let vegetation = is_vegetation(&m.effect, m.base_texture());
+            Resolved { class: m.class(), tint: m_tint, texture, vegetation }
         }
         Err(e) => {
             if std::env::var_os("WTS_VERBOSE").is_some() {
                 eprintln!("material {p}: {e:#}");
             }
             // A material that will not load is hidden, not drawn magenta.
-            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None }
+            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None, vegetation: false }
         }
     })
 }
@@ -77,10 +79,10 @@ pub struct MaterialDesc {
     pub hidden: bool,
 }
 
-/// Trees, bushes and grass are told by their material path: SCS keeps every
-/// vegetation model and its materials under a `vegetation` folder.
-fn is_vegetation(material_path: &str) -> bool {
-    material_path.contains("vegetation")
+/// Trees, bushes and grass: the `leaves` and `billboard` effects (named on the
+/// SCS modding wiki), or a base texture kept under a `vegetation` folder (trunks).
+fn is_vegetation(effect: &str, texture: Option<&str>) -> bool {
+    effect.contains(".leaves") || effect.contains(".billboard") || texture.is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
 }
 
 fn describe(resolved: &[Resolved], paths: &[String]) -> Vec<MaterialDesc> {
@@ -94,7 +96,8 @@ fn describe(resolved: &[Resolved], paths: &[String]) -> Vec<MaterialDesc> {
                 MaterialClass::Water => MAT_WATER,
                 MaterialClass::Hidden | MaterialClass::Opaque => 0,
             };
-            let veg = if is_vegetation(path) { MAT_VEG } else { 0 };
+            let _ = path;
+            let veg = if r.vegetation { MAT_VEG } else { 0 };
             MaterialDesc { flags: class | veg, tint: r.tint, texture: r.texture.clone(), hidden: matches!(r.class, MaterialClass::Hidden) }
         })
         .collect()

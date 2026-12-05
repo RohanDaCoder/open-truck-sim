@@ -22,12 +22,12 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
         float ts = 0.5 / SHADOW_RES;
         float s = 0.0;
         if (soft) {
-            for (int y = -1; y <= 1; ++y) {
-                for (int x = -1; x <= 1; ++x) {
-                    s += texture(shadow_map, vec3(uv + vec2(x, y) * ts, q.z + 0.00002));
-                }
-            }
-            s /= 9.0;
+            // Four bilinear comparison taps three quarters of a texel out: close to
+            // the 3x3 kernel's softness at under half its cost.
+            vec2 o = vec2(0.75, -0.75) * ts;
+            s = texture(shadow_map, vec3(uv + o.xx, q.z + 0.00002)) + texture(shadow_map, vec3(uv + o.xy, q.z + 0.00002))
+              + texture(shadow_map, vec3(uv + o.yx, q.z + 0.00002)) + texture(shadow_map, vec3(uv + o.yy, q.z + 0.00002));
+            s *= 0.25;
         } else {
             s = texture(shadow_map, vec3(uv, q.z + 0.00002));
         }
@@ -53,7 +53,7 @@ void main() {
     float d = dot(n, F.sun.xyz);
     // Leaves are thin: light passes through, so both sides take the sun.
     if (PASS == 1u || PASS == 3u) d = abs(d) * 0.8 + 0.2;
-    // Far vegetation takes one filtered shadow tap instead of nine.
+    // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
     vec3 amb = mix(F.ground_amb.rgb, F.sky_amb.rgb, n.y * 0.5 + 0.5);

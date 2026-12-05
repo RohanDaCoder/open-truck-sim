@@ -63,3 +63,8 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: A wake-up per submit made an empty job cost 0.5 us at 4 workers and 6 us at 31. Fix: a submit wakes a sleeper only when no awake worker is searching, the waker counts the sleeper as searching at once, and only one idle worker spins. Every idle spinner reads the queue counters, and each reader slows the submitter.
 - 2026-12-05: A test that asserts order between two jobs with no dependency edge fails at random. Give each such job its own counter.
 - 2026-12-05: Bench runs wait behind game runs in `spira-tool heavy`. Pass `--cpu` for CPU-only benches.
+- 2026-12-05: `cargo build -p wts-app -p wts-render --example chunks` builds only the example, so a bench ran the old `wts.exe` and looked like "no change". Fix: build the app in its own `cargo build -p wts-app`, and check that the bench prints a line only the new code has.
+- 2026-12-05: Vegetation cannot be told from material paths: they are hashed (`/automat/..`). Fix: use the effect name (`.leaves`, `.billboard`) and the base texture's `/vegetation/` folder; print the classified draw count (`WTS_STATS=1`) before trusting any vegetation timing.
+- 2026-12-05: An "image is the same at any origin" test fails on the sky, because clouds are fixed in the world. Fix: compare only pixels the scene covers (render the same view once with the chunk removed to find sky pixels).
+- 2026-12-05: `WTS_VALIDATE=1` fails with "Layer specified does not exist" on this PC. Fix: set `VK_LAYER_PATH` to the Vulkan SDK `Bin` folder.
+- 2026-12-05: GPU timings with other sessions' GPU jobs running swing the mean by 0.02 to 0.2 ms through spikes; p50 holds. Fix: report mean and p50, and run the bench twice.
