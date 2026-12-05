@@ -1,7 +1,7 @@
 //! `wts-cook`: the whole-map cooker.
 //!
 //! ```text
-//! wts-cook all    [--game DIR] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]
+//! wts-cook all    [--game DIR] [--defs DIR ...] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]
 //! wts-cook stats  [--cache DIR]
 //! wts-cook verify [--cache DIR] [--threads N]
 //! wts-cook ls     [--game DIR] --path DIR [--path DIR ...]
@@ -50,6 +50,8 @@ struct Args {
     threads: usize,
     /// Operands of `ls` and `refs`.
     paths: Vec<String>,
+    /// Definition folders `all` scans (default `def/world`).
+    defs: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
@@ -58,6 +60,7 @@ fn parse(args: &[String]) -> Result<Args> {
         opts: Options::default(),
         threads: 0,
         paths: Vec::new(),
+        defs: Vec::new(),
     };
     if let Some(c) = std::env::var_os("WTS_COOK_CACHE") {
         a.opts.cache = PathBuf::from(c);
@@ -73,6 +76,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--texture-max" => a.opts.texture_max = value()?.parse()?,
             "--threads" => a.threads = value()?.parse()?,
             "--path" => a.paths.push(value()?.clone()),
+            "--defs" => a.defs.push(value()?.trim_matches('/').to_string()),
             other => bail!("unknown option {other}"),
         }
     }
@@ -192,7 +196,12 @@ fn run() -> Result<i32> {
             let vfs = Vfs::open(&a.game)?;
             let opened = start.elapsed().as_secs_f64();
             let cache = a.opts.cache.clone();
-            let sum = all::cook_all(&vfs, a.opts, true)?;
+            let roots = if a.defs.is_empty() { vec!["def/world".to_string()] } else { a.defs.clone() };
+            let sum = all::cook_all_roots(&vfs, a.opts, &roots, true)?;
+            println!("{} archives mounted, {} not mounted", vfs.archive_names().len(), sum.skipped_archives.len());
+            for (name, why) in &sum.skipped_archives {
+                println!("  NOT MOUNTED {name}: {why}");
+            }
             line("models", &sum.models);
             line("materials", &sum.materials);
             line("textures", &sum.textures);

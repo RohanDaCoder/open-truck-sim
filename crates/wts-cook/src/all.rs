@@ -35,7 +35,7 @@ use crate::texture::cook_texture;
 
 /// Bumped when a reader learns a format. A failure recorded by an older
 /// revision is tried again; cooked entries are untouched, so the cache stays.
-pub const READER_REVISION: u64 = 2;
+pub const READER_REVISION: u64 = 3;
 
 fn still_valid(e: &IndexEntry) -> bool {
     e.status == STATUS_OK || e.key[0] == READER_REVISION
@@ -90,6 +90,17 @@ pub struct KindStats {
     pub seconds: f64,
 }
 
+/// One archive's row of the report: assets in the cache by kind, then the
+/// ones missing or failed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchiveStats {
+    pub models: usize,
+    pub materials: usize,
+    pub textures: usize,
+    pub missing: usize,
+    pub failed: usize,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Summary {
     pub models: KindStats,
@@ -102,6 +113,11 @@ pub struct Summary {
     pub missing: Vec<String>,
     /// (path, cause, first definition file that names it), in `missing` order.
     pub missing_causes: Vec<(String, String, String)>,
+    /// Assets by the archive they were read from. A missing asset counts for
+    /// the archive of the definition file that names it.
+    pub by_archive: BTreeMap<String, ArchiveStats>,
+    /// Archives in the game folder that were not mounted: (name, reason).
+    pub skipped_archives: Vec<(String, String)>,
     pub complete: bool,
 }
 
@@ -517,6 +533,25 @@ impl<'a> Cooker<'a> {
     }
 }
 
+/// Adds one asset to its archive's row.
+fn note(by: &mut BTreeMap<String, ArchiveStats>, vfs: &Vfs, named: &Named, kind: u8, path: &str, o: &Outcome) {
+    let archive = match o {
+        Outcome::Missing => named.named_in.get(path).and_then(|def| vfs.archive_of(def)).unwrap_or("(named by a model or a material)"),
+        _ => vfs.archive_of(path).unwrap_or("(none)"),
+    };
+    let row = by.entry(archive.to_string()).or_default();
+    match o {
+        Outcome::Missing => row.missing += 1,
+        Outcome::Failed(_) => row.failed += 1,
+        Outcome::Deferred => {}
+        _ => match kind {
+            KIND_MESH => row.models += 1,
+            KIND_MATERIAL => row.materials += 1,
+            _ => row.textures += 1,
+        },
+    }
+}
+
 fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, missing: &mut Vec<String>, path: &str, o: Outcome) {
     stats.total += 1;
     match o {
@@ -541,21 +576,38 @@ fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, mi
 
 /// Cooks everything the map definitions under `def/world` can reach.
 pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
+    cook_all_roots(vfs, opts, &["def/world".to_string()], progress)
+}
+
+/// [`cook_all`] over several definition folders (`def/vehicle` adds trucks,
+/// trailers, coaches, cars and traffic).
+pub fn cook_all_roots(vfs: &Vfs, opts: Options, roots: &[String], progress: bool) -> Result<Summary> {
     wts_trace::zone!("cook all");
     let start = Instant::now();
     let cooker = Cooker::new(vfs, opts)?;
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| cooker.watchdog(&stop, progress));
-        let out = cook_stages(vfs, &cooker, start, progress);
+        let out = cook_stages(vfs, &cooker, roots, start, progress);
         stop.store(true, Ordering::Relaxed);
         out
     })
 }
 
-fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Result<Summary> {
-    let mut sum = Summary::default();
-    let named = enumerate_defs(vfs, "def/world");
+fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, progress: bool) -> Result<Summary> {
+    let mut sum = Summary { skipped_archives: vfs.skipped_archives().to_vec(), ..Default::default() };
+    let mut named = Named::default();
+    for root in roots {
+        let n = enumerate_defs(vfs, root);
+        named.models.extend(n.models);
+        named.materials.extend(n.materials);
+        named.textures.extend(n.textures);
+        named.files_read += n.files_read;
+        named.relative += n.relative;
+        for (k, v) in n.named_in {
+            named.named_in.entry(k).or_insert(v);
+        }
+    }
     sum.enumerate_seconds = start.elapsed().as_secs_f64();
     if progress {
         eprintln!(
@@ -576,6 +628,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let mut materials = named.materials.clone();
     for (p, (o, mats)) in models.iter().zip(done) {
         materials.extend(mats);
+        note(&mut sum.by_archive, vfs, &named, KIND_MESH, p, &o);
         tally(&mut sum.models, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.models.seconds = t.elapsed().as_secs_f64();
@@ -590,6 +643,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let mut textures = named.textures.clone();
     for (p, (o, tex)) in materials.iter().zip(done) {
         textures.extend(tex);
+        note(&mut sum.by_archive, vfs, &named, KIND_MATERIAL, p, &o);
         tally(&mut sum.materials, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.materials.seconds = t.elapsed().as_secs_f64();
@@ -602,6 +656,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let textures: Vec<String> = textures.into_iter().collect();
     let done: Vec<Outcome> = textures.par_iter().map(|p| cooker.track(p, || cooker.texture(p))).collect();
     for (p, o) in textures.iter().zip(done) {
+        note(&mut sum.by_archive, vfs, &named, KIND_TEXTURE, p, &o);
         tally(&mut sum.textures, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.textures.seconds = t.elapsed().as_secs_f64();
@@ -707,6 +762,20 @@ pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
     s += "\nmissing, with cause and the first definition file that names it:\n";
     for (p, why, def) in &sum.missing_causes {
         s += &format!("{p}\t{why}\t{def}\n");
+    }
+    s += &format!("
+by archive ({}): models, materials, textures in the cache, then missing and failed
+", sum.by_archive.len());
+    for (name, a) in &sum.by_archive {
+        s += &format!("{name}	{}	{}	{}	{}	{}
+", a.models, a.materials, a.textures, a.missing, a.failed);
+    }
+    s += &format!("
+archives not mounted ({}):
+", sum.skipped_archives.len());
+    for (name, why) in &sum.skipped_archives {
+        s += &format!("{name}	{why}
+");
     }
     let path = cache.join("report.txt");
     std::fs::write(&path, s).with_context(|| path.display().to_string())

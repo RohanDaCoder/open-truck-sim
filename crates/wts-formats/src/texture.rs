@@ -180,6 +180,13 @@ pub fn sample_repeat(word: u32) -> [bool; 2] {
 /// pixel. ETS2 keeps a few old ground textures this way; ATS has none.
 pub const DXGI_R8_UNORM: u32 = 61;
 
+/// DXGI_FORMAT_R16G16_UNORM (35 in the same list): two 16-bit channels. A few
+/// ETS2 truck normal maps use it. There is no 16-bit [`Format`] yet, so each
+/// level is narrowed to RGBA8 on read: x and y keep their top 8 bits, blue and
+/// alpha are 255. That loses precision the source has; a two-channel 16-bit
+/// format in the cache would keep it.
+pub const DXGI_R16G16_UNORM: u32 = 35;
+
 /// (format, sRGB, source bytes per pixel when the level must be widened to
 /// RGBA8) for a DXGI number. R8 has no [`Format`] of its own: its levels are
 /// widened to gray RGBA8 (r, r, r, 255) on read. Showing the single channel as
@@ -188,6 +195,9 @@ pub const DXGI_R8_UNORM: u32 = 61;
 fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<usize>)> {
     if dxgi == DXGI_R8_UNORM {
         return Ok((Format::Rgba8, false, Some(1)));
+    }
+    if dxgi == DXGI_R16G16_UNORM {
+        return Ok((Format::Rgba8, false, Some(4)));
     }
     let (format, srgb) = Format::from_dxgi(dxgi).ok_or_else(|| anyhow!("DXGI format {dxgi} is not supported"))?;
     Ok((format, srgb, None))
@@ -203,6 +213,8 @@ fn source_level_size(format: Format, widen: Option<usize>, w: u32, h: u32) -> (u
 
 fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
     match widen {
+        // Two little-endian 16-bit channels: keep the high byte of each.
+        Some(4) => level.chunks_exact(4).flat_map(|p| [p[1], p[3], 255, 255]).collect(),
         Some(_) => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
         None => level,
     }

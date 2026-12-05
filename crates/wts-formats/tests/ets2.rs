@@ -52,3 +52,23 @@ fn europe_map_goes_through_every_reader() {
     assert!(c.def_empty.is_empty(), "definition files not read: {:?}", c.def_empty);
     assert!(c.ppd_total > 1000 && c.ppd_failed.is_empty(), "prefab descriptors: {:?}", &c.ppd_failed[..c.ppd_failed.len().min(5)]);
 }
+
+/// A few ETS2 truck normal maps hold two 16-bit channels (DXGI 35). They are
+/// narrowed to RGBA8: x and y in red and green, blue and alpha full.
+#[test]
+fn two_channel_16_bit_normal_map_reads() {
+    let Some(vfs) = ets2() else { return };
+    let tobj = "/vehicle/truck/mercedes_actros_2014/carpaint_normal.tobj";
+    if !vfs.contains(tobj) {
+        eprintln!("{tobj} is not in this ETS2 version: nothing checked");
+        return;
+    }
+    let t = vfs.texture(tobj, 16384).unwrap_or_else(|e| panic!("{tobj}: {e:#}"));
+    assert_eq!(t.format, Format::Rgba8);
+    assert_eq!(t.mips[0].len(), (t.width * t.height * 4) as usize);
+    assert!(t.mips[0].chunks_exact(4).all(|p| p[2] == 255 && p[3] == 255), "blue and alpha are filled");
+    // A tangent-space normal map averages near the middle value in x and y.
+    let n = (t.width * t.height) as u64;
+    let mean = |c: usize| t.mips[0].chunks_exact(4).map(|p| u64::from(p[c])).sum::<u64>() / n;
+    assert!((96..160).contains(&mean(0)) && (96..160).contains(&mean(1)), "mean x {} y {}", mean(0), mean(1));
+}
