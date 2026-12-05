@@ -45,6 +45,7 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 | Far scenery baked from one side only | ideas.md D | See ideas.md | Killed | No |
 | Sector package size after recipe storage | wts-world | Largest 1,128 MiB to 86 MiB; route cache 12 GiB to 2 GiB; cold build p95 8.6 s to 0.84 s | Done, merged | After GPU bending; ETS2 |
 | Gate route streaming | wts-world `stream_fly` | 0 late sectors, thrash 0, 2 GiB budget, smallest head start 5.7 s cold | Passes. More prefetch shows no gain on this route. | Every view-distance increase; with a truck at real speed; surprise turns; ETS2 |
+| Cook codecs: zstd 9 textures, meshoptimizer index codec plus zstd 19 meshes | wts-cook3, branch `claude/m1-cook-load-07f0e5` (not merged), `docs/bench-cook.md` there | ATS cache 11.24 to 10.26 GiB; cold cook 30.7 to 98.2 s; first gate sector read plus decode 602 to 703 ms (inside noise). LZ4 and GDeflate store more than zstd 9; GDeflate CPU decode 4 to 5 times slower. | Smaller, not faster. Read time follows request count, not bytes: 3,717 material blobs (1.3 MiB) take longer than 58 MiB of meshes. Batch small blobs next. BCn shuffle not run. | After small-blob batching; with GPU upload in the number |
 | Read backend | wts-jobs | About 281,000 unbuffered 4 KB reads/s in 3 runs; 7,000 to 13,000 in two later runs, unexplained | Unresolved variance | Before any load-time claim |
 
 ## Ledger: in progress
@@ -52,7 +53,6 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 | Item | Source | Where | Reports |
 |---|---|---|---|
 | Route-aware prefetch and memory-adaptive budget | owner; Dot 6; Muse 9, 14 | worker `wts-stream2` | four `stream_fly` runs |
-| BC7/BC5 textures, zstd against LZ4, GDeflate, zstd plus BCn shuffle, first load-time number | internal-surveys; Muse 11; Dot survey 21 | worker `wts-cook3` | baseline and after tables |
 | Truck physics from the drivetrain spec | wts-re spec | worker `wts-drive2` | `drive_test` output |
 
 ## Ledger: not tested
