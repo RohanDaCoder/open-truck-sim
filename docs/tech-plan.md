@@ -1,4 +1,4 @@
-# Haulwright: technology plan
+# Open Truck Sim: technology plan
 
 Written 2026-12-05. Read `docs/goal.md` first; this file picks the technique, crate and milestone
 for each area it lists. Every area has one recommendation, one fallback and one measurement that

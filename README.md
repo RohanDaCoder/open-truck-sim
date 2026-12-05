@@ -1,6 +1,6 @@
-# Haulwright: source-available truck sim engine for your ATS and ETS2 content
+# Open Truck Sim: a source-available truck sim engine for your ATS and ETS2 content
 
-Haulwright is a GPU-driven, fully multithreaded truck-driving game engine written in Rust. It plays the maps, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs, the way OpenMW plays Morrowind.
+Open Truck Sim is a GPU-driven, fully multithreaded truck-driving game engine written in Rust. It plays the maps, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs, the way OpenMW plays Morrowind. It is source-available and free for noncommercial use (see LICENSE); it is not open source.
 
 Keywords: source-available truck simulator, game engine, Vulkan, GPU-driven rendering, American Truck Simulator, ATS, Euro Truck Simulator 2, ETS2, map mod, real-world map, procedural, Rust.
 
@@ -19,7 +19,7 @@ It is a reimplementation, not a recompile or a decompile. No SCS code is copied 
 
 ## Screenshots
 
-![Haulwright render of a junction, a road overpass and a few buildings in desert scenery](docs/media/engine-render-junction.png)
+![Open Truck Sim render of a junction, a road overpass and a few buildings in desert scenery](docs/media/engine-render-junction.png)
 
 *A junction rendered by the engine. White patches on the ground are known gaps where ground geometry is still missing.*
 
