@@ -19,6 +19,7 @@ Rules:
 | `dot-performance-research.md` | Outside report (Dot). 15 ranked ideas, 78 candidates, 21-source survey. Strict: only a proof may remove a draw. | 2026-12-05 |
 | `muse-performance-research.html` | Outside report (Muse). 15 ranked ideas, 66 candidates, 36-source survey. | 2026-12-05 |
 | `codex-road-engine-research.md` | Outside report (Codex, first round). 15 ranked ideas, 92 candidates, 17-source survey. Every gain is an assumed scenario, not a measurement. Its search log (`work/research/road-engine/prior-art-searches.md`) was not supplied. | 2026-12-05 |
+| `gemini-1d-road-research.md` | Outside report (Gemini), pasted as text, tables flattened. 15 ranked ideas, 72 candidates, 19-source survey. Gains are modeled; its "could not verify" section arrived empty, so treat every V mark as unchecked. | 2026-12-05 |
 | `internal-surveys.md` | Our own three web surveys: libraries to borrow, rendering sources, newest techniques. | 2026-12-05 |
 | `../ideas.md` | Our own ideas with six measurements on the gate route's 46 sectors. Tool: `crates/wts-lab-ideas`. | 2026-12-05 |
 | `../materials.md` | What each SCS material effect computes, from SCS Blender Tools, and where our shading differs. | 2026-12-05 |
@@ -39,7 +40,7 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 | Curve models (roads, fences, guardrails bent along curves) dominate decode | ideas.md F; Muse 7; Dot 2, 3, 11 | 97.8% of generated-mesh decode time, 426 ms per sector; 1,690 MiB stored, 7,868 MiB decoded; worst spot needs 4,017 MiB at once | Supported. Bend on the GPU or prebake. Top of the performance list. | After GPU bending lands; after cluster LOD |
 | Terrain hides objects for a whole stretch of road | ideas.md C; Dot 4; Muse 1, 13 | 41 to 51% of in-range objects hidden from a 200 m stretch by terrain alone | Supported as an upper bound on candidates. Not a proof: sampled, terrain only. | When mirrors exist; when the real shading and alpha-tested plants are in; other regions (plains, mountains, cities) |
 | Content near the route against what the load radius holds | ideas.md A; Muse 12 | 62 to 71% of objects within 1,500 m are seen from somewhere on the route; 17 to 20% of everything loaded is ever seen | Supports road ribbons. Pruning needs every road, not one route. | Whole-network audit; after view distance grows |
-| Eviction that knows the route ahead (Belady) | ideas.md E; Muse 4; Dot 7 | A perfect oracle saves 1 load of 48 at the tightest budget | Killed at sector granularity on a one-way drive | If streaming units get smaller than a sector; on repeated or looping drives |
+| Eviction that knows the route ahead (Belady). Gemini 2 assumes 40 to 50% of the budget is stranded; our trace does not show that. | ideas.md E; Muse 4; Dot 7; Gemini 2 | A perfect oracle saves 1 load of 48 at the tightest budget | Killed at sector granularity on a one-way drive | If streaming units get smaller than a sector; on repeated or looping drives |
 | Sharing byte-identical generated meshes | ideas.md F; Dot 12 | 17 of 81,014 meshes repeat (0.6 of 7,868 MiB) | Killed for generated meshes. Models and textures already share by path; not hashed. | After GPU bending changes what is stored |
 | Far scenery baked from one side only | ideas.md D | See ideas.md | Killed | No |
 | Sector package size after recipe storage | wts-world | Largest 1,128 MiB to 86 MiB; route cache 12 GiB to 2 GiB; cold build p95 8.6 s to 0.84 s | Done, merged | After GPU bending; ETS2 |
@@ -62,32 +63,36 @@ Each row names the cheapest test the source proposes. None of these gains is est
 |---|---|---|---|
 | First drivable frame: load only what the first frames need | Dot 1; Codex 1 | Trace a cold and a warm load at a dense spot, label the longest dependency chain. Stop if under 0.5 s can move. | `wts fly` merged |
 | Exact prebaked pages for the slowest recipes (Codex: keep only those whose measured saved time per stored byte pays) | Dot 2; Codex 12 | Force prebaked pages for the worst bend-heavy sector, compare ready latency and output hashes | Decide against GPU bending first |
-| Bend curve models in a compute or vertex shader | Muse 7; ideas.md | One fence run built three ways (baked, CPU, GPU): bytes, ms, pixel diff | `wts fly` merged |
+| Bend curve models in a compute or vertex shader (Gemini: vertex pulling for fences and far strips, one compute bake for near road shared by all views) | Muse 7; ideas.md; Gemini 10 | One fence run built three ways (baked, CPU, GPU): bytes, ms, pixel diff | `wts fly` merged |
 | Recipes arriving in arc slices by first use (Codex: restart checkpoints every few spans) | Dot 3; Codex 5 | One curved fence across two sectors, identical bytes and collision at the join | After the two rows above |
-| Road-interval visibility with a proof (Codex: separating-plane test against one real blocker; Disocclusion Buffer, MIT, to find candidates) | Dot 4, 8, 9; Muse 1, 3; ideas.md 1; Codex 2 | One earth cut with three plant blocks, fuzz the camera envelope; one false negative kills it | Mirrors, alpha-tested plants, cluster LOD. Prior art: Voicu et al. 2025, Epok, two path-event patents. |
+| Road-interval visibility with a proof (Codex: separating-plane test against one real blocker; Disocclusion Buffer, MIT, to find candidates) | Dot 4, 8, 9; Muse 1, 3; ideas.md 1; Codex 2; Gemini 1 (keyframe lists every 200 m, deltas every 25 m) | One earth cut with three plant blocks, fuzz the camera envelope; one false negative kills it | Mirrors, alpha-tested plants, cluster LOD. Prior art: Voicu et al. 2025, Epok, two path-event patents. |
 | Draw lists cooked per road segment (Codex: reversible enter and leave events with checkpoints) | Muse 3; Codex 13 | Hand-build the list for the densest spot, compare CPU submit and GPU time | Same as above; level of detail depends on exact camera position |
-| Mirrors share one candidate fetch | Dot 5; Muse 2; Codex 11 | GPU timestamps for gather and compaction per view at the 11 spots | Mirrors do not exist yet |
-| Earliest-possible-need deadlines across every junction exit (Codex: exit-only work waits until the turn is committed) | Dot 6; Codex 3 | Feed logged read, decode and upload times to an event simulator, force last-frame branch changes | Lane graph merged |
+| Mirrors share one candidate fetch (Gemini: one scan emits a per-view bit mask; curb mirror tests one cell; main and wide mirror as a multiview pair) | Dot 5; Muse 2; Codex 11; Gemini 5 | GPU timestamps for gather and compaction per view at the 11 spots | Mirrors do not exist yet |
+| Earliest-possible-need deadlines across every junction exit (Codex: exit-only work waits until the turn is committed) | Dot 6; Codex 3; Gemini 6 (turn signal, lane drift and braking as early cues) | Feed logged read, decode and upload times to an event simulator, force last-frame branch changes | Lane graph merged |
 | Junction packing: shared base plus a rescue set per exit | Dot 10; Muse 14 | Page overlaps at ten forks | Lane graph merged |
-| Shader programs compiled per route in idle time | Muse 6; Dot survey 12; Codex survey 12 | Count distinct pipelines first seen on the gate route, time each compile | `wts fly` merged |
+| Shader programs compiled per route in idle time | Muse 6; Dot survey 12; Codex survey 12; Gemini 11 | Count distinct pipelines first seen on the gate route, time each compile | `wts fly` merged |
 | S3-FIFO or SIEVE in place of LRU off-route | Muse 4 | Replay recorded sector traces through LRU, S3-FIFO, SIEVE | Recorded drives; low value while Belady saves 1 of 48 |
 | Learn the player's routes | Muse 5 | Replay recorded sessions: share of loads predicted 30 s early | Playable build and real sessions. Patent US 12,066,297 needs a claims read. |
-| Idle-time pre-positioning; route tapes | Muse 10, 15; ideas.md 2, 6 | Hand-build a tape for the gate route, compare sector-ready latency | Playable build |
-| Far scenery as visual events; horizon gate (Codex: a proven hidden stretch sets the load deadline for a far landmark) | Muse 8, 13; Codex 4 | Histogram far-set size per 100 m on plains, mountain and city routes; gated byte share on the gate route | Longer view distance in the renderer |
-| Never-visible pruning over the whole road network | Muse 12 | Audit one sector from every road sample in it | Free camera and photo mode need the unpruned data |
+| Idle-time pre-positioning; route tapes | Muse 10, 15; ideas.md 2, 6; Gemini 8 | Hand-build a tape for the gate route, compare sector-ready latency | Playable build |
+| Far scenery as visual events; horizon gate (Codex: a proven hidden stretch sets the load deadline for a far landmark) | Muse 8, 13; Codex 4; Gemini 7 (horizon profile per 25 m of road; small far-only package per sector) | Histogram far-set size per 100 m on plains, mountain and city routes; gated byte share on the gate route | Longer view distance in the renderer |
+| Never-visible pruning over the whole road network (Gemini: keep stripped data in a free-camera sidecar; strip only if it also casts no visible shadow) | Muse 12; Gemini 14 | Audit one sector from every road sample in it | Free camera and photo mode need the unpruned data |
 | Meshlet codec decoded in the mesh shader; zstd dictionaries per data family | Muse 11; internal-surveys | Run both over the largest package: size and decode time | Cluster LOD decision |
 | Idle scheduling and deadline promotion of in-flight jobs | Dot 14 | Background cook plus a dense drive on 8 threads and 8 GB, compare p99 | Playable build |
-| Receiver-aware shadow caster proofs (Codex: table by road stretch and sun direction) | Dot 15; Codex 6 | Dawn, noon, dusk at an interchange with an offscreen caster | Shadow parity first |
+| Receiver-aware shadow caster proofs (Codex: table by road stretch and sun direction) | Dot 15; Codex 6; Gemini 15 (16-bit mask per sun bin) | Dawn, noon, dusk at an interchange with an offscreen caster | Shadow parity first |
 | Buffer-switch cost in our renderer | Muse survey 19 | Profile vertex buffer and descriptor rebinding per sector | `wts fly` merged |
 | Two-phase Hi-Z occlusion culling | Muse survey 31 | Check whether ours is already two-phase; test over a crest at speed | `wts fly` merged |
 | Cluster LOD, plants as instanced parts, impostors | internal-surveys | View-distance sweep at equal frame time, side by side with stock | `wts fly` merged |
-| Far layers redrawn at a speed-set rate; detail swaps while hidden; per-PC cost map | ideas.md 3, 4, 5 | See ideas.md | Renderer work; picture risk on the first one |
+| Far layers redrawn at a speed-set rate; detail swaps while hidden; per-PC cost map (Gemini 13: re-cull far rings every few meters with a padded frustum, no picture change) | ideas.md 3, 4, 5; Gemini 13 | See ideas.md | Renderer work; picture risk on the first one |
 | Bent or wind-deformed vertices computed once and shared by the main view and mirrors | Codex 7 | Count instance and LOD pairs drawn by more than one view, mirrors on and off | Mirrors; decide with GPU bending, which already produces one shared buffer |
 | Separate lifetimes for packed bytes, CPU copy and GPU copy of a span | Codex 8 | Replay a city loop at 2 GiB with three keep policies: byte-seconds held, p99, misses | GPU bending decision. Our 1,690 MiB stored against 7,868 MiB decoded says the packed copy is cheap to keep. |
 | Certificates that the stock LOD choice cannot change over a stretch | Codex 10 | One dense plant stretch: count choices fixed across the camera envelope | Stock LOD rule in the render spec |
-| Plant transforms as shared fields plus lossless residuals in small blocks | Codex 15 | Most plant-heavy sector: stored size, block decode p95, hashes equal | Nothing; compare against the `wts-cook3` compression table first |
+| Plant transforms as shared fields plus lossless residuals in small blocks (Gemini: FastLanes and ALP columns, MIT, decoded in the cull shader) | Codex 15; Gemini 9 | Most plant-heavy sector: stored size, block decode p95, hashes equal | Nothing; compare against the `wts-cook3` compression table first |
 | Small root index with first-use and dependency data ahead of sector payloads | Codex survey 10 (PMTiles) | Bytes read before the first sector is usable, before and after | First-drivable-frame trace |
 | Repair visibility proofs after a mod; spend bake time on the stretches that pay | Codex 9, 14 | One mod that removes a blocker and adds a far object, against a full recook | Visibility proofs exist |
+| Drop top mip levels no road camera can ever sample; keep them in a free-camera sidecar | Gemini 3 | Offline tool: nearest road distance and texel density per placement, sum unreachable bytes at 4K with one mip of margin. Kill under 10%. | Nothing. Texture streaming must exist before it saves VRAM. |
+| Trailer and cab inner hull stamped into mirror depth before culling | Gemini 4 | Box inside the trailer as a depth pre-pass for the side mirrors, GPU timestamps before and after. Kill under 0.08 ms. | Mirrors and a trailer |
+| Whole cooked map held compressed in spare RAM; OpenZL for structured data | Gemini 12 | Largest package through OpenZL and through zstd: size and decode time. Check the OpenZL release and license first. | `wts-cook3` compression table |
+| Boot snapshot per save point with pipeline binaries | Gemini 11 | One spot dumped to a single file, cold launch to first frame. The 0.25 to 0.5 s claim ignores everything the load trace has not measured. | First-drivable-frame trace |
 | 5,236 of 16,341 material paths named by packages not found in the cook cache | ideas.md | Classify the missing paths | Nothing; needs an owner |
 
 ## Everything retested at parity
@@ -109,5 +114,7 @@ When the side-by-side and telemetry checks pass, rerun before trusting any numbe
   (delta-PVS streaming), EP 2217882 (corridor maps with alternatives), applications
   US 2025/0037377 (precomputed cells) and US 2026/0034441 (game asset streaming), and
   US 10,062,140 (shared vertex work for multiview). No claims read.
+- Added by the Gemini report: US 11,123,634 (file read order for prefetch and storage layout).
+  It cites TruckLib for curve data; TruckLib is GPL-2.0 only and stays local-only for us.
 - Licenses the reports could not confirm: listed in each report's "could not verify" section.
   Treat those sources as ideas only.
