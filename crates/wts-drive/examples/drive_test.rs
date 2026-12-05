@@ -376,7 +376,14 @@ fn main() -> Result<()> {
     let mut recorded: Vec<Recorded> = Vec::new();
     let mut tick_ns: Vec<u32> = Vec::new();
     let mut health = Health { low: f32::MAX, high: f32::MIN, ..Health::default() };
-    let probe = Truck::new(spec.clone(), Tuning::default(), PAD_START, [0.0, -1.0]);
+    let mut probe = Truck::new(spec.clone(), Tuning::default(), PAD_START, [0.0, -1.0]);
+    // The first tick of the process is counted on its own: one-time setup shows up there.
+    let first_tick_allocations = {
+        let view = Pad::new().world.view(PAD_START).expect("the strip is always loaded");
+        let before = allocations();
+        probe.tick(Controls::default(), &view);
+        allocations() - before
+    };
     println!("  mass on the road {:.0} kg (kerb, fuel, cabin)", probe.mass());
 
     // The map start: on the route, set down on the ground found under it.
@@ -632,7 +639,7 @@ fn main() -> Result<()> {
     ));
     rows.push(row(
         "heap allocations inside Truck::tick",
-        format!("{} over {} ticks ({:.3} a tick)", health.allocations, health.ticks, health.allocations as f64 / health.ticks.max(1) as f64),
+        format!("{} over {} ticks; the first tick of the process, counted apart, made {first_tick_allocations}", health.allocations, health.ticks),
         "0",
         Some(health.allocations == 0),
     ));
