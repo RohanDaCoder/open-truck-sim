@@ -85,7 +85,7 @@ const A_DRAW: usize = 5;
 const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
-const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 32];
+const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
 const ARENA_NAME: [&str; 8] = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
 /// Descriptor binding of each array (the index array is bound as an index buffer only).
 const ARENA_BINDING: [Option<u32>; 8] = [Some(4), None, Some(5), Some(6), Some(7), Some(1), Some(2), Some(3)];

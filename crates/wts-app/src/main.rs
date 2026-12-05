@@ -336,6 +336,7 @@ fn main() -> Result<()> {
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
         "px" => compare::px(&args),
+        "regions" => compare::regions(&args),
         _ => {
             eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);

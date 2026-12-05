@@ -4,7 +4,7 @@
 
 struct DrawItem {
     uvec4 a;        // instance, material, vertex base, index base (global)
-    uvec4 b;        // meshlet base, meshlet-vertex base, meshlet-triangle base, lod count
+    uvec4 b;        // meshlet base, meshlet-vertex base, meshlet-triangle base, lod count (low 3 bits) | extras offset << 3
     vec4 sphere;    // bounds in model space: centre, radius
     uvec4 lods[4];  // first index, index count, first meshlet, meshlet count
     vec4 lod_error; // per LOD, model units
@@ -21,8 +21,10 @@ struct Instance {
 };
 
 struct Material {
-    uvec4 m;        // texture index (~0 = none), flags, -, -
-    vec4 tint;
+    uvec4 m;        // base texture (~0 = none), flags, second layer, third layer
+    vec4 tint;      // diffuse colour; a: add_ambient
+    uvec4 k;        // effect kind (FX_*), -, -, -
+    vec4 spec;      // specular colour; a: shininess
 };
 
 struct Meshlet {
@@ -36,6 +38,10 @@ const uint MAT_BLEND = 2u;
 const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
 const uint MAX_CHUNKS = 1024u;
+// Effect kinds: keep in step with gpu_types.rs.
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u;
+// Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
+const uint HAS_EXTRAS = 0x80000000u;
 
 layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 view_proj;     // camera-relative
@@ -142,4 +148,19 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
     pos = vec3(verts[o], verts[o + 1u], verts[o + 2u]);
     nrm = oct_decode(floatBitsToUint(verts[o + 3u]));
     uv = vec2(verts[o + 4u], verts[o + 5u]);
+}
+
+// Colour (as stored, 0..1) and UV sets 1 and 2 of vertex `i`. `offset` is the
+// draw's extras offset (DrawItem.b.w >> 3): the extras of a mesh follow its
+// vertices in the same array, 6 words each. Zero means the mesh has none; the
+// result is then colour 0.5 (times 2 = unchanged) and UV set 0 three times.
+void fetch_extra(uint i, uint offset, vec2 uv0, out vec4 col, out vec4 uv12) {
+    if (offset == 0u) {
+        col = vec4(0.5);
+        uv12 = vec4(uv0, uv0);
+        return;
+    }
+    uint o = (i + offset) * 6u;
+    col = unpackUnorm4x8(floatBitsToUint(verts[o]));
+    uv12 = vec4(verts[o + 1u], verts[o + 2u], verts[o + 3u], verts[o + 4u]);
 }

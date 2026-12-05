@@ -136,9 +136,9 @@ fn make_chunk(sector: SectorId, center: [f64; 3], seed: u64) -> Flat {
     });
     let meshes = [Arc::new(grid(96, 70.0)), Arc::new(cube()), Arc::new(plant())];
     let materials = [
-        MaterialDesc { flags: 0, tint: [1.0; 3], texture: Some(ground.clone()), hidden: false },
-        MaterialDesc { flags: 0, tint: [0.8, 0.7, 0.6], texture: Some(ground), hidden: false },
-        MaterialDesc { flags: MAT_CUTOUT | MAT_VEG, tint: [1.0; 3], texture: Some(leaves), hidden: false },
+        MaterialDesc { flags: 0, tint: [1.0; 3], texture: Some(ground.clone()), hidden: false, ..Default::default() },
+        MaterialDesc { flags: 0, tint: [0.8, 0.7, 0.6], texture: Some(ground), hidden: false, ..Default::default() },
+        MaterialDesc { flags: MAT_CUTOUT | MAT_VEG, tint: [1.0; 3], texture: Some(leaves), hidden: false, ..Default::default() },
     ];
     let o = sector.origin();
     let world = |x: f32, y: f32, z: f32| [o.x + center[0] + f64::from(x), o.y + center[1] + f64::from(y), o.z + center[2] + f64::from(z)];

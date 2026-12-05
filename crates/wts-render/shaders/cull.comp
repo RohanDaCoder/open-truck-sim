@@ -37,7 +37,8 @@ void main() {
     if (i >= uint(F.params.z)) return;
     DrawItem d = draws[i];
     // A free slot is all zero (lod count 0).
-    if (d.b.w == 0u) return;
+    uint lods = d.b.w & 7u;
+    if (lods == 0u) return;
     Instance I = inst[d.a.x];
     // A chunk is hidden until its last upload slice has landed.
     if (!chunk_visible(I)) return;
@@ -49,7 +50,7 @@ void main() {
     // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
     float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
-    for (uint l = 1u; l < d.b.w; ++l) {
+    for (uint l = 1u; l < lods; ++l) {
         if (d.lod_error[l] * I.hi.w / dist * F.params.x < px) lod = l;
     }
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
@@ -63,7 +64,7 @@ void main() {
         if (!shadow_visible(k, c, r)) continue;
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
-        for (uint l = lod + 1u; l < d.b.w; ++l) {
+        for (uint l = lod + 1u; l < lods; ++l) {
             if (d.lod_error[l] * I.hi.w < F.shadow_info[k].y) sl = l;
         }
         emit(SHADOW_BUCKET + k, i, sl, d);
