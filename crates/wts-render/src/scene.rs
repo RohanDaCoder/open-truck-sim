@@ -34,14 +34,6 @@ pub struct Flat {
     pub vegetation_draws: usize,
 }
 
-struct Resolved {
-    class: MaterialClass,
-    tint: [f32; 3],
-    texture: Option<Arc<CookedTexture>>,
-    vegetation: bool,
-    shading: Shading,
-}
-
 /// What a material needs beyond its base texture: the effect's formula, its
 /// extra texture layers and its light attributes.
 #[derive(Clone, Default)]
@@ -62,37 +54,113 @@ pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
     let e = effect;
     // `tg1`: the second layer's UV is generated from the world position, which
     // the shader does not do yet; such a material draws its base layer only.
-    if e.contains(".tg1") {
-        return (FX_DIF, ["", ""]);
-    }
-    if e.contains(".amod.") {
-        (FX_AMOD, ["texture_over", "texture_mask"])
+    let kind = if e.contains(".tg1") {
+        FX_DIF
+    } else if e.contains(".amod.") {
+        FX_AMOD
     } else if e.contains(".iamod.") {
-        (FX_MULT_IAMOD, ["texture_mult", "texture_iamod"])
+        FX_MULT_IAMOD
     } else if e.contains(".mult.dif") {
-        (FX_MULT, ["texture_mult", ""])
+        FX_MULT
     } else if e.contains(".weight.dif") {
-        (FX_WEIGHT, ["texture_over", ""])
+        FX_WEIGHT
     } else if e.contains(".over.dif.opac") {
-        (FX_OVER_OPAC, ["texture_over", ""])
+        FX_OVER_OPAC
     } else if e.contains(".oclu") {
-        (FX_OCLU, ["texture_oclu", ""])
+        FX_OCLU
     } else if e.contains(".leaves") {
-        (FX_LEAVES, ["texture_mask", ""])
+        FX_LEAVES
     } else if e.contains(".grass") {
-        (FX_GRASS, ["", ""])
+        FX_GRASS
     } else {
-        (FX_DIF, ["", ""])
+        FX_DIF
+    };
+    (kind, effect_slots(kind))
+}
+
+/// One material file as the renderer needs it, its textures named but not
+/// loaded. This is the one description both draw paths build their material
+/// records from: the static scene ([`flatten`]) loads the textures through the
+/// file cache, streamed chunks (`ots fly`, `ots play`) through the cooked store.
+#[derive(Clone)]
+pub struct MaterialInfo {
+    /// `MAT_*` bits.
+    pub flags: u32,
+    pub tint: [f32; 3],
+    /// The base texture (`.tobj` path).
+    pub texture: Option<String>,
+    pub hidden: bool,
+    /// `FX_*`, before the layers were tried: see [`MaterialInfo::settled_kind`].
+    pub kind: u32,
+    /// The second and third texture layer (`.tobj` paths) of the kind.
+    pub layers: [Option<String>; 2],
+    pub add_ambient: f32,
+    pub specular: [f32; 3],
+    pub shininess: f32,
+}
+
+impl MaterialInfo {
+    /// What a material that will not load becomes.
+    pub fn hidden() -> Self {
+        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 }
+    }
+
+    /// The kind to draw with once the layers were loaded: a layered effect
+    /// whose second layer is not named or will not load draws its base alone
+    /// (leaves take a default mask in the shader instead).
+    pub fn settled_kind(&self, second_layer_loaded: bool) -> u32 {
+        Self::settled(self.kind, second_layer_loaded)
+    }
+
+    /// [`MaterialInfo::settled_kind`] for a kind kept apart from its info.
+    pub fn settled(kind: u32, second_layer_loaded: bool) -> u32 {
+        let needs_layer = !effect_slots(kind)[0].is_empty();
+        if needs_layer && !second_layer_loaded && kind != FX_LEAVES { FX_DIF } else { kind }
     }
 }
 
-fn shading(m: &Mat, load: &dyn Fn(&str) -> Option<Arc<CookedTexture>>) -> Shading {
-    let (mut kind, slots) = effect_kind(&m.effect);
-    let layers = slots.map(|s| if s.is_empty() { None } else { m.texture(s).and_then(load) });
-    // A layered effect whose second layer will not load draws its base alone.
-    if !slots[0].is_empty() && layers[0].is_none() && kind != FX_LEAVES {
-        kind = FX_DIF;
+/// The texture slots of a kind's second and third layer.
+fn effect_slots(kind: u32) -> [&'static str; 2] {
+    match kind {
+        FX_AMOD => ["texture_over", "texture_mask"],
+        FX_MULT_IAMOD => ["texture_mult", "texture_iamod"],
+        FX_MULT => ["texture_mult", ""],
+        FX_WEIGHT | FX_OVER_OPAC => ["texture_over", ""],
+        FX_OCLU => ["texture_oclu", ""],
+        FX_LEAVES => ["texture_mask", ""],
+        _ => ["", ""],
     }
+}
+
+/// Reads a material file. `path` may carry a `#rrggbb` suffix (a terrain
+/// colour multiplied into the material). A material that will not load is hidden.
+pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
+    let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
+    match Mat::load(vfs, file) {
+        Ok(m) => material_info_of(&m, hex),
+        Err(e) => {
+            if std::env::var_os("WTS_VERBOSE").is_some() {
+                eprintln!("material {path}: {e:#}");
+            }
+            MaterialInfo::hidden()
+        }
+    }
+}
+
+/// [`material_info`] of a material already in hand. `hex` is the `rrggbb` of
+/// the name's suffix, if it has one (sRGB).
+pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
+    let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
+    let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
+    let d = m.diffuse();
+    let class = match m.class() {
+        MaterialClass::AlphaTest => MAT_CUTOUT,
+        MaterialClass::Blend => MAT_BLEND,
+        MaterialClass::Water => MAT_WATER,
+        MaterialClass::Hidden | MaterialClass::Opaque => 0,
+    };
+    let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
+    let (kind, slots) = effect_kind(&m.effect);
     let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);
     // Only effects with a `spec` part, and leaves, have a highlight (docs/materials.md section 4).
     let has_spec = kind == FX_LEAVES || m.effect.split('.').any(|p| p == "spec");
@@ -100,38 +168,36 @@ fn shading(m: &Mat, load: &dyn Fn(&str) -> Option<Arc<CookedTexture>>) -> Shadin
         Some(v) if has_spec && v.len() >= 3 => [v[0], v[1], v[2]],
         _ => [0.0; 3],
     };
-    Shading { kind, layers, add_ambient: one("add_ambient", 0.0), specular, shininess: one("shininess", 1.0) }
+    MaterialInfo {
+        flags: class | veg,
+        tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
+        texture: m.base_texture().map(str::to_string),
+        hidden: matches!(m.class(), MaterialClass::Hidden),
+        kind,
+        layers: slots.map(|s| if s.is_empty() { None } else { m.texture(s).map(str::to_string) }),
+        add_ambient: one("add_ambient", 0.0),
+        specular,
+        shininess: one("shininess", 1.0),
+    }
 }
 
-/// Loads every material and its base texture (cooked through the cache) on the jobs.
-fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Resolved> {
+/// Loads every material and its textures (cooked through the cache) on the jobs.
+fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<MaterialDesc> {
     wts_trace::zone!("materials");
-    jobs.map(paths, 1, &|p| match Mat::load(vfs, p.rsplit_once('#').map_or(p.as_str(), |(path, _)| path)) {
-        Ok(m) => {
-            // A `#rrggbb` suffix is a terrain colour (sRGB) multiplied into the material.
-            let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
-            let color = p.rsplit_once('#').and_then(|(_, hex)| u32::from_str_radix(hex, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
-            let d = m.diffuse();
-            let m_tint = [d[0] * color[0], d[1] * color[1], d[2] * color[2]];
-            let texture = m.base_texture().and_then(|t| cache.texture(vfs, t));
-            if std::env::var_os("WTS_MATDUMP").is_some() {
-                let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
-                eprintln!("mat {p} | {} | {:?} | tex {:?} {t}", m.effect, m.diffuse(), m.base_texture());
-            }
-            let vegetation = is_vegetation(&m.effect, m.base_texture());
-            let shading = shading(&m, &|t| cache.texture(vfs, t));
-            if std::env::var_os("WTS_MATDUMP").is_some() {
-                eprintln!("    kind {} layers {:?} add_ambient {} specular {:?} shininess {}", shading.kind, shading.layers.iter().map(Option::is_some).collect::<Vec<_>>(), shading.add_ambient, shading.specular, shading.shininess);
-            }
-            Resolved { class: m.class(), tint: m_tint, texture, vegetation, shading }
+    jobs.map(paths, 1, &|p| {
+        let i = material_info(vfs, p);
+        if i.hidden {
+            return MaterialDesc { hidden: true, tint: [1.0; 3], ..Default::default() };
         }
-        Err(e) => {
-            if std::env::var_os("WTS_VERBOSE").is_some() {
-                eprintln!("material {p}: {e:#}");
-            }
-            // A material that will not load is hidden, not drawn magenta.
-            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None, vegetation: false, shading: Shading::default() }
+        let texture = i.texture.as_deref().and_then(|t| cache.texture(vfs, t));
+        let layers = [0, 1].map(|l| i.layers[l].as_deref().and_then(|t| cache.texture(vfs, t)));
+        let kind = i.settled_kind(layers[0].is_some());
+        if std::env::var_os("WTS_MATDUMP").is_some() {
+            let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
+            eprintln!("mat {p} | tint {:?} | tex {:?} {t}", i.tint, i.texture);
+            eprintln!("    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}", layers.iter().map(Option::is_some).collect::<Vec<_>>(), i.add_ambient, i.specular, i.shininess);
         }
+        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess } }
     })
 }
 
@@ -154,39 +220,21 @@ fn is_vegetation(effect: &str, texture: Option<&str>) -> bool {
     effect.contains(".leaves") || effect.contains(".billboard") || texture.is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
 }
 
-fn describe(resolved: &[Resolved], paths: &[String]) -> Vec<MaterialDesc> {
-    resolved
-        .iter()
-        .zip(paths)
-        .map(|(r, path)| {
-            let class = match r.class {
-                MaterialClass::AlphaTest => MAT_CUTOUT,
-                MaterialClass::Blend => MAT_BLEND,
-                MaterialClass::Water => MAT_WATER,
-                MaterialClass::Hidden | MaterialClass::Opaque => 0,
-            };
-            let _ = path;
-            let veg = if r.vegetation { MAT_VEG } else { 0 };
-            MaterialDesc { flags: class | veg, tint: r.tint, texture: r.texture.clone(), hidden: matches!(r.class, MaterialClass::Hidden), shading: r.shading.clone() }
-        })
-        .collect()
-}
-
 /// The whole scene with 64-bit world positions split into two floats per
 /// instance. For the static scene of `Renderer::set_scene`.
 pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
-    let resolved = resolve(vfs, jobs, cache, &scene.materials);
+    let materials = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten");
-    assemble(&scene.meshes, &scene.instances, &scene.draws, &describe(&resolved, &scene.materials), None)
+    assemble(&scene.meshes, &scene.instances, &scene.draws, &materials, None)
 }
 
 /// One sector's scene for `Renderer::add_chunk`: instance positions are stored
 /// relative to the sector origin (subtracted in 64-bit), so no absolute
 /// 32-bit world position reaches the GPU.
 pub fn flatten_chunk(scene: &Scene, sector: SectorId, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
-    let resolved = resolve(vfs, jobs, cache, &scene.materials);
+    let materials = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten chunk");
-    assemble(&scene.meshes, &scene.instances, &scene.draws, &describe(&resolved, &scene.materials), Some(sector.origin()))
+    assemble(&scene.meshes, &scene.instances, &scene.draws, &materials, Some(sector.origin()))
 }
 
 /// Flattens meshes, instances, draws and materials into GPU arrays. With an
@@ -289,58 +337,3 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
     f
 }
 
-/// One material file as the renderer needs it, its texture named but not loaded.
-/// For callers that load textures themselves (streamed chunks).
-pub struct MaterialInfo {
-    /// `MAT_*` bits.
-    pub flags: u32,
-    pub tint: [f32; 3],
-    /// The base texture (`.tobj` path).
-    pub texture: Option<String>,
-    pub hidden: bool,
-    /// `FX_LEAVES`, `FX_GRASS` or `FX_DIF`: the formulas that need no second UV
-    /// set or vertex colour, which streamed meshes do not carry yet.
-    pub kind: u32,
-    /// The leaves mask (`texture_mask`, a `.tobj` path) of an `FX_LEAVES` material.
-    pub mask: Option<String>,
-    pub add_ambient: f32,
-    pub specular: [f32; 3],
-    pub shininess: f32,
-}
-
-/// Reads a material the way [`flatten`] does. `path` may carry a `#rrggbb`
-/// suffix (a terrain colour multiplied into the material). A material that
-/// will not load is hidden.
-pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
-    let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
-    match Mat::load(vfs, file) {
-        Ok(m) => {
-            let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
-            let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
-            let d = m.diffuse();
-            let class = match m.class() {
-                MaterialClass::AlphaTest => MAT_CUTOUT,
-                MaterialClass::Blend => MAT_BLEND,
-                MaterialClass::Water => MAT_WATER,
-                MaterialClass::Hidden | MaterialClass::Opaque => 0,
-            };
-            let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
-            // Light attributes and the leaves formula, as `shading` gives them to `flatten`.
-            let s = shading(&m, &|_| None);
-            let kind = if s.kind >= FX_LEAVES { s.kind } else { FX_DIF };
-            let mask = if kind == FX_LEAVES { m.texture("texture_mask").map(str::to_string) } else { None };
-            MaterialInfo {
-                flags: class | veg,
-                tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
-                texture: m.base_texture().map(str::to_string),
-                hidden: matches!(m.class(), MaterialClass::Hidden),
-                kind,
-                mask,
-                add_ambient: s.add_ambient,
-                specular: s.specular,
-                shininess: s.shininess,
-            }
-        }
-        Err(_) => MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 },
-    }
-}
