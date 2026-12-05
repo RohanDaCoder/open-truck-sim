@@ -176,16 +176,60 @@ pub fn sample_repeat(word: u32) -> [bool; 2] {
     [(word >> 4) & 7 == 0, (word >> 7) & 7 == 0]
 }
 
+/// DXGI_FORMAT_R8_UNORM (61 in Microsoft's DXGI_FORMAT list): one byte per
+/// pixel. ETS2 keeps a few old ground textures this way; ATS has none.
+pub const DXGI_R8_UNORM: u32 = 61;
+
+/// DXGI_FORMAT_R16G16_UNORM (35 in the same list): two 16-bit channels. A few
+/// ETS2 truck normal maps use it. There is no 16-bit [`Format`] yet, so each
+/// level is narrowed to RGBA8 on read: x and y keep their top 8 bits, blue and
+/// alpha are 255. That loses precision the source has; a two-channel 16-bit
+/// format in the cache would keep it.
+pub const DXGI_R16G16_UNORM: u32 = 35;
+
+/// (format, sRGB, source bytes per pixel when the level must be widened to
+/// RGBA8) for a DXGI number. R8 has no [`Format`] of its own: its levels are
+/// widened to gray RGBA8 (r, r, r, 255) on read. Showing the single channel as
+/// gray, the way the old luminance formats were shown, is our choice; the
+/// file only says "one red channel".
+fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<usize>)> {
+    if dxgi == DXGI_R8_UNORM {
+        return Ok((Format::Rgba8, false, Some(1)));
+    }
+    if dxgi == DXGI_R16G16_UNORM {
+        return Ok((Format::Rgba8, false, Some(4)));
+    }
+    let (format, srgb) = Format::from_dxgi(dxgi).ok_or_else(|| anyhow!("DXGI format {dxgi} is not supported"))?;
+    Ok((format, srgb, None))
+}
+
+/// (bytes per row, rows) of one tight source level.
+fn source_level_size(format: Format, widen: Option<usize>, w: u32, h: u32) -> (usize, usize) {
+    match widen {
+        Some(bytes) => (w as usize * bytes, h as usize),
+        None => format.level_size(w, h),
+    }
+}
+
+fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
+    match widen {
+        // Two little-endian 16-bit channels: keep the high byte of each.
+        Some(4) => level.chunks_exact(4).flat_map(|p| [p[1], p[3], 255, 255]).collect(),
+        Some(_) => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+        None => level,
+    }
+}
+
 /// Splits a packed pixel blob into tight mip levels of the first face. Rows
 /// are padded to `pitch_align` (not the last row), levels start on
 /// `image_align`.
 pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(Format, bool, Vec<Vec<u8>>)> {
-    let (format, srgb) = Format::from_dxgi(meta.dxgi).ok_or_else(|| anyhow!("DXGI format {} is not supported", meta.dxgi))?;
+    let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
     let mut at = 0usize;
     let mut mips = Vec::new();
     for m in first_mip..meta.mips {
         let (w, h) = ((meta.width >> m).max(1), (meta.height >> m).max(1));
-        let (row, rows) = format.level_size(w, h);
+        let (row, rows) = source_level_size(format, widen, w, h);
         let pitch = row.next_multiple_of(meta.pitch_align);
         at = at.next_multiple_of(meta.image_align);
         let size = (rows - 1) * pitch + row;
@@ -196,7 +240,7 @@ pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(F
         for r in 0..rows {
             tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
         }
-        mips.push(tight);
+        mips.push(finish_level(widen, tight));
         at += size;
     }
     ensure!(!mips.is_empty(), "texture blob too short ({} bytes)", blob.len());
@@ -222,6 +266,7 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
     let pf_flags = u(80);
     let fourcc = &b[84..88];
     let mut at = 128;
+    let mut widen = None;
     let (format, srgb) = if pf_flags & 4 != 0 {
         match fourcc {
             b"DXT1" => (Format::Bc1, false),
@@ -232,7 +277,9 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
             b"DX10" => {
                 ensure!(b.len() >= 148, "DX10 header cut short");
                 at = 148;
-                Format::from_dxgi(u(128)).ok_or_else(|| anyhow!("DXGI format {} is not supported", u(128)))?
+                let (format, srgb, w) = pixel_layout(u(128))?;
+                widen = w;
+                (format, srgb)
             }
             f => bail!("DDS fourcc {:?} is not supported", String::from_utf8_lossy(f)),
         }
@@ -244,12 +291,12 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
     let mut levels = Vec::new();
     for m in 0..mips {
         let (w, h) = ((width >> m).max(1), (height >> m).max(1));
-        let (row, rows) = format.level_size(w, h);
+        let (row, rows) = source_level_size(format, widen, w, h);
         let size = row * rows;
         if at + size > b.len() {
             break;
         }
-        levels.push(b[at..at + size].to_vec());
+        levels.push(finish_level(widen, b[at..at + size].to_vec()));
         at += size;
     }
     ensure!(!levels.is_empty(), "DDS has no pixel data");

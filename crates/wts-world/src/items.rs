@@ -34,7 +34,10 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Batch, Built, Instance, ModelWant, Region, Sizes, basis, dpos, dquat, frame, hermite};
+use std::sync::Arc;
+
+use crate::bent::{BendParams, CurveRec, KIND_CURVE, PieceMemo, SourcePiece};
+use crate::build::{Built, Instance, ModelWant, Region, Sizes, basis, dpos, dquat, hermite};
 use crate::map::Loaded;
 
 /// What the item pass found.
@@ -147,6 +150,7 @@ fn bend_curve(
     def: &CurveDef,
     look: u64,
     sub: &wts_formats::map::items::Subcurve,
+    memo: &PieceMemo,
     cells: &mut HashMap<(i32, i32), Built>,
 ) {
     let model = &def.model;
@@ -166,38 +170,32 @@ fn bend_curve(
     let cover = if fixed > 0.1 { (span / len).min(1.0 / copies as f64) } else { 1.0 / copies as f64 };
     let mid = (dpos(a) + dpos(b)) * 0.5;
     let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32);
-    let out = cells.entry(key).or_insert_with(|| Built { anchor: DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL), batches: BTreeMap::new() });
-    let anchor = out.anchor;
+    let out = cells.entry(key).or_insert_with(|| Built::new(crate::build::MeshClass::Item, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
+    // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
+    let params = out.bent.add_params(BendParams {
+        kind: KIND_CURVE,
+        copies: copies as u32,
+        z_hi,
+        div: z_hi - z_lo,
+        scale,
+        start_off: sub.start_offset,
+        end_off: sub.end_offset,
+        cover,
+        curve: CurveRec::from_nodes(a, b),
+        ..Default::default()
+    });
+    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
     for k in 0..copies {
         let show = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
-        let t0 = k as f64 / copies as f64;
-        for piece in model.pieces.iter().filter(|p| show.contains(&model.part_names[p.part])) {
+        for (i, piece) in model.pieces.iter().enumerate().filter(|(_, p)| show.contains(&model.part_names[p.part])) {
             let Some(mat) = mats.get(piece.material) else { continue };
-            let batch: &mut Batch = out.batches.entry(mat.clone()).or_default();
-            let base = batch.pos.len() as u32;
-            for (i, v) in piece.positions.iter().enumerate() {
-                let n = piece.normals[i];
-                let along = f64::from(((z_hi - v[2]) / (z_hi - z_lo)).clamp(0.0, 1.0));
-                let t = (t0 + along * cover).min(1.0);
-                let u = t; // fraction along the whole subcurve
-                let off = [
-                    f64::from(sub.start_offset[0]) * (1.0 - u) + f64::from(sub.end_offset[0]) * u,
-                    f64::from(sub.start_offset[1]) * (1.0 - u) + f64::from(sub.end_offset[1]) * u,
-                ];
-                let (p, right, up, fwd) = frame(a, b, t);
-                let world = p + right * (f64::from(v[0] * scale) + off[0]) + up * (f64::from(v[1] * scale) + off[1]);
-                let nn = right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]);
-                batch.pos.push((world - anchor).as_vec3().to_array());
-                batch.nrm.push(nn.as_vec3().to_array());
-                batch.uv.push(piece.uvs[i]);
-            }
-            batch.idx.extend(piece.indices.iter().map(|i| base + i));
+            out.bent.add(mat, params, &pieces[i], k as u32);
         }
     }
 }
 
 /// Collects every building, curve, sign and far model of `area`.
-pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region) -> Items {
+pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region, memo: &PieceMemo) -> Items {
     wts_trace::zone!("world items");
     let debug = std::env::var_os("WTS_ITEMS_DEBUG").is_some();
     let mut out = Items::default();
@@ -374,6 +372,9 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             end: u.all("end_part").map(wts_formats::token).collect(),
         })
     });
+    // Cook every piece of the curve models on the jobs; the bends below then only look them up.
+    let all_pieces: Vec<(&Model, usize)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i))).collect();
+    let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i)| memo.get(m, *i));
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
     let mut cells: HashMap<(i32, i32), Built> = HashMap::new();
     for c in &curves {
@@ -397,7 +398,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             if debug {
                 eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale);
             }
-            bend_curve(c.a, c.d, len, def, s.look.0, s, &mut cells);
+            bend_curve(c.a, c.d, len, def, s.look.0, s, memo, &mut cells);
             any = true;
         }
         if any {

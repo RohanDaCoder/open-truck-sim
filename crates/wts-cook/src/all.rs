@@ -33,6 +33,14 @@ use crate::blob::{self, normalize, path_hash};
 use crate::store::{self, CACHE_VERSION, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
 use crate::texture::cook_texture;
 
+/// Bumped when a reader learns a format. A failure recorded by an older
+/// revision is tried again; cooked entries are untouched, so the cache stays.
+pub const READER_REVISION: u64 = 3;
+
+fn still_valid(e: &IndexEntry) -> bool {
+    e.status == STATUS_OK || e.key[0] == READER_REVISION
+}
+
 pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook";
 
 #[derive(Debug, Clone)]
@@ -82,6 +90,17 @@ pub struct KindStats {
     pub seconds: f64,
 }
 
+/// One archive's row of the report: assets in the cache by kind, then the
+/// ones missing or failed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchiveStats {
+    pub models: usize,
+    pub materials: usize,
+    pub textures: usize,
+    pub missing: usize,
+    pub failed: usize,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Summary {
     pub models: KindStats,
@@ -92,6 +111,13 @@ pub struct Summary {
     /// (path, reason), sorted.
     pub failures: Vec<(String, String)>,
     pub missing: Vec<String>,
+    /// (path, cause, first definition file that names it), in `missing` order.
+    pub missing_causes: Vec<(String, String, String)>,
+    /// Assets by the archive they were read from. A missing asset counts for
+    /// the archive of the definition file that names it.
+    pub by_archive: BTreeMap<String, ArchiveStats>,
+    /// Archives in the game folder that were not mounted: (name, reason).
+    pub skipped_archives: Vec<(String, String)>,
     pub complete: bool,
 }
 
@@ -111,17 +137,37 @@ pub struct Named {
     /// Quoted asset names with no leading slash (not resolvable from a
     /// definition file, so not cooked); counted to show the scan's blind spot.
     pub relative: usize,
+    /// The first definition file (by name order) that names each path.
+    pub named_in: HashMap<String, String>,
 }
 
+/// Every quoted string in a definition file that is not inside a comment.
+/// Comments follow the SII text format on the SCS modding wiki
+/// ("Documentation/Engine/Units"): `#` and `//` run to the end of the line,
+/// `/* */` spans lines. The stock files keep many retired models as
+/// commented-out lines, so skipping them matters.
 fn quoted(text: &str, mut each: impl FnMut(&str)) {
-    let mut rest = text;
-    while let Some(a) = rest.find('"') {
-        let Some(len) = rest[a + 1..].find(['"', '\n']) else { break };
-        let s = &rest[a + 1..a + 1 + len];
-        if rest.as_bytes()[a + 1 + len] == b'"' {
-            each(s);
+    let b = text.as_bytes();
+    let line_end = |from: usize| b[from..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| from + n);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let Some(len) = b[i + 1..].iter().position(|&c| c == b'"' || c == b'\n') else { break };
+                let end = i + 1 + len;
+                if b[end] == b'"' {
+                    // Both ends are ASCII quotes, so the slice is on char boundaries.
+                    each(&text[i + 1..end]);
+                }
+                i = end + 1;
+            }
+            b'#' => i = line_end(i),
+            b'/' if b.get(i + 1) == Some(&b'/') => i = line_end(i),
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i = text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            }
+            _ => i += 1,
         }
-        rest = &rest[a + 2 + len..];
     }
 }
 
@@ -150,7 +196,13 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
             (paths, relative)
         })
         .collect();
-    let mut named = Named { files_read: files.len(), ..Default::default() };
+    let mut named_in = HashMap::new();
+    for (f, (paths, _)) in files.iter().zip(&found) {
+        for p in paths {
+            named_in.entry(p.clone()).or_insert_with(|| f.clone());
+        }
+    }
+    let mut named = Named { files_read: files.len(), named_in, ..Default::default() };
     for (paths, relative) in found {
         named.relative += relative;
         for p in paths {
@@ -260,7 +312,7 @@ impl<'a> Cooker<'a> {
 
     /// Records a source that failed, so the same bytes are not retried.
     fn fail(&self, path: &str, kind: u8, stamp: u64, reason: String) -> Outcome {
-        let e = IndexEntry { path_hash: path_hash(path), stamp, kind, status: STATUS_FAILED, ..Default::default() };
+        let e = IndexEntry { path_hash: path_hash(path), stamp, kind, status: STATUS_FAILED, key: [READER_REVISION, 0], ..Default::default() };
         self.lock().entries.insert(path.to_string(), e);
         Outcome::Failed(reason)
     }
@@ -397,7 +449,7 @@ impl<'a> Cooker<'a> {
             }
             Err(e) => return (self.fail(pmd_path, KIND_MESH, stamp, format!("pmd: {e:#}")), Vec::new()),
         };
-        if let Some(e) = self.known(pmd_path).filter(|e| e.stamp == stamp && e.kind == KIND_MESH) {
+        if let Some(e) = self.known(pmd_path).filter(|e| e.stamp == stamp && e.kind == KIND_MESH && still_valid(e)) {
             let out = if e.status == STATUS_OK { Outcome::Hit } else { Outcome::Failed("failed in an earlier run (source unchanged)".into()) };
             return (out, materials);
         }
@@ -450,7 +502,7 @@ impl<'a> Cooker<'a> {
             }
         }
         let stamp = stamp_hash(&stamps).unwrap_or(0) ^ u64::from(self.opts.texture_max);
-        if let Some(e) = self.known(tobj).filter(|e| e.stamp == stamp && e.kind == KIND_TEXTURE) {
+        if let Some(e) = self.known(tobj).filter(|e| e.stamp == stamp && e.kind == KIND_TEXTURE && still_valid(e)) {
             return if e.status == STATUS_OK { Outcome::Hit } else { Outcome::Failed("failed in an earlier run (source unchanged)".into()) };
         }
         if self.late() {
@@ -481,6 +533,25 @@ impl<'a> Cooker<'a> {
     }
 }
 
+/// Adds one asset to its archive's row.
+fn note(by: &mut BTreeMap<String, ArchiveStats>, vfs: &Vfs, named: &Named, kind: u8, path: &str, o: &Outcome) {
+    let archive = match o {
+        Outcome::Missing => named.named_in.get(path).and_then(|def| vfs.archive_of(def)).unwrap_or("(named by a model or a material)"),
+        _ => vfs.archive_of(path).unwrap_or("(none)"),
+    };
+    let row = by.entry(archive.to_string()).or_default();
+    match o {
+        Outcome::Missing => row.missing += 1,
+        Outcome::Failed(_) => row.failed += 1,
+        Outcome::Deferred => {}
+        _ => match kind {
+            KIND_MESH => row.models += 1,
+            KIND_MATERIAL => row.materials += 1,
+            _ => row.textures += 1,
+        },
+    }
+}
+
 fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, missing: &mut Vec<String>, path: &str, o: Outcome) {
     stats.total += 1;
     match o {
@@ -505,21 +576,38 @@ fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, mi
 
 /// Cooks everything the map definitions under `def/world` can reach.
 pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
+    cook_all_roots(vfs, opts, &["def/world".to_string()], progress)
+}
+
+/// [`cook_all`] over several definition folders (`def/vehicle` adds trucks,
+/// trailers, coaches, cars and traffic).
+pub fn cook_all_roots(vfs: &Vfs, opts: Options, roots: &[String], progress: bool) -> Result<Summary> {
     wts_trace::zone!("cook all");
     let start = Instant::now();
     let cooker = Cooker::new(vfs, opts)?;
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| cooker.watchdog(&stop, progress));
-        let out = cook_stages(vfs, &cooker, start, progress);
+        let out = cook_stages(vfs, &cooker, roots, start, progress);
         stop.store(true, Ordering::Relaxed);
         out
     })
 }
 
-fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Result<Summary> {
-    let mut sum = Summary::default();
-    let named = enumerate_defs(vfs, "def/world");
+fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, progress: bool) -> Result<Summary> {
+    let mut sum = Summary { skipped_archives: vfs.skipped_archives().to_vec(), ..Default::default() };
+    let mut named = Named::default();
+    for root in roots {
+        let n = enumerate_defs(vfs, root);
+        named.models.extend(n.models);
+        named.materials.extend(n.materials);
+        named.textures.extend(n.textures);
+        named.files_read += n.files_read;
+        named.relative += n.relative;
+        for (k, v) in n.named_in {
+            named.named_in.entry(k).or_insert(v);
+        }
+    }
     sum.enumerate_seconds = start.elapsed().as_secs_f64();
     if progress {
         eprintln!(
@@ -540,6 +628,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let mut materials = named.materials.clone();
     for (p, (o, mats)) in models.iter().zip(done) {
         materials.extend(mats);
+        note(&mut sum.by_archive, vfs, &named, KIND_MESH, p, &o);
         tally(&mut sum.models, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.models.seconds = t.elapsed().as_secs_f64();
@@ -554,6 +643,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let mut textures = named.textures.clone();
     for (p, (o, tex)) in materials.iter().zip(done) {
         textures.extend(tex);
+        note(&mut sum.by_archive, vfs, &named, KIND_MATERIAL, p, &o);
         tally(&mut sum.materials, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.materials.seconds = t.elapsed().as_secs_f64();
@@ -566,6 +656,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     let textures: Vec<String> = textures.into_iter().collect();
     let done: Vec<Outcome> = textures.par_iter().map(|p| cooker.track(p, || cooker.texture(p))).collect();
     for (p, o) in textures.iter().zip(done) {
+        note(&mut sum.by_archive, vfs, &named, KIND_TEXTURE, p, &o);
         tally(&mut sum.textures, &mut sum.failures, &mut sum.missing, p, o);
     }
     sum.textures.seconds = t.elapsed().as_secs_f64();
@@ -577,9 +668,60 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, start: Instant, progress: bool) -> Re
     cooker.finish(sum.complete)?;
     sum.failures.sort();
     sum.missing.sort();
+    sum.missing_causes = sum
+        .missing
+        .iter()
+        .map(|p| (p.clone(), missing_cause(vfs, p), named.named_in.get(p).cloned().unwrap_or_else(|| "(a model look or a material)".into())))
+        .collect();
     sum.total_seconds = start.elapsed().as_secs_f64();
     write_report(cooker.cache(), &sum)?;
     Ok(sum)
+}
+
+/// Why a named path is not in the tree, from what the archives' own folder
+/// listings hold next to it. Nothing is guessed about the file itself.
+pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
+    let (dir, name) = path.trim_start_matches('/').rsplit_once('/').unwrap_or(("", path));
+    let (files, dirs) = vfs.list(dir);
+    if files.is_empty() && dirs.is_empty() {
+        // Walk up to the deepest folder that does exist.
+        let mut up = dir;
+        while let Some((parent, _)) = up.rsplit_once('/') {
+            let (f, d) = vfs.list(parent);
+            if !f.is_empty() || !d.is_empty() {
+                return format!("folder absent (deepest folder present: /{parent})");
+            }
+            up = parent;
+        }
+        return "folder absent".into();
+    }
+    let has = |n: &str| files.iter().any(|f| f == n);
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    if ext == "pmd" {
+        return match (has(name), has(&format!("{stem}.pmg"))) {
+            (true, false) => "descriptor (.pmd) present, geometry (.pmg) absent".into(),
+            (false, true) => "geometry (.pmg) present, descriptor (.pmd) absent".into(),
+            (true, true) => "both files listed but not readable by path".into(),
+            (false, false) => {
+                if let Some(f) = files.iter().find(|f| f.eq_ignore_ascii_case(name)) {
+                    format!("name differs in case in the archive ({f})")
+                } else if files.iter().any(|f| f.starts_with(stem.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches("_lod"))) {
+                    "folder present, model absent (other files of the same base name exist)".into()
+                } else {
+                    "folder present, model absent".into()
+                }
+            }
+        };
+    }
+    if has(name) {
+        "listed but not readable by path".into()
+    } else if let Some(f) = files.iter().find(|f| f.eq_ignore_ascii_case(name)) {
+        format!("name differs in case in the archive ({f})")
+    } else if files.iter().any(|f| f.rsplit_once('.').is_some_and(|(s, _)| s == stem)) {
+        "folder present, file absent (another file of the same stem exists)".into()
+    } else {
+        "folder present, file absent".into()
+    }
 }
 
 /// `<cache>/report.txt`: the counts, then every failed and missing path.
@@ -609,6 +751,32 @@ pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
     for p in &sum.missing {
         s += &format!("{p}\n");
     }
+    let mut causes: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, why, _) in &sum.missing_causes {
+        *causes.entry(why).or_default() += 1;
+    }
+    s += &format!("\nmissing by cause ({}):\n", sum.missing_causes.len());
+    for (why, n) in &causes {
+        s += &format!("{n}\t{why}\n");
+    }
+    s += "\nmissing, with cause and the first definition file that names it:\n";
+    for (p, why, def) in &sum.missing_causes {
+        s += &format!("{p}\t{why}\t{def}\n");
+    }
+    s += &format!("
+by archive ({}): models, materials, textures in the cache, then missing and failed
+", sum.by_archive.len());
+    for (name, a) in &sum.by_archive {
+        s += &format!("{name}	{}	{}	{}	{}	{}
+", a.models, a.materials, a.textures, a.missing, a.failed);
+    }
+    s += &format!("
+archives not mounted ({}):
+", sum.skipped_archives.len());
+    for (name, why) in &sum.skipped_archives {
+        s += &format!("{name}	{why}
+");
+    }
     let path = cache.join("report.txt");
     std::fs::write(&path, s).with_context(|| path.display().to_string())
 }
@@ -632,6 +800,14 @@ mod tests {
         let mut got = Vec::new();
         quoted("a: \"/x/y.pmd\"\n b: \"broken\n c: \"z.mat\" \"\"", |s| got.push(s.to_string()));
         assert_eq!(got, ["/x/y.pmd", "z.mat", ""]);
+    }
+
+    #[test]
+    fn quoted_strings_skip_comments() {
+        let text = "a: \"/keep/1.pmd\" # b: \"/drop/1.pmd\"\n#\tc: \"/drop/2.pmd\"\n// d: \"/drop/3.pmd\"\n/* e: \"/drop/4.pmd\"\n f: \"/drop/5.pmd\" */ g: \"/keep/2#x.pmd\"\nh: \"/keep/3.pmd\"";
+        let mut got = Vec::new();
+        quoted(text, |s| got.push(s.to_string()));
+        assert_eq!(got, ["/keep/1.pmd", "/keep/2#x.pmd", "/keep/3.pmd"]);
     }
 
     #[test]

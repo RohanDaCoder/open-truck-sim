@@ -75,6 +75,51 @@ fn peak_memory_bytes() -> u64 {
     0
 }
 
+/// Puts the calling thread above the job workers, as a frame thread is, so
+/// that an update is not measured while the thread waits for a core.
+#[cfg(windows)]
+fn raise_this_thread() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+    }
+    // SAFETY: the pseudo-handle is always valid; 2 is THREAD_PRIORITY_HIGHEST.
+    unsafe { SetThreadPriority(GetCurrentThread(), 2) };
+}
+
+/// CPU cycles the calling thread has run (not counting time it was off a core).
+#[cfg(windows)]
+fn thread_cycles() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+    let mut c = 0u64;
+    // SAFETY: the pseudo-handle is always valid and `c` is a valid out-pointer.
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+    c
+}
+
+#[cfg(not(windows))]
+fn raise_this_thread() {}
+
+#[cfg(not(windows))]
+fn thread_cycles() -> u64 {
+    0
+}
+
+fn tsc() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: rdtsc has no preconditions.
+    unsafe {
+        std::arch::x86_64::_rdtsc()
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    0
+}
+
 /// (median, p95, worst) of a list of milliseconds.
 fn spread(ms: &mut [f32]) -> (f32, f32, f32) {
     ms.sort_by(f32::total_cmp);
@@ -132,6 +177,7 @@ fn main() -> Result<()> {
         }
     }
     let index = SectorIndex::from_ids(builder.sectors());
+    let loader_cache_dir = builder.cache_dir().to_path_buf();
     let mut cfg = StreamConfig::default();
     if let Some(g) = budget_gib {
         cfg.budget_bytes = (g * 1073741824.0) as u64;
@@ -196,6 +242,10 @@ fn main() -> Result<()> {
     let mut last = Instant::now();
     let mut late: Vec<SectorId> = Vec::new();
     let (mut late_frames, mut frames, mut worst_update_ms) = (0u64, 0u64, 0.0f64);
+    // The cycles the thread ran during its slowest update and during the update that ran longest on a core.
+    let (mut worst_update_cycles, mut most_cycles, mut over_1ms) = (0u64, 0u64, 0u64);
+    let (tsc0, tsc_t0) = (tsc(), Instant::now());
+    raise_this_thread();
     // The smallest head start: flight seconds between a sector turning Ready
     // and the camera reaching its load radius.
     let mut waiting: Vec<(SectorId, f64)> = Vec::new();
@@ -213,9 +263,14 @@ fn main() -> Result<()> {
         let dir = (DVec3::from(p) - DVec3::from(prev)).try_normalize().unwrap_or(DVec3::ZERO);
         prev = p;
         let cam = WorldPos::new(p[0], p[1], p[2]);
-        let t = Instant::now();
+        let (t, c) = (Instant::now(), thread_cycles());
         streamer.update(cam, dir * speed, dt, &mut loader);
-        worst_update_ms = worst_update_ms.max(t.elapsed().as_secs_f64() * 1000.0);
+        let (ms, cycles) = (t.elapsed().as_secs_f64() * 1000.0, thread_cycles() - c);
+        if ms > worst_update_ms {
+            (worst_update_ms, worst_update_cycles) = (ms, cycles);
+        }
+        most_cycles = most_cycles.max(cycles);
+        over_1ms += u64::from(ms > 1.0);
         frames += 1;
         for id in loader.take_fresh() {
             if !seen_ready.contains(&id) {
@@ -256,7 +311,14 @@ fn main() -> Result<()> {
         println!("largest package: {:.1} MiB (sector {} {}); all packages loaded at once at peak: {:.1} MiB", b.bytes as f64 / 1048576.0, b.id.x, b.id.z, stats.peak_used_bytes as f64 / 1048576.0);
     }
     println!("peak process memory (working set): {:.0} MiB", peak_memory_bytes() as f64 / 1048576.0);
-    println!("worst streamer update on the main thread: {worst_update_ms:.3} ms");
+    let cycles_per_ms = (tsc() - tsc0) as f64 / (tsc_t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "worst streamer update on the main thread: {worst_update_ms:.3} ms of wall clock, of which {:.3} ms on a core; the most any update ran on a core: {:.3} ms; updates over 1 ms: {over_1ms} of {frames}",
+        worst_update_cycles as f64 / cycles_per_ms,
+        most_cycles as f64 / cycles_per_ms
+    );
+    let on_disk: u64 = std::fs::read_dir(loader_cache_dir.as_path()).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0);
+    println!("sector cache on disk: {:.1} MiB in {}", on_disk as f64 / 1048576.0, loader_cache_dir.display());
     println!("smallest head start (sector Ready before the camera reached its load radius): {min_head_start:.1} s of flight = {:.2} s of wall clock", min_head_start / accel);
     println!("late sectors: {} ({late_frames} sector-frames) {:?}", late.len(), late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>());
     println!("thrash: {}, budget evictions: {}, over-budget frames: {}", stats.thrash, stats.budget_evictions, stats.over_budget_frames);

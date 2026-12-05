@@ -15,6 +15,20 @@
 //!   from the camera than the waiting one are evicted to make room.
 //!
 //! All tables are sized when the streamer is built; `update` does not allocate.
+//!
+//! # The defaults, in plain words
+//!
+//! - Memory budget: 2 GiB. All 57 sectors the ATS gate route touches are
+//!   2,001 MiB together and the largest is 86 MiB (measured 2026-12-05), so
+//!   the budget holds everything within reach of the camera with room for the
+//!   loads in flight.
+//! - Look-ahead: 16 seconds, at most 2,500 m. The streamer asks for a sector
+//!   when the camera will be within 5.5 km of it 16 seconds from now. At
+//!   highway speed (30 m/s) that is 480 m of extra warning; the 2,500 m cap
+//!   is reached at 156 m/s. The slowest sector on the gate route builds from
+//!   the game files in under a second (771 ms, measured alone), so 16 seconds
+//!   is many builds of warning.
+//! - Load radius 5.5 km, unload radius 7.5 km, at most 8 loads at once.
 
 use crate::index::SectorIndex;
 use crate::loader::{LoaderEvent, SectorLoader};
@@ -61,10 +75,10 @@ impl Default for StreamConfig {
         StreamConfig {
             load_radius: 5500.0,
             unload_radius: 7500.0,
-            lookahead_s: 8.0,
+            lookahead_s: 16.0,
             max_lookahead: 2500.0,
             max_in_flight: 8,
-            budget_bytes: 4 << 30,
+            budget_bytes: 2 << 30,
             thrash_window_s: 10.0,
             retry_s: 5.0,
         }

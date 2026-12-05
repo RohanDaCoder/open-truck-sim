@@ -94,17 +94,19 @@ fn unmatched(a: &[DVec3], b: &[DVec3], w: Window) -> (usize, usize) {
 fn package_points(p: &SectorPackage) -> (Vec<DVec3>, Vec<DVec3>, usize) {
     // Placed objects are the instances that draw a model. The anchors of generated meshes are not
     // objects: a mesh grid cell on the edge has one anchor per sector, each with that sector's part.
-    let placed: std::collections::BTreeSet<u32> = p.draws.iter().filter(|d| p.generated(d.mesh).is_none()).map(|d| d.instance).collect();
+    let placed: std::collections::BTreeSet<u32> = p.draws.iter().filter(|d| p.generated_index(d.mesh).is_none()).map(|d| d.instance).collect();
     let instances: Vec<DVec3> = placed.iter().map(|i| p.world(&p.instances[*i as usize])).collect();
     let mut vertices = Vec::new();
     let mut crossing = 0;
     let mut seen = std::collections::HashSet::new();
     let (x0, z0) = (p.origin[0], p.origin[2]);
+    let mut mesh = wts_cook::CookedMesh::default();
     for d in &p.draws {
-        let Some(mesh) = p.generated(d.mesh) else { continue };
+        let Some(gi) = p.generated_index(d.mesh) else { continue };
         if !seen.insert((d.mesh, d.instance)) {
             continue;
         }
+        p.decode_mesh(gi, &mut mesh);
         let at = p.world(&p.instances[d.instance as usize]);
         let first = vertices.len();
         vertices.extend(mesh.vertices.iter().map(|v| at + DVec3::new(f64::from(v.pos[0]), f64::from(v.pos[1]), f64::from(v.pos[2]))));
@@ -198,7 +200,9 @@ fn neighbors_match_the_whole_area_build_along_their_edge() {
         for i in &p.instances {
             assert!(i.local.iter().all(|c| c.abs() < 8000.0), "instance {i:?} is not sector-local");
         }
-        for m in &p.meshes {
+        let mut m = wts_cook::CookedMesh::default();
+        for mi in 0..p.mesh_count() {
+            p.decode_mesh(mi, &mut m);
             assert!(m.vertices.iter().all(|v| v.pos.iter().all(|c| c.abs() < 4000.0) && v.uv.iter().all(|c| c.abs() < 1000.0)), "a generated vertex is not local");
         }
     }
@@ -208,8 +212,11 @@ fn neighbors_match_the_whole_area_build_along_their_edge() {
     let second = builder.build(a).expect("cached");
     assert!(!first.info.cached && second.info.cached);
     assert_eq!((&first.models, &first.materials, &first.instances, &first.draws), (&second.models, &second.materials, &second.instances, &second.draws));
-    assert_eq!(first.meshes.len(), second.meshes.len());
-    for (x, y) in first.meshes.iter().zip(&second.meshes) {
+    assert_eq!(first.mesh_count(), second.mesh_count());
+    let (mut x, mut y) = (wts_cook::CookedMesh::default(), wts_cook::CookedMesh::default());
+    for mi in 0..first.mesh_count() {
+        first.decode_mesh(mi, &mut x);
+        second.decode_mesh(mi, &mut y);
         assert_eq!(bytemuck::cast_slice::<_, u8>(&x.vertices), bytemuck::cast_slice::<_, u8>(&y.vertices));
         assert_eq!((&x.indices, x.meshlets.len(), x.submeshes.len()), (&y.indices, y.meshlets.len(), y.submeshes.len()));
     }

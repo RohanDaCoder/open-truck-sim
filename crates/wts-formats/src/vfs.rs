@@ -102,6 +102,23 @@ impl Archive {
         })
     }
 
+    /// Checks that every stored payload lies inside the file. An archive that
+    /// is still being downloaded has valid tables only by luck, and payloads
+    /// past its end.
+    fn complete(&self) -> Result<()> {
+        for e in self.entries.values() {
+            for (kind, at) in self.chunks(*e) {
+                if kind < CHUNK_PLAIN {
+                    continue;
+                }
+                let p = self.payload(at)?;
+                let len = if p.compression == 0 { p.size } else { p.stored };
+                ensure!(p.offset + u64::from(len) <= self.map.len() as u64, "incomplete archive: a payload ends at {:#x}, the file is {:#x} bytes", p.offset + u64::from(len), self.map.len());
+            }
+        }
+        Ok(())
+    }
+
     fn hash(&self, path: &str) -> u64 {
         let path = path.trim_matches('/');
         if self.salt == 0 {
@@ -167,6 +184,8 @@ fn priority(name: &str) -> i32 {
 }
 
 pub struct Vfs {
+    /// Archives that could not be mounted: (file name, reason).
+    skipped: Vec<(String, String)>,
     /// Loose folders first (mods).
     dirs: Vec<PathBuf>,
     /// Highest priority first.
@@ -191,23 +210,42 @@ impl Vfs {
             .collect();
         paths.sort();
         let mut archives = Vec::new();
+        let mut skipped = Vec::new();
         for p in &paths {
-            match Archive::open(p) {
+            match Archive::open(p).and_then(|a| a.complete().map(|()| a)) {
                 Ok(a) => archives.push(a),
-                // Old HashFS v1 archives (none in current releases) are skipped.
-                Err(e) => eprintln!("skipping {}: {e:#}", p.display()),
+                // Old HashFS v1 archives (none in current releases) and archives
+                // still being downloaded are skipped and named.
+                Err(e) => {
+                    eprintln!("skipping {}: {e:#}", p.display());
+                    skipped.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{e:#}")));
+                }
             }
         }
         ensure!(!archives.is_empty(), "no HashFS v2 archives in {}", game.display());
         // Stable sort: equal priority keeps name order; reverse so later names win.
         archives.reverse();
         archives.sort_by_key(|a| -priority(&a.name));
-        Ok(Vfs { dirs: Vec::new(), archives })
+        Ok(Vfs { skipped, dirs: Vec::new(), archives })
     }
 
     /// Puts a loose folder (a mod) in front of the archives.
     pub fn mount_dir(&mut self, dir: &Path) {
         self.dirs.insert(0, dir.to_path_buf());
+    }
+
+    /// Archives in the game folder that were not mounted, with the reason
+    /// (not HashFS v2, or cut short: a download in progress).
+    pub fn skipped_archives(&self) -> &[(String, String)] {
+        &self.skipped
+    }
+
+    /// The archive a path is read from (`(loose)` for a mounted folder).
+    pub fn archive_of(&self, path: &str) -> Option<&str> {
+        if self.loose(path).is_some() {
+            return Some("(loose)");
+        }
+        self.find(path).map(|(a, _)| a.name.as_str())
     }
 
     pub fn archive_names(&self) -> Vec<&str> {
