@@ -52,7 +52,7 @@ impl Ctx {
     pub fn new(wants: &Wants) -> Result<Self> {
         wts_trace::zone!("vk init");
         let entry = unsafe { ash::Entry::load() }.context("loading the Vulkan loader")?;
-        let app = vk::ApplicationInfo::default().application_name(c"Haulwright").api_version(vk::API_VERSION_1_3);
+        let app = vk::ApplicationInfo::default().application_name(c"Open Truck Sim").api_version(vk::API_VERSION_1_3);
         let mut layers: Vec<*const c_char> = Vec::new();
         if std::env::var_os("WTS_VALIDATE").is_some() {
             layers.push(c"VK_LAYER_KHRONOS_validation".as_ptr());
@@ -142,7 +142,7 @@ impl Ctx {
             .descriptor_binding_partially_bound(true)
             .descriptor_binding_variable_descriptor_count(true)
             .descriptor_binding_sampled_image_update_after_bind(uab);
-        let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true).maintenance4(has13.maintenance4 != 0);
+        let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true).maintenance4(has13.maintenance4 != 0).shader_demote_to_helper_invocation(has13.shader_demote_to_helper_invocation != 0);
         let mut fmesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default().mesh_shader(true).task_shader(true);
         let mut ext_names: Vec<*const c_char> = Vec::new();
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&[1.0])];

@@ -80,3 +80,8 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: Sending OS-cached reads to blocking threads to save 105 us at depth 1 cut depth-32 throughput from 118,000 to 20,000 reads/s. Reverted. Fix: check the deep-queue rows before keeping a depth-1 tweak.
 - 2026-12-05: `spira-tool heavy -- bash -c "cargo ..."` cannot find cargo and `cmd /c x.cmd` opens an interactive shell. Fix: pass `cargo ...` or the exe path straight after `--`, with `CARGO_TARGET_DIR` exported.
 - 2026-12-05: Regex edits silently missed in CRLF files. Fix: use the Edit tool, or normalize line ends before matching and fail loudly on no match.
+- 2026-12-05: `cargo build -p wts-app -p wts-render --example chunks` builds only the example, so a bench ran the old `wts.exe` and looked like "no change". Fix: build the app in its own `cargo build -p wts-app`, and check that the bench prints a line only the new code has.
+- 2026-12-05: Vegetation cannot be told from material paths: they are hashed (`/automat/..`). Fix: use the effect name (`.leaves`, `.billboard`) and the base texture's `/vegetation/` folder; print the classified draw count (`WTS_STATS=1`) before trusting any vegetation timing.
+- 2026-12-05: An "image is the same at any origin" test fails on the sky, because clouds are fixed in the world. Fix: compare only pixels the scene covers (render the same view once with the chunk removed to find sky pixels).
+- 2026-12-05: `WTS_VALIDATE=1` fails with "Layer specified does not exist" on this PC. Fix: set `VK_LAYER_PATH` to the Vulkan SDK `Bin` folder.
+- 2026-12-05: GPU timings with other sessions' GPU jobs running swing the mean by 0.02 to 0.2 ms through spikes; p50 holds. Fix: report mean and p50, and run the bench twice.

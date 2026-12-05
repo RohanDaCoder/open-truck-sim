@@ -10,7 +10,11 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 use wts_world::Scene;
 
-use crate::gpu_types::{DrawItem, Instance, MAT_BLEND, MAT_CUTOUT, MAT_WATER, Material, NO_TEXTURE, split};
+use glam::DVec3;
+use wts_cook::CookedMesh;
+use wts_stream::SectorId;
+
+use crate::gpu_types::{DrawItem, Instance, MAT_BLEND, MAT_CUTOUT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default)]
@@ -26,12 +30,15 @@ pub struct Flat {
     pub textures: Vec<Arc<CookedTexture>>,
     pub hidden_draws: usize,
     pub missing_textures: usize,
+    /// Draws whose material is vegetation.
+    pub vegetation_draws: usize,
 }
 
 struct Resolved {
     class: MaterialClass,
     tint: [f32; 3],
     texture: Option<Arc<CookedTexture>>,
+    vegetation: bool,
 }
 
 /// Loads every material and its base texture (cooked through the cache) on the jobs.
@@ -49,36 +56,78 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Resol
                 let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
                 eprintln!("mat {p} | {} | {:?} | tex {:?} {t}", m.effect, m.diffuse(), m.base_texture());
             }
-            Resolved { class: m.class(), tint: m_tint, texture }
+            let vegetation = is_vegetation(&m.effect, m.base_texture());
+            Resolved { class: m.class(), tint: m_tint, texture, vegetation }
         }
         Err(e) => {
             if std::env::var_os("WTS_VERBOSE").is_some() {
                 eprintln!("material {p}: {e:#}");
             }
             // A material that will not load is hidden, not drawn magenta.
-            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None }
+            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None, vegetation: false }
         }
     })
 }
 
+/// One material as the renderer needs it.
+pub struct MaterialDesc {
+    /// `MAT_*` bits.
+    pub flags: u32,
+    pub tint: [f32; 3],
+    pub texture: Option<Arc<CookedTexture>>,
+    /// Draws with this material are left out.
+    pub hidden: bool,
+}
+
+/// Trees, bushes and grass: the `leaves` and `billboard` effects (named on the
+/// SCS modding wiki), or a base texture kept under a `vegetation` folder (trunks).
+fn is_vegetation(effect: &str, texture: Option<&str>) -> bool {
+    effect.contains(".leaves") || effect.contains(".billboard") || texture.is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
+}
+
+fn describe(resolved: &[Resolved], paths: &[String]) -> Vec<MaterialDesc> {
+    resolved
+        .iter()
+        .zip(paths)
+        .map(|(r, path)| {
+            let class = match r.class {
+                MaterialClass::AlphaTest => MAT_CUTOUT,
+                MaterialClass::Blend => MAT_BLEND,
+                MaterialClass::Water => MAT_WATER,
+                MaterialClass::Hidden | MaterialClass::Opaque => 0,
+            };
+            let _ = path;
+            let veg = if r.vegetation { MAT_VEG } else { 0 };
+            MaterialDesc { flags: class | veg, tint: r.tint, texture: r.texture.clone(), hidden: matches!(r.class, MaterialClass::Hidden) }
+        })
+        .collect()
+}
+
+/// The whole scene with 64-bit world positions split into two floats per
+/// instance. For the static scene of `Renderer::set_scene`.
 pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
     let resolved = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten");
+    assemble(&scene.meshes, &scene.instances, &scene.draws, &describe(&resolved, &scene.materials), None)
+}
+
+/// One sector's scene for `Renderer::add_chunk`: instance positions are stored
+/// relative to the sector origin (subtracted in 64-bit), so no absolute
+/// 32-bit world position reaches the GPU.
+pub fn flatten_chunk(scene: &Scene, sector: SectorId, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
+    let resolved = resolve(vfs, jobs, cache, &scene.materials);
+    wts_trace::zone!("flatten chunk");
+    assemble(&scene.meshes, &scene.instances, &scene.draws, &describe(&resolved, &scene.materials), Some(sector.origin()))
+}
+
+/// Flattens meshes, instances, draws and materials into GPU arrays. With an
+/// `origin`, instance positions are stored as `position - origin` in 32-bit
+/// (chunk content); without, as two 32-bit halves of the 64-bit position.
+pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], draws: &[wts_world::Draw], materials: &[MaterialDesc], origin: Option<DVec3>) -> Flat {
     let mut f = Flat::default();
     let mut tex_ids: HashMap<*const CookedTexture, u32> = HashMap::new();
-    let mut hidden = vec![false; resolved.len()];
-    for (i, r) in resolved.iter().enumerate() {
-        let flags = match r.class {
-            MaterialClass::AlphaTest => MAT_CUTOUT,
-            MaterialClass::Blend => MAT_BLEND,
-            MaterialClass::Water => MAT_WATER,
-            MaterialClass::Hidden => {
-                hidden[i] = true;
-                0
-            }
-            MaterialClass::Opaque => 0,
-        };
-        let tex = match &r.texture {
+    for m in materials {
+        let tex = match &m.texture {
             Some(t) => *tex_ids.entry(Arc::as_ptr(t)).or_insert_with(|| {
                 f.textures.push(t.clone());
                 f.textures.len() as u32 - 1
@@ -88,7 +137,7 @@ pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
                 NO_TEXTURE
             }
         };
-        f.materials.push(Material { m: [tex, flags, 0, 0], tint: [r.tint[0], r.tint[1], r.tint[2], 1.0] });
+        f.materials.push(Material { m: [tex, m.flags, 0, 0], tint: [m.tint[0], m.tint[1], m.tint[2], 1.0] });
     }
     // Meshes, one after another.
     struct Base {
@@ -98,8 +147,8 @@ pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
         mv: u32,
         mt: u32,
     }
-    let mut bases = Vec::with_capacity(scene.meshes.len());
-    for m in &scene.meshes {
+    let mut bases = Vec::with_capacity(meshes.len());
+    for m in meshes {
         bases.push(Base {
             vertex: (f.vertices.len() / 24) as u32,
             index: f.indices.len() as u32,
@@ -113,28 +162,35 @@ pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
         f.meshlet_vertices.extend_from_slice(&m.meshlet_vertices);
         f.meshlet_triangles.extend_from_slice(&m.meshlet_triangles);
     }
-    for i in &scene.instances {
-        let (hx, lx) = split(i.position[0]);
-        let (hy, ly) = split(i.position[1]);
-        let (hz, lz) = split(i.position[2]);
+    for i in instances {
         let b = i.basis;
         let len = |c: [f32; 3]| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
         let scale = len(b[0]).max(len(b[1])).max(len(b[2]));
-        f.instances.push(Instance {
-            hi: [hx, hy, hz, scale],
-            lo: [lx, ly, lz, 0.0],
-            c0: [b[0][0], b[0][1], b[0][2], 0.0],
-            c1: [b[1][0], b[1][1], b[1][2], 0.0],
-            c2: [b[2][0], b[2][1], b[2][2], 0.0],
-        });
+        let (hi, lo) = match origin {
+            Some(o) => {
+                let p = (DVec3::from_array(i.position) - o).as_vec3();
+                ([p.x, p.y, p.z, scale], [0.0; 4])
+            }
+            None => {
+                let (hx, lx) = split(i.position[0]);
+                let (hy, ly) = split(i.position[1]);
+                let (hz, lz) = split(i.position[2]);
+                ([hx, hy, hz, scale], [lx, ly, lz, 0.0])
+            }
+        };
+        f.instances.push(Instance { hi, lo, c0: [b[0][0], b[0][1], b[0][2], 0.0], c1: [b[1][0], b[1][1], b[1][2], 0.0], c2: [b[2][0], b[2][1], b[2][2], 0.0] });
     }
-    for d in &scene.draws {
-        if hidden[d.material as usize] {
+    for d in draws {
+        let mat = &materials[d.material as usize];
+        if mat.hidden {
             f.hidden_draws += 1;
             continue;
         }
+        if mat.flags & MAT_VEG != 0 {
+            f.vegetation_draws += 1;
+        }
         let base = &bases[d.mesh as usize];
-        let s = &scene.meshes[d.mesh as usize].submeshes[d.submesh as usize];
+        let s = &meshes[d.mesh as usize].submeshes[d.submesh as usize];
         let mut item = DrawItem {
             a: [d.instance, d.material, base.vertex + s.vertex_base, base.index],
             b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1)],

@@ -12,7 +12,9 @@ struct DrawItem {
 
 struct Instance {
     vec4 hi;        // position, high part; w: largest axis scale
-    vec4 lo;        // position, low part (64-bit position = hi + lo)
+    vec4 lo;        // position, low part (64-bit position = hi + lo); w: chunk slot + 1, or 0
+                    // for a whole-scene instance. A chunk instance keeps its sector-local
+                    // position in hi and the chunk's offset from the camera comes per frame.
     vec4 c0;        // basis columns (rotation times scale)
     vec4 c1;
     vec4 c2;
@@ -32,6 +34,8 @@ struct Meshlet {
 const uint MAT_CUTOUT = 1u;
 const uint MAT_BLEND = 2u;
 const uint MAT_WATER = 4u;
+const uint MAT_VEG = 8u;
+const uint MAX_CHUNKS = 1024u;
 
 layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 view_proj;     // camera-relative
@@ -44,12 +48,15 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 horizon;
     vec4 zenith;
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
-    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use
+    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use,
+                        // w: bit k set = cascade k is redrawn this frame
     mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb light from the sky on an up-facing surface
     vec4 ground_amb;    // rgb bounce light on a down-facing surface
+    vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
+    vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -63,14 +70,26 @@ layout(set = 0, binding = 8, std430) buffer Commands { uint cmds[]; };
 layout(set = 0, binding = 9, std430) buffer Counts { uint counts[]; };
 layout(set = 0, binding = 10) uniform sampler samp;
 layout(set = 0, binding = 11) uniform sampler2DShadow shadow_map;
-layout(set = 0, binding = 12) uniform texture2D textures[];
+layout(set = 0, binding = 12, std430) readonly buffer Chunks { vec4 chunk_off[]; }; // xyz: chunk origin - camera; w: 1 when visible
+layout(set = 0, binding = 13) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
 mat3 basis(Instance i) { return mat3(i.c0.xyz, i.c1.xyz, i.c2.xyz); }
 
-// The instance origin relative to the camera, from two 32-bit halves each.
-vec3 origin_rel(Instance i) { return (i.hi.xyz - F.cam_hi.xyz) + (i.lo.xyz - F.cam_lo.xyz); }
+// The instance origin relative to the camera. A chunk instance adds its sector-local
+// position to the chunk offset the CPU computed in 64-bit this frame; a whole-scene
+// instance subtracts the camera from two 32-bit halves each.
+vec3 origin_rel(Instance i) {
+    uint c = min(uint(i.lo.w), MAX_CHUNKS);
+    if (c != 0u) return chunk_off[c - 1u].xyz + i.hi.xyz;
+    return (i.hi.xyz - F.cam_hi.xyz) + (i.lo.xyz - F.cam_lo.xyz);
+}
+
+bool chunk_visible(Instance i) {
+    uint c = min(uint(i.lo.w), MAX_CHUNKS);
+    return c == 0u || chunk_off[c - 1u].w != 0.0;
+}
 
 bool sphere_visible(vec3 c, float r) {
     for (int p = 0; p < 5; ++p) {

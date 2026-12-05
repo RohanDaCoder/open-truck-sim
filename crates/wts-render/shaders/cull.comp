@@ -1,14 +1,17 @@
 #version 460
-// One thread per draw item: LOD pick by projected error, then one indirect
+// One thread per draw slot: LOD pick by projected error, then one indirect
 // command appended to each bucket that can see it: its material bucket when
-// the bounding sphere is inside the camera frustum, and each sun-shadow
-// cascade whose box it touches (blended materials cast no shadow).
+// the bounding sphere is inside the camera frustum and the view distance, and
+// each sun-shadow cascade redrawn this frame whose box it touches (blended
+// materials cast no shadow; vegetation casts only near the camera).
 #include "common.glsl"
 layout(local_size_x = 64) in;
 
 void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
     uint slot = atomicAdd(counts[bucket], 1u);
+    // Statistics: triangles at the chosen LOD, per bucket.
+    atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u);
     uint at = bucket * uint(F.params.w) + slot;
     if (F.flags.x == 0u) {
         // VkDrawIndexedIndirectCommand, then the draw item for the vertex shader.
@@ -33,19 +36,30 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uint(F.params.z)) return;
     DrawItem d = draws[i];
+    // A free slot is all zero (lod count 0).
+    if (d.b.w == 0u) return;
     Instance I = inst[d.a.x];
+    // A chunk is hidden until its last upload slice has landed.
+    if (!chunk_visible(I)) return;
     vec3 c = origin_rel(I) + basis(I) * d.sphere.xyz;
     float r = d.sphere.w * I.hi.w;
     float dist = max(length(c) - r, 0.05);
+    uint flags = mats[d.a.y].m.y;
+    bool veg = (flags & MAT_VEG) != 0u;
+    // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
+    float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
     for (uint l = 1u; l < d.b.w; ++l) {
-        if (d.lod_error[l] * I.hi.w / dist * F.params.x < F.params.y) lod = l;
+        if (d.lod_error[l] * I.hi.w / dist * F.params.x < px) lod = l;
     }
-    uint flags = mats[d.a.y].m.y;
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
-    if (sphere_visible(c, r)) emit(bucket, i, lod, d);
+    bool near_enough = dist < (veg ? F.view.y : F.view.x) && r * F.params.x >= F.view.z * dist;
+    if (near_enough && sphere_visible(c, r)) emit(bucket, i, lod, d);
     if (bucket == 2u || (flags & MAT_WATER) != 0u) return;
+    // Trees cast shadows to F.veg.x; small plants only to F.veg.y.
+    if (veg && dist > (r < F.veg.z ? F.veg.y : F.veg.x)) return;
     for (uint k = 0u; k < F.flags.z; ++k) {
+        if (((F.flags.w >> k) & 1u) == 0u) continue;
         if (!shadow_visible(k, c, r)) continue;
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
