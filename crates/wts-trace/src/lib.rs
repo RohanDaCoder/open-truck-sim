@@ -17,6 +17,8 @@ use std::time::Instant;
 
 pub use tracy_client;
 
+pub mod load;
+
 struct Recorder {
     /// Zone name: (time this frame in ns, calls this frame, per-frame ms).
     zones: BTreeMap<&'static str, (u64, u32, Vec<f32>)>,

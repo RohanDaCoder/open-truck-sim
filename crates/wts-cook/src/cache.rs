@@ -14,7 +14,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::mesh::{CookedMesh, MeshInput, cook_mesh};
+use crate::mesh::{CookedMesh, MeshInput, PieceExtra, cook_mesh_ex};
 use crate::texture::{CookedTexture, cook_texture};
 
 /// A cooked model with what the world build needs to pick parts and materials.
@@ -180,7 +180,8 @@ impl Cache {
                 indices: &p.indices,
             })
             .collect();
-        let mesh = cook_mesh(&inputs);
+        let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+        let mesh = cook_mesh_ex(&inputs, &extras);
         write_atomic(&file, &mesh.to_bytes(stamp))?;
         write_atomic(&meta_file, &meta_bytes(&model))?;
         self.models_cooked.fetch_add(1, Ordering::Relaxed);

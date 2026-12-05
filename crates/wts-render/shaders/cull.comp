@@ -6,10 +6,24 @@
 // materials cast no shadow; vegetation casts only near the camera).
 #include "common.glsl"
 layout(local_size_x = 64) in;
+#ifdef WTS_ORDERED
+// Measuring only: every draw's command sits at its own slot (an empty command when it is
+// not drawn), so the draw order is the same every frame and two pictures can be compared
+// pixel for pixel. The count of every bucket becomes the number of draw slots.
+#define WTS_MASK
+#endif
+#ifdef WTS_MASK
+// Measuring only: one bit per draw slot; a set bit keeps the draw out of the camera passes.
+layout(set = 1, binding = 1, std430) readonly buffer Mask { uint hidden_bits[]; };
+#endif
 
 void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
+#ifdef WTS_ORDERED
+    uint slot = i;
+#else
     uint slot = atomicAdd(counts[bucket], 1u);
+#endif
     // Statistics: triangles at the chosen LOD, per bucket.
     // A model bent on the GPU (common.glsl) is drawn once per copy.
     uint copies = bent_copies(d);
@@ -38,9 +52,18 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uint(F.params.z)) return;
+#ifdef WTS_ORDERED
+    for (uint b = 0u; b < SHADOW_BUCKET + CASCADES; ++b) {
+        uint o = (b * uint(F.params.w) + i) * (F.flags.x == 0u ? 6u : 4u);
+        cmds[o] = 0u;
+        cmds[o + 1u] = 0u;
+        atomicMax(counts[b], i + 1u);
+    }
+#endif
     DrawItem d = draws[i];
     // A free slot is all zero (lod count 0).
-    if (d.b.w == 0u) return;
+    uint lods = d.b.w & 7u;
+    if (lods == 0u) return;
     Instance I = inst[d.a.x];
     // A chunk is hidden until its last upload slice has landed.
     if (!chunk_visible(I)) return;
@@ -49,15 +72,21 @@ void main() {
     float dist = max(length(c) - r, 0.05);
     uint flags = mats[d.a.y].m.y;
     bool veg = (flags & MAT_VEG) != 0u;
+    // Measuring filter (off when F.band.y is 0): one distance band, one material class.
+    if (F.band.y > 0.0 && (dist < F.band.x || dist >= F.band.y || (F.band.z == 1.0 && !veg) || (F.band.z == 2.0 && veg))) return;
     // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
     float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
-    for (uint l = 1u; l < lod_count(d); ++l) {
+    for (uint l = 1u; l < lods; ++l) {
         if (d.lod_error[l] * I.hi.w / dist * F.params.x < px) lod = l;
     }
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
     bool near_enough = dist < (veg ? F.view.y : F.view.x) && r * F.params.x >= F.view.z * dist;
-    if (near_enough && sphere_visible(c, r)) emit(bucket, i, lod, d);
+    bool shown = near_enough && sphere_visible(c, r);
+#ifdef WTS_MASK
+    if (((hidden_bits[i >> 5u] >> (i & 31u)) & 1u) != 0u) shown = false;
+#endif
+    if (shown) emit(bucket, i, lod, d);
     if (bucket == 2u || (flags & MAT_WATER) != 0u) return;
     // Trees cast shadows to F.veg.x; small plants only to F.veg.y.
     if (veg && dist > (r < F.veg.z ? F.veg.y : F.veg.x)) return;
@@ -66,7 +95,7 @@ void main() {
         if (!shadow_visible(k, c, r)) continue;
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
-        for (uint l = lod + 1u; l < lod_count(d); ++l) {
+        for (uint l = lod + 1u; l < lods; ++l) {
             if (d.lod_error[l] * I.hi.w < F.shadow_info[k].y) sl = l;
         }
         emit(SHADOW_BUCKET + k, i, sl, d);

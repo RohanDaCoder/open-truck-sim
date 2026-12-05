@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, Instance, MAT_BLEND, MAT_CUTOUT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default)]
@@ -39,6 +39,68 @@ struct Resolved {
     tint: [f32; 3],
     texture: Option<Arc<CookedTexture>>,
     vegetation: bool,
+    shading: Shading,
+}
+
+/// What a material needs beyond its base texture: the effect's formula, its
+/// extra texture layers and its light attributes.
+#[derive(Clone, Default)]
+pub struct Shading {
+    /// `FX_*`.
+    pub kind: u32,
+    /// Second and third layer (which slots depends on the kind, see [`effect_kind`]).
+    pub layers: [Option<Arc<CookedTexture>>; 2],
+    pub add_ambient: f32,
+    pub specular: [f32; 3],
+    pub shininess: f32,
+}
+
+/// The formula an effect name stands for and the texture slots of its second
+/// and third layer. Names and slots: docs/materials.md section 4 (SCS Blender
+/// Tools `eut2/*/__init__.py`, SCS modding wiki "Supported shaders").
+pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
+    let e = effect;
+    // `tg1`: the second layer's UV is generated from the world position, which
+    // the shader does not do yet; such a material draws its base layer only.
+    if e.contains(".tg1") {
+        return (FX_DIF, ["", ""]);
+    }
+    if e.contains(".amod.") {
+        (FX_AMOD, ["texture_over", "texture_mask"])
+    } else if e.contains(".iamod.") {
+        (FX_MULT_IAMOD, ["texture_mult", "texture_iamod"])
+    } else if e.contains(".mult.dif") {
+        (FX_MULT, ["texture_mult", ""])
+    } else if e.contains(".weight.dif") {
+        (FX_WEIGHT, ["texture_over", ""])
+    } else if e.contains(".over.dif.opac") {
+        (FX_OVER_OPAC, ["texture_over", ""])
+    } else if e.contains(".oclu") {
+        (FX_OCLU, ["texture_oclu", ""])
+    } else if e.contains(".leaves") {
+        (FX_LEAVES, ["texture_mask", ""])
+    } else if e.contains(".grass") {
+        (FX_GRASS, ["", ""])
+    } else {
+        (FX_DIF, ["", ""])
+    }
+}
+
+fn shading(m: &Mat, load: &dyn Fn(&str) -> Option<Arc<CookedTexture>>) -> Shading {
+    let (mut kind, slots) = effect_kind(&m.effect);
+    let layers = slots.map(|s| if s.is_empty() { None } else { m.texture(s).and_then(load) });
+    // A layered effect whose second layer will not load draws its base alone.
+    if !slots[0].is_empty() && layers[0].is_none() && kind != FX_LEAVES {
+        kind = FX_DIF;
+    }
+    let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);
+    // Only effects with a `spec` part, and leaves, have a highlight (docs/materials.md section 4).
+    let has_spec = kind == FX_LEAVES || m.effect.split('.').any(|p| p == "spec");
+    let specular = match m.attribute("specular") {
+        Some(v) if has_spec && v.len() >= 3 => [v[0], v[1], v[2]],
+        _ => [0.0; 3],
+    };
+    Shading { kind, layers, add_ambient: one("add_ambient", 0.0), specular, shininess: one("shininess", 1.0) }
 }
 
 /// Loads every material and its base texture (cooked through the cache) on the jobs.
@@ -57,19 +119,24 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Resol
                 eprintln!("mat {p} | {} | {:?} | tex {:?} {t}", m.effect, m.diffuse(), m.base_texture());
             }
             let vegetation = is_vegetation(&m.effect, m.base_texture());
-            Resolved { class: m.class(), tint: m_tint, texture, vegetation }
+            let shading = shading(&m, &|t| cache.texture(vfs, t));
+            if std::env::var_os("WTS_MATDUMP").is_some() {
+                eprintln!("    kind {} layers {:?} add_ambient {} specular {:?} shininess {}", shading.kind, shading.layers.iter().map(Option::is_some).collect::<Vec<_>>(), shading.add_ambient, shading.specular, shading.shininess);
+            }
+            Resolved { class: m.class(), tint: m_tint, texture, vegetation, shading }
         }
         Err(e) => {
             if std::env::var_os("WTS_VERBOSE").is_some() {
                 eprintln!("material {p}: {e:#}");
             }
             // A material that will not load is hidden, not drawn magenta.
-            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None, vegetation: false }
+            Resolved { class: MaterialClass::Hidden, tint: [1.0, 1.0, 1.0], texture: None, vegetation: false, shading: Shading::default() }
         }
     })
 }
 
 /// One material as the renderer needs it.
+#[derive(Default)]
 pub struct MaterialDesc {
     /// `MAT_*` bits.
     pub flags: u32,
@@ -77,6 +144,8 @@ pub struct MaterialDesc {
     pub texture: Option<Arc<CookedTexture>>,
     /// Draws with this material are left out.
     pub hidden: bool,
+    /// Effect formula, extra layers and light attributes.
+    pub shading: Shading,
 }
 
 /// Trees, bushes and grass: the `leaves` and `billboard` effects (named on the
@@ -98,7 +167,7 @@ fn describe(resolved: &[Resolved], paths: &[String]) -> Vec<MaterialDesc> {
             };
             let _ = path;
             let veg = if r.vegetation { MAT_VEG } else { 0 };
-            MaterialDesc { flags: class | veg, tint: r.tint, texture: r.texture.clone(), hidden: matches!(r.class, MaterialClass::Hidden) }
+            MaterialDesc { flags: class | veg, tint: r.tint, texture: r.texture.clone(), hidden: matches!(r.class, MaterialClass::Hidden), shading: r.shading.clone() }
         })
         .collect()
 }
@@ -127,17 +196,24 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
     let mut f = Flat::default();
     let mut tex_ids: HashMap<*const CookedTexture, u32> = HashMap::new();
     for m in materials {
-        let tex = match &m.texture {
-            Some(t) => *tex_ids.entry(Arc::as_ptr(t)).or_insert_with(|| {
+        let mut id = |t: &Arc<CookedTexture>| {
+            *tex_ids.entry(Arc::as_ptr(t)).or_insert_with(|| {
                 f.textures.push(t.clone());
                 f.textures.len() as u32 - 1
-            }),
-            None => {
-                f.missing_textures += 1;
-                NO_TEXTURE
-            }
+            })
         };
-        f.materials.push(Material { m: [tex, m.flags, 0, 0], tint: [m.tint[0], m.tint[1], m.tint[2], 1.0] });
+        let tex = m.texture.as_ref().map(&mut id);
+        let layers = [0, 1].map(|l| m.shading.layers[l].as_ref().map(&mut id).unwrap_or(NO_TEXTURE));
+        if tex.is_none() {
+            f.missing_textures += 1;
+        }
+        let s = &m.shading;
+        f.materials.push(Material {
+            m: [tex.unwrap_or(NO_TEXTURE), m.flags, layers[0], layers[1]],
+            tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
+            k: [s.kind, 0, 0, 0],
+            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
+        });
     }
     // Meshes, one after another.
     struct Base {
@@ -146,6 +222,8 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         meshlet: u32,
         mv: u32,
         mt: u32,
+        /// Vertices of the mesh when its extras follow them in the vertex array, else 0.
+        extras: u32,
     }
     let mut bases = Vec::with_capacity(meshes.len());
     for m in meshes {
@@ -155,8 +233,13 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             meshlet: (f.meshlets.len() / 48) as u32,
             mv: f.meshlet_vertices.len() as u32,
             mt: f.meshlet_triangles.len() as u32,
+            extras: if !m.vertices.is_empty() && m.extras.len() == m.vertices.len() { m.vertices.len() as u32 } else { 0 },
         });
         f.vertices.extend_from_slice(bytemuck::cast_slice(&m.vertices));
+        // The extras (colour, UV sets 1 and 2) of vertex i sit `vertices.len()` elements after it.
+        if m.extras.len() == m.vertices.len() {
+            f.vertices.extend_from_slice(bytemuck::cast_slice(&m.extras));
+        }
         f.indices.extend_from_slice(&m.indices);
         f.meshlets.extend_from_slice(bytemuck::cast_slice(&m.meshlets));
         f.meshlet_vertices.extend_from_slice(&m.meshlet_vertices);
@@ -193,7 +276,7 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         let s = &meshes[d.mesh as usize].submeshes[d.submesh as usize];
         let mut item = DrawItem {
             a: [d.instance, d.material, base.vertex + s.vertex_base, base.index],
-            b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1)],
+            b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1) | base.extras << 3],
             sphere: [s.center[0], s.center[1], s.center[2], s.radius],
             ..Default::default()
         };

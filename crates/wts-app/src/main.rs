@@ -1,16 +1,17 @@
-//! `wts`: the Open Truck Sim binary.
+//! `ots`: the Open Truck Sim binary.
 //!
 //! ```text
-//! wts probe cities                 every City item of the map, with its position
-//! wts probe near X Z R             item counts and prefabs within R metres
-//! wts probe ls DIR | cat PATH      the game's virtual file system
-//! wts probe extract PATH OUT       copy one game file out (for local test homes only)
-//! wts build X Z R                  load and build the world around a spot, print stats
-//! wts shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
-//! wts bench [shot opts] [--frames N]
-//! wts compare GAME.png OURS.png OUT.png   side by side, game left
-//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//! ots probe cities                 every City item of the map, with its position
+//! ots probe near X Z R             item counts and prefabs within R metres
+//! ots probe ls DIR | cat PATH      the game's virtual file system
+//! ots probe extract PATH OUT       copy one game file out (for local test homes only)
+//! ots build X Z R                  load and build the world around a spot, print stats
+//! ots shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
+//! ots bench [shot opts] [--frames N]
+//! ots compare GAME.png OURS.png OUT.png   side by side, game left
+//! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
+//! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -32,6 +33,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod compare;
 mod fly;
+mod gputimes;
 mod shot;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -324,7 +326,9 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    wts_trace::load::start_from_env();
     wts_trace::init("main");
+    wts_trace::load::mark("tracy client started");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let c = Common::parse(&mut args);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
@@ -336,9 +340,12 @@ fn main() -> Result<()> {
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
         "diff" => compare::diff(&args),
+        "play" => fly::play::play(&c, args),
+        "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),
+        "regions" => compare::regions(&args),
         _ => {
-            eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
+            eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);
         }
     }

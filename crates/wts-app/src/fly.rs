@@ -1,12 +1,13 @@
-//! `wts fly`: the engine flying a bench route, streaming and rendering together.
+//! `ots fly`: the engine flying a bench route, streaming and rendering together.
 //!
 //! ```text
-//! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
+//! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!         [--at x,y,z --look yaw,pitch --fov deg]   the extra shot after the flight (default: Barstow junction, view B)
 //!         [--cook DIR] [--sector-cache DIR] [--budget-gib N] [--lookahead S]
 //!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
 //!         [--gpu-bend]          curve models and road templates are bent in the vertex stage, not on the CPU
 //!         [--spots m,m,..]      after the flight, a settled shot at each of these route distances (metres)
+//!         [--gpu-times FILE [--gpu-bands] [--gpu-spots m,m,.. [--gpu-frames N] [--gpu-shots DIR]]]
 //! ```
 //!
 //! The camera follows the route exactly as `wts-bench fly` defines it (eye =
@@ -23,6 +24,15 @@
 //! - `stream`: streamer update plus handing packages to jobs and chunks to the renderer, ms
 //! - `upload`: copying upload slices and chunk bookkeeping inside the renderer, ms (part of `cpu`)
 //! - `sectors_loaded`, `sectors_loading`: counts, not milliseconds
+//!
+//! `--gpu-times FILE` turns the renderer's per-pass GPU marks on and writes pass
+//! times, draw counts and render-thread counters of the flight to FILE (rows as in
+//! `gputimes.rs`; `wts gpu-report FILE` prints them as tables). `--gpu-bands`
+//! makes every frame draw one distance band and material class in turn, for a
+//! cost split over the route (the picture flickers). `--gpu-spots` skips the
+//! flight and parks the camera at each given route distance instead: the same
+//! split frame by frame at rest, the draws hidden behind the final depth buffer,
+//! and the picture checks.
 //!
 //! Saving a shot is not part of any frame: it happens between two frames and
 //! the flight clock does not advance over it.
@@ -50,6 +60,7 @@ use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, 
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
 
+use crate::gputimes;
 use crate::shot::write_png;
 use crate::{Common, floats, take};
 
@@ -151,6 +162,7 @@ mod os {
 /// (tens of milliseconds for the largest), so this runs on a job only.
 fn generated_mesh(pkg: &SectorPackage, index: usize) -> CookedMesh {
     wts_trace::span!("decode generated mesh");
+    let _load = wts_trace::load::scope("generated mesh").values(u64::from(pkg.mesh_is_recipe(index)), pkg.mesh_vertex_count(index) as u64, pkg.mesh_stored_bytes(index) as u64);
     let mut mesh = CookedMesh::default();
     pkg.decode_mesh(index, &mut mesh);
     mesh
@@ -222,10 +234,12 @@ fn with_decoder<R>(f: impl FnOnce(&mut Decoder) -> R) -> Option<R> {
 
 impl Assets {
     fn model(&self, pmd: &str, key: u64) -> Option<Arc<CookedMesh>> {
+        wts_trace::load::note("model use", key);
         if let Some(m) = self.models.lock().unwrap().get(&key).and_then(Weak::upgrade) {
             return Some(m);
         }
         wts_trace::span!("decode model");
+        let _load = wts_trace::load::scope("model decode").text(|| pmd.to_string());
         let mesh = with_decoder(|dec| {
             let v = MeshView::new(self.store.mesh(pmd, dec)?)?;
             Some(CookedMesh {
@@ -237,6 +251,7 @@ impl Assets {
                 submeshes: v.submeshes().to_vec(),
                 min: v.header.min,
                 max: v.header.max,
+                ..Default::default()
             })
         })
         .flatten();
@@ -251,10 +266,12 @@ impl Assets {
 
     fn texture(&self, tobj: &str) -> Option<SharedTexture> {
         let key = path_hash(tobj);
+        wts_trace::load::note("texture use", key);
         if let Some(tex) = self.textures.lock().unwrap().get(&key).and_then(Weak::upgrade) {
             return Some(SharedTexture { key, tex });
         }
         wts_trace::span!("decode texture");
+        let _load = wts_trace::load::scope("texture decode").text(|| tobj.to_string());
         let tex = with_decoder(|dec| {
             let v = TextureView::new(self.store.texture(tobj, dec)?)?;
             Some(CookedTexture {
@@ -278,8 +295,10 @@ impl Assets {
 
     fn material(&self, path: &str) -> SharedMaterial {
         let key = path_hash(path);
+        wts_trace::load::note("material use", key);
         let known = self.materials.lock().unwrap().get(&key).cloned();
         let rec = known.unwrap_or_else(|| {
+            let _load = wts_trace::load::scope("material info").text(|| path.to_string());
             let i = material_info(&self.vfs, path);
             let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture });
             self.materials.lock().unwrap().insert(key, rec.clone());
@@ -294,6 +313,7 @@ impl Assets {
 fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     wts_trace::span!("prepare chunk");
     let generated = pkg.mesh_count();
+    let _load = wts_trace::load::scope("prepare chunk").values(pkg.models.len() as u64, generated as u64, pkg.materials.len() as u64).text(|| format!("{},{}", pkg.id.x, pkg.id.z));
     let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
     let mut map = Vec::with_capacity(pkg.models.len() + generated);
@@ -596,7 +616,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let gpu_bend = flag(&mut args, "--gpu-bend");
     let spots: Vec<f64> = take(&mut args, "--spots").map(|a| a.split(',').map(|m| m.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--spots")?.unwrap_or_default();
     let with_bus = flag(&mut args, "--bus");
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
     let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
@@ -607,26 +627,40 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
     let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
     let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
+    let gpu_times = take(&mut args, "--gpu-times").map(PathBuf::from);
+    let gpu_bands = flag(&mut args, "--gpu-bands");
+    let gpu_spots: Vec<f64> = take(&mut args, "--gpu-spots").map(|a| a.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--gpu-spots")?.unwrap_or_default();
+    let gpu_frames: usize = take(&mut args, "--gpu-frames").and_then(|a| a.parse().ok()).unwrap_or(240);
+    let gpu_shots = take(&mut args, "--gpu-shots").map(PathBuf::from);
+    if gpu_times.is_none() && (gpu_bands || !gpu_spots.is_empty()) {
+        bail!("--gpu-bands and --gpu-spots need --gpu-times FILE");
+    }
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
     // The hard deadline: nothing below can keep the process alive past it.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(deadline));
-        eprintln!("wts fly: hard deadline of {deadline} s reached, stopping");
+        eprintln!("ots fly: hard deadline of {deadline} s reached, stopping");
         std::process::exit(3);
     });
 
+    wts_trace::load::mark("args parsed");
     let mut route = Route::load(&route_path)?;
+    wts_trace::load::mark("route loaded");
     if let Some(s) = speed {
         route.speed_scale = s;
     }
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
+    wts_trace::load::mark("game archives opened");
     let defs = Arc::new(WorldDefs::load(&vfs));
+    wts_trace::load::mark("world defs loaded");
     let jobs = Jobs::new(c.jobs);
     let io = Io::new(&jobs, 0);
+    wts_trace::load::mark("jobs + io started");
     let store_index = cook.join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &route.map, &sector_cache)?;
+    wts_trace::load::mark("sector builder opened");
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig {
         load_radius: LOAD_RADIUS[view_step as usize],
@@ -649,6 +683,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         generated: Generated::default(),
     });
     let setup_s = since_start(Instant::now());
+    wts_trace::load::mark("streamer + loader + store ready");
 
     let view = ViewDistance::from_step(view_step);
     let d = RESERVE_BASE;
@@ -666,8 +701,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
     let renderer_s = since_start(Instant::now());
+    wts_trace::load::mark("renderer ready");
     println!(
-        "wts fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
+        "ots fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
         route.name,
         route.measured_m() / 1000.0,
         route.duration_s(),
@@ -740,20 +776,79 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let eye0 = [p0[0], p0[1] + route.camera_height_m, p0[2]];
     let start = WorldPos::new(eye0[0], eye0[1], eye0[2]);
     f.renderer.set_camera_hint(eye0);
+    wts_trace::load::mark("first sector set requested");
+    let mut drawable: std::collections::HashSet<SectorId> = std::collections::HashSet::new();
     loop {
         f.stream(start, DVec3::ZERO, 1.0 / 60.0)?;
         f.renderer.flush_uploads()?;
         f.empty_garbage();
+        if wts_trace::load::enabled() {
+            for (id, t) in f.tracked.iter() {
+                if matches!(t, Tracked::Chunk(c) if f.renderer.chunk_ready(*c)) && drawable.insert(*id) {
+                    let d = id.ground_distance(start);
+                    wts_trace::load::span_since("chunk drawable", wts_trace::load::now(), [d as u64, 0, 0], || format!("{},{}", id.x, id.z));
+                }
+            }
+        }
         if f.not_drawn(start) == 0 {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     let start_sectors = f.need.len();
+    wts_trace::load::mark("all start sectors drawn");
+    if wts_trace::load::enabled() {
+        let tex = f.renderer.texture_stats();
+        let mem = f.renderer.gpu_memory();
+        wts_trace::load::span_since("texture stats", wts_trace::load::now(), [tex.resident_bytes, tex.full_bytes, u64::from(tex.textures)], String::new);
+        wts_trace::load::span_since("gpu memory", wts_trace::load::now(), [mem.arena_used, mem.arena_capacity, mem.allocated], String::new);
+        wts_trace::load::span_since("start", wts_trace::load::now(), [start_sectors as u64, cfg.load_radius as u64, 0], || format!("{},{}", start.sector().x, start.sector().z));
+    }
     let cached_start = f.loader.log().iter().filter(|r| r.cached).count();
     let built_start = f.loader.log().len() - cached_start;
     let drawn_s = since_start(Instant::now());
     f.worst_update_ms = 0.0;
+
+    // ---- measuring at parked spots instead of the flight
+    if let (Some(path), false) = (&gpu_times, gpu_spots.is_empty()) {
+        let mut out = format!(
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {gpu_frames} frames per config\n",
+            f.renderer.device_name(),
+            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" }
+        );
+        for &at in &gpu_spots {
+            let (mut c0, mut c1) = (0usize, 0usize);
+            let (p, _) = route.at(at, &mut c0);
+            let (ahead, _) = route.at(at + route.look_ahead_m, &mut c1);
+            let dv = DVec3::from(ahead) - DVec3::from(p);
+            let fwd = dv.try_normalize().unwrap_or(DVec3::NEG_Z);
+            let eye = [p[0], p[1] + route.camera_height_m, p[2]];
+            let (yaw, pitch) = (fwd.x.atan2(-fwd.z).to_degrees(), -fwd.y.clamp(-1.0, 1.0).asin().to_degrees());
+            let cam = camera(eye, yaw, pitch, FOV);
+            let pos = WorldPos::new(eye[0], eye[1], eye[2]);
+            let t = Instant::now();
+            let (mut calm, mut frames) = (0u32, 0u32);
+            while calm < 64 && t.elapsed().as_secs_f64() < 60.0 {
+                f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
+                f.renderer.render(&cam)?;
+                f.empty_garbage();
+                frames += 1;
+                calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+            }
+            let scope = format!("spot {at:.0} m");
+            out += &format!("info\t{scope}\tcamera\teye {eye:?} yaw {yaw:.2} pitch {pitch:.2} fov {FOV}\n");
+            out += &format!("info\t{scope}\tsettled\t{} after {frames} frames, {:.1} s; {} sectors in the load radius, {} not drawn\n", if calm >= 64 { "calm" } else { "NOT calm" }, t.elapsed().as_secs_f64(), f.need.len(), f.not_drawn(pos));
+            out += &gputimes::measure_spot(&mut f.renderer, &cam, &scope, gpu_frames, gpu_shots.as_deref(), (WIDTH, HEIGHT))?;
+            println!("measured {scope} ({:.1} s since start)", since_start(Instant::now()));
+            gputimes::save(path, &out)?;
+        }
+        println!("gpu times: {}", path.display());
+        let Flight { renderer, jobs, .. } = f;
+        drop(renderer);
+        io.shutdown();
+        jobs.shutdown();
+        std::process::exit(0);
+    }
 
     // ---- the flight
     let length = route.measured_m();
@@ -764,6 +859,10 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     const NAMES: [&str; 6] = ["cpu", "gpu", "stream", "upload", "sectors_loaded", "sectors_loading"];
     let mut columns: Vec<Vec<f32>> = NAMES.iter().map(|_| Vec::with_capacity(capacity)).collect();
     let mut dropped = 0u64;
+    let mut recorder = match &gpu_times {
+        Some(path) => Some(gputimes::Recorder::new(&mut f.renderer, path.clone(), gpu_bands, capacity)?),
+        None => None,
+    };
 
     let (mut s, mut time_s, mut dt) = (0.0f64, 0.0f64, 1.0 / 60.0);
     let mut forward = [0.0, 0.0, -1.0];
@@ -797,9 +896,15 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.stream(cam_pos, dir * speed, dt)?;
         let stream_ms = t_stream.elapsed().as_secs_f64() * 1e3;
 
+        if let Some(r) = &mut recorder {
+            r.before_frame(&mut f.renderer, n);
+        }
         let t_render = Instant::now();
         let times = f.renderer.render(&camera(eye, yaw.to_degrees(), -pitch.to_degrees(), FOV))?;
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        if let Some(r) = &mut recorder {
+            r.after_frame(&f.renderer, s);
+        }
         f.empty_garbage();
 
         let loaded = f.tracked.len();
@@ -846,6 +951,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if n == 0 {
             first_frame_s = since_start(Instant::now());
+            wts_trace::load::mark("first frame rendered");
+        }
+        if n == 30 {
+            wts_trace::load::mark("frame 30 rendered");
+            wts_trace::load::dump();
         }
         n += 1;
         dt = took.max(1e-6);
@@ -859,6 +969,17 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let flight_wall_s = since_start(Instant::now()) - first_frame_s;
+    if let Some(r) = &mut recorder {
+        let rows = r.finish(&mut f.renderer, length);
+        let head = format!(
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {n} frames in {flight_wall_s:.1} s{}\n",
+            f.renderer.device_name(),
+            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+            if gpu_bands { ", one band and class per frame in turn" } else { "" }
+        );
+        r.save(&(head + &rows))?;
+        f.renderer.set_pass_timing(false)?;
+    }
     let usage = peak_usage;
     let tex_flight = f.renderer.texture_stats();
     let stats = *f.streamer.stats();
@@ -1037,3 +1158,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let _ = Path::new(".");
     std::process::exit(i32::from(!verdict.passed()));
 }
+
+/// `ots play` builds on the streaming code above (a child module, so it can use it as it is).
+#[path = "play.rs"]
+pub(crate) mod play;

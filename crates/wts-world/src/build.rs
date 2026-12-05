@@ -86,7 +86,8 @@ impl StageClock {
 #[derive(Default)]
 pub struct Scene {
     pub meshes: Vec<Arc<CookedMesh>>,
-    /// `.mat` paths, indexed by `Draw::material`.
+    /// Material names, indexed by `Draw::material`: a `.mat` path, plus a
+    /// `#rrggbb` terrain colour on painted ground (`terrain::split_tint`).
     pub materials: Vec<String>,
     pub instances: Vec<Instance>,
     pub draws: Vec<Draw>,

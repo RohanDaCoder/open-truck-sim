@@ -5,7 +5,16 @@
 //! stream_fly [--route FILE] [--game DIR] [--cook DIR] [--cache DIR]
 //!            [--accel N] [--deadline SECONDS] [--clear] [--jobs N]
 //!            [--budget-gib N] [--lookahead SECONDS]
+//!            [--plan-route] [--detour FROM_KM,TO_KM,OFFSET_M]
+//!            [--adaptive] [--reserve-gib N]
 //! ```
+//!
+//! `--plan-route` gives the streamer the route as the planned route.
+//! `--detour` moves the camera `OFFSET_M` to the side of the route between two
+//! distances along it (1.5 km to swing out, 1.5 km to swing back) while the
+//! planned route stays the same. `--adaptive` turns on the budget that follows
+//! free RAM (`--reserve-gib` replaces its reserve); the run then also fails
+//! when free RAM was ever under the reserve.
 //!
 //! The camera moves along the route at the route's own speed. Time is
 //! accelerated: one second of wall clock is `--accel` seconds of flight
@@ -29,7 +38,7 @@ use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 use wts_jobs::io::Io;
-use wts_stream::{SectorId, SectorIndex, StreamConfig, Streamer, WorldPos};
+use wts_stream::{AdaptiveBudget, MemoryProbe, MemoryStatus, SectorId, SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::loader::LoadRecord;
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -144,7 +153,7 @@ fn main() -> Result<()> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let route_path = take(&mut args, "--route").map_or_else(|| repo.join("bench/route-ats-gate.json"), PathBuf::from);
     let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
     let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let accel: f64 = take(&mut args, "--accel").and_then(|a| a.parse().ok()).unwrap_or(4.0);
     let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(540);
@@ -152,6 +161,19 @@ fn main() -> Result<()> {
     let clear = flag(&mut args, "--clear");
     let budget_gib: Option<f64> = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok());
     let lookahead: Option<f64> = take(&mut args, "--lookahead").and_then(|a| a.parse().ok());
+    let plan_route = flag(&mut args, "--plan-route");
+    let adaptive = flag(&mut args, "--adaptive");
+    let reserve_gib: Option<f64> = take(&mut args, "--reserve-gib").and_then(|a| a.parse().ok());
+    let detour: Option<[f64; 3]> = match take(&mut args, "--detour") {
+        Some(d) => {
+            let v: Vec<f64> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 3 || v[1] - v[0] < 4.0 {
+                bail!("--detour takes FROM_KM,TO_KM,OFFSET_M with at least 4 km between the two");
+            }
+            Some([v[0] * 1000.0, v[1] * 1000.0, v[2]])
+        }
+        None => None,
+    };
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
@@ -187,6 +209,38 @@ fn main() -> Result<()> {
     }
     let mut streamer = Streamer::new(&index, cfg.clone());
     let mut loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
+    if plan_route {
+        let plan: Vec<[f64; 2]> = route.points.iter().map(|p| [p[0], p[2]]).collect();
+        streamer.set_route(&plan);
+    }
+    let memory = MemoryStatus::new();
+    let mut adaptive_cfg = AdaptiveBudget::default();
+    if let Some(g) = reserve_gib {
+        adaptive_cfg.reserve_bytes = (g * 1073741824.0) as u64;
+    }
+    // The probe runs in every mode so that each run reports the lowest free RAM it saw.
+    let _probe = MemoryProbe::start(&memory, MemoryProbe::DEFAULT_PERIOD);
+    if adaptive {
+        streamer.set_adaptive_budget(adaptive_cfg, memory.clone());
+    }
+    // The detour: the camera's offset from the route, a fixed direction square to the detour's chord.
+    let side = detour.map(|[from, to, off]| {
+        let (mut c0, mut c1) = (0, 0);
+        let (a, b) = (route.at(from, &mut c0).0, route.at(to, &mut c1).0);
+        let d = DVec3::new(b[0] - a[0], 0.0, b[2] - a[2]).try_normalize().unwrap_or(DVec3::X);
+        (from, to, DVec3::new(-d.z, 0.0, d.x) * off)
+    });
+    let offset_at = |s: f64| -> DVec3 {
+        let Some((from, to, v)) = side else { return DVec3::ZERO };
+        let w = ((s - from).min(to - s) / 1500.0).clamp(0.0, 1.0);
+        v * (w * w * (3.0 - 2.0 * w))
+    };
+    println!(
+        "mode: planned route {}, detour {}, budget {}",
+        if plan_route { "on (5 km ahead)" } else { "off" },
+        detour.map_or("none".to_string(), |d| format!("{:.0} m to the side from km {:.1} to km {:.1}", d[2], d[0] / 1000.0, d[1] / 1000.0)),
+        if adaptive { format!("adaptive (floor {:.1} GiB, ceiling {:.1} GiB, reserve {:.1} GiB free)", adaptive_cfg.floor_bytes as f64 / 1073741824.0, adaptive_cfg.ceiling_bytes as f64 / 1073741824.0, adaptive_cfg.reserve_bytes as f64 / 1073741824.0) } else { "fixed".to_string() },
+    );
     println!(
         "route {} ({:.1} km, {:.0} s of flight), map {} with {} sectors, {} workers, accel {accel}, load radius {:.0} m, look-ahead {:.0} s (at most {:.0} m), budget {:.1} GiB, cache {}",
         route.name,
@@ -250,6 +304,16 @@ fn main() -> Result<()> {
     // and the camera reaching its load radius.
     let mut waiting: Vec<(SectorId, f64)> = Vec::new();
     let mut min_head_start = f64::INFINITY;
+    let mut head_starts: Vec<f32> = Vec::with_capacity(1024);
+    // Sectors the camera came within the load radius of, and how many were Ready the first time.
+    let mut first_needed: Vec<SectorId> = Vec::with_capacity(1024);
+    let mut ready_on_time = 0usize;
+    // Cycles each update ran on a core.
+    let mut cycles_log: Vec<u64> = Vec::with_capacity(1 << 20);
+    // Route mode switches: (flight second, on, most cycles of an update in the 2 s of wall clock after).
+    let mut switches: Vec<(f64, bool, u64, Instant)> = Vec::with_capacity(64);
+    let mut was_on = streamer.route_active();
+    let (mut budget_lo, mut budget_hi) = (streamer.budget_bytes(), streamer.budget_bytes());
     let mut prev = p0;
     while s < length {
         std::thread::sleep(Duration::from_millis(2));
@@ -258,6 +322,7 @@ fn main() -> Result<()> {
         let dt = now.duration_since(last).as_secs_f64().min(0.05) * accel;
         last = now;
         let (p, speed) = route.at(s, &mut cursor);
+        let p = (DVec3::from(p) + offset_at(s)).to_array();
         s += speed * dt;
         flight_s += dt;
         let dir = (DVec3::from(p) - DVec3::from(prev)).try_normalize().unwrap_or(DVec3::ZERO);
@@ -272,6 +337,17 @@ fn main() -> Result<()> {
         most_cycles = most_cycles.max(cycles);
         over_1ms += u64::from(ms > 1.0);
         frames += 1;
+        if cycles_log.len() < cycles_log.capacity() {
+            cycles_log.push(cycles);
+        }
+        if streamer.route_active() != was_on {
+            was_on = !was_on;
+            switches.push((flight_s, was_on, cycles, t));
+        } else if let Some(sw) = switches.last_mut().filter(|sw| t.duration_since(sw.3).as_secs_f64() < 2.0) {
+            sw.2 = sw.2.max(cycles);
+        }
+        budget_lo = budget_lo.min(streamer.budget_bytes());
+        budget_hi = budget_hi.max(streamer.budget_bytes());
         for id in loader.take_fresh() {
             if !seen_ready.contains(&id) {
                 seen_ready.push(id);
@@ -280,8 +356,14 @@ fn main() -> Result<()> {
         }
         needed(cam, &mut need);
         for id in &need {
+            if !first_needed.contains(id) {
+                first_needed.push(*id);
+                ready_on_time += usize::from(streamer.is_ready(*id));
+            }
             if let Some(i) = waiting.iter().position(|w| w.0 == *id) {
-                min_head_start = min_head_start.min(flight_s - waiting.swap_remove(i).1);
+                let head = flight_s - waiting.swap_remove(i).1;
+                head_starts.push(head as f32);
+                min_head_start = min_head_start.min(head);
             }
             if !streamer.is_ready(*id) {
                 late_frames += 1;
@@ -322,7 +404,41 @@ fn main() -> Result<()> {
     println!("smallest head start (sector Ready before the camera reached its load radius): {min_head_start:.1} s of flight = {:.2} s of wall clock", min_head_start / accel);
     println!("late sectors: {} ({late_frames} sector-frames) {:?}", late.len(), late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>());
     println!("thrash: {}, budget evictions: {}, over-budget frames: {}", stats.thrash, stats.budget_evictions, stats.over_budget_frames);
-    let pass = late.is_empty() && stats.thrash == 0 && stats.failed == 0;
+    cycles_log.sort_unstable();
+    let on_core = |q: f64| cycles_log[((cycles_log.len() - 1) as f64 * q).round() as usize] as f64 / cycles_per_ms;
+    let (p95_ms, worst_ms) = (on_core(0.95), on_core(1.0));
+    let head_median = if head_starts.is_empty() { f32::NAN } else { spread(&mut head_starts).0 };
+    println!("sectors Ready before they were first needed: {ready_on_time} of {} (median head start of the {} loaded in flight: {head_median:.1} s)", first_needed.len(), head_starts.len());
+    println!(
+        "planned route: {} frames on it, {} joins, {} leaves, {} prefetch loads; held out of reach at most {} sectors",
+        stats.route_frames, stats.route_joins, stats.route_leaves, stats.prefetch_loads, stats.peak_held
+    );
+    for (at, on, cycles, _) in &switches {
+        println!("  route mode {} at {at:.1} s of flight: slowest update in the 2 s after ran {:.3} ms on a core", if *on { "on" } else { "off" }, *cycles as f64 / cycles_per_ms);
+    }
+    let gib = |b: u64| b as f64 / 1073741824.0;
+    let lowest_free = memory.lowest_available().unwrap_or(0);
+    println!(
+        "memory: budget {:.2} to {:.2} GiB ({} changes), lowest free RAM seen {:.1} GiB of {:.0} GiB, reserve {:.1} GiB{}",
+        gib(budget_lo),
+        gib(budget_hi),
+        stats.budget_changes,
+        gib(lowest_free),
+        gib(memory.total()),
+        gib(adaptive_cfg.reserve_bytes),
+        if adaptive { "" } else { " (not in force, fixed budget)" }
+    );
+    println!();
+    println!("{:<6} {:>8} {:>10} {:>10} {:>12} {:>10} {:>14}", "late", "thrash", "head s", "p95 ms", "worst ms", "peak MiB", "ready/needed");
+    println!(
+        "{:<6} {:>8} {min_head_start:>10.1} {p95_ms:>10.4} {worst_ms:>12.4} {:>10.0} {:>14}",
+        late.len(),
+        stats.thrash,
+        stats.peak_used_bytes as f64 / 1048576.0,
+        format!("{ready_on_time}/{}", first_needed.len())
+    );
+    let reserve_kept = !adaptive || lowest_free >= adaptive_cfg.reserve_bytes;
+    let pass = late.is_empty() && stats.thrash == 0 && stats.failed == 0 && reserve_kept;
     println!("{} in {:.1} s total", if pass { "PASS" } else { "FAIL" }, started.elapsed().as_secs_f64());
     io.shutdown();
     jobs.shutdown();

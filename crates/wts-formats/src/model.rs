@@ -94,6 +94,12 @@ pub struct Piece {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Vertex colour as stored (RGBA bytes; shaders use it times 2). Empty when
+    /// the piece has no colour stream.
+    pub colors: Vec<[u8; 4]>,
+    /// Second and third UV sets; empty when the piece has fewer sets.
+    pub uv1: Vec<[f32; 2]>,
+    pub uv2: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
 }
 
@@ -173,6 +179,22 @@ impl Model {
                 piece.positions.push(f32x3(pmg, sp + v * stride)?);
                 piece.normals.push(f32x3(pmg, sn + v * stride)?);
                 piece.uvs.push([f32_at(pmg, su + v * stride)?, f32_at(pmg, su + v * stride + 4)?]);
+                // UV sets follow each other in the texcoord stream, 8 bytes each. The
+                // colour stream (stream 3) is four bytes, red first (ConverterPIX
+                // `pmg_0x15.h`: `m_vert_color_offset`, `m_texcoord_width`).
+                let at = su + v * stride;
+                if uv_count >= 2 && at + 16 <= pmg.len() {
+                    piece.uv1.push([f32_at(pmg, at + 8)?, f32_at(pmg, at + 12)?]);
+                }
+                if uv_count >= 3 && at + 24 <= pmg.len() {
+                    piece.uv2.push([f32_at(pmg, at + 16)?, f32_at(pmg, at + 20)?]);
+                }
+                if streams[3] >= 0 {
+                    let c = streams[3] as usize + v * stride;
+                    if let Some(c) = pmg.get(c..c + 4) {
+                        piece.colors.push([c[0], c[1], c[2], c[3]]);
+                    }
+                }
             }
             ensure!(index_at + 2 * index_count <= pmg.len(), "{path}: piece {i} indices out of range");
             piece.indices = pmg[index_at..index_at + 2 * index_count]

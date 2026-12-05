@@ -244,7 +244,7 @@ impl SharedChunk {
     /// Adds a draw of copies of one straight submesh, each bent along its
     /// curve in the vertex stage. False when left out.
     pub fn draw_bent(&mut self, b: &BentDraw) -> bool {
-        // The counts share a word with the LOD count; the list offset travels as a float.
+        // The list offset and the copy count travel as floats: whole numbers under 2^24.
         if b.copies == 0 || b.copies >= 1 << 24 || b.first_copy >= 1 << 24 || b.lods.is_empty() {
             return false;
         }
@@ -252,7 +252,7 @@ impl SharedChunk {
             return false;
         }
         let item = self.flat_mut().draws.last_mut().expect("just pushed");
-        item.sphere = [b.first_copy as f32, 0.0, 0.0, b.radius];
+        item.sphere = [b.first_copy as f32, b.copies as f32, b.batch.clamp(1, 31) as f32, b.radius];
         let lods = &b.lods[..b.lods.len().min(4)];
         item.lods = [[0; 4]; 4];
         item.lod_error = [0.0; 4];
@@ -260,7 +260,7 @@ impl SharedChunk {
             item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
             item.lod_error[l] = lod.error;
         }
-        item.b[3] = lods.len() as u32 | b.copies << 3 | b.batch.clamp(1, 31) << 27;
+        item.b[3] = lods.len() as u32;
         true
     }
 
@@ -380,6 +380,7 @@ impl Renderer {
     /// when everything it uses is on the GPU ([`Renderer::chunk_ready`]).
     pub fn add_chunk_shared(&mut self, sector: SectorId, mut c: SharedChunk) -> Result<ChunkId> {
         wts_trace::zone!("add shared chunk");
+        let _load = wts_trace::load::scope("add chunk").text(|| format!("{},{}", sector.x, sector.z));
         let slot = match self.chunk_free.pop() {
             Some(s) => s,
             None => {
@@ -551,7 +552,8 @@ impl Renderer {
             self.mats.push(None);
             self.mats.len() as u32 - 1
         });
-        let value = Material { m: [tex, m.flags, 0, 0], tint: [m.tint[0], m.tint[1], m.tint[2], 1.0] };
+        // One texture per streamed material so far: the extra layers of scene.rs are not streamed yet.
+        let value = Material::plain(tex, m.flags, m.tint);
         self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, ELEM[A_MAT], JobKind::Mat { slot });
@@ -583,6 +585,7 @@ impl Renderer {
             return;
         }
         wts_trace::zone!("stream chunks");
+        wts_trace::load_zone!("place chunks (pump)");
         let started = Instant::now();
         let mut items = 0u32;
         let mut over = move || {
@@ -699,6 +702,7 @@ impl Renderer {
             return;
         }
         wts_trace::zone!("texture streaming");
+        wts_trace::load_zone!("texture streaming");
         let cam = WorldPos(self.cam_pos);
         for e in self.tex.iter_mut().flatten() {
             e.dist = f32::INFINITY;

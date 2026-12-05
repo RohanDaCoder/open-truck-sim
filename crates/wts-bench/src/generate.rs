@@ -530,10 +530,25 @@ pub struct CityRoute {
     pub start: StartSpot,
 }
 
+/// A start spot stays this far (route metres) from a node where the road
+/// graph ends.
+const START_CLEAR_M: f64 = 50.0;
+
+/// The first route point at least [`START_CLEAR_M`] of route past point `i`,
+/// or before it when the route ends sooner.
+fn clear_of_end(route: &Route, i: usize) -> usize {
+    let at = route.distance_at(i);
+    (i..route.points.len())
+        .find(|&k| route.distance_at(k) - at >= START_CLEAR_M)
+        .or_else(|| (0..i).rev().find(|&k| at - route.distance_at(k) >= START_CLEAR_M))
+        .unwrap_or(i)
+}
+
 /// One short route through each of the densest city centres: sectors ranked
 /// by item count, one per city, centres at least `spacing_km` apart. The
 /// start spot is the centre sector's anchor node (its road node nearest the
-/// sector centre), which every route passes.
+/// sector centre), which every route passes; when the road graph ends at
+/// that node, the spot is [`START_CLEAR_M`] along the route from it.
 pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
     let g = &world.g;
     let mut ranked: Vec<(usize, (i32, i32), u32)> =
@@ -574,6 +589,10 @@ pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
         };
         let Ok((route, _)) = plan(world, &plan_opt) else { continue };
         let Some(i) = (0..route.points.len()).find(|&i| dist(route.points[i], p) < 0.01) else { continue };
+        // Where the road graph ends, the road stops under the middle of a truck
+        // placed on the node and the game drops it through the map (Billings
+        // and Nampa, 2026-12-05, docs/missing-materials.md). Start along the route.
+        let i = if g.adj[node as usize].len() < 2 { clear_of_end(&route, i) } else { i };
         // Heading: the way the route leaves the spot (arrives, if it ends there).
         let j = i.min(route.points.len() - 2);
         let (a, b) = (route.points[j], route.points[j + 1]);

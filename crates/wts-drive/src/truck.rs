@@ -1,157 +1,171 @@
-//! The truck: a `rapier3d` rigid body moved only by forces computed here.
+//! The truck, following the M2 drivetrain behavior spec (a plain-language
+//! document kept outside the repo; section numbers below are its sections).
 //!
-//! Fixed tick: [`TICK_HZ`] (120 Hz) with [`SUBSTEPS`] (4) vehicle substeps a
-//! tick, so suspension, tires and powertrain run at 480 Hz ("Fix Your
-//! Timestep", G. Fiedler). No wall clock, no threads, no hash-map order: the
-//! same inputs give the same states bit for bit.
+//! Stepping (2.1 to 2.3): a fixed step of 16,666 microseconds (60 Hz), at most
+//! seven steps a frame ([`FrameClock`]), and three explicit vehicle sub-steps
+//! a step. Each sub-step: steering, ground probes, suspension, powertrain
+//! (engine torque from the last sub-step's engine speed, brakes, wheel spin
+//! solved together with the tire bristles, gearbox speed, engine speed through
+//! the clutch), drag, gravity, then the chassis velocity and pose.
 //!
-//! Rapier only integrates the chassis body (and will carry the trailer joint
-//! later). Suspension, tire, drag and body-contact forces are all external
-//! forces added each substep, so any of these models can be replaced without
-//! a caller noticing.
+//! The chassis is one rigid body integrated here. The wheels are not bodies:
+//! each is a suspension force plus a spin state (section 6). There is no
+//! constraint pass yet, because nothing is jointed to the chassis (no cabin
+//! body, no trailer); `rapier3d` supplies the math types and, through
+//! `parry`, the ground ray casts.
 //!
-//! Models and their public sources:
-//! - Suspension: ray per wheel, linear spring and damper, bump stop, front
-//!   anti-roll bar. Spring rate from a ride frequency: `k = m (2 pi f)^2`
-//!   (Gillespie, *Fundamentals of Vehicle Dynamics*, ch. 5).
-//! - Tire: stretched-string transient model with relaxation lengths
-//!   (Pacejka, *Tire and Vehicle Dynamics*, 3rd ed., ch. 7): a deflection
-//!   state per wheel, `du/dt = v_slip - |v_x| u / L`. At speed it settles to
-//!   the usual slip ratio and slip angle; at rest it is a spring, so the
-//!   truck holds still on a slope. Force magnitude from a Magic Formula
-//!   curve `sin(C atan(x / C))` of the combined normalized slip, direction
-//!   along the slip (the similarity method, same book, ch. 4).
-//! - Powertrain: engine inertia with the `.sii` torque curve and an idle
-//!   governor, a friction clutch solved implicitly (the torque that locks
-//!   engine and gearbox in one step, limited by capacity), ratios and final
-//!   drive from the `.sii`, an open differential (equal torque to every
-//!   driven wheel), an automatic shifter working on shaft rpm.
-//! - Brakes: friction torque per wheel that cannot reverse the wheel, with a
-//!   slip-limiting modulation standing in for ABS.
-//! - Steering: rate-limited, limited at speed to a lateral acceleration
-//!   (`delta = atan(L a / v^2)`, the bicycle model), Ackermann angles.
-//! - Drag: `air_resistance * v^2` from `physics.sii`.
+//! No wall clock, no threads, no hash-map order and no heap use in a tick:
+//! the same inputs give the same states bit for bit.
+//!
+//! Every value the game files give is read by [`crate::data`]. Every value
+//! that is a working assumption (a player setting's default, an open question
+//! of the spec's section 9, or something the spec does not cover) is a field
+//! of [`Tuning`], with the section and the spec's confidence mark.
 
-use rapier3d::dynamics::{MassProperties, RigidBodyBuilder, RigidBodyHandle};
 use rapier3d::math::{Rotation as Quat, Vector as Vec3};
-use rapier3d::pipeline::PhysicsWorld;
 use wts_input::Controls;
 
 use crate::collision::CollisionView;
-use crate::data::TruckSpec;
-use crate::state::{MAX_WHEELS, ReplayHash, TruckState};
+use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
+use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
+use crate::trailer::{self, Body, Trailer};
+use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+pub use crate::wheels::{STEP_US, SUBSTEPS};
 
-/// Simulation ticks per second.
-pub const TICK_HZ: u32 = 120;
-/// Vehicle substeps per tick.
-pub const SUBSTEPS: u32 = 4;
-const DT: f32 = 1.0 / (TICK_HZ * SUBSTEPS) as f32;
-const TICK_DT: f32 = 1.0 / TICK_HZ as f32;
-const G: f32 = 9.81;
-/// The suspension ray starts this far above the wheel centre at full bump.
-const RAY_HEAD: f32 = 0.3;
+/// Simulation steps per second (2.1).
+pub const TICK_HZ: u32 = 60;
+/// The most frame time one frame may add, microseconds (2.1).
+pub const MAX_FRAME_US: i64 = 100_000;
+/// Most steps one frame runs (what the clamp above allows).
+pub const MAX_STEPS_PER_FRAME: u32 = 7;
+
 /// The physics frame is moved when the truck is this far from its origin, metres.
 const REBASE_AT: f32 = 256.0;
+/// Most entries of a steering table: -70 to 70 degrees.
+const STEER_TABLE: usize = 141;
 
-/// Numbers the game files do not give. Every one is an assumption from
-/// public vehicle-dynamics ranges, to be replaced by the drivetrain spec and
-/// by fits against the real game.
+/// Frame time to step count (2.1): frame time is clamped to 100 ms and added
+/// to an accumulator; steps run while it is above zero. It may end below
+/// zero, so the simulation can be up to one step ahead of real time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameClock {
+    accumulator_us: i64,
+}
+
+impl FrameClock {
+    /// How many steps to run for a frame that took `frame_us` microseconds.
+    pub fn steps(&mut self, frame_us: u64) -> u32 {
+        self.accumulator_us += (frame_us.min(MAX_FRAME_US as u64)) as i64;
+        let mut n = 0;
+        while self.accumulator_us > 0 {
+            self.accumulator_us -= STEP_US;
+            n += 1;
+        }
+        n
+    }
+}
+
+/// Where the steering command comes from (7.3, 7.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteeringMode {
+    /// Keyboard or gamepad: the command is a rate, with self-centering.
+    Relative,
+    /// Steering wheel: the command is the steering value itself.
+    Absolute,
+}
+
+/// Working assumptions. Nothing here is read from the game files. Marks are
+/// the spec's: `[code]` seen in the game, `[inferred]` not confirmed; "ours"
+/// means the spec does not cover it at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
-    /// Centre of mass above the ground, metres.
-    pub com_height: f32,
-    /// Box the inertia is taken from (width, height), metres; length is the model's.
-    pub inertia_box: [f32; 2],
-    /// Ride frequency at kerb weight, Hz: steer axle, drive axles.
-    pub ride_hz: [f32; 2],
-    /// Damping ratio of the suspension.
-    pub damping_ratio: f32,
-    /// Bump stop rate as a multiple of the spring rate.
-    pub bump_stop: f32,
-    /// Front anti-roll bar rate as a multiple of the front spring rate.
-    pub anti_roll: f32,
-    /// Peak tire friction on dry asphalt.
-    pub mu: f32,
-    /// Magic Formula shape factor.
-    pub tire_shape: f32,
-    /// Normalized slip stiffness: longitudinal per unit slip, lateral per radian.
-    pub slip_stiffness: [f32; 2],
-    /// Relaxation lengths, metres: longitudinal, lateral.
-    pub relaxation: [f32; 2],
-    /// Damping ratio of the tire spring at rest: longitudinal, lateral.
-    pub tire_damping: [f32; 2],
-    /// Friction lost per unit of extra load (load sensitivity).
-    pub load_sensitivity: f32,
-    pub rolling_resistance: f32,
-    /// Spin inertia of a wheel position, kg m^2: single, dual.
-    pub wheel_inertia: [f32; 2],
-    /// Engine and flywheel inertia, kg m^2.
-    pub engine_inertia: f32,
-    /// Engine friction as fractions of peak torque: at 0 rpm, added at the rpm limit.
-    pub engine_friction: [f32; 2],
-    /// Idle governor gain, N m per rad/s.
-    pub idle_gain: f32,
-    /// Clutch capacity as a multiple of peak engine torque.
-    pub clutch_capacity: f32,
-    /// The clutch closes over this many rpm above idle + 50.
-    pub clutch_bite_rpm: f32,
-    pub driveline_efficiency: f32,
-    /// Seconds without drive during a shift, and the wait before the next one.
-    pub shift_time: f32,
-    pub shift_dwell: f32,
-    /// The automatic pulls away in the lowest gear whose overall ratio is at most this.
-    pub start_ratio: f32,
-    /// Axle loads the brakes are sized for, kg: steer, each drive axle
-    /// (the US legal limits of 12,000 lb and 17,000 lb).
-    pub brake_design_load: [f32; 2],
-    /// Deceleration the brakes give at that load, in g.
-    pub brake_design_g: f32,
-    /// Wheel slip where the ABS stand-in starts and finishes releasing.
-    pub abs_slip: [f32; 2],
-    /// Road-wheel lock, degrees, and how fast it turns, degrees per second.
-    pub steer_lock_deg: f32,
-    pub steer_rate_deg: f32,
-    /// Lateral acceleration the steering limit allows at speed, m/s^2.
-    pub steer_lat_accel: f32,
-    /// Body contact: stiffness as body weights per metre, and friction.
+    /// Share of `tank_size` on board. 6.7 gives 0.832 kg a liter `[code]`; the fill is ours.
+    pub fuel_fraction: f32,
+    /// `g_truck_stability`. 6.7, section 9 row 19 `[inferred]`: default 0.5.
+    pub truck_stability: f32,
+    /// `g_suspension_stiffness`. 6.2 `[code]`: default 1.
+    pub suspension_stiffness: f32,
+    /// Ground friction, longitudinal and lateral: static, then kinetic. 5.2, section 9 row 10 `[inferred]`.
+    pub mu_static: [f32; 2],
+    pub mu_kinetic: [f32; 2],
+    /// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
+    pub crr_ratio: f32,
+    /// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
+    pub wetness: f32,
+    /// Ambient temperature for the brakes, degrees C. 5.6 `[inferred]`; the value is ours.
+    pub ambient_c: f32,
+    /// `g_brake_intensity`. 5.7 `[code]`: default 1.
+    pub brake_intensity: f32,
+    /// `g_abs`. 5.7, section 9 row 22 `[inferred]`: on.
+    pub abs: bool,
+    /// Steering value past which the inner wheels get the 0.4 ABS threshold. 5.7 says "in a turn"; the value is ours.
+    pub abs_turn_steer: f32,
+    /// Adaptive-shift setting `Q`. 4.6 `[inferred]` identity; 0 (off) is ours.
+    pub adaptive_shift: f32,
+    /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
+    pub clutch_range: f32,
+    /// Gear the automatic pulls away in. 4.9, section 9 row 8 `[inferred]`: first.
+    pub start_gear: i32,
+    /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
+    pub start_throttle: f32,
+    /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
+    pub auto_restart: bool,
+    /// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
+    pub engine_torque_scale: f32,
+    /// Engine plus transmission wear `d`. 3.6 `[inferred]`: 0 for M2.
+    pub wear: f32,
+    /// Steering sensitivity option `S`. 7.3, section 9 row 16 `[inferred]`: 1.
+    pub steer_sensitivity: f32,
+    /// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
+    pub autocenter: bool,
+    /// Rate limit `R` of wheel steering, steering units a second. 7.4 `[inferred]`: unlimited.
+    pub wheel_rate: f32,
+    /// Sub-steps a wheel still counts as touching after its last probe hit. 5.8 `[code]` gives no count; ours.
+    pub contact_hold: u32,
+    /// Body corners against the ground: stiffness as body weights per metre, and friction. Ours.
     pub body_stiffness: f32,
     pub body_friction: f32,
+    /// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4, section 9 row 19 `[inferred]`: 0..1, default 0.5.
+    pub trailer_stability: f32,
+    /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
+    pub anti_slip: bool,
+    /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin is not a body of its own here, so it changes nothing yet.
+    pub cabin_suspension_stiffness: f32,
+    /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
+    pub bumps: f32,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Tuning {
-            com_height: 1.05,
-            inertia_box: [2.5, 2.4],
-            ride_hz: [1.6, 2.2],
-            damping_ratio: 0.45,
-            bump_stop: 8.0,
-            anti_roll: 0.6,
-            mu: 0.8,
-            tire_shape: 1.5,
-            slip_stiffness: [12.0, 7.0],
-            relaxation: [0.25, 0.6],
-            tire_damping: [0.2, 0.5],
-            load_sensitivity: 0.1,
-            rolling_resistance: 0.007,
-            wheel_inertia: [12.0, 24.0],
-            engine_inertia: 3.5,
-            engine_friction: [0.03, 0.07],
-            idle_gain: 30.0,
-            clutch_capacity: 1.5,
-            clutch_bite_rpm: 350.0,
-            driveline_efficiency: 0.94,
-            shift_time: 0.6,
-            shift_dwell: 0.6,
-            start_ratio: 28.0,
-            brake_design_load: [5443.0, 7711.0],
-            brake_design_g: 0.6,
-            abs_slip: [0.10, 0.18],
-            steer_lock_deg: 40.0,
-            steer_rate_deg: 35.0,
-            steer_lat_accel: 3.5,
+            fuel_fraction: 0.5,
+            truck_stability: 0.5,
+            suspension_stiffness: 1.0,
+            mu_static: [0.9, 0.9],
+            mu_kinetic: [0.75, 0.75],
+            crr_ratio: 1.0,
+            wetness: 0.0,
+            ambient_c: 20.0,
+            brake_intensity: 1.0,
+            abs: true,
+            abs_turn_steer: 0.05,
+            adaptive_shift: 0.0,
+            clutch_range: 1.0,
+            start_gear: 1,
+            start_throttle: 0.02,
+            auto_restart: true,
+            engine_torque_scale: 1.0,
+            wear: 0.0,
+            steer_sensitivity: 1.0,
+            autocenter: true,
+            wheel_rate: f32::INFINITY,
+            contact_hold: 3,
             body_stiffness: 20.0,
             body_friction: 0.5,
+            trailer_stability: 0.5,
+            anti_slip: false,
+            cabin_suspension_stiffness: 1.0,
+            bumps: 1.0,
         }
     }
 }
@@ -164,66 +178,154 @@ pub enum Range {
     Drive,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Wheel {
-    // Fixed.
-    /// Ray start in the chassis frame.
-    mount: Vec3,
-    radius: f32,
-    /// Compression at kerb weight and at the bump stop, metres from full droop.
-    static_x: f32,
-    max_x: f32,
-    spring: f32,
-    damper: f32,
-    anti_roll: f32,
-    inertia: f32,
-    /// Load at kerb weight, newtons.
-    static_load: f32,
-    brake_torque: f32,
-    powered: bool,
-    steered: bool,
-    /// Tire spring damping at rest, N s/m: longitudinal, lateral.
-    tire_damp: [f32; 2],
-    // State.
-    omega: f32,
-    /// Tire deflection, metres: longitudinal, lateral.
-    u: [f32; 2],
-    compression: f32,
-    load: f32,
+/// Where an automatic shift is (4.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// No shift: the clutch closes (in gear) or stays open (neutral).
+    Steady,
+    /// The clutch is opening.
+    Opening,
+    /// Clutch open, old ratio still selected.
+    Waiting,
+}
+
+
+/// Constants worked out once from the spec and the tuning.
+#[derive(Debug, Clone, Copy)]
+struct Consts {
+    mass: f32,
+    com: Vec3,
+    inv_inertia: Vec3,
+    drag: f32,
+    // Engine.
+    t_max: f32,
+    resistance: f32,
+    idle: f32,
+    i_engine: f32,
+    i_trans: f32,
+    k_neutral: f32,
+    k_gear: f32,
+    turbo_rate: f32,
+    // Driveline.
+    final_drive: f32,
+    driven: f32,
+    c_trans: f32,
+    c_retarder: f32,
+    /// Tires, dampers, brake curve.
+    wheel: WheelConsts,
+    /// Weather factor on grip and brakes (5.2).
+    weather: f32,
+    /// Working point of the springs (6.2).
+    work: f32,
+    // Steering.
+    lock_deg: f32,
+    table_n: usize,
 }
 
 /// One truck in the simulation.
 pub struct Truck {
     spec: TruckSpec,
     tuning: Tuning,
-    world: PhysicsWorld,
-    body: RigidBodyHandle,
+    c: Consts,
+    /// Torque fraction every 100 rev/min (3.1).
+    torque_table: Vec<f32>,
+    steer_table: [[f32; STEER_TABLE]; MAX_WHEELS],
     /// World position of the physics frame's origin.
     frame_origin: [f64; 3],
+    /// Chassis origin in the physics frame.
+    pos: Vec3,
+    rot: Quat,
+    linvel: Vec3,
+    angvel: Vec3,
     wheels: [Wheel; MAX_WHEELS],
     wheel_count: usize,
-    wheelbase: f32,
     /// Chassis-frame points that may touch the ground.
     body_points: [Vec3; 8],
+    // Engine.
     engine_omega: f32,
+    throttle_eff: f32,
+    limiter_cut: bool,
+    stalled: bool,
+    /// Clutch output-side speed and its filtered copy (3.7).
+    w_c: f32,
+    w_cf: f32,
+    drive_torque: f32,
+    engine_brake_level: f32,
+    retarder_level: f32,
+    // Gearbox.
     range: Range,
     gear: i32,
-    next_gear: i32,
-    shift_timer: f32,
-    dwell_timer: f32,
-    steer_angle: f32,
-    clutch_torque: f32,
+    target_gear: i32,
+    phase: Phase,
+    wait: f32,
+    /// Clutch pedal value the controller holds: 1 is open.
+    clutch: f32,
+    lockout: f32,
+    /// Controller throttle and its hold timer (4.6).
+    ctl_throttle: f32,
+    ctl_hold: f32,
+    kick_armed: bool,
+    prev_speed: f32,
+    accel: f32,
+    // Brakes and steering.
+    brake_temp: f32,
+    steer: f32,
+    steering_mode: SteeringMode,
     body_touched: bool,
     tick: u64,
     hash: ReplayHash,
+    /// Fifth-wheel point, chassis frame (8.3).
+    fifth_wheel: Vec3,
+    trailer: Option<Trailer>,
+    /// Differential lock (4.5).
+    diff_lock: bool,
+    // Anti-slip (5.7): smoothed brake request per wheel, what is left after
+    // the axle's smaller one is taken off, the throttle limit, and the torque
+    // the driven tires passed and were sent in the last sub-step.
+    slip_request: [f32; MAX_WHEELS],
+    slip_extra: [f32; MAX_WHEELS],
+    throttle_limit: f32,
+    torque_passed: f32,
+    torque_sent: f32,
 }
 
-fn approach(v: f32, target: f32, step: f32) -> f32 {
-    if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
+/// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear.
+fn engine_torque(table: &[f32], t_max: f32, resistance: f32, u: f32, w: f32) -> f32 {
+    let rpm = (w * RPM).max(0.0);
+    let at = rpm / 100.0;
+    let i = (at as usize).min(table.len() - 1);
+    let j = (i + 1).min(table.len() - 1);
+    let t_full = t_max * (table[i] + (table[j] - table[i]) * (at - i as f32).min(1.0));
+    let t_f = -(0.0015 * w.max(0.0) + 0.66) * resistance;
+    let t_low = if t_full < t_f { t_f } else { (176.0 * t_max / (rpm + 0.1) + t_f).clamp(t_f, t_full) };
+    let mut t = if u <= 0.1 {
+        t_f + (t_low - t_f) * 10.0 * u
+    } else {
+        let x = (u - 0.1) / 0.9;
+        let s = 0.5 * (x + (std::f32::consts::FRAC_PI_2 * x).sin());
+        t_low + s * (t_full - t_low)
+    };
+    if w < 0.0 {
+        t += -0.01 * w * t_max;
+    }
+    t
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+/// The throttle in `[0.0001, 0.8]` at which the engine gives `load` at `w`, to 0.01 (3.5).
+fn holding_throttle(table: &[f32], t_max: f32, resistance: f32, w: f32, load: f32) -> f32 {
+    let (mut lo, mut hi) = (0.0001f32, 0.8f32);
+    while hi - lo > 0.01 {
+        let mid = 0.5 * (lo + hi);
+        if engine_torque(table, t_max, resistance, mid, w) < load { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The Tracy zone of a tick. Tracy builds a zone's source location on the heap
+/// the first time its call site runs, so the one call site lives here and
+/// [`Truck::new`] runs it once: no tick allocates, the first included.
+fn tick_zone() -> wts_trace::tracy_client::Span {
+    wts_trace::tracy_client::span!("truck_tick")
 }
 
 impl Truck {
@@ -231,58 +333,165 @@ impl Truck {
     /// (a direction on the ground plane, x and z), standing still in Drive.
     pub fn new(spec: TruckSpec, tuning: Tuning, position: [f64; 3], heading: [f64; 2]) -> Truck {
         let frame_origin = position.map(f64::floor);
-        let local = Vec3::new((position[0] - frame_origin[0]) as f32, (position[1] - frame_origin[1]) as f32, (position[2] - frame_origin[2]) as f32);
+        let pos = Vec3::new((position[0] - frame_origin[0]) as f32, (position[1] - frame_origin[1]) as f32, (position[2] - frame_origin[2]) as f32);
         // The chassis looks along -Z: a yaw of `a` turns that to (-sin a, 0, -cos a).
         let yaw = (-heading[0] as f32).atan2(-heading[1] as f32);
-        let length = spec.body_max[2] - spec.body_min[2];
-        let [w, h] = tuning.inertia_box;
-        let m = spec.mass_kg;
-        let inertia = Vec3::new(m / 12.0 * (h * h + length * length), m / 12.0 * (w * w + length * length), m / 12.0 * (w * w + h * h));
-        let com = Vec3::new(0.0, tuning.com_height, spec.com_z());
-        let mut world = PhysicsWorld::new();
-        world.gravity = Vec3::new(0.0, -G, 0.0);
-        world.integration_parameters.dt = DT;
-        let body = world.bodies.insert(
-            RigidBodyBuilder::dynamic()
-                .translation(local)
-                .rotation(Vec3::new(0.0, yaw, 0.0))
-                .additional_mass_properties(MassProperties::new(com, m, inertia))
-                .linear_damping(0.0)
-                .angular_damping(0.0)
-                .can_sleep(false),
-        );
+        let rot = Quat::from_scaled_axis(Vec3::new(0.0, yaw, 0.0));
+        let ph = spec.physics;
+        let e = &spec.engine;
 
+        // Mass and inertia, 6.7. The cabin is not a body of its own here, so
+        // its mass rides on the chassis (ours; 6.6 makes it a sprung body).
+        let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
+        let fuel = if e.electric { 0.0 } else { spec.tank_liters * tuning.fuel_fraction * 0.832 };
+        let mass = spec.mass_kg + fuel + ph.cabin_mass;
+        let t = tuning.truck_stability;
+        let cog = spec.cog_height * (0.5 - k_cls * (t - 0.5));
+        let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
+        let span = spec.axles.last().map_or(0.0, |x| x.z) - spec.axles.first().map_or(0.0, |x| x.z);
+        let len = 1.5 * span;
+        let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
+
+        // Engine table, 3.1: one sample every 100 rev/min, scaled by the drivetrain loss.
+        let last_point = e.curve.last().map_or(0.0, |p| p.0);
+        let reach = (1.1 * e.rpm_limit).max(3000.0).max(last_point);
+        let loss = (e.torque_nm - e.drivetrain_loss).max(0.0) / e.torque_nm;
+        let torque_table: Vec<f32> = (0..=(reach / 100.0).ceil() as usize).map(|i| (e.torque_at(i as f32 * 100.0) / e.torque_nm).clamp(0.0, 1.0) * loss).collect();
+        let resistance = e.resistance_torque * ph.thrust_characteristic_viscosity_factor;
+        let idle = e.rpm_idle / RPM;
+        let i_engine = e.flywheel_inertia * ph.inertia_scaling_const;
+
+        // Driveline.
+        let driven = spec.axles.iter().take(MAX_WHEELS / 2).filter(|x| x.powered).count() as f32 * 2.0;
+        let c_trans = 0.18 * ph.transmission_viscosity_factor;
+        let rolling = (0.001 * spec.tires.roll_resistance).clamp(0.001, 0.02);
+        let wheel_viscous = 0.1 * ph.wheel_viscosity_factor;
+
+        // Holding throttles of the idle governor, 3.5. The in-gear load is
+        // rolling resistance plus wheel and transmission drag at idle speed in
+        // first gear, seen at the crank (the terms are `[inferred]`).
+        let k_neutral = holding_throttle(&torque_table, e.torque_nm, resistance, idle, 0.0);
+        let first = spec.gearbox.forward[0] * spec.gearbox.final_drive;
+        let drive_radius = spec.axles.iter().find(|x| x.powered).map_or(0.5, |x| x.radius);
+        let wheel_w = idle / first;
+        let wheels_all = spec.axles.len().min(MAX_WHEELS / 2) as f32 * 2.0;
+        let load = (rolling * spec.mass_kg * G * drive_radius + (wheels_all * wheel_viscous + spec.gearbox.final_drive.powi(2) * c_trans) * wheel_w) / first;
+        let k_gear = holding_throttle(&torque_table, e.torque_nm, resistance, idle, load);
+
+        // Weather factor, 5.2 (tire state value X = 0).
+        let kappa = 0.5 - 0.4 * ((spec.tires.wet_grip - 0.6) / 0.7).clamp(0.0, 1.0);
+        let weather = (1.0 - 1.5 * kappa * tuning.wetness).clamp(0.1, 1.0);
+        let grip = weather * spec.tires.grip_factor;
+
+        let (rebound, high_speed) = match spec.suspension_class {
+            SuspensionClass::Standard => (0.4, 0.7),
+            SuspensionClass::Sport => (0.5, 0.5),
+            SuspensionClass::Bus => (0.4, 0.8),
+            SuspensionClass::Heavy => (1.0, 1.0),
+        };
+        let table_n = (spec.max_steering_angle.round() as usize).clamp(1, (STEER_TABLE - 1) / 2);
+        let w0 = (0.5 + 4.5e-9 * spec.mass_kg).min(0.68);
+        let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
+        let c = Consts {
+            mass,
+            com: Vec3::new(0.0, cog, 0.0),
+            inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
+            drag: spec.air_resistance.unwrap_or(ph.air_resistance),
+            t_max: e.torque_nm,
+            resistance,
+            idle,
+            i_engine,
+            i_trans: i_engine * ph.transmission_rel_flywheel_inertia,
+            k_neutral,
+            k_gear,
+            turbo_rate: if e.turbo { (12.0 / e.volume).clamp(1.0, 5.0) } else { 0.0 },
+            final_drive: spec.gearbox.final_drive,
+            driven,
+            c_trans,
+            c_retarder: 30.0 * ph.transmission_viscosity_retarder_factor,
+            wheel: WheelConsts {
+                stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
+                damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
+                viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
+                mu_k: tuning.mu_kinetic.map(|m| m * grip),
+                mu_s: tuning.mu_static.map(|m| m * grip),
+                rolling,
+                crr_ratio: tuning.crr_ratio,
+                wheel_viscous,
+                rebound,
+                high_speed,
+                sway: spec.sway_bar_stiffness * ph.sway_bar_stiffness_factor,
+                contact_hold: tuning.contact_hold,
+                curve_peak: ph.braking_curve_peak_rel,
+                curve_rpm: ph.brake_characteristic_rpm,
+            },
+            lock_deg: table_n as f32,
+            table_n,
+            weather,
+            work,
+        };
+
+        // Suspension and brakes per wheel, 6.2 and 5.7.
+        let any_fixed = spec.axles.iter().any(|x| !x.steered);
         let mut wheels = [Wheel::default(); MAX_WHEELS];
         let mut n = 0;
         for axle in spec.axles.iter().take(MAX_WHEELS / 2) {
-            let ride = tuning.ride_hz[usize::from(!axle.steered)];
-            let wheel_mass = axle.kerb_load_kg * 0.5;
-            let spring = wheel_mass * (2.0 * std::f32::consts::PI * ride).powi(2);
-            let static_x = wheel_mass * G / spring;
-            let static_load = wheel_mass * G;
-            let design = tuning.brake_design_load[usize::from(!axle.steered)];
-            let balance = if axle.steered { spec.physics.brake_balance } else { 1.0 };
-            let tire_damp = [0, 1].map(|k| tuning.tire_damping[k] * 2.0 * (static_load * tuning.slip_stiffness[k] / tuning.relaxation[k] * wheel_mass).sqrt());
+            let f0 = axle.kerb_load_kg * 4.905;
+            let l_free = axle.residual_travel / (1.0 - work);
+            let spring = f0 / spring_curve(work);
+            let scale = axle.damping_factor.unwrap_or(if axle.steered { ph.damping_scaling_front_factor } else { ph.damping_scaling_rear_factor });
+            let f_ax = if axle.steered { 0.24 } else { 0.8 } * scale;
+            let damper = f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt();
+            let base = match axle.brake_rotor_diameter {
+                Some(d) => 7680.0 * if axle.disc_brake { 0.7 } else { 0.35 } * std::f32::consts::PI * d,
+                None => 21000.0,
+            };
+            let balance = if axle.steered { ph.brake_balance } else { 2.0 - ph.brake_balance };
             for side in [-1.0f32, 1.0] {
                 wheels[n] = Wheel {
-                    mount: Vec3::new(side * axle.half_track, axle.y + axle.residual_travel + RAY_HEAD, axle.z),
+                    mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
                     radius: axle.radius,
-                    static_x,
-                    max_x: static_x + axle.residual_travel,
+                    l_free,
+                    travel: axle.residual_travel,
                     spring,
-                    damper: 2.0 * tuning.damping_ratio * (spring * wheel_mass).sqrt(),
-                    anti_roll: if axle.steered { tuning.anti_roll * spring } else { 0.0 },
-                    inertia: tuning.wheel_inertia[usize::from(axle.dual)],
-                    static_load,
-                    brake_torque: spec.physics.brake_torque_factor * balance * tuning.brake_design_g * G * design * 0.5 * axle.radius,
+                    damper,
+                    inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
+                    brake: ph.brake_torque_factor * base * tuning.brake_intensity * ph.inertia_scaling_const * weather * balance,
                     powered: axle.powered,
                     steered: axle.steered,
-                    tire_damp,
+                    parking: if any_fixed { !axle.steered } else { axle.powered },
+                    right: side > 0.0,
+                    x: work,
+                    latch: 0.2,
+                    abs_open: true,
                     ..Wheel::default()
                 };
                 n += 1;
             }
         }
+
+        // Ackermann tables, 7.6: each steered wheel's angle at every whole
+        // degree of the centerline angle. Right is positive here.
+        let fixed: Vec<f32> = spec.axles.iter().filter(|x| !x.steered).map(|x| x.z).collect();
+        let steered: Vec<f32> = spec.axles.iter().filter(|x| x.steered).map(|x| x.z).collect();
+        let z_ref = if fixed.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { fixed.iter().sum::<f32>() / fixed.len() as f32 };
+        let base_len = z_ref - steered.iter().copied().fold(f32::MAX, f32::min);
+        let mut steer_table = [[0.0f32; STEER_TABLE]; MAX_WHEELS];
+        for (w, row) in wheels[..n].iter().zip(steer_table.iter_mut()) {
+            if !w.steered {
+                continue;
+            }
+            let d = z_ref - w.mount.z;
+            for (k, out) in row.iter_mut().enumerate().take(2 * table_n + 1) {
+                let delta = (k as f32 - table_n as f32).to_radians();
+                if k == table_n {
+                    continue;
+                }
+                let radius = base_len / delta.tan();
+                *out = if radius.abs() <= w.mount.x.abs() { sign(d) * sign(delta) * (table_n as f32).to_radians() } else { (d / (radius - w.mount.x)).atan() };
+            }
+        }
+
         let half_w = spec.body_max[0].min(1.25);
         let (z0, z1, top) = (spec.body_min[2], spec.body_max[2], spec.body_max[1]);
         let mut body_points = [Vec3::ZERO; 8];
@@ -295,28 +504,147 @@ impl Truck {
                 }
             }
         }
-        let idle = spec.engine.rpm_idle * std::f32::consts::PI / 30.0;
+        let ambient = tuning.ambient_c;
+        if wts_trace::tracy_client::Client::running().is_some() {
+            drop(tick_zone());
+        }
         Truck {
-            wheelbase: spec.wheelbase(),
+            fifth_wheel: Vec3::from(spec.fifth_wheel),
+            trailer: None,
+            diff_lock: false,
+            slip_request: [0.0; MAX_WHEELS],
+            slip_extra: [0.0; MAX_WHEELS],
+            throttle_limit: 1.0,
+            torque_passed: 0.0,
+            torque_sent: 0.0,
             spec,
             tuning,
-            world,
-            body,
+            c,
+            torque_table,
+            steer_table,
             frame_origin,
+            pos,
+            rot,
+            linvel: Vec3::ZERO,
+            angvel: Vec3::ZERO,
             wheels,
             wheel_count: n,
             body_points,
             engine_omega: idle,
+            throttle_eff: 0.0,
+            limiter_cut: false,
+            stalled: false,
+            w_c: 0.0,
+            w_cf: 0.0,
+            drive_torque: 0.0,
+            engine_brake_level: 0.0,
+            retarder_level: 0.0,
             range: Range::Drive,
             gear: 0,
-            next_gear: 0,
-            shift_timer: 0.0,
-            dwell_timer: 0.0,
-            steer_angle: 0.0,
-            clutch_torque: 0.0,
+            target_gear: 0,
+            phase: Phase::Steady,
+            wait: 0.0,
+            clutch: 1.0,
+            lockout: 0.0,
+            ctl_throttle: 0.0,
+            ctl_hold: 0.0,
+            kick_armed: false,
+            prev_speed: 0.0,
+            accel: 0.0,
+            brake_temp: ambient,
+            steer: 0.0,
+            steering_mode: SteeringMode::Relative,
             body_touched: false,
             tick: 0,
             hash: ReplayHash::default(),
+        }
+    }
+
+    /// Couples a semi-trailer carrying `cargo_kg` to the fifth wheel (8.3):
+    /// the trailer is put level behind the truck, turned like it, with its
+    /// coupling point on the truck's, and the truck's springs are resized for
+    /// the fifth-wheel load (6.7). A trailer already coupled is replaced.
+    /// Not for use inside a frame: it sets the trailer up.
+    pub fn attach_trailer(&mut self, spec: TrailerSpec, cargo_kg: f32) {
+        let setup = trailer::Setup {
+            physics: &self.spec.physics,
+            wheel: self.c.wheel,
+            stability: self.tuning.trailer_stability,
+            stiffness: self.tuning.suspension_stiffness,
+            brake_intensity: self.tuning.brake_intensity,
+            weather: self.c.weather,
+            body: (self.tuning.body_stiffness, self.tuning.body_friction),
+        };
+        let pivot = self.pos + self.rot * self.fifth_wheel;
+        let t = Trailer::new(spec, cargo_kg, &setup, pivot, self.rot, self.linvel);
+        self.size_springs(t.pin_load_kg);
+        self.trailer = Some(t);
+    }
+
+    /// Uncouples the trailer and gives its data back; the truck's springs
+    /// return to their kerb-weight size.
+    pub fn detach_trailer(&mut self) -> Option<TrailerSpec> {
+        let t = self.trailer.take()?;
+        self.size_springs(0.0);
+        Some(t.spec)
+    }
+
+    /// The coupled trailer's data.
+    pub fn trailer_spec(&self) -> Option<&TrailerSpec> {
+        self.trailer.as_ref().map(|t| &t.spec)
+    }
+
+    /// The coupled trailer as it is now.
+    pub fn trailer_state(&self) -> Option<TrailerState> {
+        self.trailer.as_ref().map(|t| t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel))
+    }
+
+    /// Mass of the coupled trailer with its cargo, kg (0 with none).
+    pub fn trailer_mass(&self) -> f32 {
+        self.trailer.as_ref().map_or(0.0, |t| t.mass)
+    }
+
+    /// Static load the coupled trailer puts on the fifth wheel, kg (6.7).
+    pub fn fifth_wheel_load(&self) -> f32 {
+        self.trailer.as_ref().map_or(0.0, |t| t.pin_load_kg)
+    }
+
+    /// Lowest and highest suspension compression of trailer wheel `i`, metres.
+    pub fn trailer_suspension_limits(&self, i: usize) -> Option<(f32, f32)> {
+        self.trailer.as_ref().map(|t| t.suspension_limits(i))
+    }
+
+    /// The differential lock (4.5): on, every driven wheel turns at the mean
+    /// driven speed.
+    pub fn set_diff_lock(&mut self, on: bool) {
+        self.diff_lock = on;
+    }
+
+    pub fn diff_lock(&self) -> bool {
+        self.diff_lock
+    }
+
+    /// Resizes the springs and dampers for a fifth-wheel load of `pin_kg`
+    /// (6.7): every rear axle takes the same share, the front axle the rest.
+    fn size_springs(&mut self, pin_kg: f32) {
+        let ph = &self.spec.physics;
+        let axles = &self.spec.axles;
+        let count = axles.len().min(MAX_WHEELS / 2);
+        let z0 = axles[0].z;
+        let rear: f32 = axles[1..count].iter().map(|a| z0 - a.z).sum();
+        let p = if rear != 0.0 { pin_kg * (z0 - self.fifth_wheel.z) / rear } else { 0.0 };
+        for (i, axle) in axles[..count].iter().enumerate() {
+            let share = if i == 0 { pin_kg - (count as f32 - 1.0) * p } else { p };
+            let f0 = (axle.kerb_load_kg + share).max(0.05 * axle.kerb_load_kg) * 4.905;
+            let l_free = axle.residual_travel / (1.0 - self.c.work);
+            let spring = f0 / spring_curve(self.c.work);
+            let scale = axle.damping_factor.unwrap_or(if axle.steered { ph.damping_scaling_front_factor } else { ph.damping_scaling_rear_factor });
+            let f_ax = if axle.steered { 0.24 } else { 0.8 } * scale;
+            let damper = f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt();
+            for w in &mut self.wheels[2 * i..2 * i + 2] {
+                w.spring = spring;
+                w.damper = damper;
+            }
         }
     }
 
@@ -332,6 +660,26 @@ impl Truck {
         self.range
     }
 
+    /// Chassis mass with fuel and cabin, kg.
+    pub fn mass(&self) -> f32 {
+        self.c.mass
+    }
+
+    /// Keyboard and gamepad (the default) or steering wheel.
+    pub fn set_steering_mode(&mut self, mode: SteeringMode) {
+        self.steering_mode = mode;
+    }
+
+    /// Engine brake level 0..1 (3.8; position over position count, `[inferred]`).
+    pub fn set_engine_brake(&mut self, level: f32) {
+        self.engine_brake_level = level.clamp(0.0, 1.0);
+    }
+
+    /// Retarder level 0..1 (3.9; level over level count, `[inferred]`). Zero without a retarder.
+    pub fn set_retarder(&mut self, level: f32) {
+        self.retarder_level = if self.spec.gearbox.retarder > 0 { level.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
     /// The hash of every state produced so far.
     pub fn replay_hash(&self) -> ReplayHash {
         self.hash
@@ -339,47 +687,109 @@ impl Truck {
 
     /// World position of the chassis origin.
     pub fn position(&self) -> [f64; 3] {
-        let t = self.world.bodies[self.body].translation();
-        [self.frame_origin[0] + f64::from(t.x), self.frame_origin[1] + f64::from(t.y), self.frame_origin[2] + f64::from(t.z)]
+        [self.frame_origin[0] + f64::from(self.pos.x), self.frame_origin[1] + f64::from(self.pos.y), self.frame_origin[2] + f64::from(self.pos.z)]
     }
 
-    /// Suspension compression limits of wheel `i`: (at kerb weight, at the bump stop).
+    /// Suspension compression of wheel `i`, metres from full extension: (at its design load, fully compressed).
     pub fn suspension_limits(&self, i: usize) -> (f32, f32) {
-        (self.wheels[i].static_x, self.wheels[i].max_x)
+        let w = &self.wheels[i];
+        (w.l_free - w.travel, w.l_free)
     }
 
-    /// The largest road-wheel angle the steering allows at `speed`, radians.
-    pub fn steer_limit(&self, speed: f32) -> f32 {
-        let lock = self.tuning.steer_lock_deg.to_radians();
-        if speed.abs() < 1.0 { lock } else { lock.min((self.wheelbase * self.tuning.steer_lat_accel / (speed * speed)).atan()) }
+    /// The centerline road-wheel angle at full steering, radians (7.6). It
+    /// does not change with speed; the argument is kept for callers.
+    pub fn steer_limit(&self, _speed: f32) -> f32 {
+        (self.c.lock_deg - 0.001).to_radians()
     }
 
-    fn overall_ratio(&self, gear: i32) -> f32 {
+    /// Signed ratio of a gear: 0 in neutral, negative in reverse.
+    fn ratio(&self, gear: i32) -> f32 {
         let g = &self.spec.gearbox;
-        let r = match gear {
+        match gear {
             0 => 0.0,
             n if n > 0 => g.forward.get(n as usize - 1).copied().unwrap_or(0.0),
-            _ => g.reverse.first().copied().unwrap_or(0.0),
-        };
-        r * g.final_drive
+            n => g.reverse.get((-n) as usize - 1).copied().unwrap_or(0.0),
+        }
     }
 
-    fn start_gear(&self) -> i32 {
-        let n = self.spec.gearbox.forward.len() as i32;
-        (1..=n).find(|&g| self.overall_ratio(g) <= self.tuning.start_ratio).unwrap_or(n)
+    /// The shift window (down, up) of forward gear `n`, rev/min (4.6).
+    fn window(&self, n: i32, f: f32, grade_deg: f32) -> (f32, f32) {
+        let e = &self.spec.engine;
+        let n_max = self.spec.gearbox.forward.len() as i32;
+        let k = if n_max > 1 { ((n - 1) as f32 / (n_max - 1) as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let mut down = lerp(e.rpm_range_low_gear.0, e.rpm_range_high_gear.0, k);
+        let mut up = lerp(e.rpm_range_low_gear.1, e.rpm_range_high_gear.1, k);
+        let (p_down, p_up) = e.rpm_range_power;
+        let q = self.tuning.adaptive_shift;
+        if q > 0.0 {
+            let a = (1.2 * f - 0.2).max(0.0);
+            let c = a.powf(q).min(1.0 / (q / 2.0).max(1.0));
+            up += c * (p_up - up);
+            if e.rpm_limit > 4000.0 {
+                down += 0.5 * c * (p_down - down);
+            }
+        }
+        let w_g = (0.125 * grade_deg).clamp(0.0, 1.0).powf(if q > 0.0 { q } else { 2.0 });
+        down += w_g * (p_down - down);
+        up += w_g * (p_up - up);
+        if n < n_max {
+            let want = self.ratio(n) / self.ratio(n + 1) + 0.1;
+            let have = up / down.max(1.0);
+            if have < want {
+                let widen = (want / have).sqrt();
+                up *= widen;
+                down /= widen;
+            }
+        }
+        if up >= e.rpm_limit {
+            let s = 0.99 * e.rpm_limit / up;
+            up *= s;
+            down *= s;
+        }
+        if self.engine_brake_level > 0.0 {
+            up = up.max(e.rpm_range_engine_brake.1);
+        }
+        (down, up)
+    }
+
+    /// The gear search of 4.7 over forward gears `lo..=hi`. Returns the
+    /// current gear when no candidate is valid.
+    fn search(&self, lo: i32, hi: i32, aim: f32, f: f32, grade: (f32, f32), speed: f32) -> i32 {
+        let (sin_grade, grade_deg) = grade;
+        let shaft_rpm = (self.c.final_drive * self.driven_omega() * RPM).abs();
+        let a_g = -G * sin_grade - 0.04905;
+        let after = (speed + (0.75 * a_g + 0.25 * self.accel) * self.spec.gearbox.shift_time).abs();
+        let z = if after > 1.5 && speed.abs() > 1.5 { after / speed.abs() } else { 1.0 };
+        let (mut best, mut best_d) = (self.gear, f32::MAX);
+        for j in lo..=hi {
+            let rpm_j = self.ratio(j) * shaft_rpm * z;
+            let (down, up) = self.window(j, f, grade_deg);
+            if (j == lo || rpm_j >= down) && (j == hi || rpm_j <= up) {
+                let d = (rpm_j - (down + aim * (up - down))).abs();
+                if d < best_d {
+                    (best, best_d) = (j, d);
+                }
+            }
+        }
+        best
     }
 
     fn driven_omega(&self) -> f32 {
-        let (mut sum, mut n) = (0.0, 0.0);
+        let mut sum = 0.0;
         for w in self.wheels[..self.wheel_count].iter().filter(|w| w.powered) {
             sum += w.omega;
-            n += 1.0;
         }
-        if n > 0.0 { sum / n } else { 0.0 }
+        if self.c.driven > 0.0 { sum / self.c.driven } else { 0.0 }
     }
 
-    /// Range selection and the automatic shifter, once a tick.
-    fn shift_logic(&mut self, input: &Controls, speed: f32) {
+    fn begin_shift(&mut self, target: i32) {
+        self.target_gear = target;
+        self.phase = Phase::Opening;
+        self.lockout = 1.5;
+    }
+
+    /// Range selection and the automatic gearbox's decisions (4.6, 4.7), once a step.
+    fn controller(&mut self, input: &Controls, speed: f32, sin_grade: f32) {
         let slow = speed.abs() < 1.0;
         if input.gear_up {
             self.range = match self.range {
@@ -395,87 +805,136 @@ impl Truck {
                 r => r,
             };
         }
-        match self.range {
-            Range::Neutral => {
-                self.gear = 0;
-                self.shift_timer = 0.0;
-                return;
-            }
-            Range::Reverse => {
-                self.gear = -1;
-                self.shift_timer = 0.0;
-                return;
-            }
-            Range::Drive => {}
-        }
-        let start = self.start_gear();
-        if self.gear <= 0 {
-            self.gear = start;
-        }
-        if self.shift_timer > 0.0 {
-            self.shift_timer -= TICK_DT;
-            if self.shift_timer <= 0.0 {
-                self.gear = self.next_gear;
-                self.dwell_timer = self.tuning.shift_dwell;
-            }
-            return;
-        }
-        if self.dwell_timer > 0.0 {
-            self.dwell_timer -= TICK_DT;
-            return;
-        }
-        if slow && input.throttle < 0.05 {
-            self.gear = start;
-            return;
-        }
-        let e = &self.spec.engine;
-        let top = self.spec.gearbox.forward.len() as i32;
-        let shaft = self.driven_omega().abs() * 30.0 / std::f32::consts::PI;
-        let rpm_in = |g: i32| shaft * self.overall_ratio(g);
-        let up_rpm = lerp(e.rpm_range_high_gear.1, e.rpm_range_power.1 * 0.9, input.throttle);
-        let down_rpm = lerp(e.rpm_idle * 1.45, e.peak_torque_rpm(), input.throttle);
-        let now = rpm_in(self.gear);
-        let mut target = self.gear;
-        if now > up_rpm && self.gear < top {
-            // The highest gear, at most three up, that keeps the engine on its torque.
-            let floor = e.peak_torque_rpm().max(down_rpm + 100.0);
-            for g in self.gear + 1..=(self.gear + 3).min(top) {
-                if rpm_in(g) >= floor || (g == self.gear + 1 && now > e.rpm_limit * 0.97) {
-                    target = g;
+        self.accel += 0.2 * ((speed - self.prev_speed) / DT - self.accel);
+        self.prev_speed = speed;
+        self.lockout = (self.lockout - DT).max(0.0);
+
+        // Controller throttle and kickdown (4.6).
+        let q = self.tuning.adaptive_shift;
+        let mut kick = false;
+        if q > 0.0 {
+            if input.throttle >= self.ctl_throttle {
+                self.ctl_throttle = input.throttle;
+                self.ctl_hold = 4.0 / q;
+            } else {
+                self.ctl_hold -= DT;
+                if self.ctl_hold <= 0.0 {
+                    self.ctl_throttle = input.throttle;
                 }
             }
-        } else if now < down_rpm && self.gear > start {
-            // Never below the pull-away gear: the clutch slips there instead.
-            target = self.gear - 1;
-            while target > start && self.gear - target < 3 && rpm_in(target - 1) < up_rpm - 250.0 {
-                target -= 1;
+            if self.ctl_throttle < 0.7 {
+                self.kick_armed = true;
+            } else if self.ctl_throttle > 0.99 && self.kick_armed {
+                self.kick_armed = false;
+                kick = true;
             }
+        } else {
+            self.ctl_throttle = input.throttle;
         }
-        if target != self.gear {
-            self.next_gear = target;
-            self.shift_timer = self.tuning.shift_time;
+        let f = self.ctl_throttle;
+
+        if self.phase != Phase::Steady {
+            return;
+        }
+        let want = match self.range {
+            Range::Drive => 1,
+            Range::Reverse => -1,
+            Range::Neutral => 0,
+        };
+        if self.gear != 0 && self.gear.signum() != want {
+            self.begin_shift(0);
+            return;
+        }
+        if want == 0 {
+            return;
+        }
+        let n_max = self.spec.gearbox.forward.len() as i32;
+        let grade = (sin_grade, sin_grade.clamp(-1.0, 1.0).asin().to_degrees());
+        if self.gear == 0 {
+            // Leaving neutral: the rule was not read (4.9); this one is ours.
+            if input.throttle > self.tuning.start_throttle && !self.stalled {
+                let g = if want < 0 {
+                    -1
+                } else if slow || speed < 0.0 {
+                    self.tuning.start_gear.clamp(1, n_max)
+                } else {
+                    self.gear = 1;
+                    let g = self.search(1, n_max, 0.3, f, grade, speed);
+                    self.gear = 0;
+                    g
+                };
+                self.begin_shift(g);
+            }
+            return;
+        }
+        let rpm = self.engine_omega * RPM;
+        let e = &self.spec.engine;
+        // Stopping (4.8).
+        if rpm < 0.8 * e.rpm_idle {
+            self.begin_shift(0);
+            return;
+        }
+        if self.gear < 0 {
+            return;
+        }
+        // No search while the driven wheels slip by more than 10 % of road speed (4.7).
+        let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
+        if speed.abs() > 1.0 && (self.driven_omega() * radius - speed).abs() > 0.1 * speed.abs() {
+            return;
+        }
+        let n = self.gear;
+        let (down, up) = self.window(n, f, grade.1);
+        let mut target = n;
+        if kick {
+            target = self.search(1, n_max, 0.7, f, grade, speed);
+        } else if rpm > up && n < n_max {
+            // "Can still accelerate on this grade in this gear": full-throttle
+            // drive force against grade, rolling loss and drag (terms `[inferred]`).
+            let force = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, 1.0, self.engine_omega) * self.ratio(n) * self.c.final_drive / radius;
+            // The mass pulled is the truck's and the trailer's (ours: the spec gives the test no formula).
+            if force > (self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
+                target = self.search(n, n_max, 0.3, f, grade, speed);
+            }
+        } else if rpm < down && n >= 2 && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
+            target = self.search(1, n, 0.8, f, grade, speed);
+        }
+        if target != n {
+            self.begin_shift(target);
         }
     }
 
-    /// Advances one tick with `input` against the ground in `view`.
+    /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
-        wts_trace::span!("truck_tick");
-        let (rot, speed) = {
-            let b = &self.world.bodies[self.body];
-            let rot = *b.rotation();
-            (rot, b.linvel().dot(rot * Vec3::NEG_Z))
-        };
-        self.shift_logic(&input, speed);
-        let target = input.steer.clamp(-1.0, 1.0) * self.steer_limit(speed);
-        self.steer_angle = approach(self.steer_angle, target, self.tuning.steer_rate_deg.to_radians() * TICK_DT);
+        let _zone = tick_zone();
+        let fwd = self.rot * Vec3::NEG_Z;
+        let speed = self.linvel.dot(fwd);
+        self.controller(&input, speed, fwd.y);
 
-        // Ground under the body points, looked up once a tick: (point, normal) in the physics frame.
-        let mut ground = [None; 8];
-        let pos = self.world.bodies[self.body].translation();
-        for (g, p) in ground.iter_mut().zip(&self.body_points) {
-            let at = pos + rot * *p + Vec3::Y * 1.5;
-            let from = [0, 1, 2].map(|k| self.frame_origin[k] + f64::from(at.to_array()[k]));
-            *g = view.cast(from, [0.0, -1.0, 0.0], 2.2).map(|h| (at - Vec3::Y * h.distance, Vec3::from(h.normal)));
+        let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
+        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs, self.steer, self.tuning.abs_turn_steer);
+        let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
+        if let Some(t) = self.trailer.as_mut() {
+            t.begin_step(&self.frame_origin, view, self.tuning.abs);
+        }
+        // Anti-slip, one evaluation a step (5.7).
+        if self.tuning.anti_slip {
+            let n = self.wheel_count;
+            for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
+                let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+                let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
+                let wanted = if w.powered && rho > 1.04 { 0.3 } else { 0.0 };
+                *request = 0.5 * (*request + wanted);
+            }
+            for i in (0..n).step_by(2) {
+                let small = self.slip_request[i].min(self.slip_request[i + 1]);
+                self.slip_extra[i] = self.slip_request[i] - small;
+                self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
+            }
+            let ratio = if self.torque_sent > 1.0 { (self.torque_passed / self.torque_sent).clamp(0.2, 1.0) } else { 1.0 };
+            self.throttle_limit = if ratio < self.throttle_limit { ratio } else { self.throttle_limit + 0.05 * (ratio - self.throttle_limit) };
+        } else {
+            self.slip_extra = [0.0; MAX_WHEELS];
+            self.throttle_limit = 1.0;
         }
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
@@ -483,225 +942,304 @@ impl Truck {
         }
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
-        let t = self.world.bodies[self.body].translation();
+        let t = self.pos;
         if t.x.abs() > REBASE_AT || t.z.abs() > REBASE_AT || t.y.abs() > REBASE_AT {
             let shift = t.floor();
             for k in 0..3 {
                 self.frame_origin[k] += f64::from(shift.to_array()[k]);
             }
-            self.world.bodies[self.body].set_translation(t - shift, true);
+            self.pos = t - shift;
+            if let Some(trailer) = self.trailer.as_mut() {
+                trailer.pos -= shift;
+            }
         }
         self.tick += 1;
         let state = self.state(&input);
         self.hash.push(&state);
+        if let Some(t) = &self.trailer {
+            self.hash.push_trailer(&t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel));
+        }
         state
     }
 
     fn substep(&mut self, input: &Controls, view: &CollisionView, ground: &[Option<(Vec3, Vec3)>; 8]) {
-        let tn = &self.tuning;
+        let c = self.c;
         let n = self.wheel_count;
-        let (pos, rot, linvel, com): (Vec3, Quat, Vec3, Vec3) = {
-            let b = &self.world.bodies[self.body];
-            (b.translation(), *b.rotation(), b.linvel(), b.center_of_mass())
-        };
-        let (up, fwd, right) = (rot * Vec3::Y, rot * Vec3::NEG_Z, rot * Vec3::X);
+        let (pos, rot, linvel, angvel) = (self.pos, self.rot, self.linvel, self.angvel);
+        let pose = Pose::new(self.frame_origin, pos, rot, linvel, angvel, c.com);
+        let (up, fwd, right, com_w) = (pose.up, pose.fwd, pose.right, pose.com_w);
+        let vel_at = |p: Vec3| pose.vel_at(p);
         let speed = linvel.dot(fwd);
 
-        // Forces to apply: (force, point) in the physics frame.
-        let mut forces = [(Vec3::ZERO, Vec3::ZERO); MAX_WHEELS + 9];
-        let mut nf = 0;
+        let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: com_w };
 
-        // Aerodynamic drag at the centre of mass.
-        forces[nf] = (-linvel * linvel.length() * self.spec.physics.air_resistance, com);
-        nf += 1;
-
-        // Suspension rays.
-        let mut contact = [None; MAX_WHEELS];
-        let mut susp = [0.0f32; MAX_WHEELS];
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            let from = pos + rot * w.mount;
-            let from64 = [0, 1, 2].map(|k| self.frame_origin[k] + f64::from(from.to_array()[k]));
-            let reach = RAY_HEAD + w.max_x + w.radius;
-            w.compression = 0.0;
-            let Some(hit) = view.cast(from64, (-up).to_array(), reach) else { continue };
-            let x = w.max_x - (hit.distance - w.radius - RAY_HEAD);
-            let point = from - up * hit.distance;
-            let v = self.world.bodies[self.body].velocity_at_point(point);
-            let bump = (x - w.max_x).max(0.0) * w.spring * tn.bump_stop;
-            w.compression = x.max(0.0);
-            susp[i] = w.spring * x + w.damper * -v.dot(up) + bump;
-            contact[i] = Some((point, Vec3::from(hit.normal), v));
+        // 1. Steering (section 7).
+        let lock = c.lock_deg;
+        match self.steering_mode {
+            SteeringMode::Absolute => {
+                self.steer = approach(self.steer, input.steer.clamp(-1.0, 1.0), self.tuning.wheel_rate * H);
+            }
+            SteeringMode::Relative => {
+                let u = if input.steer.abs() < 0.01 { 0.0 } else { input.steer.clamp(-1.0, 1.0) };
+                let v_kmh = speed.abs() * 3.6;
+                let s = self.spec.physics.steering_sensitivity;
+                let m = (s[0] + v_kmh / 100.0 * (s[1] - s[0])).clamp(s[2], s[3]);
+                // Trucks are heavier than 4000 kg, so the light-vehicle factor is 1 (7.2).
+                let r_c = m * self.tuning.steer_sensitivity;
+                let r_p = r_c * u.abs();
+                if self.tuning.autocenter {
+                    // 7.5, with the angle taken in the wheel's own frame
+                    // (`[inferred]`, section 9 row 15): the error is the
+                    // steering value plus how far the front wheels point away
+                    // from where they travel. Right is positive here.
+                    let (mut sum, mut count) = (0.0f32, 0.0f32);
+                    for w in self.wheels[..n].iter().take(2).filter(|w| w.steered) {
+                        let v = vel_at(pos + rot * w.mount - up * w.radius);
+                        let (v_f, v_s) = (v.dot(fwd * w.angle.cos() + right * w.angle.sin()), v.dot(right * w.angle.cos() - fwd * w.angle.sin()));
+                        sum += if v_f.abs() <= 0.01 { 0.0 } else { (v_s / v_f).atan().to_degrees() };
+                        count += 1.0;
+                    }
+                    let travel = if count > 0.0 { (sum / count / lock).clamp(-1.0, 1.0) } else { 0.0 };
+                    let err = self.steer - travel;
+                    let ph = &self.spec.physics;
+                    let k_s = ph.steering_speed_coef * (v_kmh / 100.0) * ph.steering_angle_coef * err.abs();
+                    let center = (-sign(err) * k_s).clamp(-ph.steering_ratio_coef, ph.steering_ratio_coef);
+                    self.steer = (self.steer + H * (sign(u) * r_p + center * r_c)).clamp(-1.0, 1.0);
+                } else if u != 0.0 {
+                    self.steer = approach(self.steer, sign(u), r_p * H);
+                }
+            }
         }
-        // Anti-roll bar: moves load to the side that is compressed more.
-        for a in 0..n / 2 {
-            let (l, r) = (2 * a, 2 * a + 1);
-            if self.wheels[l].anti_roll > 0.0 && contact[l].is_some() && contact[r].is_some() {
-                let d = self.wheels[l].anti_roll * (self.wheels[l].compression - self.wheels[r].compression);
-                susp[l] += d;
-                susp[r] -= d;
+        let at = self.steer * (lock - 0.001) + c.table_n as f32;
+        let ti = (at as usize).min(2 * c.table_n - 1);
+        for (w, row) in self.wheels[..n].iter_mut().zip(&self.steer_table) {
+            if w.steered {
+                w.angle = row[ti] + (row[ti + 1] - row[ti]) * (at - ti as f32);
             }
-        }
-
-        // Tires.
-        let mut tire_torque = [0.0f32; MAX_WHEELS];
-        let mut slip_ratio = [0.0f32; MAX_WHEELS];
-        let radius_of_turn = if self.steer_angle.abs() > 1e-4 { self.wheelbase / self.steer_angle.tan() } else { 0.0 };
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            let load = susp[i].max(0.0);
-            w.load = 0.0;
-            let Some((point, normal, v)) = contact[i] else {
-                w.u = [0.0; 2];
-                continue;
-            };
-            if load <= 0.0 {
-                w.u = [0.0; 2];
-                continue;
-            }
-            w.load = load;
-            // Ackermann: each steered wheel points at the turn centre.
-            let angle = if w.steered && radius_of_turn != 0.0 { (self.wheelbase / (radius_of_turn - w.mount.x)).atan() } else { 0.0 };
-            let heading = fwd * angle.cos() + right * angle.sin();
-            let along = (heading - normal * heading.dot(normal)).normalize_or_zero();
-            let side = along.cross(normal);
-            let (vx, vy) = (v.dot(along), v.dot(side));
-            let slip_v = [w.omega * w.radius - vx, -vy];
-            for k in 0..2 {
-                w.u[k] += DT * (slip_v[k] - vx.abs() / tn.relaxation[k] * w.u[k]);
-            }
-            let mu = tn.mu * (1.0 - tn.load_sensitivity * (load / w.static_load.max(1.0) - 1.0)).clamp(0.6, 1.15);
-            let sigma = [0, 1].map(|k| tn.slip_stiffness[k] * w.u[k] / tn.relaxation[k]);
-            let mut rho = (sigma[0] * sigma[0] + sigma[1] * sigma[1]).sqrt();
-            // Past this the curve is flat: keep the deflection from winding up.
-            let rho_max = 8.0 * mu;
-            if rho > rho_max {
-                w.u = w.u.map(|u| u * rho_max / rho);
-                rho = rho_max;
-            }
-            let c = tn.tire_shape;
-            let magnitude = mu * load * (c * (rho / (c * mu)).atan()).sin();
-            let mut f = if rho > 1e-6 { [magnitude * sigma[0] / rho, magnitude * sigma[1] / rho] } else { [0.0; 2] };
-            // Damping of the tire spring, fading out as the wheel rolls.
-            let fade = 1.0 / (1.0 + vx.abs());
-            let scale = load / w.static_load.max(1.0);
-            for k in 0..2 {
-                f[k] += w.tire_damp[k] * scale.min(1.5) * fade * slip_v[k];
-            }
-            let total = (f[0] * f[0] + f[1] * f[1]).sqrt();
-            if total > mu * load {
-                f = f.map(|x| x * mu * load / total);
-            }
-            tire_torque[i] = -f[0] * w.radius;
-            slip_ratio[i] = if vx.abs() > 2.0 { (vx - w.omega * w.radius) / vx.abs() * vx.signum() } else { 0.0 };
-            forces[nf] = (normal * load + along * f[0] + side * f[1], point);
-            nf += 1;
         }
 
-        // Engine, clutch, gearbox, differential.
+        // 2. and 3. Ground probes and suspension (5.8, section 6).
+        let normal = wheels::suspension(&mut self.wheels[..n], &pose, view, &c.wheel, &mut acc);
+
+        // 4a. Engine torque from last sub-step's engine speed (3.5, 3.6, 3.8).
         let e = &self.spec.engine;
-        let shifting = self.shift_timer > 0.0;
-        let ratio = self.overall_ratio(self.gear);
-        let rpm = self.engine_omega * 30.0 / std::f32::consts::PI;
-        let available = e.torque_at(rpm);
-        let friction = e.torque_nm * (tn.engine_friction[0] + tn.engine_friction[1] * rpm / e.rpm_limit);
-        let idle = e.rpm_idle * std::f32::consts::PI / 30.0;
-        let governor = (friction + tn.idle_gain * (idle - self.engine_omega)).clamp(0.0, available.max(0.0));
-        let open = ratio == 0.0 || shifting;
-        let limit = if open { e.rpm_limit_neutral } else { e.rpm_limit };
-        let limiter = ((limit + 50.0 - rpm) / 50.0).clamp(0.0, 1.0);
-        let throttle = if shifting { 0.0 } else { input.throttle };
-        let engine_torque = (throttle * available * limiter).max(governor) - friction;
-        let engage = if open { 0.0 } else { ((rpm - e.rpm_idle - 50.0) / tn.clutch_bite_rpm).clamp(0.0, 1.0) };
-        let capacity = tn.clutch_capacity * e.torque_nm * engage;
-        let (mut driven, mut mean_omega, mut mean_torque, mut mean_inertia) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for (w, t) in self.wheels[..n].iter().zip(&tire_torque) {
-            if w.powered {
-                driven += 1.0;
-                mean_omega += w.omega;
-                mean_torque += t;
-                mean_inertia += w.inertia;
+        let g = self.ratio(self.gear);
+        let in_gear = g != 0.0;
+        let p = self.clutch;
+        let rpm_e = self.engine_omega * RPM;
+        let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
+        let u_idle = (((e.rpm_idle - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
+        let asked = if self.tuning.anti_slip { input.throttle.clamp(0.0, 1.0).min(self.throttle_limit) } else { input.throttle.clamp(0.0, 1.0) };
+        let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
+        let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
+        let hysteresis = if in_gear { e.rpm_limit_hysteresis } else { e.rpm_limit_neutral_hysteresis };
+        if hysteresis > 0.0 {
+            if rpm_e > limit {
+                self.limiter_cut = true;
+            } else if rpm_e < limit - hysteresis {
+                self.limiter_cut = false;
+            }
+            if self.limiter_cut {
+                u = 0.0;
+            }
+        } else {
+            u = u.min(((limit + 50.0 - rpm_e) * 0.01).clamp(0.0, 1.0));
+        }
+        if c.turbo_rate > 0.0 && u > self.throttle_eff && u > u_idle && p <= 0.0 {
+            self.throttle_eff = (self.throttle_eff + 2.0 * (rpm_e / limit).max(0.2) * c.turbo_rate * H).min(u);
+        } else {
+            self.throttle_eff = u;
+        }
+        // Automatic clutch: the lookup speed never drops under idle (3.7).
+        let mut t_engine = engine_torque(&self.torque_table, c.t_max, c.resistance, self.throttle_eff, self.engine_omega.max(c.idle));
+        t_engine *= (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
+        if self.stalled {
+            t_engine = 0.0;
+        }
+        let t_brake = if p <= 0.0 { ((rpm_e - e.rpm_idle) / 600.0).clamp(0.0, 1.0) * c.t_max * e.engine_brake * self.engine_brake_level } else { 0.0 };
+        let t_net = t_engine - t_brake;
+
+        // 4.4: what the driven wheels get. The guard of 4.4 (first reading,
+        // section 9 row 5) drops engine braking while the gearbox side of the
+        // clutch is more than 10 rad/s slower than the engine; it is applied
+        // to the engine-side torque so that it also holds in reverse.
+        let engage = (10.0 * (1.0 - p)).min(1.0).max(0.0).sqrt();
+        let t_drive = if self.w_c < self.engine_omega - 10.0 { t_net.max(0.0) } else { t_net };
+        let fd = c.final_drive;
+        let (t_wheel, i_add, b_add) = if c.driven > 0.0 {
+            (
+                g * fd * engage * t_drive / c.driven,
+                (engage * c.i_engine * g * g + c.i_trans) * fd * fd / c.driven,
+                fd * fd / c.driven * (c.c_trans + c.c_retarder * self.retarder_level.powf(1.3)),
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        self.drive_torque = engage * t_drive;
+
+        // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
+        let pedal = input.brake.clamp(0.0, 1.0);
+        let fade = 1.0 - 0.5 * self.brake_temp / self.spec.physics.max_brake_temperature;
+        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra };
+        self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
+        self.torque_sent = t_wheel * c.driven;
+
+        // Differential (4.5): locked, every driven wheel takes the mean speed;
+        // open, the guard.
+        if self.diff_lock && c.driven > 0.0 {
+            let mean = self.driven_omega();
+            for w in self.wheels[..n].iter_mut().filter(|w| w.powered) {
+                w.omega = mean;
+            }
+        } else if c.driven > 0.0 {
+            let sum: f32 = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega).sum();
+            if sum.abs() > 1.0 && self.wheels[..n].iter().any(|w| w.powered && w.omega.abs() < 0.1) {
+                let floor = 0.1 * sign(sum);
+                let mut after = 0.0;
+                for w in self.wheels[..n].iter_mut().filter(|w| w.powered) {
+                    if w.omega.abs() < 0.1 {
+                        w.omega = floor;
+                    }
+                    after += w.omega;
+                }
+                if after.abs() > 1e-6 {
+                    for w in self.wheels[..n].iter_mut().filter(|w| w.powered) {
+                        w.omega *= sum / after;
+                    }
+                }
             }
         }
-        let mut clutch = 0.0;
-        if capacity > 0.0 && driven > 0.0 {
-            (mean_omega, mean_torque, mean_inertia) = (mean_omega / driven, mean_torque / driven, mean_inertia / driven);
-            // The torque that makes engine and gearbox input turn alike after this step.
-            let a = 1.0 / tn.engine_inertia;
-            let b = ratio * ratio * tn.driveline_efficiency / (driven * mean_inertia);
-            let lock = ((self.engine_omega - ratio * mean_omega) / DT + engine_torque * a - ratio * mean_torque / mean_inertia) / (a + b);
-            clutch = lock.clamp(-capacity, capacity);
-        }
-        self.clutch_torque = clutch;
-        self.engine_omega = (self.engine_omega + DT * (engine_torque - clutch) / tn.engine_inertia).max(0.0);
-        let drive = if driven > 0.0 { clutch * ratio * tn.driveline_efficiency / driven } else { 0.0 };
 
-        // Wheel spin, then brakes and rolling resistance as friction that cannot reverse a wheel.
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            w.omega += DT * (tire_torque[i] + if w.powered { drive } else { 0.0 }) / w.inertia;
-            let abs = if speed.abs() > 2.0 { (1.0 - (slip_ratio[i] - tn.abs_slip[0]) / (tn.abs_slip[1] - tn.abs_slip[0])).clamp(0.0, 1.0) } else { 1.0 };
-            let parking = if input.parking_brake && !w.steered { w.brake_torque } else { 0.0 };
-            let resist = (input.brake * w.brake_torque * abs).max(parking) + tn.rolling_resistance * w.load * w.radius;
-            let step = resist * DT / w.inertia;
-            w.omega = if w.omega.abs() <= step { 0.0 } else { w.omega - step.copysign(w.omega) };
+        // 4d and 4e. Gearbox speed, then engine speed through the automatic clutch (4.1, 4.2 path B).
+        let w_ds = fd * self.driven_omega();
+        self.w_c = g * w_ds;
+        let was_running = !self.stalled;
+        if self.stalled && !(in_gear && p <= 0.9) {
+            self.engine_omega = approach(self.engine_omega, 0.0, 100.0 * H);
+        } else {
+            let ph = &self.spec.physics;
+            let mut v_c = ph.clutch_viscosity_factor + (ph.clutch_connected_viscosity_factor - ph.clutch_viscosity_factor) * (1.0 - p);
+            v_c = v_c.min((1.0 + 9.0 * ((0.002 * (rpm_e - e.rpm_idle)).exp() - 1.0)).max(1.0));
+            let x = (0.833333 * rpm_e / e.rpm_idle).clamp(0.2, 1.0);
+            let k = x.powf(2.5 - 0.4 * self.tuning.clutch_range.clamp(0.1, 1.0)) * v_c * 0.04 * c.t_max;
+            let ke = if in_gear { k * (1.0 - p) } else { 0.0 };
+            self.engine_omega = (self.engine_omega + H * (t_net / c.i_engine + ke * self.w_c)) / (1.0 + H * ke);
         }
-
-        // Body points against the ground: a stiff spring, damper and friction.
-        let weight = self.spec.mass_kg * G;
-        let k_body = tn.body_stiffness * weight;
-        let c_body = (k_body * self.spec.mass_kg).sqrt();
-        for (p, g) in self.body_points.iter().zip(ground) {
-            let Some((gp, gn)) = g else { continue };
-            let at = pos + rot * *p;
-            let depth = (*gp - at).dot(*gn);
-            if depth <= 0.0 {
-                continue;
+        // Stall (3.7).
+        if in_gear && was_running {
+            let lag = (self.w_c - self.w_cf) * RPM;
+            if (lag * (1.0 - p) < -450.0 && (self.w_c * RPM).abs() < 150.0) || (1.0 - p).powi(2) * self.w_cf * RPM < -300.0 {
+                self.stalled = true;
             }
-            let v = self.world.bodies[self.body].velocity_at_point(at);
-            let vn = v.dot(*gn);
-            let push = (k_body * depth - c_body * vn).max(0.0);
-            let slide = v - *gn * vn;
-            forces[nf] = (*gn * push - slide * (tn.body_friction * push / (slide.length() + 0.1)), at);
-            nf += 1;
+            self.w_cf += 0.2 * (self.w_c - self.w_cf);
+        } else {
+            self.w_cf = self.w_c;
+        }
+        if self.stalled && !in_gear && self.engine_omega <= 0.0 && self.tuning.auto_restart {
+            self.stalled = false;
+            self.engine_omega = c.idle;
+        }
+
+        // Shift execution (4.8): the controller moves the clutch.
+        let shift_time = self.spec.gearbox.shift_time.max(0.05);
+        match self.phase {
+            Phase::Opening => {
+                let mut rate = 6.0 / shift_time;
+                if self.target_gear == 0 {
+                    rate *= 100.0;
+                } else if self.gear == 0 {
+                    rate *= 2.0;
+                }
+                self.clutch = (self.clutch + rate * H).min(1.0);
+                if self.clutch >= 1.0 {
+                    self.phase = Phase::Waiting;
+                    self.wait = if self.target_gear == 0 { 0.0 } else { 0.5 * shift_time };
+                }
+            }
+            Phase::Waiting => {
+                self.wait -= H;
+                if self.wait <= 0.0 {
+                    self.gear = self.target_gear;
+                    self.phase = Phase::Steady;
+                }
+            }
+            Phase::Steady => {
+                if self.gear == 0 {
+                    self.clutch = 1.0;
+                } else {
+                    let rpm = self.engine_omega * RPM;
+                    let mut rate = 3.0 / shift_time;
+                    if rpm < e.rpm_idle + 150.0 {
+                        rate *= ((rpm - (e.rpm_idle - 200.0)) / 350.0).clamp(0.0, 1.0);
+                    }
+                    self.clutch = (self.clutch - rate * H).max(0.0);
+                }
+            }
+        }
+
+        // Brake temperature (5.6).
+        let ph = &self.spec.physics;
+        let ambient = self.tuning.ambient_c;
+        self.brake_temp = (self.brake_temp + H * (linvel.length() * pedal * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
+            .clamp(ambient, ph.max_brake_temperature.max(ambient));
+
+        // 5. Drag at the centre of mass (8.1), 6. gravity.
+        let v_len = linvel.length();
+        if v_len > 1e-5 {
+            acc.force += linvel * (-c.drag * (speed * speed - 0.1).max(0.0) / v_len);
+        }
+        acc.force += Vec3::new(0.0, -c.mass * G, 0.0);
+
+        // 7. Body corners against the ground (ours).
+        if wheels::body_contacts(&self.body_points, ground, &pose, c.mass, self.tuning.body_stiffness, self.tuning.body_friction, &mut acc) {
             self.body_touched = true;
         }
 
-        let body = &mut self.world.bodies[self.body];
-        body.reset_forces(true);
-        body.reset_torques(true);
-        for (f, p) in &forces[..nf] {
-            body.add_force_at_point(*f, *p, true);
+        // 8. Velocity, then pose, explicitly (2.3).
+        self.linvel = linvel + acc.force * (H / c.mass);
+        let local = rot.inverse() * acc.torque;
+        self.angvel = angvel + rot * (local * c.inv_inertia) * H;
+        // The trailer's own forces, then the fifth wheel on both bodies'
+        // velocities, before either pose moves (8.3).
+        if let Some(t) = self.trailer.as_mut() {
+            t.substep(&self.frame_origin, view, pedal, input.parking_brake);
+            let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / c.mass, inv_inertia: c.inv_inertia };
+            let mut b = t.body();
+            trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);
+            (self.linvel, self.angvel) = (a.linvel, a.angvel);
+            (t.linvel, t.angvel) = (b.linvel, b.angvel);
+            t.integrate();
         }
-        self.world.step();
+        let com_new = com_w + self.linvel * H;
+        self.rot = (Quat::from_scaled_axis(self.angvel * H) * rot).normalize();
+        self.pos = com_new - self.rot * c.com;
     }
 
     fn state(&self, input: &Controls) -> TruckState {
-        let b = &self.world.bodies[self.body];
-        let rot = *b.rotation();
         let mut s = TruckState {
             tick: self.tick,
             position: self.position(),
-            orientation: rot.to_array(),
-            velocity: b.linvel().to_array(),
-            angular_velocity: b.angvel().to_array(),
+            orientation: self.rot.to_array(),
+            velocity: self.linvel.to_array(),
+            angular_velocity: self.angvel.to_array(),
             wheel_count: self.wheel_count as u32,
             gear: self.gear,
-            rpm: self.engine_omega * 30.0 / std::f32::consts::PI,
-            speed: b.linvel().dot(rot * Vec3::NEG_Z),
+            rpm: self.engine_omega * RPM,
+            speed: self.linvel.dot(self.rot * Vec3::NEG_Z),
             throttle: input.throttle,
             brake: input.brake,
             steer: input.steer,
-            steer_angle: self.steer_angle,
-            clutch_torque: self.clutch_torque,
-            flags: u32::from(self.shift_timer > 0.0) | u32::from(input.parking_brake) << 1 | u32::from(self.body_touched) << 2,
+            steer_angle: (self.steer * (self.c.lock_deg - 0.001)).to_radians(),
+            clutch_torque: self.drive_torque,
+            flags: u32::from(self.phase != Phase::Steady) | u32::from(input.parking_brake) << 1 | u32::from(self.body_touched) << 2,
             ..TruckState::default()
         };
         for (i, w) in self.wheels[..self.wheel_count].iter().enumerate() {
             s.wheel_speed[i] = w.omega;
-            s.suspension[i] = w.compression;
+            s.suspension[i] = (w.x * w.l_free).max(0.0);
             s.wheel_load[i] = w.load;
         }
         s
     }
 }
+

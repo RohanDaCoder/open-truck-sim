@@ -1,12 +1,12 @@
 [package]
 name = "wts-app"
-description = "The wts binary: headless shots, benchmarks and map probes"
+description = "The ots binary: headless shots, benchmarks and map probes"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "wts"
+name = "ots"
 path = "src/main.rs"
 
 [dependencies]
@@ -22,3 +22,7 @@ wts-render = { workspace = true }
 wts-stream = { workspace = true }
 wts-bench = { path = "../wts-bench" }
 wts-bus = { path = "../wts-bus" }
+wts-drive = { path = "../wts-drive" }
+wts-nav = { path = "../wts-nav" }
+wts-input = { path = "../wts-input" }
+winit = "0.30.13"

@@ -147,7 +147,9 @@ pub struct SectorPackage {
     pub(crate) pieces: Vec<Arc<SourcePiece>>,
     /// What each generated mesh is.
     pub mesh_classes: Vec<MeshClass>,
-    /// `.mat` paths, indexed by [`SectorDraw::material`].
+    /// Material names, indexed by [`SectorDraw::material`]: a `.mat` path, plus
+    /// a `#rrggbb` terrain colour on painted ground. Look paths up through
+    /// [`crate::terrain::split_tint`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
     pub draws: Vec<SectorDraw>,
@@ -330,6 +332,7 @@ impl SectorPackage {
                         meshlet_triangles: r.pods()?,
                         meshlets: r.pods()?,
                         submeshes: r.pods()?,
+                        ..Default::default()
                     }));
                 }
                 1 => {
@@ -490,6 +493,7 @@ impl SectorBuilder {
     /// example `A:/dev/cache/wts-world`.
     pub fn new(vfs: Arc<Vfs>, defs: Arc<WorldDefs>, store_index: &Path, jobs: &Jobs, map: &str, cache: &Path) -> Result<Self> {
         wts_trace::zone!("sector builder open");
+        wts_trace::load_zone!("sector builder open");
         let store = Arc::new(Store::open(store_index).with_context(|| store_index.display().to_string())?);
         let dir = cache.join(map);
         std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
@@ -590,6 +594,7 @@ impl SectorBuilder {
     /// match `key`. `started` is when the load began, for [`BuildInfo::ms`].
     pub fn decode(&self, bytes: &[u8], key: u128, started: Instant) -> Option<SectorPackage> {
         wts_trace::span!("sector cached");
+        let _load = wts_trace::load::scope("sector decode").values(bytes.len() as u64, 0, 0);
         let mut p = SectorPackage::from_bytes(bytes, key)?;
         p.info.ms = started.elapsed().as_secs_f32() * 1000.0;
         Some(p)
@@ -711,6 +716,7 @@ impl SectorBuilder {
 
     fn build_cold_now(&self, id: SectorId) -> Result<SectorPackage> {
         wts_trace::span!("sector build");
+        wts_trace::load_zone!("sector build (not cached)");
         let me = &*self.inner;
         let mut clock = StageClock::new();
         let mut stages = Vec::new();

@@ -16,6 +16,27 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+/// 24 bytes beside a [`Vertex`], for materials that need more than one UV set
+/// or the vertex colour: colour as stored (RGBA bytes, shaders use it times 2),
+/// the second and third UV set, one spare word. Kept out of [`Vertex`] so the
+/// depth and shadow passes read the same 24 bytes as before.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct VertexExtra {
+    pub color: [u8; 4],
+    pub uv1: [f32; 2],
+    pub uv2: [f32; 2],
+    pub spare: u32,
+}
+
+/// The optional streams of one [`MeshInput`]; an empty slice means "not in the model".
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PieceExtra<'a> {
+    pub colors: &'a [[u8; 4]],
+    pub uv1: &'a [[f32; 2]],
+    pub uv2: &'a [[f32; 2]],
+}
+
 /// Octahedral encoding of a unit normal into two snorm16 values.
 pub fn oct_encode(n: [f32; 3]) -> u32 {
     let l = n[0].abs() + n[1].abs() + n[2].abs();
@@ -85,6 +106,9 @@ pub struct CookedMesh {
     pub submeshes: Vec<Submesh>,
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// One per vertex, or empty when no piece had a colour or a second UV set
+    /// (generated roads and terrain): the renderer then uses colour 0.5 and UV set 0.
+    pub extras: Vec<VertexExtra>,
 }
 
 /// One piece to cook.
@@ -113,9 +137,25 @@ fn sphere(points: impl Iterator<Item = [f32; 3]> + Clone) -> ([f32; 3], f32) {
 
 /// Cooks pieces into one mesh: LODs and meshlets per piece.
 pub fn cook_mesh(pieces: &[MeshInput<'_>]) -> CookedMesh {
+    cook_mesh_ex(pieces, &[])
+}
+
+/// [`cook_mesh`] with the optional vertex streams: `extras[i]` belongs to
+/// `pieces[i]` (missing entries count as empty). The vertex order of a piece
+/// is kept, so an extra sits at its vertex's index.
+pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> CookedMesh {
     wts_trace::span!("cook_mesh");
     let mut out = CookedMesh { min: [f32::MAX; 3], max: [f32::MIN; 3], ..Default::default() };
-    for piece in pieces {
+    let any_extra = extras.iter().any(|e| !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty());
+    for (pi, piece) in pieces.iter().enumerate() {
+        if any_extra && piece.positions.len() > 0 && piece.indices.len() >= 3 {
+            let e = extras.get(pi).copied().unwrap_or_default();
+            out.extras.extend((0..piece.positions.len()).map(|i| {
+                let uv0 = piece.uvs.get(i).copied().unwrap_or([0.0; 2]);
+                let uv1 = e.uv1.get(i).copied().unwrap_or(uv0);
+                VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
+            }));
+        }
         let n = piece.positions.len();
         if n == 0 || piece.indices.len() < 3 {
             continue;
@@ -225,6 +265,7 @@ impl CookedMesh {
         arr(&mut b, &self.meshlet_triangles);
         arr(&mut b, &self.meshlets);
         arr(&mut b, &self.submeshes);
+        arr(&mut b, &self.extras);
         b
     }
 
@@ -262,6 +303,8 @@ impl CookedMesh {
             submeshes: arr(b, &mut at)?,
             min,
             max,
+            // A file from before the extras were written ends here: cook it again.
+            extras: arr(b, &mut at)?,
         })
     }
 }

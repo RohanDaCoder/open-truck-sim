@@ -30,9 +30,41 @@ pub struct Instance {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 pub struct Material {
+    /// base texture (`NO_TEXTURE` = none), `MAT_*` flags, second layer, third layer
     pub m: [u32; 4],
+    /// diffuse colour; a: `add_ambient`
     pub tint: [f32; 4],
+    /// effect kind (`FX_*`), -, -, -
+    pub k: [u32; 4],
+    /// specular colour; a: shininess
+    pub spec: [f32; 4],
 }
+
+impl Material {
+    /// A plain one-texture material (`FX_DIF`), no specular.
+    pub fn plain(texture: u32, flags: u32, tint: [f32; 3]) -> Self {
+        Material { m: [texture, flags, NO_TEXTURE, NO_TEXTURE], tint: [tint[0], tint[1], tint[2], 0.0], k: [FX_DIF, 0, 0, 0], spec: [0.0, 0.0, 0.0, 1.0] }
+    }
+}
+
+/// What the surface shader computes (docs/materials.md section 4). Keep in step with common.glsl.
+pub const FX_DIF: u32 = 0;
+/// `dif.spec.amod.dif.spec`: over (UV 1) laid on the base through mask (UV 1) and vertex alpha.
+pub const FX_AMOD: u32 = 1;
+/// `dif.spec.mult.dif.spec`: base times mult (UV 1).
+pub const FX_MULT: u32 = 2;
+/// `dif.spec.mult.dif.spec.iamod.dif.spec`: base times mult (UV 1) times iamod (UV 2), faded by vertex alpha.
+pub const FX_MULT_IAMOD: u32 = 3;
+/// `dif.weight.dif`, `dif.spec.weight.weight.dif.spec.weight`: base to over (UV 1) by vertex alpha.
+pub const FX_WEIGHT: u32 = 4;
+/// `dif.spec.over.dif.opac`: over (UV 1) laid on by its own alpha.
+pub const FX_OVER_OPAC: u32 = 5;
+/// `dif.spec.oclu`: base times the red of oclu (UV 1).
+pub const FX_OCLU: u32 = 6;
+/// `leaves`.
+pub const FX_LEAVES: u32 = 7;
+/// `grass`: lit as the ground under it (normal straight up).
+pub const FX_GRASS: u32 = 8;
 
 pub const MAT_CUTOUT: u32 = 1;
 pub const MAT_BLEND: u32 = 2;
@@ -66,6 +98,8 @@ pub struct Frame {
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
     pub veg: [f32; 4],
+    /// Measuring filter for culling: min distance, max distance (0 = off), class.
+    pub band: [f32; 4],
 }
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.
@@ -82,8 +116,8 @@ mod tests {
     fn sizes_match_std430() {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
-        assert_eq!(size_of::<Material>(), 32);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 5);
+        assert_eq!(size_of::<Material>(), 64);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6);
     }
 
     #[test]

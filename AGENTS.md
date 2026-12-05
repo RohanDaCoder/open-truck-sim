@@ -1,6 +1,6 @@
 # Open Truck Sim: rules for every agent
 
-Open Truck Sim was called World Truck Sim (and briefly Haulwright) until 2026-12-05. Crate names (`wts-*`), the `wts` binary and the folder keep the old prefix.
+Open Truck Sim was called World Truck Sim (and briefly Haulwright) until 2026-12-05. Crate names (`wts-*`) and the folder keep the old prefix; the program is `ots` (renamed from `wts` on 2026-12-05).
 
 Read `docs/goal.md` first. It holds the goal, the performance rules and the milestones.
 
@@ -60,6 +60,22 @@ Anything heavy they find gets exported, and the Rust tools do the work on it.
   report both timings on the same input.
 - Anything a future chat needs that the code can't tell it goes to the owner's memory vault
   (`projects\world-truck-sim\`).
+
+## Parity and performance before extras (owner 2026-12-05)
+
+Look like stock, run better than stock. Two kinds of work are in scope for now:
+- Parity: same picture at the same spot, same truck behavior, same world content.
+- Performance: faster loading, higher frame rate, longer view distances than the game allows,
+  through better techniques (GPU-driven drawing, cluster LOD, impostors, streaming, compression).
+  These must not change how the picture looks at stock settings.
+
+Before proposing or starting performance or rendering work, read `docs/research/README.md`. It
+indexes every research document and holds the ledger of what has been tested on our data, what
+has not, and what must be retested as the engine reaches parity. Update its row the same day you
+test something.
+
+New looks (GI, volumetric lighting and clouds, procedural sky) wait until the side-by-side and
+telemetry checks pass for what the game already does.
 
 ## Performance is the product
 

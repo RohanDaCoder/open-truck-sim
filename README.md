@@ -25,7 +25,7 @@ Works today:
 - Rendering a map area with roads, prefabs, terrain, vegetation, buildings, traffic lights, sun shadows and a cloud sky.
 - Cooking every model, material and texture of the ATS base map into a GPU-ready cache.
 - The job system, the sector streamer, the benchmark routes and Tracy profiling.
-- A `wts` command line for listing archives, finding cities and roads, and taking headless screenshots and benchmarks.
+- A `ots` command line for listing archives, finding cities and roads, and taking headless screenshots and benchmarks.
 
 Does not work yet:
 - Flying or driving across the streamed map. The streaming pieces exist but are not wired into the app.
@@ -56,11 +56,11 @@ Requirements:
 
 ```
 cargo build --release -p wts-app
-target/release/wts probe --game "C:/path/to/American Truck Simulator"
-target/release/wts shot --game "C:/path/to/American Truck Simulator" --at x,y,z --look yaw,pitch --out out/shot.png
+target/release/ots probe --game "C:/path/to/American Truck Simulator"
+target/release/ots shot --game "C:/path/to/American Truck Simulator" --at x,y,z --look yaw,pitch --out out/shot.png
 ```
 
-Run `wts` with no arguments to see all commands. Cities and coordinates come from `wts cities` and `wts near`.
+Run `ots` with no arguments to see all commands. Cities and coordinates come from `ots cities` and `ots near`.
 
 ## Questions
 
@@ -79,7 +79,7 @@ They are planned and designed in from the start. See the owner's list in [docs/g
 **Does it use code from the games?**
 No. The project follows a clean-room rule, and file formats come from public sources such as the SCS modding wiki.
 
-**Why are the crates and the binary called `wts`?**
+**Why are the crates called `wts-*` when the program is `ots`?**
 The project was first called World Truck Sim. The crate names stayed.
 
 ## Contributing

@@ -13,6 +13,8 @@ layout(location = 0) out vec3 o_rel[];
 layout(location = 1) out vec3 o_nrm[];
 layout(location = 2) out vec2 o_uv[];
 layout(location = 3) flat out uint o_mat[];
+layout(location = 4) out vec4 o_col[];
+layout(location = 5) out vec4 o_uv12[];
 
 void main() {
     uint lid = gl_LocalInvocationID.x;
@@ -36,13 +38,15 @@ void main() {
         if (lid < vc * n) {
             vec3 pos, nrm, bp, bn;
             vec2 uv;
-            fetch_vertex(d.a.z + mverts[d.b.y + m.m.x + lid % vc], pos, nrm, uv);
+            uint vi = d.a.z + mverts[d.b.y + m.m.x + lid % vc];
+            fetch_vertex(vi, pos, nrm, uv);
+            fetch_extra(vi, d.b.w >> 3u, uv, o_col[lid], o_uv12[lid]);
             bend_vertex(mesh, bent_entry(d, first + lid / vc), pos, nrm, bp, bn);
             vec3 rel = o + bp;
             o_rel[lid] = rel;
             o_nrm[lid] = bn;
             o_uv[lid] = uv;
-            o_mat[lid] = d.a.y;
+            o_mat[lid] = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
             gl_MeshVerticesEXT[lid].gl_Position = view_clip(rel);
         }
         for (uint t = lid; t < tc * n; t += 64u) {
@@ -59,12 +63,14 @@ void main() {
     for (uint k = lid; k < vc; k += 64u) {
         vec3 pos, nrm;
         vec2 uv;
-        fetch_vertex(d.a.z + mverts[d.b.y + m.m.x + k], pos, nrm, uv);
+        uint vi = d.a.z + mverts[d.b.y + m.m.x + k];
+        fetch_vertex(vi, pos, nrm, uv);
+        fetch_extra(vi, d.b.w >> 3u, uv, o_col[k], o_uv12[k]);
         vec3 rel = o + B * pos;
         o_rel[k] = rel;
         o_nrm[k] = B * nrm;
         o_uv[k] = uv;
-        o_mat[k] = d.a.y;
+        o_mat[k] = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
         gl_MeshVerticesEXT[k].gl_Position = view_clip(rel);
     }
     for (uint t = lid; t < tc; t += 64u) {

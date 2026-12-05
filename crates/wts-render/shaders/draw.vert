@@ -6,6 +6,8 @@ layout(location = 0) out vec3 o_rel;
 layout(location = 1) out vec3 o_nrm;
 layout(location = 2) out vec2 o_uv;
 layout(location = 3) flat out uint o_mat;
+layout(location = 4) out vec4 o_col;
+layout(location = 5) out vec4 o_uv12;
 
 void main() {
     uint at = pc.bucket * uint(F.params.w) + uint(gl_DrawID);
@@ -14,6 +16,7 @@ void main() {
     vec3 pos, nrm;
     vec2 uv;
     fetch_vertex(uint(gl_VertexIndex), pos, nrm, uv);
+    fetch_extra(uint(gl_VertexIndex), d.b.w >> 3u, uv, o_col, o_uv12);
     if (bent_copies(d) != 0u) {
         // A model bent along a curve: the instance number picks the copy.
         vec3 bp, bn;
@@ -27,6 +30,6 @@ void main() {
         o_nrm = B * nrm;
     }
     o_uv = uv;
-    o_mat = d.a.y;
+    o_mat = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
     gl_Position = view_clip(o_rel);
 }

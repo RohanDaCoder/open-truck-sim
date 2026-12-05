@@ -188,6 +188,21 @@ pub fn keyed(mats: &[String], colors: &[u32]) -> Vec<String> {
     out
 }
 
+/// Splits a package material name into its `.mat` path and the terrain
+/// colour [`keyed`] appended, as sRGB `[r, g, b]`. Every reader that looks a
+/// package material up by path (cook store, archives) must use the path
+/// part: the store holds `/a/b.mat`, never `/a/b.mat#rrggbb`. A name whose
+/// tail is not `#` plus six hex digits is returned whole.
+pub fn split_tint(name: &str) -> (&str, Option<[u8; 3]>) {
+    match name.rsplit_once('#') {
+        Some((path, hex)) if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            let c = u32::from_str_radix(hex, 16).unwrap_or(0xff_ffff);
+            (path, Some([(c >> 16) as u8, (c >> 8) as u8, c as u8]))
+        }
+        _ => (name, None),
+    }
+}
+
 /// Key ([`vertex_key`]) of each cell of a `cols` x `rows` grid whose vertex
 /// grid (`(cols + 1) * (rows + 1)` values, row-major) is painted: the key
 /// most of the cell's four corners carry, the
@@ -209,6 +224,18 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_tint_undoes_keyed() {
+        let mats = vec!["/umatlib/a.mat".to_string(), "/umatlib/b.mat".to_string()];
+        // Colours are stored red-low: 0x00cacaec is r ec, g ca, b ca.
+        let keys = keyed(&mats, &[0x00ff_ffff, 0x00ca_caec]);
+        assert_eq!(split_tint(&keys[0]), ("/umatlib/a.mat", None));
+        assert_eq!(split_tint(&keys[17]), ("/umatlib/b.mat", Some([0xec, 0xca, 0xca])));
+        // Not a colour: left whole.
+        assert_eq!(split_tint("/m/odd#name.mat"), ("/m/odd#name.mat", None));
+        assert_eq!(split_tint("/m/a.mat#12345"), ("/m/a.mat#12345", None));
+    }
 
     #[test]
     fn cell_majority_rule() {
