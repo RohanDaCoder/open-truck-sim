@@ -16,11 +16,12 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 ## Short version
 
 - 40 candidates were written down before any was judged. 14 web searches covered 15 of them.
-- Six measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F was added later for the outside report.
+- Seven measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F and G were added later for the outside reports.
 - Two ideas came out well supported: visibility lists per stretch of road, and loading by road
   ribbon in place of square sectors.
-- Three ideas were killed by their measurement: baking scenery from one side only, trimming
-  assets that no road comes close to, and eviction that knows the route ahead.
+- Four ideas were killed by their measurement: baking scenery from one side only, trimming
+  assets that no road comes close to, eviction that knows the route ahead, and (G) leaving out
+  texture levels no road gets close enough to use: 0.29 % of texture bytes against a 10 % kill line.
 - Nothing below is claimed to be new to the world. Where a search found nothing close, the text
   says "found nothing close" and names the search. That is weaker than "new".
 
@@ -181,6 +182,129 @@ future saves one load.
 
 A side finding matters more than the test: the generated meshes are 1,690 MiB in the packages
 and 7,868 MiB once decoded, and the worst spot needs 4,017 MiB at once. See "Found on the way".
+
+### G. Texture levels no road ever gets close enough to use
+
+Tested here: the "mip ceiling" from the Gemini report
+(`docs/research/gemini-1d-road-research.md`, idea 3). Scenery that no drivable road comes close
+to can never be sampled at its sharpest texture levels, so a sector could ship without them.
+The report expects a 15 to 30 % cut and sets its own kill line: under 10 % of texture bytes,
+drop the idea.
+
+A second tool, `crates/wts-lab-ideas/examples/mipceil.rs`, takes the same arguments and
+inputs as `corridor` and runs in about 20 s. It uses the formula from the report's addendum
+unchanged: `theta_px = (pi/3)/2160` rad (3840x2160, 60 degree vertical view), and
+`ceiling = max(0, floor(log2(rho * d_min * theta_px)) - 1)`, which keeps one full level of margin.
+
+- `d_min`: ground distance from the bounding sphere of each drawn submesh to the nearest
+  drivable cell on a 5 m grid, less 7.1 m for the grid. Drivable cells are every road mesh
+  triangle, the whole footprint of every prefab, the route, and every sector outside the 46
+  (its roads were not read, so all of it counts as road).
+- `rho`: texels per meter along the least stretched direction of the texture on each
+  triangle, from the first UV set and the cooked texture's size. A submesh takes its lowest
+  triangle; a scaled placement divides by its largest scale.
+- A texture's ceiling in a sector is the lowest ceiling of any draw in that sector that uses it.
+- Bytes are the cooked GPU bytes of every level, read from the texture headers.
+
+```
+46 sectors read; 7165 models, 16341 materials, 3010786 draws
+textures named by the materials: 6418 (5701 MiB, all levels; level 0 is 75.0 %); materials not in the store: 5236
+
+draws by distance from the nearest drivable cell
+kind              draws    0-25 m     25-50    50-100   100-200   200-400   400-800      800+
+model            681876     83.6%      8.4%      5.1%      2.3%      0.5%      0.1%      0.0%
+plant model     2040733     18.1%      8.9%     14.9%     22.2%     21.9%     12.3%      1.7%
+curve item        50462     92.2%      3.0%      2.3%      1.6%      0.6%      0.2%      0.0%
+ground           237713     84.3%      4.7%      4.2%      3.4%      2.2%      1.1%      0.2%
+
+texture bytes by the distance of the texture's closest placement
+                0-25 m     25-50    50-100   100-200   200-400   400-800      800+
+per sector       94.3%      2.1%      1.5%      1.3%      0.5%      0.2%      0.1%
+one copy         95.6%      1.2%      1.4%      1.3%      0.4%      0.1%      0.0%
+
+variant                                                per-sector MiB  saved MiB        %   one-copy MiB  saved MiB        %
+report formula: 4K, 1 level margin, smallest stretch            50655        146     0.29           5701          4     0.07
+no margin                                                       50655        352     0.69           5701         10     0.17
+2 levels margin                                                 50655         59     0.12           5701          0     0.00
+corner pixel angle, 1 level margin                              50655         53     0.10           5701          0     0.00
+5 % stretch in place of smallest, 1 level margin                50655        235     0.46           5701          8     0.14
+1080p, 1 level margin                                           50655        352     0.69           5701         10     0.17
+
+sector share saved: min 0.00 %, median 0.25 %, max 1.93 %
+levels lost, per (sector, texture) pair:  0: 47687 (50480 MiB)  1: 168 (101 MiB)  2: 78 (62 MiB)  3+: 49 (13 MiB)
+levels lost, per texture (one shared copy): 0: 6403 (5696 MiB)  1: 10 (5 MiB)  2: 5 (0 MiB)  3+: 0 (0 MiB)
+ground meshes (road, terrain, sidewalk) hold 25.5 % of per-sector bytes at level 0; saved share of the rest: 0.39 %
+```
+
+"Per-sector" gives every sector its own copy of each texture it uses, cut to that sector's
+ceiling; this is the report's proposal. "One copy" keeps one shared copy cut to the lowest
+ceiling of any of the 46 sectors. The full output also lists all 46 sectors: the best one
+saves 1.93 %, 13.1 MiB is the most any sector saves, and 6 sectors save nothing (2 of them draw
+no textures).
+
+Top ten textures by bytes saved, summed over the sectors that use them. None of them loses a
+level in the one-copy case.
+
+| saved MiB | size | sectors using it | levels lost | texture |
+|---|---|---|---|---|
+| 9.0 | 2048x2048 | 19 | 0 to 2 | `tx_ad_muster` (billboard ads) |
+| 5.2 | 1024x2048 | 7 | 0 to 4 | `grass_new_mexico` |
+| 5.0 | 2048x2048 | 3 | 0 to 2 | `road_template/1_it` |
+| 5.0 | 1024x4096 | 17 | 0 to 2 | `softdecal/softdecal_set_01_difspec` |
+| 4.0 | 1024x4096 | 25 | 0 to 1 | `decal/softdecal_set_01_difspec` |
+| 2.5 | 1024x4096 | 22 | 0 to 2 | `softdecal_set_01_opa` |
+| 2.5 | 1024x2048 | 3 | 0 to 2 | `dirtroad2_nrm` |
+| 2.5 | 1024x2048 | 3 | 0 to 2 | `dirtroad2` |
+| 2.5 | 1024x2048 | 19 | 0 to 2 | `decalset_wood_vertical_01_difspec` |
+| 2.5 | 2048x2048 | 12 | 0 to 2 | `softdecal_metal_01_for_metal_13_opa` |
+
+Killed. The report formula strips 0.29 % of the texture bytes with a copy per sector and
+0.07 % with one shared copy, against a kill line of 10 %. No variant reaches 2 %.
+
+The cause is the same as in B, and it does not depend on texel density. A ceiling is set by
+the closest placement, and 94 % of the per-sector texture bytes belong to a texture that has
+a placement within 25 m of a drivable cell in that same sector. Plants show it best: 82 % of
+plant draws are farther than 25 m from any road, yet plant textures save 0.2 %, because the
+same species also grows on the shoulder.
+
+Which way the number is off:
+
+- 0.29 % is a lower bound on what the idea could strip. Every measuring choice keeps
+  levels: the lowest-density triangle sets a whole submesh, the bounding sphere and the grid
+  allowance shorten every distance, a prefab's whole footprint counts as road, height
+  differences are ignored, and textures a ground mesh uses are never cut.
+- A second run with prefab footprints not counted as road (`--no-prefab`), which is too
+  generous because prefabs hold lanes and yards, gives 0.83 % (1.80 % with no margin, best
+  sector 5.83 %).
+- A cap that needs no density at all: if every texture whose closest placement is beyond
+  25 m were removed outright, the cut would be 5.7 % (8.9 % without prefab footprints). Both
+  are under the kill line.
+
+Not included, and the effect:
+
+- Road, terrain and sidewalk meshes: their textures are held at level 0 in every sector that
+  draws them (25.5 % of the per-sector bytes). Roads and shoulders are driven on. Far
+  terrain could lose levels, so this lowers the result. Leaving these textures out of the
+  count altogether gives 0.39 %.
+- Curve models are included: their bent meshes were decoded and measured like models.
+- 5,236 of the 16,341 material names are not in the cook store. Their textures are in neither
+  the saved bytes nor the total, so the direction is unknown.
+- Only the first UV set is read. Detail, overlay and lightmap slots are treated as if they
+  used it. A shader that tiles a texture raises its density, which would allow more cutting
+  (the result is low for those); one that maps by a second UV set or by world position is not
+  measured.
+- 6.2 % of submeshes have a triangle with collapsed or missing UVs and can never lose a level under the
+  smallest-stretch rule. The 5 % stretch row shows what a looser rule buys: 0.46 %.
+- The report's pixel angle is the average over the screen height. A pixel in the screen
+  corner covers less than half of it, so strict safety needs the "corner pixel angle" row
+  (0.10 %). Zoom, photo mode and resolution scaling above 4K were not modeled.
+- Only the 46 gate-route sectors near Barstow were read, not the whole map. Open desert with
+  one road could do better; B's ground figures (88 % of the ground within 800 m of a road)
+  say this region is not thin.
+
+What survives is the same small thing as in B: a per-placement "never needs a sharper level
+than this" mark could cap texture streaming requests, but it removes almost nothing from the
+data.
 
 ## Ranked shortlist
 
