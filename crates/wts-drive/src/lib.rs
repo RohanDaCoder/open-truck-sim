@@ -16,7 +16,7 @@
 //! gone through an input-log frame (`wts_input::InputLog::push`), which is
 //! what makes a replay exact.
 //!
-//! `wts_trace::init` must have run before the first tick (the tick opens a
+//! `wts_trace::init` must have run before `Truck::new` (the tick opens a
 //! Tracy zone).
 
 pub mod collision;

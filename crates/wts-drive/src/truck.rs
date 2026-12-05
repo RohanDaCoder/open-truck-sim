@@ -291,6 +291,13 @@ fn holding_throttle(table: &[f32], t_max: f32, resistance: f32, w: f32, load: f3
     0.5 * (lo + hi)
 }
 
+/// The Tracy zone of a tick. Tracy builds a zone's source location on the heap
+/// the first time its call site runs, so the one call site lives here and
+/// [`Truck::new`] runs it once: no tick allocates, the first included.
+fn tick_zone() -> wts_trace::tracy_client::Span {
+    wts_trace::tracy_client::span!("truck_tick")
+}
+
 impl Truck {
     /// Puts a truck with its origin at `position` (world), facing `heading`
     /// (a direction on the ground plane, x and z), standing still in Drive.
@@ -466,6 +473,9 @@ impl Truck {
             }
         }
         let ambient = tuning.ambient_c;
+        if wts_trace::tracy_client::Client::running().is_some() {
+            drop(tick_zone());
+        }
         Truck {
             spec,
             tuning,
@@ -766,7 +776,7 @@ impl Truck {
 
     /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
-        wts_trace::span!("truck_tick");
+        let _zone = tick_zone();
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);

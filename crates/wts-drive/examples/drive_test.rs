@@ -639,9 +639,9 @@ fn main() -> Result<()> {
     ));
     rows.push(row(
         "heap allocations inside Truck::tick",
-        format!("{} over {} ticks; the first tick of the process, counted apart, made {first_tick_allocations}", health.allocations, health.ticks),
-        "0",
-        Some(health.allocations == 0),
+        format!("{} over {} ticks; the first tick of the process made {first_tick_allocations}", health.allocations, health.ticks),
+        "0, the first tick included",
+        Some(health.allocations == 0 && first_tick_allocations == 0),
     ));
     tick_ns.sort_unstable();
     let pick = |q: f64| f64::from(tick_ns[((tick_ns.len() - 1) as f64 * q) as usize]) / 1e6;
