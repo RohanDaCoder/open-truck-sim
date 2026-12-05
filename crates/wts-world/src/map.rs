@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use wts_formats::map::files::{DataFile, DataPayload, Sector, data_kinds};
 use wts_formats::map::kdop::node_position;
-use wts_formats::map::{Item, Node};
+use wts_formats::map::{Item, ItemData, Node};
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
@@ -108,7 +108,23 @@ fn load_one(vfs: &Vfs, map: &str, stem: &str) -> Result<One> {
     }
     one.items.extend(base.items);
     one.nodes.extend(base.nodes);
+    flatten_compounds(&mut one);
     Ok(one)
+}
+
+/// A compound groups `.aux` items and keeps their nodes inside itself. The world
+/// build walks one flat list, so the children and their nodes are moved out
+/// (compounds can nest).
+fn flatten_compounds(one: &mut One) {
+    let mut i = 0;
+    while i < one.items.len() {
+        if let ItemData::Compound(c) = &mut one.items[i].data {
+            let (items, nodes) = (std::mem::take(&mut c.items), std::mem::take(&mut c.nodes));
+            one.items.extend(items);
+            one.nodes.extend(nodes);
+        }
+        i += 1;
+    }
 }
 
 /// Loads the given sectors on the job system, one job per sector.
