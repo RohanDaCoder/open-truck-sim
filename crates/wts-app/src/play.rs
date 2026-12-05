@@ -357,9 +357,16 @@ impl Ground {
     /// what is more than a sector away. Never waits.
     fn view(&mut self, f: &Flight, pos: [f64; 3]) -> Option<CollisionView> {
         self.world.poll();
-        let mut ids = [None; 8];
-        for (slot, id) in ids.iter_mut().zip(self.world.missing(pos)) {
-            *slot = Some(id);
+        // Also what the truck gets to within the next 1.2 km in any direction, so no step waits for a build.
+        let mut ids = [None; 20];
+        let mut n = 0;
+        for (dx, dz) in [(0.0, 0.0), (1200.0, 0.0), (-1200.0, 0.0), (0.0, 1200.0), (0.0, -1200.0)] {
+            for id in self.world.missing([pos[0] + dx, pos[1], pos[2] + dz]) {
+                if n < ids.len() && !ids[..n].contains(&Some(id)) {
+                    ids[n] = Some(id);
+                    n += 1;
+                }
+            }
         }
         for id in ids.into_iter().flatten() {
             if let Some(pkg) = f.loader.package(id) {
@@ -452,38 +459,101 @@ struct Autopilot {
     points: [LanePoint; 48],
     wheelbase: f32,
     max_steer: f32,
+    /// Distance from the lane centre at the last call, metres.
+    off: f32,
+    /// The lane being followed (`wts_nav::NONE` before the first call).
+    edge: u32,
+}
+
+/// Distance along `edge` of the point of its centre line nearest to `p`, and how far `p` is from it.
+fn project(graph: &Graph, edge: u32, p: [f64; 3]) -> (f32, f32) {
+    let o = graph.origin(graph.edges[edge as usize].sector);
+    let q = Vec3::new((p[0] - o[0]) as f32, p[1] as f32, (p[2] - o[1]) as f32);
+    let (mut best, mut along) = ((0.0, f32::MAX), 0.0);
+    for w in graph.local_points(edge).windows(2) {
+        let (a, b) = (Vec3::from(w[0]), Vec3::from(w[1]));
+        let (ab, len) = (b - a, (b - a).length());
+        let t = if len > 0.0 { ((q - a).dot(ab) / (len * len)).clamp(0.0, 1.0) } else { 0.0 };
+        let d = (a + ab * t - q).length();
+        if d < best.1 {
+            best = (along + len * t, d);
+        }
+        along += len;
+    }
+    best
 }
 
 impl Autopilot {
     /// Controls for this frame; `stop` brakes to a standstill.
     fn drive(&mut self, graph: &Graph, s: &TruckState, stop: bool) -> Controls {
+        const CRUISE: f32 = 35.0 / MPH as f32;
         let rot = Quat::from_array(s.orientation);
         let (fwd, right) = (rot * Vec3::NEG_Z, rot * Vec3::X);
-        let speed = s.speed;
+        let speed = s.speed.max(0.0);
         let mut c = Controls::default();
-        let look = (speed * 1.2).clamp(8.0, 30.0);
-        let mut target_speed = 35.0 / MPH as f32;
-        let mut have = false;
-        if let Some(hit) = graph.nearest(s.position, 1.0) {
-            let n = graph.ahead(hit.edge, hit.s, look, &mut |g, e| g.first_continuation(e), &mut self.points);
-            if n >= 2 {
-                let last = self.points[n - 1];
-                let to = (DVec3::from(last.position) - DVec3::from(s.position)).as_vec3();
-                let (x, z) = (to.dot(right), to.dot(fwd));
-                let d2 = (x * x + z * z).max(1.0);
-                let angle = (self.wheelbase * 2.0 * x / d2).atan();
-                c.steer = (angle / self.max_steer).clamp(-1.0, 1.0);
-                // Slower into bends: 2 m/s2 sideways at most.
-                let curvature = (2.0 * x / d2).abs().max(1e-4);
-                target_speed = target_speed.min((2.0 / curvature).sqrt());
-                // The lane ends within the look-ahead: stop there.
-                have = last.distance >= look * 0.6;
+        // The lane being followed: stay on it and its continuation; look for
+        // the nearest lane only at the start or when far from it.
+        let mut at = (self.edge != wts_nav::NONE).then(|| project(graph, self.edge, s.position));
+        if let (Some(here), Some(next)) = (at, (self.edge != wts_nav::NONE).then(|| graph.first_continuation(self.edge)).flatten()) {
+            let there = project(graph, next, s.position);
+            if there.1 < here.1 || (there.0 > 0.0 && there.1 <= here.1 + 0.05) {
+                (self.edge, at) = (next, Some(there));
             }
         }
-        if stop || !have {
+        if at.is_none_or(|a| a.1 > 10.0) {
+            at = graph.nearest_with(s.position, 1.0, wts_nav::eflag::MAIN).map(|h| {
+                self.edge = h.edge;
+                (h.s, h.distance)
+            });
+        }
+        let mut target_speed = 0.0;
+        if let Some((along, off)) = at {
+            self.off = off;
+            let look = (speed * 1.0).clamp(6.0, 30.0);
+            let reach = (15.0 + speed * 3.5).max(look + 1.0);
+            let n = graph.ahead(self.edge, along, reach, &mut |g, e| g.first_continuation(e), &mut self.points);
+            if n >= 2 {
+                let pts = &self.points[..n];
+                // Steering: pure pursuit of the point `look` metres ahead on the lane.
+                let mut aim = DVec3::from(pts[n - 1].position);
+                for w in pts.windows(2) {
+                    if w[1].distance >= look {
+                        let t = f64::from((look - w[0].distance) / (w[1].distance - w[0].distance).max(1e-3));
+                        aim = DVec3::from(w[0].position).lerp(DVec3::from(w[1].position), t.clamp(0.0, 1.0));
+                        break;
+                    }
+                }
+                let to = (aim - DVec3::from(s.position)).as_vec3();
+                let (x, z) = (to.dot(right), to.dot(fwd));
+                let d2 = (x * x + z * z).max(1.0);
+                c.steer = ((self.wheelbase * 2.0 * x / d2).atan() / self.max_steer).clamp(-1.0, 1.0);
+                // Speed: slow before the lane turns, and to a stop where it ends.
+                let heading = |w: &[LanePoint]| {
+                    let d = DVec3::from(w[1].position) - DVec3::from(w[0].position);
+                    DVec3::new(d.x, 0.0, d.z).try_normalize()
+                };
+                let mut turn = 0.0f64;
+                if let Some(first) = pts.windows(2).find_map(heading) {
+                    for d in pts.windows(2).filter_map(heading) {
+                        turn = turn.max(first.dot(d).clamp(-1.0, 1.0).acos());
+                    }
+                }
+                target_speed = match turn {
+                    t if t > 0.6 => 3.2,
+                    t if t > 0.3 => 5.5,
+                    t if t > 0.12 => 9.0,
+                    _ => CRUISE,
+                };
+                let left = pts[n - 1].distance;
+                if n < self.points.len() && left < reach - 0.5 {
+                    target_speed = target_speed.min((2.0 * 1.2 * (left - 8.0).max(0.0)).sqrt());
+                }
+            }
+        }
+        if stop || target_speed < 0.2 {
             c.brake = if speed > 0.3 { 0.6 } else { 1.0 };
-        } else if speed > target_speed + 1.5 {
-            c.brake = 0.35;
+        } else if speed > target_speed + 1.0 {
+            c.brake = ((speed - target_speed) * 0.25).clamp(0.2, 0.8);
         } else {
             c.throttle = ((target_speed - speed) * 0.4).clamp(0.0, 1.0);
         }
@@ -726,7 +796,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode))?
     };
     sim.wake.notify_one();
-    let mut autopilot = Autopilot { points: [LanePoint::default(); 48], wheelbase: spec.wheelbase(), max_steer: spec.max_steering_angle.to_radians().max(0.1) };
+    let mut autopilot = Autopilot { points: [LanePoint::default(); 48], wheelbase: spec.wheelbase(), max_steer: spec.max_steering_angle.to_radians().max(0.1), off: 0.0, edge: wts_nav::NONE };
 
     // ---- the frame loop
     let capacity = 1 << 21;
@@ -740,6 +810,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
+    let (mut odometer, mut worst_off, mut next_log, mut touched_at) = (0.0f64, 0.0f32, 0.0f64, f64::NAN);
     let (mut next_title, mut shots_taken) = (0.0f64, 0u32);
     let mut latched = (false, false);
     let mut touched = false;
@@ -748,6 +819,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     const PARTS: [&str; 6] = ["events + input", "truck: ground, exchange, pose", "stream", "render (CPU + wait for the GPU)", "GPU", "present"];
     let (mut part_sum, mut part_max) = ([0.0f64; 6], [0.0f64; 6]);
     let mut last = standing(spawn, heading);
+    let mut last_drawn = spawn;
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
         let frame_start = Instant::now();
@@ -816,6 +888,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sim.wake.notify_one();
         last = cur;
+        if cur.flags & 4 != 0 && !touched {
+            touched_at = time_s;
+        }
+        odometer += (DVec3::from(cur.position) - DVec3::from(last_drawn)).length();
+        last_drawn = cur.position;
+        if script {
+            worst_off = worst_off.max(autopilot.off);
+        }
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
@@ -900,6 +980,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 w.set_title(&title);
             }
         }
+        if script && time_s >= next_log {
+            next_log += 5.0;
+            println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
+            skip_frame = true;
+        }
         let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65));
         if scripted_shot || std::mem::take(&mut app.shot) {
             let name = if script { ["chase.png", "interior.png"][shots_taken.min(1) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
@@ -932,13 +1017,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     println!("window: {} frames presented, {} skipped (no free image), mode {}", presenter.presented, presenter.skipped, presenter.mode_name());
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
-    println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre, body touched the ground: {touched}", f64::from(last.speed) * MPH, up.y);
+    println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed));
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
     let mut failures: Vec<String> = Vec::new();
     if script {
         if up.y < 0.95 {
             failures.push(format!("the truck is not upright (up.y {:.3})", up.y));
+        }
+        if worst_off > 3.0 {
+            failures.push(format!("the truck got {worst_off:.1} m from the lane centre during the run"));
         }
         if off_lane > 3.0 {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
