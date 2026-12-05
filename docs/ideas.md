@@ -199,16 +199,17 @@ every direction.
   which bakes visibility at points along a camera rail and uses the union of two neighbors.
   General background: [Durand et al. 2000](https://people.csail.mit.edu/fredo/PUBLI/Sig2000/occluext.pdf).
   What we would add: lists over a whole road graph with junctions, stored as changes from one
-  stretch to the next, and used to decide loading as well as drawing. The patent should be
-  read by the owner before this is built.
+  stretch to the next, and used to decide loading as well as drawing. The patent claims were
+  read on 2026-12-05 and the bake below was chosen with them in mind (owner's legal notes).
 - Measurement: C. Terrain alone hides 41 to 51 % of in-range objects per stretch.
 - Number that moves: frame time (fewer objects enter GPU culling) and memory when combined with
   idea 2. The GPU's own occlusion culling already removes most hidden objects from drawing, so
   the frame-time gain is the culling work itself, not the drawing. Rough size: half the
   instance tests at 1,500 m, more at longer view distances, where the hidden share rises
   (61 % of objects at 1,000 to 1,500 m are never seen at all).
-- Cost: medium. A cook step that renders object-id cube maps from spots along each road on the
-  GPU, plus a table lookup at run time.
+- Cost: medium. A cook step that casts sight lines from spots along each road to each object's
+  bounds through the packages' own triangles, on idle cores, plus a table lookup at run time.
+  The bake does not render the scene with one color per object and read the colors back.
 - Risk to the stock look: an object missing from a list is an object missing on screen. The
   bake must be conservative (several heights and lane positions per spot), and the free camera
   and photo mode must fall back to plain culling.
