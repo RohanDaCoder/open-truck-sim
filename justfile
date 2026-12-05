@@ -8,9 +8,9 @@ land branch msg:
     ! git diff main...{{branch}} | grep -nE '^\+.*(C:[\\/]+Users[\\/])'
     git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
     cargo metadata --offline --format-version 1 > /dev/null
-    wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt"; fi
+    wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt" || echo "worktree busy: archive its chat, then run just land again or remove it by hand"; fi
     git worktree prune
-    git branch -d {{branch}}
+    git branch -d {{branch}} || true
     git log --oneline -1
 
 # Compile check of the whole workspace in a throwaway target dir on A:.
