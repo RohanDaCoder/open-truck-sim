@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! drive_scripts --out DIR [--label NAME] [--scripts a,b] [--strip M] [--set CVAR=VALUE]...
+//!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec]
 //!               [--game DIR] [--truck NAME] [--chassis NAME] [--engine NAME] [--transmission NAME]
 //! ```
 //!
@@ -11,6 +12,12 @@
 //! our own, no map. `--set` takes the game's setting names and maps the ones our `Tuning`
 //! has; the others are listed in the file header as not modeled and change nothing.
 //! Nothing is tuned here: the truck is `Tuning::default()` plus the named settings.
+//!
+//! `--carry-heat` runs the scripts in the order given as one stock launch does: each truck
+//! starts with the brake temperature the one before ended with, less the cooling of the 6 s
+//! the stock driver rests between scripts. Without it every script starts with cold brakes.
+//! `--tune` sets one of our own tuning numbers by name, for fitting runs; the tables in
+//! `docs/bench-drive.md` are made without it.
 
 use std::path::{Path, PathBuf};
 
@@ -66,6 +73,23 @@ fn apply(tuning: &mut Tuning, key: &str, value: f32) -> bool {
     true
 }
 
+/// Sets one of our own tuning numbers, for fitting runs. False for an unknown name.
+fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
+    match key {
+        "brake_torque" => tuning.brake_torque = value,
+        "brake_rise" => tuning.brake_rise = value,
+        "brake_fade" => tuning.brake_fade = value,
+        "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
+        "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
+        "start_accel" => tuning.start_accel = value,
+        "throttle_follow" => tuning.throttle_follow = value,
+        "rolling_radius" => tuning.rolling_radius = value,
+        "ambient_c" => tuning.ambient_c = value,
+        _ => return false,
+    }
+    true
+}
+
 /// (yaw to the right of the strip, nose-up pitch), radians.
 fn attitude(q: [f32; 4]) -> (f64, f64) {
     let [x, y, z, w] = q.map(f64::from);
@@ -74,8 +98,13 @@ fn attitude(q: [f32; 4]) -> (f64, f64) {
     (f[0].atan2(-f[2]), f[1].clamp(-1.0, 1.0).asin())
 }
 
-fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64) -> Result<Vec<Sample>> {
+/// Runs one script. `heat` is the brake temperature to start with (None: cold) and gets the
+/// temperature at the end.
+fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>) -> Result<Vec<Sample>> {
     let mut truck = Truck::new(spec.clone(), tuning.clone(), START, [0.0, -1.0]);
+    if let Some(t) = *heat {
+        truck.set_brake_temperature(t);
+    }
     // The stock side feeds the game's steering axis a position, so we do the same.
     truck.set_steering_mode(SteeringMode::Absolute);
     let mut runner = Runner::new(script, strip);
@@ -126,6 +155,7 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
             bail!("{}: the truck blew up or ran over 15 minutes", script.name());
         }
     }
+    *heat = Some(truck.brake_temperature());
     Ok(samples)
 }
 
@@ -151,6 +181,14 @@ fn main() -> Result<()> {
         if apply(&mut tuning, k, v.parse().with_context(|| s.clone())?) { modeled.push(k.to_string()) } else { not_modeled.push(k.to_string()) }
         sets.push(s);
     }
+    while let Some(s) = take(&mut args, "--tune") {
+        let (k, v) = s.split_once('=').with_context(|| format!("--tune {s}: want NAME=VALUE"))?;
+        if !tune(&mut tuning, k, v.parse().with_context(|| s.clone())?) {
+            bail!("--tune {k}: no such tuning number");
+        }
+        sets.push(format!("tune:{s}"));
+    }
+    let carry = args.iter().position(|a| a == "--carry-heat").map(|i| args.remove(i)).is_some();
     // --dump-spec: print what was read from the game files and stop.
     let dump = args.iter().position(|a| a == "--dump-spec").map(|i| args.remove(i)).is_some();
     if !args.is_empty() {
@@ -164,8 +202,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let world = pad();
+    let mut heat: Option<f32> = None;
     for script in scripts {
-        let samples = run(&spec, &tuning, &world, script, strip)?;
+        // The stock driver teleports back and rests 6 s before the next script of a launch.
+        heat = match heat {
+            Some(t) if carry => Some(tuning.ambient_c + (t - tuning.ambient_c) * (-spec.physics.brake_cooling_rate * 6.0).exp()),
+            _ => None,
+        };
+        let brakes_start = heat.unwrap_or(tuning.ambient_c);
+        let samples = run(&spec, &tuning, &world, script, strip, &mut heat)?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![
             ("side".into(), "ours".into()),
@@ -179,6 +224,7 @@ fn main() -> Result<()> {
             ("forward gears".into(), spec.gearbox.forward.len().to_string()),
             ("differential ratio".into(), format!("{}", spec.gearbox.final_drive)),
             ("ground".into(), "level strip of our own, no map".into()),
+            ("brake temperature at the start, C".into(), format!("{brakes_start:.0}")),
             ("strip m".into(), format!("{strip}")),
             ("tick".into(), format!("simulated at {TICK_HZ} Hz, every {} tick written", TICK_HZ / SAMPLE_HZ)),
             ("steering".into(), "absolute (the command is the steering value)".into()),

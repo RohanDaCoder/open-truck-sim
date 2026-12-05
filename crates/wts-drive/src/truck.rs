@@ -116,6 +116,17 @@ pub struct Tuning {
     /// stock's road speed over engine speed in 17th gives 0.5076 m for the W900's rear tires,
     /// whose box is 0.5136 m; the same ratio shows under power in 18th (`accel`).
     pub rolling_radius: f32,
+    /// Brake torque over the spec's (5.7: 21000 N m times the balance factor, a wheel). Fitted:
+    /// 0.82 puts the cold full and half stops of `brake_full` and `brake_half` on stock's distances,
+    /// with ABS and without (`docs/bench-drive.md`, "Brakes").
+    pub brake_torque: f32,
+    /// Time constant of each wheel's brake following its input upward, s; 0 for none. A release
+    /// is immediate, so a wheel the ABS lets go builds its brake up again from nothing. Fitted by
+    /// the same two scripts: 0.1 s gives stock's stopping distances; stock's first 0.5 g comes sooner.
+    pub brake_rise: f32,
+    /// Share of the brake torque lost at the top brake temperature. The spec has 0.5 (5.6); 0.42
+    /// is fitted to the half stop made right after a full one (`brake_half`, stock run `default-cold-a`).
+    pub brake_fade: f32,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -164,6 +175,9 @@ impl Default for Tuning {
             start_accel: 8.7,
             throttle_follow: 0.5,
             rolling_radius: 0.988,
+            brake_torque: 0.82,
+            brake_rise: 0.1,
+            brake_fade: 0.42,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -472,7 +486,7 @@ impl Truck {
                     spring,
                     damper,
                     inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
-                    brake: ph.brake_torque_factor * base * tuning.brake_intensity * ph.inertia_scaling_const * weather * balance,
+                    brake: ph.brake_torque_factor * base * tuning.brake_torque * tuning.brake_intensity * ph.inertia_scaling_const * weather * balance,
                     powered: axle.powered,
                     steered: axle.steered,
                     parking: if any_fixed { !axle.steered } else { axle.powered },
@@ -696,6 +710,16 @@ impl Truck {
     /// Retarder level 0..1 (3.9; level over level count, `[inferred]`). Zero without a retarder.
     pub fn set_retarder(&mut self, level: f32) {
         self.retarder_level = if self.spec.gearbox.retarder > 0 { level.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    /// Brake temperature, degrees C (5.6).
+    pub fn brake_temperature(&self) -> f32 {
+        self.brake_temp
+    }
+
+    /// Sets the brake temperature, for a truck that takes over from one that has braked.
+    pub fn set_brake_temperature(&mut self, t: f32) {
+        self.brake_temp = t.clamp(self.tuning.ambient_c, self.spec.physics.max_brake_temperature.max(self.tuning.ambient_c));
     }
 
     /// The hash of every state produced so far.
@@ -1123,8 +1147,9 @@ impl Truck {
 
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = input.brake.clamp(0.0, 1.0);
-        let fade = 1.0 - 0.5 * self.brake_temp / self.spec.physics.max_brake_temperature;
-        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra };
+        let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
+        let fade = 1.0 - self.tuning.brake_fade * self.brake_temp / self.spec.physics.max_brake_temperature;
+        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         self.torque_sent = t_wheel * c.driven;
 
@@ -1226,7 +1251,16 @@ impl Truck {
         // Brake temperature (5.6).
         let ph = &self.spec.physics;
         let ambient = self.tuning.ambient_c;
-        self.brake_temp = (self.brake_temp + H * (linvel.length() * pedal * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
+        // What warms the brakes is the pedal times how fast each braked wheel turns: a wheel
+        // that is locked, or that the ABS has let go, adds nothing. The spec has road speed
+        // times the pedal for all of them; stock's stops after a stop say otherwise (see
+        // "Brake heat" in docs/bench-drive.md).
+        let mut rubbing = 0.0;
+        for w in &self.wheels[..n] {
+            rubbing += w.pressure * w.omega.abs() * w.radius;
+        }
+        rubbing /= n as f32;
+        self.brake_temp = (self.brake_temp + H * (rubbing * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
             .clamp(ambient, ph.max_brake_temperature.max(ambient));
 
         // 5. Drag at the centre of mass (8.1), 6. gravity.
