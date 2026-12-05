@@ -61,11 +61,16 @@ Anything heavy they find gets exported, and the Rust tools do the work on it.
 - Anything a future chat needs that the code can't tell it goes to the owner's memory vault
   (`projects\world-truck-sim\`).
 
-## Parity before extras (owner 2026-12-05)
+## Parity and performance before extras (owner 2026-12-05)
 
-Match the real game first: same picture at the same spot, same truck behavior, same world
-content. New graphics (GI, volumetric lighting and clouds, procedural sky) wait until the
-side-by-side and telemetry checks pass for what the game already does.
+Look like stock, run better than stock. Two kinds of work are in scope for now:
+- Parity: same picture at the same spot, same truck behavior, same world content.
+- Performance: faster loading, higher frame rate, longer view distances than the game allows,
+  through better techniques (GPU-driven drawing, cluster LOD, impostors, streaming, compression).
+  These must not change how the picture looks at stock settings.
+
+New looks (GI, volumetric lighting and clouds, procedural sky) wait until the side-by-side and
+telemetry checks pass for what the game already does.
 
 ## Performance is the product
 
