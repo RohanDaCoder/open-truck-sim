@@ -274,6 +274,8 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
     if s.missing.len() > 40 {
         println!("... {} more missing", s.missing.len() - 40);
     }
+    // One frame mark so the one-off load and build zones show in the table.
+    wts_trace::frame_mark();
     print!("{}", wts_trace::report_table());
     Ok(())
 }
