@@ -32,8 +32,10 @@ pub mod dynamic;
 pub mod present;
 pub mod ctx;
 pub mod gpu_types;
+pub mod occlusion;
 pub mod scene;
 pub mod shared;
+pub mod timing;
 pub mod view;
 
 use std::collections::{HashMap, VecDeque};
@@ -54,6 +56,8 @@ use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
 pub use crate::shared::{Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedTexture, TextureStats};
+pub use crate::occlusion::{HiddenReport, Tally};
+pub use crate::timing::{BAND_EDGES_M, BandClass, BindCounts, MeasureBand, PassTimes};
 pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};
 pub use wts_stream::{SectorId, WorldPos};
 
@@ -61,6 +65,16 @@ macro_rules! spv {
     ($name:literal) => {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"))
     };
+}
+
+/// SPIR-V of the two measuring-only compute shaders: draw records, culling with the hidden mask.
+fn measure_spirv() -> (&'static [u8], &'static [u8]) {
+    (spv!("occl.comp"), spv!("cull_mask.comp"))
+}
+
+/// SPIR-V of the culling that keeps every draw at its own command slot (measuring only).
+fn ordered_spirv() -> &'static [u8] {
+    spv!("cull_ordered.comp")
 }
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
@@ -379,6 +393,13 @@ pub struct Renderer {
     stat_camera_draws: u64,
     /// The moving object (`dynamic.rs`).
     dynamic: dynamic::Dynamic,
+
+    /// Measuring runs only (all off by default): per-pass GPU marks, the culling
+    /// filter, the kept depth buffer and the hidden-draw test.
+    pass_timer: Option<timing::PassTimer>,
+    band: Option<MeasureBand>,
+    keep_depth: bool,
+    occl: Option<Box<occlusion::Occl>>,
 }
 
 fn shader(d: &ash::Device, code: &[u8]) -> Result<vk::ShaderModule> {
@@ -524,7 +545,8 @@ impl Renderer {
                 .mip_levels(1)
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
-                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                // Read back only by `measure_hidden`.
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC),
             vk::ImageAspectFlags::DEPTH,
             "depth",
         )?;
@@ -665,12 +687,40 @@ impl Renderer {
             stat_shadow_tris: 0,
             stat_camera_draws: 0,
             dynamic: dynamic::Dynamic::default(),
+            pass_timer: None,
+            band: None,
+            keep_depth: false,
+            occl: None,
         };
         r.write_buffer_descriptors();
         if let Some(reserve) = r.config.reserve {
             r.reserve_arenas(&reserve)?;
         }
         Ok(r)
+    }
+
+    /// Turns the per-pass GPU marks and frame counters on or off (off by default).
+    /// Changes no pixel. See [`timing`].
+    pub fn set_pass_timing(&mut self, on: bool) -> Result<()> {
+        if on && self.pass_timer.is_none() {
+            self.pass_timer = Some(timing::PassTimer::new(&self.ctx.device, self.ctx.props.limits.timestamp_period)?);
+        } else if !on {
+            if let Some(t) = self.pass_timer.take() {
+                t.destroy(&self.ctx.device);
+            }
+        }
+        Ok(())
+    }
+
+    /// Pass times and counters of the last frame; `None` while pass timing is off.
+    pub fn pass_times(&self) -> Option<PassTimes> {
+        self.pass_timer.as_ref().map(|t| t.last)
+    }
+
+    /// Measuring filter: draw only one distance band and material class (`None`: everything).
+    /// This changes the picture; it is for cost splits, never for normal frames.
+    pub fn set_measure_band(&mut self, band: Option<MeasureBand>) {
+        self.band = band;
     }
 
     pub fn device_name(&self) -> &str {
@@ -1351,7 +1401,11 @@ impl Renderer {
         let d = &self.ctx.device;
         unsafe {
             d.reset_fences(&[self.fence])?;
+            let started = self.pass_timer.is_some().then(Instant::now);
             d.queue_submit(self.ctx.queue, &[vk::SubmitInfo::default().command_buffers(&[self.cb])], self.fence)?;
+            if let (Some(t), Some(at)) = (&self.pass_timer, started) {
+                t.submit_ms.set(at.elapsed().as_secs_f64() * 1e3);
+            }
             d.wait_for_fences(&[self.fence], true, u64::MAX)?;
         }
         Ok(())
@@ -1651,6 +1705,9 @@ impl Renderer {
             d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             d.cmd_reset_query_pool(cb, self.queries, 0, STAMPS);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE, self.queries, 0);
+            if let Some(t) = &self.pass_timer {
+                t.begin(d, cb);
+            }
         }
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
         self.record_dynamic();
@@ -1662,9 +1719,17 @@ impl Renderer {
         let stride: u64 = if self.mesh { 16 } else { 24 };
         let (cmds, counts, index) = (self.cmds.buf, self.counts.buf, self.arenas[A_INDEX].buf.buf);
         let prepass = self.prepass;
+        let timer = self.pass_timer.as_ref();
+        let mark = |index: u32| {
+            if let Some(t) = timer {
+                t.mark(d, cb, index);
+            }
+        };
+        let mut binds = BindCounts::default();
         let geometry = if self.mesh { vk::PipelineStageFlags2::TASK_SHADER_EXT | vk::PipelineStageFlags2::MESH_SHADER_EXT } else { vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::INDEX_INPUT };
         unsafe {
             d.cmd_fill_buffer(cb, counts, 0, BUCKETS * 8, 0);
+            mark(1);
             // Uploads and clears are done before any shader reads the arrays.
             barrier(
                 d,
@@ -1675,9 +1740,20 @@ impl Renderer {
                     vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE | if self.mesh { vk::AccessFlags2::NONE } else { vk::AccessFlags2::INDEX_READ },
                 ),
             );
-            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.layout, 0, &[self.set], &[]);
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.cull);
+            match self.occl.as_deref().filter(|o| o.mask_on || o.ordered) {
+                // Measuring: culling that also drops the draws in the hidden mask, or keeps a fixed draw order.
+                Some(o) => {
+                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, o.layout, 0, &[self.set, o.set], &[]);
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, if o.ordered { o.cull_ordered } else { o.cull_mask });
+                }
+                None => {
+                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.layout, 0, &[self.set], &[]);
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.cull);
+                }
+            }
             d.cmd_dispatch(cb, draw_top.div_ceil(64).max(1), 1, 1);
+            mark(2);
+            (binds.descriptor_sets, binds.pipelines, binds.dispatches) = (1, 1, 1);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COMPUTE_SHADER, self.queries, 1);
             barrier(
                 d,
@@ -1731,8 +1807,11 @@ impl Renderer {
             d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(atlas).layer_count(1).depth_attachment(&shadow_att));
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.shadow);
+            binds.descriptor_sets += 1;
+            binds.pipelines += 1;
             if !self.mesh {
                 d.cmd_bind_index_buffer(cb, index, 0, vk::IndexType::UINT32);
+                binds.index_buffers += 1;
             }
             for k in 0..CASCADES {
                 if cascade_mask >> k & 1 == 0 {
@@ -1747,6 +1826,8 @@ impl Renderer {
                     d.cmd_clear_attachments(cb, &att, &[vk::ClearRect { rect, base_array_layer: 0, layer_count: 1 }]);
                 }
                 let bucket = CAMERA_BUCKETS + k;
+                binds.push_constants += 1;
+                binds.indirect_draws += 1;
                 d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
                 let offset = u64::from(bucket) * maxd * stride;
                 if let Some(m) = &self.ctx.mesh {
@@ -1767,6 +1848,7 @@ impl Renderer {
                 (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
             );
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, self.queries, 2);
+            mark(3);
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -1776,13 +1858,14 @@ impl Renderer {
                 .image_view(self.depth.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .store_op(if self.keep_depth { vk::AttachmentStoreOp::STORE } else { vk::AttachmentStoreOp::DONT_CARE })
                 .clear_value(clear_depth);
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
             d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_att).depth_attachment(&depth_att));
             d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }]);
             d.cmd_set_scissor(cb, 0, &[area]);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
+            binds.descriptor_sets += 1;
             let draw_bucket = |bucket: u32| {
                 d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
                 let offset = u64::from(bucket) * maxd * stride;
@@ -1799,6 +1882,9 @@ impl Renderer {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.sky);
                     d.cmd_draw(cb, 3, 1, 0, 0);
                     d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 3);
+                    mark(6);
+                    binds.pipelines += 1;
+                    binds.direct_draws += 1;
                 }
                 if bucket == 1 && prepass {
                     // Cut-outs overlap a lot (leaves): lay their depth down first with a
@@ -1806,13 +1892,23 @@ impl Renderer {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.prepass);
                     draw_bucket(1);
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[3]);
+                    binds.pipelines += 1;
+                    binds.push_constants += 1;
+                    binds.indirect_draws += 1;
                 } else {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[bucket as usize]);
                 }
                 draw_bucket(bucket);
+                binds.pipelines += 1;
+                binds.push_constants += 1;
+                binds.indirect_draws += 1;
+                if bucket < 2 {
+                    mark(4 + bucket);
+                }
             }
             d.cmd_end_rendering(cb);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 4);
+            mark(7);
             image_barrier(
                 d,
                 cb,
@@ -1828,6 +1924,9 @@ impl Renderer {
             d.end_command_buffer(cb)?;
         }
         self.shadow_ready = true;
+        if let Some(t) = &mut self.pass_timer {
+            t.binds = binds;
+        }
         Ok(())
     }
 
@@ -1869,6 +1968,7 @@ impl Renderer {
             ground_amb: GROUND_AMB,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
+            band: MeasureBand::uniform(self.band),
         }
     }
 
@@ -1968,7 +2068,11 @@ impl Renderer {
         }
         self.upload_ms += t0.elapsed().as_secs_f64() * 1e3;
         let mask = self.plan_cascades(cam);
+        let record_started = self.pass_timer.is_some().then(Instant::now);
         self.record(mask)?;
+        if let (Some(t), Some(at)) = (&mut self.pass_timer, record_started) {
+            t.record_ms = at.elapsed().as_secs_f64() * 1e3;
+        }
         self.update_visibility();
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
@@ -1996,6 +2100,9 @@ impl Renderer {
         self.stat_shadow_tris += self.stats.shadow_triangles();
         self.stat_camera_draws += self.stats.camera_draws();
         let cpu_ms = (before + t1.elapsed()).as_secs_f64() * 1e3;
+        if let Some(timer) = &mut self.pass_timer {
+            timer.read(&self.ctx.device)?;
+        }
         let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
         wts_trace::gpu_time("gpu shadow", t.shadow_ms);
         wts_trace::gpu_time("gpu cull", t.cull_ms);
@@ -2096,6 +2203,9 @@ impl Drop for Renderer {
             d.destroy_descriptor_pool(self.pool, None);
             d.destroy_fence(self.fence, None);
             d.destroy_query_pool(self.queries, None);
+            if let Some(t) = self.pass_timer.take() {
+                t.destroy(&d);
+            }
             d.destroy_sampler(self.sampler, None);
             d.destroy_sampler(self.shadow_sampler, None);
             d.destroy_pipeline(self.pipes.shadow, None);
@@ -2107,6 +2217,9 @@ impl Drop for Renderer {
             d.destroy_pipeline(self.pipes.sky, None);
             d.destroy_pipeline_layout(self.pipes.layout, None);
             d.destroy_descriptor_set_layout(self.pipes.set_layout, None);
+        }
+        if let Some(o) = self.occl.take() {
+            o.destroy(&mut self.ctx);
         }
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0 };

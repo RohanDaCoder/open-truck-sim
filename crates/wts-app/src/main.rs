@@ -33,6 +33,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod compare;
 mod fly;
+mod gputimes;
 mod shot;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -337,6 +338,7 @@ fn main() -> Result<()> {
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
         "play" => fly::play::play(&c, args),
+        "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         _ => {

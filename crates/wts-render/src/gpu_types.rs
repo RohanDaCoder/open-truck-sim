@@ -98,6 +98,8 @@ pub struct Frame {
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
     pub veg: [f32; 4],
+    /// Measuring filter for culling: min distance, max distance (0 = off), class.
+    pub band: [f32; 4],
 }
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.
@@ -115,7 +117,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 5);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6);
     }
 
     #[test]
