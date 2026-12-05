@@ -293,3 +293,9 @@ with FMOD's own decode of the same sample.
 - FMOD licensing: https://www.fmod.com/licensing (could not be read today)
 - Crate licences from crates.io: cpal 0.18.2, rtrb 0.4.1, lewton 0.10.2,
   aotuv_lancer_vorbis_sys 0.1.6 [web]
+
+## Decisions (owner, 2026-12-05)
+
+- The 8 generated Vorbis setup headers stay in the repo; `tools/vorbis-setup` regenerates them.
+- The player's FMOD DLLs will not be loaded. Events come from our own reader (option A), on top of our own rules (option C).
+- Whether the two-agent process may be applied to `fmodstudio.dll` is decided only if the black-box method stalls.
