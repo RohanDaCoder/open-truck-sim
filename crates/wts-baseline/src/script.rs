@@ -394,12 +394,20 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
         }
         Script::BrakeFull | Script::BrakeHalf => {
             m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
-            let stop = act.iter().position(|s| s.speed < 0.05);
             let v0 = act.first().map(|s| s.speed);
             m.push(metric("speed when the brake goes on", "mph", 2, v0.map(|v| v / MPH)));
-            let d = stop.map(|i| act[i].along - act[0].along);
+            // The stop: where the speed reaches zero, on the line through the last two ticks of the braking
+            // (a recorder may or may not have written the tick that ended it).
+            let stop: Option<(f64, f64)> = (act.len() > 2).then(|| {
+                let i = act.iter().position(|s| s.speed < 0.05).unwrap_or(act.len() - 1).max(1);
+                let (a, b) = (act[i - 1], act[i]);
+                let decel = (a.speed - b.speed) / (b.t - a.t).max(1e-9);
+                let more = if decel > 1e-6 { b.speed / decel } else { 0.0 };
+                (b.along - act[0].along + b.speed * more / 2.0, b.t - act[0].t + more)
+            }).filter(|_| act[act.len() - 1].speed < 1.0);
+            let d = stop.map(|s| s.0);
             m.push(metric("stopping distance", "ft", 1, d.map(|d| d * FT)));
-            m.push(metric("stopping time", "s", 2, stop.map(|i| act[i].t - act[0].t)));
+            m.push(metric("stopping time", "s", 2, stop.map(|s| s.1)));
             m.push(metric("mean deceleration (v2 / 2d)", "g", 3, v0.zip(d).map(|(v, d)| v * v / (2.0 * d) / G)));
             // Steepest speed loss over any 0.25 s.
             let peak = act
@@ -437,11 +445,13 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let rate = (tail.len() > 1).then(|| (tail[tail.len() - 1].yaw - tail[0].yaw) / (tail[tail.len() - 1].t - tail[0].t));
             m.push(metric("speed before the steering input", "mph", 2, run.last().map(|s| s.speed / MPH)));
             m.push(metric("speed, last 2 s of steering", "mph", 2, speed.map(|v| v / MPH)));
-            m.push(metric("steering as the simulation used it", "", 3, mean(&|s| s.steer)));
-            m.push(metric("yaw rate, last 2 s", "deg/s", 2, rate.map(f64::to_degrees)));
+            m.push(metric("steering as the simulation used it", "", 3, mean(&|s| s.steer).map(f64::abs)));
+            m.push(metric("yaw rate, last 2 s", "deg/s", 2, rate.map(|r| r.abs().to_degrees())));
+            let used = mean(&|s| s.steer).map(f64::abs).filter(|u| *u > 1e-4);
+            m.push(metric("yaw rate per unit of steering used", "deg/s", 1, rate.zip(used).map(|(r, u)| r.abs().to_degrees() / u)));
             m.push(metric("turn radius (speed / yaw rate)", "m", 1, speed.zip(rate).filter(|(_, r)| r.abs() > 1e-4).map(|(v, r)| v / r.abs())));
             m.push(metric("lateral acceleration (speed x yaw rate)", "g", 3, speed.zip(rate).map(|(v, r)| v * r.abs() / G)));
-            m.push(metric("sideways move over the 4 s", "m", 2, (act.len() > 1).then(|| act[act.len() - 1].side - act[0].side)));
+            m.push(metric("sideways move over the 4 s", "m", 2, (act.len() > 1).then(|| (act[act.len() - 1].side - act[0].side).abs())));
         }
     }
     m

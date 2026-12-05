@@ -23,7 +23,7 @@ const KEY: &[(Script, &[&str])] = &[
     (Script::BrakeFull, &["stopping distance", "stopping time", "mean deceleration (v2 / 2d)", "peak deceleration over 0.25 s"]),
     (Script::BrakeHalf, &["stopping distance", "stopping time", "mean deceleration (v2 / 2d)", "peak deceleration over 0.25 s"]),
     (Script::CoastGear, &["speed 10 s later", "speed 30 s later", "mean deceleration, first 30 s", "gear 10 s later"]),
-    (Script::Turn, &["speed, last 2 s of steering", "yaw rate, last 2 s", "turn radius (speed / yaw rate)", "lateral acceleration (speed x yaw rate)"]),
+    (Script::Turn, &["speed, last 2 s of steering", "steering as the simulation used it", "yaw rate, last 2 s", "yaw rate per unit of steering used", "turn radius (speed / yaw rate)"]),
 ];
 
 fn load(dir: &Path, label: &str, script: Script) -> Option<Curve> {

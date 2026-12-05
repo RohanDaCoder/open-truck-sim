@@ -155,8 +155,8 @@ fn console(pipe: &mut Pipe, line: &str) -> Result<()> {
     Ok(())
 }
 
-fn controls(pipe: &mut Pipe, steer_left: f64, throttle: f32, brake: f32) -> Result<()> {
-    pipe.ask(&format!("{}\n", serde_json::json!({ "cmd": "controls", "steering": steer_left, "throttle": throttle, "brake": brake, "hold_ms": 1500 })))?;
+fn controls(pipe: &mut Pipe, steer_right: f64, throttle: f32, brake: f32) -> Result<()> {
+    pipe.ask(&format!("{}\n", serde_json::json!({ "cmd": "controls", "steering": steer_right, "throttle": throttle, "brake": brake, "hold_ms": 1500 })))?;
     Ok(())
 }
 
@@ -218,8 +218,9 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64) -> Resul
         let yaw = line.yaw(f(&v["heading"]));
         let Some(cmd) = runner.step(&Obs { t, speed, along: along - along0 }) else { break };
 
-        let steer_left = if cmd.steer_right != 0.0 { -f64::from(cmd.steer_right) } else { (0.01 * side + 0.5 * yaw).clamp(-0.15, 0.15) };
-        controls(pipe, steer_left, cmd.throttle, cmd.brake)?;
+        // The bridge's steering axis is positive to the right (measured: -0.05 turned the truck left).
+        let steer = if cmd.steer_right != 0.0 { f64::from(cmd.steer_right) } else { -(0.01 * side + 0.5 * yaw).clamp(-0.15, 0.15) };
+        controls(pipe, steer, cmd.throttle, cmd.brake)?;
 
         // A phase begins in the curve when the game shows its pedals as input.
         if cmd.phase != seen_phase {
