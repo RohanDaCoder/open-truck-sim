@@ -161,6 +161,7 @@ impl Archive {
     }
 
     fn bytes(&self, p: Payload) -> Result<Vec<u8>> {
+        let _load = wts_trace::load::scope("vfs read").values(p.offset, u64::from(p.stored), u64::from(p.size)).text(|| self.name.clone());
         match p.compression {
             0 => Ok(self.raw(p, p.size)?.to_vec()),
             1 => inflate(self.raw(p, p.stored)?, p.size as usize),

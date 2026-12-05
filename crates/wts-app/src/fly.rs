@@ -149,6 +149,7 @@ mod os {
 /// (tens of milliseconds for the largest), so this runs on a job only.
 fn generated_mesh(pkg: &SectorPackage, index: usize) -> CookedMesh {
     wts_trace::span!("decode generated mesh");
+    let _load = wts_trace::load::scope("generated mesh").values(u64::from(pkg.mesh_is_recipe(index)), pkg.mesh_vertex_count(index) as u64, pkg.mesh_stored_bytes(index) as u64);
     let mut mesh = CookedMesh::default();
     pkg.decode_mesh(index, &mut mesh);
     mesh
@@ -193,6 +194,7 @@ impl Assets {
             return Some(m);
         }
         wts_trace::span!("decode model");
+        let _load = wts_trace::load::scope("model decode").text(|| pmd.to_string());
         let mesh = with_decoder(|dec| {
             let v = MeshView::new(self.store.mesh(pmd, dec)?)?;
             Some(CookedMesh {
@@ -222,6 +224,7 @@ impl Assets {
             return Some(SharedTexture { key, tex });
         }
         wts_trace::span!("decode texture");
+        let _load = wts_trace::load::scope("texture decode").text(|| tobj.to_string());
         let tex = with_decoder(|dec| {
             let v = TextureView::new(self.store.texture(tobj, dec)?)?;
             Some(CookedTexture {
@@ -247,6 +250,7 @@ impl Assets {
         let key = path_hash(path);
         let known = self.materials.lock().unwrap().get(&key).cloned();
         let rec = known.unwrap_or_else(|| {
+            let _load = wts_trace::load::scope("material info").text(|| path.to_string());
             let i = material_info(&self.vfs, path);
             let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture });
             self.materials.lock().unwrap().insert(key, rec.clone());
@@ -261,6 +265,7 @@ impl Assets {
 fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     wts_trace::span!("prepare chunk");
     let generated = pkg.mesh_count();
+    let _load = wts_trace::load::scope("prepare chunk").values(pkg.models.len() as u64, generated as u64, pkg.materials.len() as u64).text(|| format!("{},{}", pkg.id.x, pkg.id.z));
     let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
     let mut map = Vec::with_capacity(pkg.models.len() + generated);
@@ -498,16 +503,22 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         std::process::exit(3);
     });
 
+    wts_trace::load::mark("args parsed");
     let mut route = Route::load(&route_path)?;
+    wts_trace::load::mark("route loaded");
     if let Some(s) = speed {
         route.speed_scale = s;
     }
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
+    wts_trace::load::mark("game archives opened");
     let defs = Arc::new(WorldDefs::load(&vfs));
+    wts_trace::load::mark("world defs loaded");
     let jobs = Jobs::new(c.jobs);
     let io = Io::new(&jobs, 0);
+    wts_trace::load::mark("jobs + io started");
     let store_index = cook.join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &route.map, &sector_cache)?;
+    wts_trace::load::mark("sector builder opened");
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig {
         load_radius: LOAD_RADIUS[view_step as usize],
@@ -528,6 +539,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         missing_textures: AtomicU32::new(0),
     });
     let setup_s = since_start(Instant::now());
+    wts_trace::load::mark("streamer + loader + store ready");
 
     let view = ViewDistance::from_step(view_step);
     let d = RESERVE_BASE;
@@ -545,6 +557,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
     let renderer_s = since_start(Instant::now());
+    wts_trace::load::mark("renderer ready");
     println!(
         "wts fly: route {} ({:.1} km, {:.0} s at speed x{}), view step {} ({}), {}x{}, {} ({}), load radius {:.0} m, unload {:.0} m, look-ahead {:.0} s, package budget {:.0} GiB, texture budget {:.0} MiB, upload {} MiB per frame, {} workers",
         route.name,
@@ -618,16 +631,34 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let eye0 = [p0[0], p0[1] + route.camera_height_m, p0[2]];
     let start = WorldPos::new(eye0[0], eye0[1], eye0[2]);
     f.renderer.set_camera_hint(eye0);
+    wts_trace::load::mark("first sector set requested");
+    let mut drawable: std::collections::HashSet<SectorId> = std::collections::HashSet::new();
     loop {
         f.stream(start, DVec3::ZERO, 1.0 / 60.0)?;
         f.renderer.flush_uploads()?;
         f.empty_garbage();
+        if wts_trace::load::enabled() {
+            for (id, t) in f.tracked.iter() {
+                if matches!(t, Tracked::Chunk(c) if f.renderer.chunk_ready(*c)) && drawable.insert(*id) {
+                    let d = id.ground_distance(start);
+                    wts_trace::load::span_since("chunk drawable", wts_trace::load::now(), [d as u64, 0, 0], || format!("{},{}", id.x, id.z));
+                }
+            }
+        }
         if f.not_drawn(start) == 0 {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     let start_sectors = f.need.len();
+    wts_trace::load::mark("all start sectors drawn");
+    if wts_trace::load::enabled() {
+        let tex = f.renderer.texture_stats();
+        let mem = f.renderer.gpu_memory();
+        wts_trace::load::span_since("texture stats", wts_trace::load::now(), [tex.resident_bytes, tex.full_bytes, u64::from(tex.textures)], String::new);
+        wts_trace::load::span_since("gpu memory", wts_trace::load::now(), [mem.arena_used, mem.arena_capacity, mem.allocated], String::new);
+        wts_trace::load::span_since("start", wts_trace::load::now(), [start_sectors as u64, cfg.load_radius as u64, 0], || format!("{},{}", start.sector().x, start.sector().z));
+    }
     let cached_start = f.loader.log().iter().filter(|r| r.cached).count();
     let built_start = f.loader.log().len() - cached_start;
     let drawn_s = since_start(Instant::now());
@@ -724,6 +755,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if n == 0 {
             first_frame_s = since_start(Instant::now());
+            wts_trace::load::mark("first frame rendered");
+        }
+        if n == 30 {
+            wts_trace::load::mark("frame 30 rendered");
+            wts_trace::load::dump();
         }
         n += 1;
         dt = took.max(1e-6);

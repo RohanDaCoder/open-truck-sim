@@ -278,6 +278,7 @@ impl Renderer {
     /// when everything it uses is on the GPU ([`Renderer::chunk_ready`]).
     pub fn add_chunk_shared(&mut self, sector: SectorId, mut c: SharedChunk) -> Result<ChunkId> {
         wts_trace::zone!("add shared chunk");
+        let _load = wts_trace::load::scope("add chunk").text(|| format!("{},{}", sector.x, sector.z));
         let slot = match self.chunk_free.pop() {
             Some(s) => s,
             None => {
@@ -481,6 +482,7 @@ impl Renderer {
             return;
         }
         wts_trace::zone!("stream chunks");
+        wts_trace::load_zone!("place chunks (pump)");
         let started = Instant::now();
         let mut items = 0u32;
         let mut over = move || {
@@ -597,6 +599,7 @@ impl Renderer {
             return;
         }
         wts_trace::zone!("texture streaming");
+        wts_trace::load_zone!("texture streaming");
         let cam = WorldPos(self.cam_pos);
         for e in self.tex.iter_mut().flatten() {
             e.dist = f32::INFINITY;

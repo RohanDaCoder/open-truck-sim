@@ -76,6 +76,7 @@ impl Shared {
     }
 
     fn load(self: &Arc<Self>, id: SectorId, class: Priority) {
+        let _load = wts_trace::load::scope("sector load job").text(|| format!("{},{}", id.x, id.z));
         let started = Instant::now();
         let Some(io) = &self.io else {
             return self.finish(id, self.builder.build(id));
@@ -87,7 +88,9 @@ impl Shared {
             return self.finish(id, self.builder.build_and_store(id, key, started));
         };
         let me = self.clone();
+        let submitted = wts_trace::load::now();
         io.read_then(&file, 0, len, IoBuf::new(len), class, "sector cached", move |done| {
+            wts_trace::load::span_since("sector read", submitted, [len as u64, 0, 0], || format!("{},{}", id.x, id.z));
             let run = || {
                 let read = matches!(done.result, Ok(n) if n == len);
                 let cached = if read { me.builder.decode(&done.buf.as_slice()[..len], key, started) } else { None };

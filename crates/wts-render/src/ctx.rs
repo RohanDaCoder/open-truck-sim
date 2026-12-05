@@ -53,6 +53,7 @@ pub struct Wants {
 impl Ctx {
     pub fn new(wants: &Wants) -> Result<Self> {
         wts_trace::zone!("vk init");
+        let load = wts_trace::load::scope("vk loader + instance");
         let entry = unsafe { ash::Entry::load() }.context("loading the Vulkan loader")?;
         let app = vk::ApplicationInfo::default().application_name(c"Open Truck Sim").api_version(vk::API_VERSION_1_3);
         let mut layers: Vec<*const c_char> = Vec::new();
@@ -62,6 +63,8 @@ impl Ctx {
         let instance = unsafe { entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app).enabled_layer_names(&layers), None) }
             .context("creating the Vulkan instance")?;
 
+        drop(load);
+        let load = wts_trace::load::scope("vk pick device + features");
         // Pick a device: WTS_GPU (part of the name) first, then a discrete GPU.
         let devices = unsafe { instance.enumerate_physical_devices()? };
         let want = std::env::var("WTS_GPU").ok().map(|s| s.to_lowercase());
@@ -159,7 +162,11 @@ impl Ctx {
             info = info.push_next(&mut fmesh);
         }
         let info = info.enabled_extension_names(&ext_names);
+        drop(load);
+        let load = wts_trace::load::scope("vk create device");
         let device = unsafe { instance.create_device(pdev, &info, None) }.with_context(|| format!("{name}: creating the device"))?;
+        drop(load);
+        let load = wts_trace::load::scope("vk allocator + command pool");
         let queue = unsafe { device.get_device_queue(family, 0) };
         let mesh = use_mesh.then(|| ash::ext::mesh_shader::Device::new(&instance, &device));
         let alloc = Allocator::new(&AllocatorCreateDesc {
@@ -173,6 +180,7 @@ impl Ctx {
         let pool = unsafe {
             device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
+        drop(load);
         Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0 })
     }
 

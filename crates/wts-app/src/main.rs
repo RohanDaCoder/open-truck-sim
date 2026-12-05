@@ -324,7 +324,9 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    wts_trace::load::start_from_env();
     wts_trace::init("main");
+    wts_trace::load::mark("tracy client started");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let c = Common::parse(&mut args);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
