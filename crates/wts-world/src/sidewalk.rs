@@ -132,7 +132,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
     let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens)| {
-        let mut built = Built { anchor: dpos(a), batches: BTreeMap::new() };
+        let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         let mut missing = Vec::new();
         let mut count = 0;
         let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
@@ -429,9 +429,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // else about one per 4 m of arc.
             let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };
             let node = w.p.head.node_uids.get(i).and_then(|u| map.node(*u)).map_or(p0, dpos);
-            let mut built = Built { anchor: p0, batches: BTreeMap::new() };
+            let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
             corner_ground(&arc_points(p0, f0, p1, f1, rows), width, size, quads, node, &mats, &mut built);
-            if !built.batches.is_empty() {
+            if !built.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
             }
@@ -469,7 +469,7 @@ mod tests {
         let arc = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(0.0, 0.0, -8.0), DVec3::NEG_Z, 2);
         let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
         let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
-        let mut out = Built { anchor: DVec3::ZERO, batches: BTreeMap::new() };
+        let mut out = Built::new(crate::build::MeshClass::Sidewalk, DVec3::ZERO);
         corner_ground(&arc, 1.0, 5.0, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
         let b = &out.batches["m"];
         assert_eq!(b.idx.len(), 12);
