@@ -939,7 +939,6 @@ dependencies = [
 name = "wts-jobs"
 version = "0.0.1"
 dependencies = [
- "crossbeam-deque",
  "wts-trace",
 ]
 
