@@ -48,3 +48,5 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: A streamer unit test failed on its own arithmetic (a sector edge is not the sector middle). Fix: in grid tests write the sector's `[min, max)` range next to each expected distance before asserting.
 - 2026-12-05: The fake-loader fly showed that at 600 mph a short load-ahead fails on thrash at 180 degree turns before it fails on readiness. Fix: when tuning stream radii, read the thrash counter too (`StreamStats::thrash`), never the "all Ready" check alone.
 - 2026-12-05: Two worker branches both edited the workspace `members` list and conflicted on merge. Fix: the list is now `["crates/*"]`; a new crate needs no root `Cargo.toml` edit.
+- 2026-12-05: wts-bench: the first route was built in game miles; the owner meant map distance, so it was redone (804.7 km of map). Fix: lengths in this repo are map metres unless a field name says otherwise (`map_length_km`, `game_length_mi`).
+- 2026-12-05: `spira-tool heavy ... | grep "^error"` hid a failed compile because cargo colors its output. Fix: pass `--color never` when filtering cargo output.

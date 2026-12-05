@@ -35,8 +35,6 @@ use wts_jobs::Jobs;
 
 use crate::route::{Route, dist};
 
-/// Sector edge in metres (same as `wts_world::map::SECTOR_SIZE`).
-const SECTOR_SIZE: f64 = 4000.0;
 /// Point spacing aimed for; the file's stated maximum is `route::MAX_GAP_M`.
 const SPACING_M: f64 = 20.0;
 const OPEN_SPEED: f64 = 36.0;
