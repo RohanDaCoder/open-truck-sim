@@ -2904,6 +2904,9 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "gilrs",
+ "windows",
+ "windows-future",
+ "windows-numerics",
  "winit",
 ]
 
