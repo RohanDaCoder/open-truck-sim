@@ -6,6 +6,7 @@
 //! wts-nav route  --game DIR --from x,z --to x,z [--compare-nodes] [--runs N]
 //! wts-nav svg    --game DIR --around x,z --radius R --out FILE [--list]
 //! wts-nav probe  --game DIR        what the lane model rests on, measured
+//! wts-nav cities --game DIR [--name PART]   city area positions
 //! wts-nav cat    --game DIR --path FILE      wts-nav ls --game DIR --path DIR
 //! ```
 //! `--game` defaults to env `WTS_GAME`, else the Steam ATS folder. Positions
@@ -206,6 +207,14 @@ fn run() -> Result<()> {
             print!("{}", build::probe(&vfs, &pool)?);
             pool.shutdown();
         }
+        "cities" => {
+            let vfs = Vfs::open(&game)?;
+            let pool = Jobs::new(jobs);
+            for (name, p) in build::cities(&vfs, &pool, &take(&mut args, "--name").unwrap_or_default())? {
+                println!("{name}  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);
+            }
+            pool.shutdown();
+        }
         "cat" => {
             let vfs = Vfs::open(&game)?;
             let path = take(&mut args, "--path").context("--path FILE")?;
@@ -222,7 +231,7 @@ fn run() -> Result<()> {
             }
         }
         _ => {
-            eprintln!("usage: wts-nav build|stats|route|svg|probe|cat|ls --game DIR ... (see the crate docs)");
+            eprintln!("usage: wts-nav build|stats|route|svg|probe|cities|cat|ls --game DIR ... (see the crate docs)");
             std::process::exit(2);
         }
     }

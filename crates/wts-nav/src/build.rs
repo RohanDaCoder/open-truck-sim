@@ -189,6 +189,8 @@ struct Raw {
     roads: Vec<RawRoad>,
     prefabs: Vec<RawPrefab>,
     ferries: Vec<RawFerry>,
+    /// City areas: (city token, node).
+    cities: Vec<(u64, u64)>,
     sectors: usize,
 }
 
@@ -200,6 +202,7 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
             ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid }),
             ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
             ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
+            ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
         }
@@ -244,6 +247,7 @@ fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
         raw.roads.extend(p.roads);
         raw.prefabs.extend(p.prefabs);
         raw.ferries.extend(p.ferries);
+        raw.cities.extend(p.cities);
         raw.sectors += 1;
     }
     Ok(raw)
@@ -634,6 +638,8 @@ struct Counts {
     ports_by_reach: usize,
     ports_unlinked: usize,
     countries: usize,
+    /// Lane ends at a map node with no continuation, by what is beyond.
+    unlinked: Vec<String>,
 }
 
 /// Builds the whole map's graph. Runs the per-sector and per-item work on `jobs`.
@@ -691,6 +697,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         ports_by_reach: 0,
         ports_unlinked: 0,
         countries: 0,
+        unlinked: Vec::new(),
     };
     let mut length_error = (0.0, 0usize);
     for c in chunks {
@@ -710,6 +717,85 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     counts.curve_length_error = length_error.0 / length_error.1.max(1) as f64;
 
     link_at_nodes(&mut edges, &pts, &mut links, &mut counts);
+    {
+        // The map's own topology: a road joins its two nodes, a prefab all of
+        // its nodes. Items outside the largest such group cannot be reached
+        // from the main network whatever the lanes do.
+        wts_trace::zone!("nav node topology");
+        let mut parent: Vec<u32> = (0..nodes.len() as u32).collect();
+        let mut join = |a: u32, b: u32| {
+            let (a, b) = (find(&mut parent, a), find(&mut parent, b));
+            if a != b {
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        };
+        let item_node = |i: usize| -> Option<u32> {
+            if i < raw.roads.len() { node_index.get(&raw.roads[i].n0).copied() } else { raw.prefabs[i - raw.roads.len()].nodes.first().and_then(|u| node_index.get(u)).copied() }
+        };
+        for r in &raw.roads {
+            if let (Some(&a), Some(&b)) = (node_index.get(&r.n0), node_index.get(&r.n1)) {
+                join(a, b);
+            }
+        }
+        for p in &raw.prefabs {
+            let mut it = p.nodes.iter().filter_map(|u| node_index.get(u).copied());
+            if let Some(first) = it.next() {
+                for other in it {
+                    join(first, other);
+                }
+            }
+        }
+        let mut weight: HashMap<u32, u32> = HashMap::new();
+        let roots: Vec<Option<u32>> = (0..item_total).map(|i| item_node(i).map(|n| find(&mut parent, n))).collect();
+        for r in roots.iter().flatten() {
+            *weight.entry(*r).or_insert(0) += 1;
+        }
+        let main = weight.iter().max_by_key(|x| *x.1).map(|x| *x.0);
+        for e in edges.iter_mut() {
+            if roots[e.item as usize] != main {
+                e.flags |= eflag::OFF_NETWORK;
+            }
+        }
+    }
+    {
+        // Lane ends at a map node that found no continuation: what is beyond.
+        let mut continues = vec![false; edges.len()];
+        for &(from, _, k) in &links {
+            continues[from as usize] |= k == link::CONTINUE;
+        }
+        let road_by_uid: HashMap<u64, usize> = raw.roads.iter().enumerate().map(|(i, r)| (r.uid, i)).collect();
+        let prefab_by_uid: HashMap<u64, usize> = raw.prefabs.iter().enumerate().map(|(i, p)| (p.uid, i)).collect();
+        let mut tally: HashMap<String, (usize, P3)> = HashMap::new();
+        for (i, e) in edges.iter().enumerate() {
+            if continues[i] || e.end_node == NONE || e.flags & eflag::NOT_ROAD_LANE != 0 {
+                continue;
+            }
+            let own = if (e.item as usize) < raw.roads.len() { raw.roads[e.item as usize].uid } else { raw.prefabs[e.item as usize - raw.roads.len()].uid };
+            let node = &nodes[e.end_node as usize];
+            let other = if node.back == own { node.fwd } else { node.back };
+            let from = if e.kind == kind::ROAD { "road" } else { "prefab" };
+            let beyond = if other == 0 {
+                "nothing".to_string()
+            } else if let Some(&r) = road_by_uid.get(&other) {
+                match defs.looks.get(&raw.roads[r].look) {
+                    None => "a road without a road look".to_string(),
+                    Some(l) => format!("a road with {} lanes this way", if raw.roads[r].n0 == node.uid { l.right.len() } else { l.left.len() }),
+                }
+            } else if let Some(&p) = prefab_by_uid.get(&other) {
+                match defs.prefabs.get(&raw.prefabs[p].model) {
+                    None => "a prefab without a descriptor".to_string(),
+                    Some(d) => format!("prefab {}", defs.names.list[usize::from(d.name)]),
+                }
+            } else {
+                "an item that is neither road nor prefab".to_string()
+            };
+            let slot = tally.entry(format!("{from} lane -> {beyond}")).or_insert((0, end_of(e, &pts).0));
+            slot.0 += 1;
+        }
+        let mut v: Vec<_> = tally.into_iter().collect();
+        v.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+        counts.unlinked = v.into_iter().take(24).map(|(k, (n, p))| format!("{n:>7}  {k}  (e.g. x,z {:.0},{:.0})", p[0], p[2])).collect();
+    }
     add_ferries(vfs, &raw, &node_index, &nodes, &mut defs.names, &mut edges, &mut pts, &mut links, &mut counts);
     let miles = map == "usa";
     let limits = load_limits(vfs, miles);
@@ -1154,6 +1240,7 @@ fn report(g: &Graph, c: &Counts) -> String {
         road: u32,
         prefab: u32,
         not_road: u32,
+        off: u32,
         sample: u32,
     }
     let mut info = vec![Info::default(); sizes.len()];
@@ -1166,25 +1253,29 @@ fn report(g: &Graph, c: &Counts) -> String {
         x.road += u32::from(e.kind == kind::ROAD);
         x.prefab += u32::from(e.kind == kind::PREFAB);
         x.not_road += u32::from(e.flags & eflag::NOT_ROAD_LANE != 0);
+        x.off += u32::from(e.flags & eflag::OFF_NETWORK != 0);
     }
-    const CAUSES: [&str; 4] = [
+    const CAUSES: [&str; 5] = [
         "lane type not for road vehicles (rails and such)",
+        "items the map's own node topology keeps apart from the main network (scenery roads, closed areas)",
         "prefab curves no road lane reaches (yards, parking, closed prefabs)",
         "road lanes linked to no prefab or other road",
         "small road and prefab network apart from the main one",
     ];
-    let mut by_cause: [(usize, usize, Vec<(u32, u32)>); 4] = Default::default();
+    let mut by_cause: [(usize, usize, Vec<(u32, u32)>); 5] = Default::default();
     for (ci, x) in info.iter().enumerate() {
         if ci as u32 == largest {
             continue;
         }
-        let cause = if x.not_road > 0 { 0 } else if x.road == 0 { 1 } else if x.prefab == 0 { 2 } else { 3 };
+        let cause = if x.not_road > 0 { 0 } else if x.off == x.edges { 1 } else if x.road == 0 { 2 } else if x.prefab == 0 { 3 } else { 4 };
         by_cause[cause].0 += 1;
         by_cause[cause].1 += x.edges as usize;
         by_cause[cause].2.push((x.edges, x.sample));
     }
     let road_vehicle = n - by_cause[0].1;
     let _ = writeln!(s, "largest, road vehicles    {:.3}% of the {road_vehicle} edges outside rail-type components", 100.0 * in_largest as f64 / road_vehicle.max(1) as f64);
+    let on_network = road_vehicle - by_cause[1].1;
+    let _ = writeln!(s, "largest, main network     {:.3}% of the {on_network} road-vehicle edges whose items the map joins to the main network", 100.0 * in_largest as f64 / on_network.max(1) as f64);
     let _ = writeln!(s, "outside the largest       {} edges in {} components:", n - in_largest, sizes.len().saturating_sub(1));
     for (i, (comps, edges, list)) in by_cause.iter_mut().enumerate() {
         let _ = writeln!(s, "  {:>7} edges {:>6.3}%  {:>6} components  {}", edges, 100.0 * *edges as f64 / n.max(1) as f64, comps, CAUSES[i]);
@@ -1193,6 +1284,55 @@ fn report(g: &Graph, c: &Counts) -> String {
             let p = g.point(sample, 0);
             let _ = writeln!(s, "            largest: {size} edges near x {:.0} z {:.0}", p[0], p[2]);
         }
+    }
+    // Dead ends of road-vehicle lanes: is a lane start of another item close by?
+    let mut starts: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    let lane = |e: &Edge| e.kind < kind::FERRY && e.flags & eflag::NOT_ROAD_LANE == 0;
+    for (i, e) in g.edges.iter().enumerate().filter(|(_, e)| lane(e)) {
+        let p = g.point(i as u32, 0);
+        starts.entry(((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32)).or_default().push(i as u32);
+    }
+    let mut near: HashMap<String, (usize, Vec<u32>)> = HashMap::new();
+    for (i, e) in g.edges.iter().enumerate().filter(|(_, e)| lane(e) && e.flags & eflag::DEAD_END != 0) {
+        let last = usize::from(e.point_count) - 1;
+        let (p, q) = (g.point(i as u32, last), g.point(i as u32, last - 1));
+        let dir = unit(sub(p, q));
+        let (cx, cz) = ((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32);
+        let mut best: Option<(f64, u32)> = None;
+        for (dx, dz) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+            for &o in starts.get(&(cx + dx, cz + dz)).map_or(&[][..], |v| v) {
+                let other = &g.edges[o as usize];
+                if other.item == e.item {
+                    continue;
+                }
+                let a = g.point(o, 0);
+                let d = norm(sub(a, p));
+                if d <= 15.0 && dot(unit(sub(g.point(o, 1), a)), dir) >= 0.3 && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, o));
+                }
+            }
+        }
+        let name = |k: u8| if k == kind::ROAD { "road" } else { "prefab" };
+        let key = match best {
+            None => format!("{} lane ends with no lane start of another item within 15 m", name(e.kind)),
+            Some((d, o)) => format!("{} lane ends {} from a {} lane start it is not linked to", name(e.kind), if d <= 2.25 { "under 2.25 m" } else if d <= 7.0 { "2.25 to 7 m" } else { "7 to 15 m" }, name(g.edges[o as usize].kind)),
+        };
+        let slot = near.entry(key).or_default();
+        slot.0 += 1;
+        if slot.1.len() < 3 {
+            slot.1.push(i as u32);
+        }
+    }
+    let mut near: Vec<_> = near.into_iter().collect();
+    near.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    let _ = writeln!(s, "lane ends at a map node with no continuation, by what is beyond the node (top 24):");
+    for line in &c.unlinked {
+        let _ = writeln!(s, "  {line}");
+    }
+    let _ = writeln!(s, "dead ends of road-vehicle lanes, by what is near the end:");
+    for (key, (count, samples)) in near {
+        let at: Vec<String> = samples.iter().map(|&e| { let p = g.point(e, usize::from(g.edges[e as usize].point_count) - 1); format!("{:.0},{:.0}", p[0], p[2]) }).collect();
+        let _ = writeln!(s, "  {count:>7}  {key}  (e.g. x,z {})", at.join("  "));
     }
     let _ = writeln!(s, "memory                    {:.1} MiB  (edges {:.1}, points {:.1}, grid {:.1})", g.bytes() as f64 / 1048576.0, (g.edges.len() * 44 + g.succ.len() * 4) as f64 / 1048576.0, (g.points.len() * 12) as f64 / 1048576.0, (g.cells.len() * 16 + g.segs.len() * 32) as f64 / 1048576.0);
     s
@@ -1406,4 +1546,15 @@ pub fn node_route(vfs: &Vfs, jobs: &Jobs, from: [f64; 2], to: [f64; 2]) -> Resul
         bail!("the road-node graph has no path between the two positions");
     }
     Ok((best[dst], hops[dst] as usize))
+}
+
+/// Positions of the map's city areas whose name contains `filter`, sorted by
+/// name. A city can have several areas.
+pub fn cities(vfs: &Vfs, jobs: &Jobs, filter: &str) -> Result<Vec<(String, [f64; 3])>> {
+    let map = map_name(vfs)?;
+    let raw = load_raw(vfs, jobs, &map)?;
+    let at: HashMap<u64, P3> = raw.nodes.iter().map(|n| (n.uid, n.pos)).collect();
+    let mut out: Vec<(String, [f64; 3])> = raw.cities.iter().filter_map(|(t, n)| Some((wts_formats::token_text(*t), *at.get(n)?))).filter(|(name, _)| name.contains(filter)).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }

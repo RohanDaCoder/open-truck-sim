@@ -60,6 +60,9 @@ pub mod eflag {
     /// A continuation of this lane was matched by the wide tolerance (a merge
     /// or a lane that starts beside the road), not end to start.
     pub const LOOSE_LINK: u16 = 64;
+    /// The lane's item is not joined to the main network by the map's own
+    /// node topology (scenery roads, closed-off areas).
+    pub const OFF_NETWORK: u16 = 128;
 }
 
 /// Successor entries pack an edge id (low 30 bits) with how it is reached.
