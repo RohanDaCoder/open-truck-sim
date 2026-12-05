@@ -455,10 +455,19 @@ pub struct ReadRange {
 
 /// The best backend for this OS: `IocpReads` on Windows, [`ThreadedReads`]
 /// elsewhere (and on Windows if the completion port cannot be made).
+///
+/// With 8 or more logical cores the completion thread polls while reads
+/// are in flight, which keeps one core busy during loads. With fewer cores
+/// it sleeps between completions: there a polling thread would take a core
+/// from the jobs.
 pub fn default_backend() -> Arc<dyn ReadBackend> {
     #[cfg(windows)]
-    if let Ok(b) = IocpReads::new() {
-        return Arc::new(b);
+    {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let spin = if cores >= 8 { win::DEFAULT_SPIN } else { std::time::Duration::ZERO };
+        if let Ok(b) = IocpReads::with_spin(spin) {
+            return Arc::new(b);
+        }
     }
     Arc::new(ThreadedReads)
 }

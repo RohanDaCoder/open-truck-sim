@@ -84,14 +84,24 @@ struct Poller {
     taken: AtomicBool,
     /// I/O threads doing blocking reads from the queue.
     blockers: AtomicUsize,
-    /// The completion thread sleeps and wants a wake-up at the next submit.
+    /// The completion thread sleeps and wants a wake-up.
     asleep: AtomicBool,
+    /// Reads the backend started itself and has not completed.
     in_flight: AtomicUsize,
+    /// Requests handed to the queue and not yet taken off it.
+    queued: AtomicUsize,
 }
 
 impl Poller {
     fn new(spin: Duration) -> Self {
-        Poller { spin, taken: AtomicBool::new(false), blockers: AtomicUsize::new(0), asleep: AtomicBool::new(false), in_flight: AtomicUsize::new(0) }
+        Poller {
+            spin,
+            taken: AtomicBool::new(false),
+            blockers: AtomicUsize::new(0),
+            asleep: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
+        }
     }
 
     /// True for the thread that takes completions. Every other thread does
@@ -102,29 +112,67 @@ impl Poller {
         }
         self.blockers.fetch_add(1, Ordering::SeqCst);
         while let Some(req) = queue.pop() {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
             serve_blocking(req);
         }
         false
     }
 
-    /// Whether to poll again instead of sleeping.
+    /// Hands a request to the queue (the caller returns it from `submit`).
+    fn to_queue(&self, req: ReadRequest) -> Option<ReadRequest> {
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        Some(req)
+    }
+
+    /// Whether to poll again instead of sleeping: for a short time after
+    /// every event, and up to `spin` while something is pending.
     fn keep_polling(&self, last_event: Instant) -> bool {
-        !self.spin.is_zero() && self.in_flight.load(Ordering::SeqCst) > 0 && last_event.elapsed() < self.spin
+        if self.spin.is_zero() {
+            return false;
+        }
+        let idle = last_event.elapsed();
+        idle < self.spin / 8 || (idle < self.spin && self.in_flight.load(Ordering::SeqCst) + self.queued.load(Ordering::SeqCst) > 0)
     }
 
     /// True if a submit should wake the completion thread now, so it is
     /// polling by the time the read completes.
     fn wake_for_submit(&self) -> bool {
-        !self.spin.is_zero() && self.asleep.load(Ordering::Relaxed) && self.asleep.swap(false, Ordering::SeqCst)
+        !self.spin.is_zero() && self.wake_needed()
     }
 
-    /// Serves the queue from the completion thread when no other thread does.
-    fn drain(&self, queue: &ReadQueue) {
-        if self.blockers.load(Ordering::SeqCst) == 0 || queue.is_closed() {
-            while let Some(req) = queue.try_pop() {
+    /// True if the completion thread sleeps; the caller then wakes it.
+    fn wake_needed(&self) -> bool {
+        self.asleep.load(Ordering::SeqCst) && self.asleep.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether the completion thread should do a queued blocking read
+    /// itself: only while none of its own reads are in flight (a blocking
+    /// read could hold their completions up), or when nobody else will.
+    fn may_serve(&self, queue: &ReadQueue) -> bool {
+        self.queued.load(Ordering::SeqCst) > 0 && (self.in_flight.load(Ordering::SeqCst) == 0 || self.blockers.load(Ordering::SeqCst) == 0 || queue.is_closed())
+    }
+
+    /// Does one queued blocking read on the completion thread if it should.
+    fn serve_one(&self, queue: &ReadQueue) -> bool {
+        if self.may_serve(queue) {
+            if let Some(req) = queue.try_pop() {
+                self.queued.fetch_sub(1, Ordering::SeqCst);
                 serve_blocking(req);
+                return true;
             }
         }
+        false
+    }
+
+    /// Marks the completion thread as asleep. False if something changed
+    /// in between that it must look at first (`closed` is what it last saw).
+    fn sleep(&self, queue: &ReadQueue, closed: bool) -> bool {
+        self.asleep.store(true, Ordering::SeqCst);
+        if queue.is_closed() != closed || self.may_serve(queue) {
+            self.asleep.store(false, Ordering::SeqCst);
+            return false;
+        }
+        true
     }
 }
 
@@ -250,8 +298,12 @@ fn too_long(req: ReadRequest) {
 /// `GetQueuedCompletionStatusEx`. Either way the follow-up job is queued in
 /// the caller's priority class.
 ///
-/// `ReadFile` on a cached (not unbuffered) file may still block for a short
-/// time on a cache miss, so frame-critical callers use unbuffered files.
+/// Made for unbuffered files. A read through the OS cache works the same way
+/// but did not complete on the spot in the benchmark even with the data in
+/// the cache: it cost about 105 us more than a blocking read at queue depth
+/// 1, and still reached 118,000 4 KB reads/s at depth 32. Sending cached
+/// files to blocking reads on the I/O threads instead measured worse at
+/// depth (11,000 to 20,000 reads/s), so they stay on this path.
 pub struct IocpReads {
     port: HANDLE,
     id: usize,
@@ -277,6 +329,12 @@ impl IocpReads {
             return Err(std::io::Error::last_os_error());
         }
         Ok(IocpReads { port, id: NEXT_BACKEND.fetch_add(1, Ordering::Relaxed), pool: OpPool::new(), poller: Poller::new(spin) })
+    }
+
+    /// Wakes the completion thread out of its wait.
+    fn post(&self) {
+        // SAFETY: the port is open. A null OVERLAPPED marks a wake-up.
+        unsafe { PostQueuedCompletionStatus(self.port, 0, 0, null()) };
     }
 
     /// # Safety
@@ -319,7 +377,7 @@ impl ReadBackend for IocpReads {
     fn submit(&self, req: ReadRequest, _more: bool) -> Option<ReadRequest> {
         let (handle, inline) = match req.file.native() {
             Some(n) if n.owner == self.id => (n.handle(), n.inline),
-            _ => return Some(req),
+            _ => return self.poller.to_queue(req),
         };
         if req.len() > u32::MAX as usize {
             too_long(req);
@@ -328,7 +386,7 @@ impl ReadBackend for IocpReads {
         self.poller.in_flight.fetch_add(1, Ordering::SeqCst);
         let (op, ptr, len) = self.pool.start(req);
         if self.poller.wake_for_submit() {
-            self.wake();
+            self.post();
         }
         // SAFETY: the `Op` keeps the file, the buffer and the OVERLAPPED
         // alive until the completion is taken. After a pending return the
@@ -351,8 +409,9 @@ impl ReadBackend for IocpReads {
     }
 
     fn wake(&self) {
-        // SAFETY: the port is open. A null OVERLAPPED marks a wake-up.
-        unsafe { PostQueuedCompletionStatus(self.port, 0, 0, null()) };
+        if self.poller.wake_needed() {
+            self.post();
+        }
     }
 
     fn serve(&self, queue: &ReadQueue) {
@@ -363,16 +422,21 @@ impl ReadBackend for IocpReads {
         let mut entries: [OVERLAPPED_ENTRY; 64] = unsafe { std::mem::zeroed() };
         let mut last_event = Instant::now();
         loop {
+            if self.poller.serve_one(queue) {
+                last_event = Instant::now();
+                continue;
+            }
+            let closed = queue.is_closed();
             let poll = self.poller.keep_polling(last_event);
             let wait = if poll {
                 0
-            } else if queue.is_closed() {
+            } else if closed {
                 CLOSING_WAIT_MS
             } else {
                 INFINITE
             };
-            if !poll {
-                self.poller.asleep.store(true, Ordering::SeqCst);
+            if !poll && !self.poller.sleep(queue, closed) {
+                continue;
             }
             let mut n = 0u32;
             // SAFETY: `entries` has room for 64 entries.
@@ -386,15 +450,13 @@ impl ReadBackend for IocpReads {
                     std::hint::spin_loop();
                 }
             } else {
-                last_event = Instant::now();
                 let _span = crate::job_span("io completions");
                 for e in &entries[..n as usize] {
                     if e.lpOverlapped.is_null() {
-                        // A wake-up: a submit, a request for the blocking
-                        // path, or the queue closed.
-                        self.poller.drain(queue);
+                        // A wake-up; the top of the loop looks at the queue.
                         continue;
                     }
+                    last_event = Instant::now();
                     let op = e.lpOverlapped as *mut Op;
                     // SAFETY: every non-null packet on this port is an `Op`
                     // whose read just ended.
@@ -409,11 +471,8 @@ impl ReadBackend for IocpReads {
                     }
                 }
             }
-            if queue.is_closed() {
-                self.poller.drain(queue);
-                if self.poller.in_flight.load(Ordering::SeqCst) == 0 {
-                    return;
-                }
+            if queue.is_closed() && !self.poller.may_serve(queue) && self.poller.in_flight.load(Ordering::SeqCst) == 0 {
+                return;
             }
         }
     }
@@ -565,6 +624,12 @@ impl IoRingReads {
         }
     }
 
+    /// Wakes the completion thread out of its wait.
+    fn post(&self) {
+        // SAFETY: the event is open.
+        unsafe { SetEvent(self.wake_event) };
+    }
+
     /// Pops up to `out.len()` completions. Call with the ring locked.
     fn pop(&self, ring: &Ring, out: &mut [IORING_CQE]) -> usize {
         let mut n = 0;
@@ -612,7 +677,7 @@ impl ReadBackend for IoRingReads {
     fn submit(&self, req: ReadRequest, more: bool) -> Option<ReadRequest> {
         let handle = match req.file.native() {
             Some(n) if n.owner == self.id => n.handle(),
-            _ => return Some(req),
+            _ => return self.poller.to_queue(req),
         };
         if req.len() > u32::MAX as usize {
             too_long(req);
@@ -620,7 +685,7 @@ impl ReadBackend for IoRingReads {
         }
         if self.poller.in_flight.fetch_add(1, Ordering::SeqCst) >= self.limit {
             self.poller.in_flight.fetch_sub(1, Ordering::SeqCst);
-            return Some(req);
+            return self.poller.to_queue(req);
         }
         let offset = req.offset();
         let (op, ptr, len) = self.pool.start(req);
@@ -654,14 +719,16 @@ impl ReadBackend for IoRingReads {
         if done == cqes.len() || (!more && self.poller.wake_for_submit()) {
             // More completions may wait, and the OS sets the event only when
             // one lands in an empty queue: hand over to the completion thread.
-            self.wake();
+            self.poller.asleep.store(false, Ordering::SeqCst);
+            self.post();
         }
         None
     }
 
     fn wake(&self) {
-        // SAFETY: the event is open.
-        unsafe { SetEvent(self.wake_event) };
+        if self.poller.wake_needed() {
+            self.post();
+        }
     }
 
     fn serve(&self, queue: &ReadQueue) {
@@ -682,18 +749,24 @@ impl ReadBackend for IoRingReads {
                 last_event = Instant::now();
                 continue;
             }
+            if self.poller.serve_one(queue) {
+                last_event = Instant::now();
+                continue;
+            }
             if self.poller.keep_polling(last_event) {
                 for _ in 0..8 {
                     std::hint::spin_loop();
                 }
                 continue;
             }
-            self.poller.drain(queue);
-            if queue.is_closed() && self.poller.in_flight.load(Ordering::SeqCst) == 0 {
+            let closed = queue.is_closed();
+            if closed && self.poller.in_flight.load(Ordering::SeqCst) == 0 {
                 return;
             }
-            let wait = if queue.is_closed() { CLOSING_WAIT_MS } else { INFINITE };
-            self.poller.asleep.store(true, Ordering::SeqCst);
+            if !self.poller.sleep(queue, closed) {
+                continue;
+            }
+            let wait = if closed { CLOSING_WAIT_MS } else { INFINITE };
             // SAFETY: two open events.
             unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, wait) };
             self.poller.asleep.store(false, Ordering::SeqCst);
