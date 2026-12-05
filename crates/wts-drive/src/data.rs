@@ -152,6 +152,10 @@ pub struct PhysicsSii {
     pub cabin_mass: f32,
     pub damping_scaling_front_factor: f32,
     pub damping_scaling_rear_factor: f32,
+    pub damping_scaling_trailer_factor: f32,
+    /// `fifth_wheel_pitch`, `fifth_wheel_roll`: truck to semi-trailer limits, degrees.
+    pub fifth_wheel_pitch: f32,
+    pub fifth_wheel_roll: f32,
     pub sway_bar_stiffness_factor: f32,
     pub thrust_characteristic_viscosity_factor: f32,
     pub transmission_viscosity_factor: f32,
@@ -203,7 +207,38 @@ pub struct TruckSpec {
     /// Box of the chassis model (model frame).
     pub body_min: [f32; 3],
     pub body_max: [f32; 3],
+    /// Fifth-wheel point of the chassis model (spec 8.3), model frame.
+    pub fifth_wheel: [f32; 3],
     /// Things the loader had to guess; shown by `drive_test`.
+    pub notes: Vec<String>,
+}
+
+/// A semi-trailer: chassis, axles and mass data (spec 1.6, 6.7, 8.3, 8.4).
+/// Positions are in the trailer chassis model frame, as for the truck.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrailerSpec {
+    pub chassis: String,
+    /// `chassis_mass` plus `body_mass` of the `trailer_def`, kg.
+    pub mass_kg: f32,
+    /// `gross_trailer_weight_limit`, kg: trailer plus cargo.
+    pub gross_limit_kg: f32,
+    /// Front axle first. None is powered or steered; `kerb_load_kg` is 0
+    /// (the static loads come from the lever rule of 6.7).
+    pub axles: Vec<AxleSpec>,
+    /// Coupling point of the trailer model (8.3).
+    pub kingpin: [f32; 3],
+    /// `cog_height`, metres (1.0 when the chassis has none).
+    pub cog_height: f32,
+    /// `cog_cargo_mass_min`, `cog_cargo_mass_max`, kg.
+    pub cog_cargo_mass: (f32, f32),
+    /// `cog_cargo_offset_min`, `cog_cargo_offset_max`, metres.
+    pub cog_cargo_offset: ([f32; 3], [f32; 3]),
+    /// `joint_yaw_limit`, `joint_pitch_limit`, `joint_roll_limit`, degrees,
+    /// when the chassis sets one inside 0..90.
+    pub joint_limits: [Option<f32>; 3],
+    pub suspension_class: SuspensionClass,
+    pub body_min: [f32; 3],
+    pub body_max: [f32; 3],
     pub notes: Vec<String>,
 }
 
@@ -219,6 +254,27 @@ fn num(u: &Unit, key: &str) -> Result<f32> {
 fn pair(text: &str) -> Option<(f32, f32)> {
     let (a, b) = text.trim().trim_start_matches('(').trim_end_matches(')').split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+fn triple(text: &str) -> Option<[f32; 3]> {
+    let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
+    let v = [it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?];
+    it.next().is_none().then_some(v)
+}
+
+fn suspension_class(chassis: &Unit) -> SuspensionClass {
+    match chassis.get("suspension_class").map_or("heavy", str::trim).trim_matches('"') {
+        "bus" => SuspensionClass::Bus,
+        "standard" => SuspensionClass::Standard,
+        "sport" => SuspensionClass::Sport,
+        _ => SuspensionClass::Heavy,
+    }
+}
+
+/// Radius and width of a tire, from its model's box.
+fn tire_size(vfs: &Vfs, model: &str) -> Result<(f32, f32)> {
+    let (min, max) = model_box(vfs, model)?;
+    Ok(((max[1] - min[1]).max(max[2] - min[2]) * 0.5, max[0] - min[0]))
 }
 
 fn nums(u: &Unit, key: &str) -> Vec<f32> {
@@ -511,6 +567,9 @@ impl TruckSpec {
             cabin_mass: f("cabin_mass", 650.0),
             damping_scaling_front_factor: f("damping_scaling_front_factor", 0.68),
             damping_scaling_rear_factor: f("damping_scaling_rear_factor", 1.25),
+            damping_scaling_trailer_factor: f("damping_scaling_trailer_factor", 0.35),
+            fifth_wheel_pitch: f("fifth_wheel_pitch", 20.0),
+            fifth_wheel_roll: f("fifth_wheel_roll", 3.0),
             sway_bar_stiffness_factor: f("sway_bar_stiffness_factor", 2.0),
             thrust_characteristic_viscosity_factor: f("thrust_characteristic_viscosity_factor", 1.0),
             transmission_viscosity_factor: f("transmission_viscosity_factor", 1.0),
@@ -528,11 +587,19 @@ impl TruckSpec {
 
         let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
         let lock = num(&chassis, "max_steering_angle").unwrap_or(40.0);
-        let suspension_class = match chassis.get("suspension_class").map_or("heavy", str::trim).trim_matches('"') {
-            "bus" => SuspensionClass::Bus,
-            "standard" => SuspensionClass::Standard,
-            "sport" => SuspensionClass::Sport,
-            _ => SuspensionClass::Heavy,
+        let suspension_class = suspension_class(&chassis);
+        // The truck-side coupling point: the spec leaves the locator's name
+        // open (8.3, section 9 row 20). The stock chassis models carry
+        // `hook_t<n>` locators over the rear axles; the first one is taken.
+        let mut hooks: Vec<(String, [f32; 3])> = locators(vfs, model, variant)?.into_iter().filter(|l| l.name.starts_with("hook_t")).map(|l| (l.name, l.pos)).collect();
+        hooks.sort_by(|a, b| a.0.cmp(&b.0));
+        let fifth_wheel = match hooks.first() {
+            Some(h) => h.1,
+            None => {
+                let rear: Vec<f32> = axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
+                notes.push("chassis model has no hook_t locator: fifth wheel put over the middle of the rear axles, 1.0 m up".into());
+                [0.0, 1.0, rear.iter().sum::<f32>() / rear.len().max(1) as f32]
+            }
         };
         Ok(TruckSpec {
             truck: choice.truck.to_string(),
@@ -551,6 +618,7 @@ impl TruckSpec {
             tank_liters: num(&chassis, "tank_size").unwrap_or(0.0),
             body_min,
             body_max,
+            fifth_wheel,
             notes,
         })
     }
@@ -563,5 +631,120 @@ impl TruckSpec {
         let front = steered.iter().copied().fold(f32::MAX, f32::min);
         let reference = if rear.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { rear.iter().sum::<f32>() / rear.len() as f32 };
         reference - front
+    }
+}
+
+
+/// Which trailer files to load: paths inside the game's file system.
+#[derive(Debug, Clone)]
+pub struct TrailerChoice<'a> {
+    /// The `accessory_chassis_data` file.
+    pub chassis: &'a str,
+    /// The `trailer_def` file.
+    pub definition: &'a str,
+    /// The `accessory_wheel_data` file of its tires.
+    pub tire: &'a str,
+}
+
+impl Default for TrailerChoice<'_> {
+    /// The stock 53 ft dry van (ATS).
+    fn default() -> Self {
+        TrailerChoice {
+            chassis: "def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii",
+            definition: "def/vehicle/trailer_defs/scs.box.single_53.dryvan.sii",
+            tire: "def/vehicle/trailer_wheel/r_tire/1.sii",
+        }
+    }
+}
+
+impl TrailerSpec {
+    /// Reads a stock semi-trailer from the game files behind `vfs`.
+    ///
+    /// Sources: the SCS modding wiki pages for `trailer_def` and
+    /// `accessory_chassis_data`
+    /// (<https://modding.scssoft.com/wiki/Documentation/Engine/Units/trailer_def>,
+    /// <https://modding.scssoft.com/wiki/Documentation/Engine/Units/accessory_chassis_data>).
+    pub fn load(vfs: &Vfs, choice: &TrailerChoice<'_>) -> Result<TrailerSpec> {
+        let mut notes = Vec::new();
+        let def = unit(vfs, choice.definition, "trailer_def")?;
+        let chassis = unit(vfs, choice.chassis, "accessory_chassis_data")?;
+        let model = chassis.get("model").with_context(|| format!("{}: no model", choice.chassis))?;
+        let variant = chassis.get("variant").unwrap_or("default");
+        let (body_min, body_max) = model_box(vfs, model)?;
+        let tire = unit(vfs, choice.tire, "accessory_wheel_data")?;
+        let (radius, width) = tire_size(vfs, tire.get("model").with_context(|| format!("{}: no model", choice.tire))?)?;
+
+        // Wheels: `wheel_r_<n>` locators of the chassis model, and those of
+        // each `axle_model[]` hung on the chassis model's `axle_<i>` locator.
+        let own = locators(vfs, model, variant)?;
+        let mut wheels: Vec<[f32; 3]> = own.iter().filter(|l| l.name.starts_with("wheel_r_")).map(|l| l.pos).collect();
+        for (i, axle_model) in chassis.all("axle_model").enumerate() {
+            let name = format!("axle_{i}");
+            let at = own.iter().find(|l| l.name == name).with_context(|| format!("{model}: no {name} locator"))?.pos;
+            for l in locators(vfs, axle_model.trim().trim_matches('"'), "default")?.iter().filter(|l| l.name.starts_with("wheel_r_")) {
+                wheels.push([at[0] + l.pos[0], at[1] + l.pos[1], at[2] + l.pos[2]]);
+            }
+        }
+        if chassis.get("axle_model_sliding_limits").is_some() {
+            notes.push("sliding axle group left where the model puts it".into());
+        }
+        // Pair left and right wheels by their place along the trailer.
+        wheels.sort_by(|a, b| a[2].total_cmp(&b[2]).then(a[0].total_cmp(&b[0])));
+        ensure!(!wheels.is_empty() && wheels.len() % 2 == 0, "{model}: {} wheel locators", wheels.len());
+        let residual = nums(&chassis, "residual_travel");
+        let damping = nums(&chassis, "suspension_damping_factor");
+        let mut axles = Vec::new();
+        for (i, p) in wheels.chunks(2).enumerate() {
+            ensure!((p[0][2] - p[1][2]).abs() < 0.05, "{model}: wheel locators do not pair into axles");
+            axles.push(AxleSpec {
+                z: (p[0][2] + p[1][2]) * 0.5,
+                y: (p[0][1] + p[1][1]) * 0.5,
+                half_track: (p[0][0] - p[1][0]).abs() * 0.5,
+                radius,
+                width,
+                dual: width > 0.45,
+                powered: false,
+                steered: false,
+                kerb_load_kg: 0.0,
+                residual_travel: residual.get(i).copied().unwrap_or(0.1),
+                damping_factor: damping.get(i).copied(),
+                brake_rotor_diameter: None,
+                disc_brake: false,
+            });
+        }
+
+        // The trailer-side coupling point (8.3): the `hook<n>` locator
+        // nearest the front of the chassis model.
+        let kingpin = own
+            .iter()
+            .filter(|l| l.name.starts_with("hook") && l.name[4..].chars().all(|c| c.is_ascii_digit()))
+            .min_by(|a, b| a.pos[2].total_cmp(&b.pos[2]))
+            .map(|l| l.pos)
+            .with_context(|| format!("{model}: no hook locator for the coupling point"))?;
+        ensure!(kingpin[2] < axles[0].z, "{model}: coupling point behind the first axle");
+
+        let limit = |key: &str| num(&chassis, key).ok().filter(|v| (0.0..=90.0).contains(v));
+        let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
+        let offset = |key: &str, d: [f32; 3]| chassis.get(key).and_then(triple).unwrap_or(d);
+        Ok(TrailerSpec {
+            chassis: chassis.name.clone(),
+            mass_kg: num(&def, "chassis_mass").or_else(|_| num(&chassis, "trailer_mass")).unwrap_or(7000.0) + num(&def, "body_mass").unwrap_or(0.0),
+            gross_limit_kg: num(&def, "gross_trailer_weight_limit").unwrap_or(0.0),
+            axles,
+            kingpin,
+            cog_height: if cog < 0.0 { 1.0 } else { cog },
+            cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(0.0)),
+            cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
+            joint_limits: [limit("joint_yaw_limit"), limit("joint_pitch_limit"), limit("joint_roll_limit")],
+            suspension_class: suspension_class(&chassis),
+            body_min,
+            body_max,
+            notes,
+        })
+    }
+
+    /// The heaviest cargo the trailer may carry, kg.
+    pub fn max_cargo_kg(&self) -> f32 {
+        (self.gross_limit_kg - self.mass_kg).max(0.0)
     }
 }

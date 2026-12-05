@@ -12,6 +12,12 @@
 //!    until the speed stops rising (top speed).
 //! 3. `brake`: level strip. Up to 60 mph, then full brake to a stop.
 //! 4. `circle`: level strip. 20 mph, then steering held for a 30 m radius.
+//! 5. `lane`: level strip. 45 mph, then 12 ft to the left in 3 s.
+//!
+//! Scenarios 1 and 3 to 5 run three times: truck alone, with the stock 53 ft
+//! box trailer loaded to its weight limit, and with it empty. The trailer
+//! runs also check the coupling (the two coupling points stay together, no
+//! jackknife) and that the wheels of both carry the whole weight at rest.
 //!
 //! Every tick of every scenario is checked for a blow-up (a value that is not
 //! finite, or the truck far above the ground), for falling through the ground,
@@ -33,7 +39,7 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use wts_cook::Store;
 use wts_drive::collision::{CollisionView, CollisionWorld, SectorCollision, sector_of};
 use wts_drive::truck::SteeringMode;
-use wts_drive::{SUBSTEPS, TICK_HZ, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
+use wts_drive::{SUBSTEPS, TICK_HZ, TrailerChoice, TrailerSpec, TrailerState, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_input::{Controls, InputLog, InputPlayer};
@@ -213,10 +219,23 @@ enum Kind {
     Straight,
     Brake,
     Circle,
+    Lane,
+}
+
+/// A truck, alone or with a trailer and its cargo.
+#[derive(Clone, Copy)]
+struct Rig<'a> {
+    name: &'static str,
+    spec: &'a TruckSpec,
+    trailer: Option<(&'a TrailerSpec, f32)>,
+    /// Everything on the road, kg.
+    mass: f32,
 }
 
 struct Recorded {
+    rig: usize,
     kind: Kind,
+    on_map: bool,
     position: [f64; 3],
     heading: [f64; 2],
     log: InputLog,
@@ -232,25 +251,31 @@ struct Health {
     low: f32,
     high: f32,
     body_touched: u64,
+    trailer_touched: u64,
+    /// Largest distance between the fifth wheel and the trailer's coupling point, metres.
+    max_gap: f32,
     first_bad: Option<String>,
 }
 
-/// Runs a truck until `input` returns None. Returns the log and the hash.
+/// Runs a rig until `input` returns None. Returns the log and the hash.
 #[allow(clippy::too_many_arguments)]
 fn simulate(
     ground: &mut dyn Ground,
-    spec: &TruckSpec,
+    rig: &Rig<'_>,
     kind: Kind,
     position: [f64; 3],
     heading: [f64; 2],
     mut input: impl FnMut(&TruckState) -> Option<Controls>,
-    mut observe: impl FnMut(&TruckState),
+    mut observe: impl FnMut(&TruckState, Option<&TrailerState>),
     health: &mut Health,
     mut timing: Option<&mut Vec<u32>>,
 ) -> (InputLog, u64) {
-    let mut truck = Truck::new(spec.clone(), Tuning::default(), position, heading);
-    if kind == Kind::Circle {
-        // The circle holds a road-wheel angle, so it steers like a steering wheel.
+    let mut truck = Truck::new(rig.spec.clone(), Tuning::default(), position, heading);
+    if let Some((trailer, cargo)) = rig.trailer {
+        truck.attach_trailer(trailer.clone(), cargo);
+    }
+    if matches!(kind, Kind::Circle | Kind::Lane) {
+        // These hold or follow a road-wheel angle, so they steer like a steering wheel.
         truck.set_steering_mode(SteeringMode::Absolute);
     }
     let mut log = InputLog::new(TICK_HZ);
@@ -267,10 +292,11 @@ fn simulate(
         if let Some(t) = timing.as_deref_mut() {
             t.push(ns.min(u128::from(u32::MAX)) as u32);
         }
+        let trailer = truck.trailer_state();
         let p = state.position;
         let finite = p.iter().all(|v| v.is_finite()) && state.velocity.iter().chain(&state.angular_velocity).chain(&state.orientation).all(|v| v.is_finite()) && state.rpm.is_finite();
         let height = view.cast([p[0], p[1] + 3.0, p[2]], [0.0, -1.0, 0.0], 50.0).map(|h| h.distance - 3.0);
-        let bad = if !finite {
+        let mut bad = if !finite {
             Some("a value that is not finite")
         } else if height.is_none_or(|h| h < -0.3) {
             Some("fell through the ground")
@@ -279,19 +305,329 @@ fn simulate(
         } else {
             None
         };
+        if let Some(t) = &trailer {
+            let finite = t.position.iter().all(|v| v.is_finite()) && t.velocity.iter().chain(&t.angular_velocity).chain(&t.orientation).chain(&t.articulation).all(|v| v.is_finite());
+            let up = (Quat::from_array(t.orientation) * Vec3::Y).y;
+            if bad.is_none() {
+                bad = if !finite {
+                    Some("a trailer value that is not finite")
+                } else if t.pivot_gap > 0.05 {
+                    Some("the coupling pulled apart (over 5 cm)")
+                } else if up < 0.5 {
+                    Some("the trailer went over (leaning past 60 degrees)")
+                } else {
+                    None
+                };
+            }
+            health.max_gap = health.max_gap.max(t.pivot_gap);
+            health.trailer_touched += u64::from(t.flags & 1 != 0);
+        }
         if let Some(h) = height {
             (health.low, health.high) = (health.low.min(h), health.high.max(h));
         }
         health.body_touched += u64::from(state.flags & 4 != 0);
         if let (Some(b), None) = (bad, &health.first_bad) {
-            health.first_bad = Some(format!("{kind:?} at {:.2} s: {b}", state.tick as f32 / HZ as f32));
+            health.first_bad = Some(format!("{}, {kind:?} at {:.2} s: {b}", rig.name, state.tick as f32 / HZ as f32));
         }
         if bad.is_some() {
             break;
         }
-        observe(&state);
+        observe(&state, trailer.as_ref());
     }
     (log, truck.replay_hash().0)
+}
+
+/// Throttle that brings the rig to a speed and holds it there: a share of the
+/// speed error plus its running sum, so a loaded rig reaches the speed too.
+/// The sum only runs while the pedal is between its stops.
+fn cruise(error: f32, base: f32, hold: &mut f32) -> f32 {
+    let wanted = 0.5 * error + base + *hold;
+    if (0.0..1.0).contains(&wanted) || (wanted >= 1.0 && error < 0.0) || (wanted < 0.0 && error > 0.0) {
+        *hold = (*hold + 0.3 * error / HZ as f32).clamp(0.0, 1.0);
+    }
+    wanted.clamp(0.0, 1.0)
+}
+
+/// What the accelerate-then-brake run measured.
+struct BrakeOut {
+    t30: Option<f32>,
+    t60: Option<f32>,
+    d60: f64,
+    shifts: usize,
+    stopped: bool,
+    d: f64,
+    t: f32,
+    g: f32,
+    from: f32,
+    yaw_dev: f32,
+    min_ratio: f32,
+    min_ratio_trailer: f32,
+    /// Largest angle between truck and trailer while braking, degrees.
+    max_fold: f32,
+    /// Mean of the tires' viscous slip force over the stop, as a share of the weight.
+    viscous_g: f64,
+}
+
+/// Level strip: full throttle to 60 mph, then full brake to a stop.
+fn brake_run(rig: &Rig<'_>, health: &mut Health, timing: Option<&mut Vec<u32>>) -> (BrakeOut, InputLog, u64) {
+    let mut pad = Pad::new();
+    let spec = rig.spec;
+    let give_up = if rig.trailer.is_some() { 400 } else { 180 } * HZ;
+    let (mut phase, mut done_tick) = (0, 0u64);
+    let (mut brake_tick, mut brake_pos, mut brake_speed, mut brake_fwd) = (0u64, PAD_START, 0.0f32, Vec3::NEG_Z);
+    let (mut stop_pos, mut stop_tick, mut yaw_dev, mut min_ratio) = (PAD_START, 0u64, 0.0f32, 1.0f32);
+    let (mut t30, mut t60, mut d60, mut gear, mut shifts) = (None, None, 0.0f64, 0, 0usize);
+    let (mut min_ratio_trailer, mut max_fold, mut viscous, mut braked) = (1.0f32, 0.0f32, 0.0f64, 0u32);
+    let c_x = 0.1 * spec.physics.slip[0];
+    let (log, hash) = simulate(
+        &mut pad,
+        rig,
+        Kind::Brake,
+        PAD_START,
+        [0.0, -1.0],
+        |s| {
+            if phase == 0 && (s.speed >= 60.0 * MPH || s.tick > give_up) {
+                phase = 1;
+            }
+            if phase == 1 && s.speed < 0.05 {
+                (phase, done_tick) = (2, s.tick);
+            }
+            match phase {
+                0 => Some(Controls { throttle: 1.0, ..Controls::default() }),
+                1 => Some(Controls { brake: 1.0, ..Controls::default() }),
+                _ => (s.tick < done_tick + HZ).then_some(Controls { brake: 1.0, ..Controls::default() }),
+            }
+        },
+        |s, trailer| {
+            if s.brake < 0.5 {
+                let t = s.tick as f32 / HZ as f32;
+                if s.gear != gear {
+                    shifts += 1;
+                    gear = s.gear;
+                }
+                if t30.is_none() && s.speed >= 30.0 * MPH {
+                    t30 = Some(t);
+                }
+                if t60.is_none() && s.speed >= 60.0 * MPH {
+                    (t60, d60) = (Some(t), dist(PAD_START, s.position));
+                }
+                // The state before the first braked tick is where braking starts.
+                (brake_tick, brake_pos, brake_speed, brake_fwd) = (s.tick, s.position, s.speed, quat(s) * Vec3::NEG_Z);
+            } else if s.speed.abs() >= 0.05 && stop_tick == 0 {
+                stop_pos = s.position;
+                yaw_dev = yaw_dev.max((quat(s) * Vec3::NEG_Z).dot(brake_fwd).clamp(-1.0, 1.0).acos().to_degrees());
+                let mut force = 0.0f32;
+                for i in 0..s.wheel_count as usize {
+                    let r = spec.axles[i / 2].radius;
+                    force += c_x * s.wheel_load[i] * (s.speed - s.wheel_speed[i] * r).abs();
+                    if s.speed > 3.0 {
+                        min_ratio = min_ratio.min(s.wheel_speed[i] * r / s.speed);
+                    }
+                }
+                if let (Some(t), Some((ts, _))) = (trailer, rig.trailer) {
+                    for i in 0..t.wheel_count as usize {
+                        let r = ts.axles[i / 2].radius;
+                        force += c_x * t.wheel_load[i] * (s.speed - t.wheel_speed[i] * r).abs();
+                        if s.speed > 3.0 {
+                            min_ratio_trailer = min_ratio_trailer.min(t.wheel_speed[i] * r / s.speed);
+                        }
+                    }
+                    max_fold = max_fold.max(t.articulation[0].abs().to_degrees());
+                }
+                viscous += f64::from(force / (rig.mass * 9.81));
+                braked += 1;
+            } else if stop_tick == 0 {
+                (stop_pos, stop_tick) = (s.position, s.tick);
+            }
+        },
+        health,
+        timing,
+    );
+    let d = dist(brake_pos, stop_pos);
+    let out = BrakeOut {
+        t30,
+        t60,
+        d60,
+        shifts,
+        stopped: stop_tick > 0,
+        d,
+        t: stop_tick.saturating_sub(brake_tick) as f32 / HZ as f32,
+        g: if d > 0.0 { brake_speed * brake_speed / (2.0 * d as f32 * 9.81) } else { 0.0 },
+        from: brake_speed,
+        yaw_dev,
+        min_ratio,
+        min_ratio_trailer,
+        max_fold,
+        viscous_g: viscous / f64::from(braked.max(1)),
+    };
+    (out, log, hash)
+}
+
+/// What the circle run measured over the last 10 s of the turn.
+struct CircleOut {
+    n: u32,
+    v: f64,
+    lat_g: f64,
+    held: f64,
+    slide: f64,
+    lean: f32,
+    trailer_lean: f32,
+    /// Mean angle between truck and trailer, degrees.
+    fold: f64,
+}
+
+/// Level strip: 20 mph, then the steering held for a 30 m radius for 30 s.
+fn circle_run(rig: &Rig<'_>, steer: f32, health: &mut Health, timing: Option<&mut Vec<u32>>) -> (CircleOut, InputLog, u64) {
+    let mut pad = Pad::new();
+    let target = 20.0 * MPH;
+    let turn_tick = Cell::new(0u64);
+    let mut hold = 0.0f32;
+    let mut n = 0u32;
+    let (mut sum_v, mut sum_yaw, mut min_up, mut sum_slide) = (0.0f64, 0.0f64, 1.0f32, 0.0f64);
+    let (mut trailer_up, mut sum_fold) = (1.0f32, 0.0f64);
+    let (log, hash) = simulate(
+        &mut pad,
+        rig,
+        Kind::Circle,
+        PAD_START,
+        [0.0, -1.0],
+        |s| {
+            if turn_tick.get() == 0 && s.speed >= target {
+                turn_tick.set(s.tick.max(1));
+            }
+            if s.tick > 240 * HZ || (turn_tick.get() > 0 && s.tick >= turn_tick.get() + 30 * HZ) {
+                return None;
+            }
+            let throttle = cruise(target - s.speed, 0.1, &mut hold);
+            Some(Controls { throttle, steer: if turn_tick.get() > 0 { steer } else { 0.0 }, ..Controls::default() })
+        },
+        |s, trailer| {
+            let q = quat(s);
+            min_up = min_up.min((q * Vec3::Y).y);
+            if let Some(t) = trailer {
+                trailer_up = trailer_up.min((Quat::from_array(t.orientation) * Vec3::Y).y);
+            }
+            // The last 10 s of the 30 s turn.
+            if turn_tick.get() > 0 && s.tick >= turn_tick.get() + 20 * HZ {
+                n += 1;
+                sum_v += f64::from(s.speed);
+                sum_yaw += f64::from(s.angular_velocity[1]);
+                sum_slide += f64::from(Vec3::from(s.velocity).dot(q * Vec3::X));
+                sum_fold += trailer.map_or(0.0, |t| f64::from(t.articulation[0].to_degrees()));
+            }
+        },
+        health,
+        timing,
+    );
+    let k = f64::from(n.max(1));
+    let (v, yaw) = (sum_v / k, (sum_yaw / k).abs());
+    let out = CircleOut {
+        n,
+        v,
+        lat_g: v * yaw / 9.81,
+        held: if yaw > 1e-6 { v / yaw } else { f64::INFINITY },
+        slide: sum_slide / k,
+        lean: min_up.clamp(-1.0, 1.0).acos().to_degrees(),
+        trailer_lean: trailer_up.clamp(-1.0, 1.0).acos().to_degrees(),
+        fold: sum_fold / k,
+    };
+    (out, log, hash)
+}
+
+/// Width of the lane change, metres (12 ft), and the time its path takes.
+const LANE_SHIFT: f64 = 3.6576;
+const LANE_SECONDS: f32 = 3.0;
+
+/// What the lane change measured.
+struct LaneOut {
+    started: bool,
+    /// Sideways distance from the new lane's line at the end, metres.
+    end_error: f64,
+    overshoot: f64,
+    peak_g: f32,
+    low_speed: f32,
+    lean: f32,
+    trailer_lean: f32,
+    /// Largest angle between truck and trailer, and the one left at the end, degrees.
+    max_fold: f32,
+    end_fold: f32,
+    /// Largest trailer yaw rate over the truck's.
+    amplification: f32,
+}
+
+/// Level strip: 45 mph, then one lane to the left along a smooth 3 s path,
+/// steered by a fixed look-ahead rule, and 9 s more to settle.
+fn lane_run(rig: &Rig<'_>, steer_limit: f32, health: &mut Health, timing: Option<&mut Vec<u32>>) -> (LaneOut, InputLog, u64) {
+    let mut pad = Pad::new();
+    let target = 45.0 * MPH;
+    let start_tick = Cell::new(0u64);
+    let total = (LANE_SECONDS as u64 + 9) * HZ;
+    let mut hold = 0.0f32;
+    // Where the path is at a tick: sideways, metres from the start line (left is -X).
+    let path = |tick: u64| {
+        let u = f64::from(((tick - start_tick.get()) as f32 / HZ as f32 / LANE_SECONDS).clamp(0.0, 1.0));
+        -LANE_SHIFT * u * u * (3.0 - 2.0 * u)
+    };
+    let (mut end_x, mut low_x, mut peak_g, mut low_speed) = (0.0f64, 0.0f64, 0.0f32, f32::MAX);
+    let (mut min_up, mut trailer_up, mut max_fold, mut end_fold) = (1.0f32, 1.0f32, 0.0f32, 0.0f32);
+    let (mut peak_truck, mut peak_trailer) = (0.0f32, 0.0f32);
+    let (log, hash) = simulate(
+        &mut pad,
+        rig,
+        Kind::Lane,
+        PAD_START,
+        [0.0, -1.0],
+        |s| {
+            if start_tick.get() == 0 && s.speed >= target {
+                start_tick.set(s.tick.max(1));
+            }
+            if s.tick > 400 * HZ || (start_tick.get() > 0 && s.tick >= start_tick.get() + total) {
+                return None;
+            }
+            let throttle = cruise(target - s.speed, 0.2, &mut hold);
+            let mut steer = 0.0;
+            if start_tick.get() > 0 {
+                // Aim at the path 15 m ahead; steer by the heading error.
+                let fwd = quat(s) * Vec3::NEG_Z;
+                let heading = fwd.x.atan2(-fwd.z);
+                let aim = ((path(s.tick + (15.0 / s.speed.max(5.0) * HZ as f32) as u64) - (s.position[0] - PAD_START[0])) / 15.0).atan() as f32;
+                steer = (1.5 * (aim - heading)).clamp(-0.3, 0.3) / steer_limit;
+            }
+            Some(Controls { throttle, steer, ..Controls::default() })
+        },
+        |s, trailer| {
+            if start_tick.get() == 0 || s.tick < start_tick.get() {
+                return;
+            }
+            let x = s.position[0] - PAD_START[0];
+            (end_x, low_x) = (x, low_x.min(x));
+            peak_g = peak_g.max((s.speed * s.angular_velocity[1]).abs() / 9.81);
+            low_speed = low_speed.min(s.speed);
+            min_up = min_up.min((quat(s) * Vec3::Y).y);
+            peak_truck = peak_truck.max(s.angular_velocity[1].abs());
+            if let Some(t) = trailer {
+                trailer_up = trailer_up.min((Quat::from_array(t.orientation) * Vec3::Y).y);
+                end_fold = t.articulation[0].to_degrees();
+                max_fold = max_fold.max(end_fold.abs());
+                peak_trailer = peak_trailer.max(t.angular_velocity[1].abs());
+            }
+        },
+        health,
+        timing,
+    );
+    let out = LaneOut {
+        started: start_tick.get() > 0,
+        end_error: end_x + LANE_SHIFT,
+        overshoot: (-LANE_SHIFT - low_x).max(0.0),
+        peak_g,
+        low_speed,
+        lean: min_up.clamp(-1.0, 1.0).acos().to_degrees(),
+        trailer_lean: trailer_up.clamp(-1.0, 1.0).acos().to_degrees(),
+        max_fold,
+        end_fold,
+        amplification: if peak_truck > 0.0 { peak_trailer / peak_truck } else { 0.0 },
+    };
+    (out, log, hash)
 }
 
 fn quat(s: &TruckState) -> Quat {
@@ -304,14 +640,14 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// One line of the result table.
 struct Row {
-    check: &'static str,
+    check: String,
     measured: String,
     limit: String,
     pass: Option<bool>,
 }
 
-fn row(check: &'static str, measured: String, limit: &str, pass: Option<bool>) -> Row {
-    Row { check, measured, limit: limit.to_string(), pass }
+fn row(check: impl Into<String>, measured: String, limit: &str, pass: Option<bool>) -> Row {
+    Row { check: check.into(), measured, limit: limit.to_string(), pass }
 }
 
 /// The points of a bench route file and its map name.
@@ -370,6 +706,7 @@ fn main() -> Result<()> {
         println!("  note: {n}");
     }
 
+    let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::default())?;
     let (points, map_name) = route_points(&route_path)?;
     let shared = Shared { defs: Arc::new(WorldDefs::load(&vfs)), vfs, cook, cache, map: map_name };
     let mut rows: Vec<Row> = Vec::new();
@@ -385,6 +722,32 @@ fn main() -> Result<()> {
         allocations() - before
     };
     println!("  mass on the road {:.0} kg (kerb, fuel, cabin)", probe.mass());
+    println!("  fifth wheel at z {:+.2} m, {:.2} m up", spec.fifth_wheel[2], spec.fifth_wheel[1]);
+
+    // The trailer, full to its weight limit and empty.
+    let full = trailer_spec.max_cargo_kg();
+    println!(
+        "trailer {}: {:.0} kg empty, limit {:.0} kg (cargo up to {full:.0} kg), coupling point at z {:+.2} m, {:.2} m up",
+        trailer_spec.chassis, trailer_spec.mass_kg, trailer_spec.gross_limit_kg, trailer_spec.kingpin[2], trailer_spec.kingpin[1]
+    );
+    for a in &trailer_spec.axles {
+        println!("  axle z {:+.2} m, half track {:.2} m, tire radius {:.3} m, travel left {:.3} m{}", a.z, a.half_track, a.radius, a.residual_travel, if a.dual { ", dual" } else { "" });
+    }
+    for n in &trailer_spec.notes {
+        println!("  note: {n}");
+    }
+    let rigs = [
+        Rig { name: "no trailer", spec: &spec, trailer: None, mass: probe.mass() },
+        Rig { name: "loaded trailer", spec: &spec, trailer: Some((&trailer_spec, full)), mass: probe.mass() + trailer_spec.mass_kg + full },
+        Rig { name: "empty trailer", spec: &spec, trailer: Some((&trailer_spec, 0.0)), mass: probe.mass() + trailer_spec.mass_kg },
+    ];
+    let mut coupled = Truck::new(spec.clone(), Tuning::default(), PAD_START, [0.0, -1.0]);
+    for rig in &rigs[1..] {
+        coupled.attach_trailer(trailer_spec.clone(), rig.trailer.map_or(0.0, |t| t.1));
+        println!("  {}: {:.0} kg on the road, {:.0} kg of it trailer and cargo, {:.0} kg on the fifth wheel at rest (lever rule)", rig.name, rig.mass, coupled.trailer_mass(), coupled.fifth_wheel_load());
+    }
+    let trailer_limits: Vec<(f32, f32)> = (0..trailer_spec.axles.len() * 2).filter_map(|i| coupled.trailer_suspension_limits(i)).collect();
+    drop(coupled);
 
     // The map start: on the route, set down on the ground found under it.
     let mut map = Map::open(&shared, workers)?;
@@ -398,20 +761,20 @@ fn main() -> Result<()> {
     };
     let map_start = [p0[0], ground_y + 0.05, p0[2]];
     println!("route start: point {at} at ({:.1}, {:.1}, {:.1}), ground at y {:.2}", p0[0], p0[1], p0[2], ground_y);
+    let limits: Vec<(f32, f32)> = (0..spec.axles.len() * 2).map(|i| probe.suspension_limits(i)).collect();
 
     // 1. Rest on the road.
     {
-        let limits: Vec<(f32, f32)> = (0..spec.axles.len() * 2).map(|i| probe.suspension_limits(i)).collect();
         let (mut settle_tick, mut at_2s, mut at_end) = (0u64, map_start, map_start);
         let (mut worst_margin, mut travel) = (f32::MAX, (f32::MAX, f32::MIN));
         let (log, hash) = simulate(
             &mut map,
-            &spec,
+            &rigs[0],
             Kind::Rest,
             map_start,
             heading,
             |s| (s.tick < 30 * HZ).then_some(Controls { parking_brake: true, ..Controls::default() }),
-            |s| {
+            |s, _| {
                 if Vec3::from(s.velocity).length() > 0.01 {
                     settle_tick = s.tick;
                 }
@@ -440,7 +803,7 @@ fn main() -> Result<()> {
             Some(worst_margin > 0.0),
         ));
         rows.push(row("rest: drift from 2 s to 30 s", format!("{drift_cm:.3} cm"), "< 1 cm", Some(drift_cm < 1.0)));
-        recorded.push(Recorded { kind: Kind::Rest, position: map_start, heading, log, hash });
+        recorded.push(Recorded { rig: 0, kind: Kind::Rest, on_map: true, position: map_start, heading, log, hash });
     }
     drop(map.finish());
 
@@ -456,9 +819,11 @@ fn main() -> Result<()> {
         let mut shifts: Vec<(f32, i32, i32)> = Vec::new();
         let (mut gear, mut max_slip, mut top, mut top_rpm, mut top_gear) = (0, 0.0f32, 0.0f32, 0.0f32, 0);
         let (mut sample, mut done, mut end_t) = (0.0f32, false, 0.0f32);
+        // The launch: engine speed the tick before first gear is dropped, and the lowest in the first 3 s.
+        let (mut last_rpm, mut drop_at, mut low_rpm) = (0.0f32, None, f32::MAX);
         let (log, hash) = simulate(
             &mut pad,
-            &spec,
+            &rigs[0],
             Kind::Straight,
             PAD_START,
             [0.0, -1.0],
@@ -473,15 +838,23 @@ fn main() -> Result<()> {
                 }
                 (!done).then_some(Controls { throttle: 1.0, ..Controls::default() })
             },
-            |s| {
+            |s, _| {
                 if s.tick == launch {
                     (launch_pos, gear) = (s.position, s.gear);
                 }
                 if s.tick <= launch {
+                    last_rpm = s.rpm;
                     return;
                 }
                 let t = (s.tick - launch) as f32 / HZ as f32;
                 end_t = t;
+                if t < 3.0 {
+                    low_rpm = low_rpm.min(s.rpm);
+                    if drop_at.is_none() && gear > 0 && s.gear == 0 {
+                        drop_at = Some((t, last_rpm));
+                    }
+                }
+                last_rpm = s.rpm;
                 if s.gear != gear {
                     shifts.push((t, gear, s.gear));
                     gear = s.gear;
@@ -518,135 +891,265 @@ fn main() -> Result<()> {
             "reported; speed gain under 0.05 m/s in 10 s",
             Some(end_t < 399.0),
         ));
-        recorded.push(Recorded { kind: Kind::Straight, position: PAD_START, heading: [0.0, -1.0], log, hash });
+        let idle = spec.engine.rpm_idle;
+        rows.push(row(
+            "launch: first gear dropped to neutral (spec 4.8 stopping rule against its anti-stall rule)",
+            match drop_at {
+                Some((t, rpm)) => format!(
+                    "dropped at {t:.2} s with the engine at {rpm:.0} rpm; lowest in the first 3 s {low_rpm:.0} rpm; neutral rule fires under 0.8 x idle = {:.0} rpm, the clutch stops closing only at idle - 200 = {:.0} rpm",
+                    0.8 * idle,
+                    idle - 200.0
+                ),
+                None => format!("no drop; lowest engine speed in the first 3 s {low_rpm:.0} rpm (neutral rule under {:.0} rpm)", 0.8 * idle),
+            },
+            "reported",
+            None,
+        ));
+        recorded.push(Recorded { rig: 0, kind: Kind::Straight, on_map: false, position: PAD_START, heading: [0.0, -1.0], log, hash });
     }
 
     // 3. Up to 60 mph, then full brake to a stop.
     {
-        let mut pad = Pad::new();
-        let (mut phase, mut done_tick) = (0, 0u64);
-        let (mut brake_tick, mut brake_pos, mut brake_speed, mut brake_fwd) = (0u64, PAD_START, 0.0f32, Vec3::NEG_Z);
-        let (mut stop_pos, mut stop_tick, mut yaw_dev, mut min_ratio) = (PAD_START, 0u64, 0.0f32, 1.0f32);
-        let (log, hash) = simulate(
-            &mut pad,
-            &spec,
-            Kind::Brake,
-            PAD_START,
-            [0.0, -1.0],
-            |s| {
-                if phase == 0 && (s.speed >= 60.0 * MPH || s.tick > 180 * HZ) {
-                    phase = 1;
-                }
-                if phase == 1 && s.speed < 0.05 {
-                    (phase, done_tick) = (2, s.tick);
-                }
-                match phase {
-                    0 => Some(Controls { throttle: 1.0, ..Controls::default() }),
-                    1 => Some(Controls { brake: 1.0, ..Controls::default() }),
-                    _ => (s.tick < done_tick + HZ).then_some(Controls { brake: 1.0, ..Controls::default() }),
-                }
-            },
-            |s| {
-                if s.brake < 0.5 {
-                    // The state before the first braked tick is where braking starts.
-                    (brake_tick, brake_pos, brake_speed, brake_fwd) = (s.tick, s.position, s.speed, quat(s) * Vec3::NEG_Z);
-                } else if s.speed.abs() >= 0.05 && stop_tick == 0 {
-                    stop_pos = s.position;
-                    yaw_dev = yaw_dev.max((quat(s) * Vec3::NEG_Z).dot(brake_fwd).clamp(-1.0, 1.0).acos().to_degrees());
-                    if s.speed > 3.0 {
-                        for i in 0..s.wheel_count as usize {
-                            min_ratio = min_ratio.min(s.wheel_speed[i] * spec.axles[i / 2].radius / s.speed);
-                        }
-                    }
-                } else if stop_tick == 0 {
-                    (stop_pos, stop_tick) = (s.position, s.tick);
-                }
-            },
-            &mut health,
-            Some(&mut tick_ns),
-        );
-        let d = dist(brake_pos, stop_pos);
-        let t = stop_tick.saturating_sub(brake_tick) as f32 / HZ as f32;
-        let g = if d > 0.0 { brake_speed * brake_speed / (2.0 * d as f32 * 9.81) } else { 0.0 };
+        let (b, log, hash) = brake_run(&rigs[0], &mut health, Some(&mut tick_ns));
         rows.push(row(
             "brake: full brake from 60 mph to a stop, no trailer",
-            format!("{:.0} ft ({d:.1} m) in {t:.2} s from {:.1} mph; mean {g:.2} g; heading change {yaw_dev:.2} deg; lowest wheel speed over road speed {min_ratio:.2}", d * FT, brake_speed / MPH),
+            format!(
+                "{:.0} ft ({:.1} m) in {:.2} s from {:.1} mph; mean {:.2} g; heading change {:.2} deg; lowest wheel speed over road speed {:.2}",
+                b.d * FT,
+                b.d,
+                b.t,
+                b.from / MPH,
+                b.g,
+                b.yaw_dev,
+                b.min_ratio
+            ),
             "reported; stops, heading within 5 deg",
-            Some(stop_tick > 0 && brake_speed >= 59.0 * MPH && yaw_dev < 5.0),
+            Some(b.stopped && b.from >= 59.0 * MPH && b.yaw_dev < 5.0),
         ));
-        recorded.push(Recorded { kind: Kind::Brake, position: PAD_START, heading: [0.0, -1.0], log, hash });
+        recorded.push(Recorded { rig: 0, kind: Kind::Brake, on_map: false, position: PAD_START, heading: [0.0, -1.0], log, hash });
+
+        // Where the deceleration comes from: the same stop with the tire's
+        // viscous slip term (spec 5.3, c = 0.1 s/m x slip_*_factor) taken out.
+        let mut no_slip_term = spec.clone();
+        no_slip_term.physics.slip = [0.0, 0.0];
+        let mut apart = Health { low: f32::MAX, high: f32::MIN, ..Health::default() };
+        let (z, _, _) = brake_run(&Rig { name: "no viscous term", spec: &no_slip_term, ..rigs[0] }, &mut apart, None);
+        let (mu_s, mu_k) = (Tuning::default().mu_static[0], Tuning::default().mu_kinetic[0]);
+        rows.push(row(
+            "brake: where the deceleration comes from (spec 5.3)",
+            format!(
+                "viscous slip term 0.1 s/m x load x slip speed: mean {:.2} g of the {:.2} g; the same stop with that term set to 0: {:.2} g over {:.0} ft (steady sliding in 5.3 gives {mu_k} to {mu_s} x load; the rest is the bristle term k x deflection: 5.2 sets the bristle's relaxing rate from the slip before the wheel solve, which under ABS is a fraction of the slip after it, so the deflection settles above the steady value)",
+                b.viscous_g,
+                b.g,
+                z.g,
+                z.d * FT
+            ),
+            "reported",
+            None,
+        ));
     }
 
     // 4. 20 mph, then a 30 m circle.
+    let circle_steer = (spec.wheelbase() / 30.0).atan() / probe.steer_limit(0.0);
     {
-        let mut pad = Pad::new();
-        let target = 20.0 * MPH;
-        let steer = (spec.wheelbase() / 30.0).atan() / probe.steer_limit(0.0);
-        let turn_tick = Cell::new(0u64);
-        let mut n = 0u32;
-        let (mut sum_v, mut sum_yaw, mut min_up, mut sum_slide) = (0.0f64, 0.0f64, 1.0f32, 0.0f64);
-        let (log, hash) = simulate(
-            &mut pad,
-            &spec,
-            Kind::Circle,
-            PAD_START,
-            [0.0, -1.0],
-            |s| {
-                if turn_tick.get() == 0 && s.speed >= target {
-                    turn_tick.set(s.tick.max(1));
-                }
-                if s.tick > 120 * HZ || (turn_tick.get() > 0 && s.tick >= turn_tick.get() + 30 * HZ) {
-                    return None;
-                }
-                let throttle = (0.5 * (target - s.speed) + 0.1).clamp(0.0, 1.0);
-                Some(Controls { throttle, steer: if turn_tick.get() > 0 { steer } else { 0.0 }, ..Controls::default() })
-            },
-            |s| {
-                let q = quat(s);
-                min_up = min_up.min((q * Vec3::Y).y);
-                // The last 10 s of the 30 s turn.
-                if turn_tick.get() > 0 && s.tick >= turn_tick.get() + 20 * HZ {
-                    n += 1;
-                    sum_v += f64::from(s.speed);
-                    sum_yaw += f64::from(s.angular_velocity[1]);
-                    sum_slide += f64::from(Vec3::from(s.velocity).dot(q * Vec3::X));
-                }
-            },
-            &mut health,
-            Some(&mut tick_ns),
-        );
-        let (v, yaw, slide) = (sum_v / f64::from(n.max(1)), (sum_yaw / f64::from(n.max(1))).abs(), sum_slide / f64::from(n.max(1)));
-        let lat_g = v * yaw / 9.81;
-        let held = if yaw > 1e-6 { v / yaw } else { f64::INFINITY };
+        let (c, log, hash) = circle_run(&rigs[0], circle_steer, &mut health, Some(&mut tick_ns));
         rows.push(row(
             "circle: steering held for a 30 m radius at 20 mph, last 10 s of 30 s",
-            format!("{lat_g:.3} g lateral at {:.1} mph; radius held {held:.1} m ({:.0} ft); sideways speed at the origin {slide:.2} m/s; most lean {:.1} deg", v / f64::from(MPH), held * FT, min_up.clamp(-1.0, 1.0).acos().to_degrees()),
+            format!(
+                "{:.3} g lateral at {:.1} mph; radius held {:.1} m ({:.0} ft); sideways speed at the origin {:.2} m/s; most lean {:.1} deg",
+                c.lat_g,
+                c.v / f64::from(MPH),
+                c.held,
+                c.held * FT,
+                c.slide,
+                c.lean
+            ),
             "reported; radius 30 m +/- 20 %, upright",
-            Some(n > 0 && (held - 30.0).abs() < 6.0 && min_up > 0.9),
+            Some(c.n > 0 && (c.held - 30.0).abs() < 6.0 && c.lean < 25.0),
         ));
-        recorded.push(Recorded { kind: Kind::Circle, position: PAD_START, heading: [0.0, -1.0], log, hash });
+        recorded.push(Recorded { rig: 0, kind: Kind::Circle, on_map: false, position: PAD_START, heading: [0.0, -1.0], log, hash });
     }
 
-    // Every tick of the four runs.
+    // 5. The lane change, and every trailer scenario.
+    for (index, rig) in rigs.iter().enumerate() {
+        let name = rig.name;
+        let pad_run = |kind, log, hash| Recorded { rig: index, kind, on_map: false, position: PAD_START, heading: [0.0, -1.0], log, hash };
+        if let Some((trailer, _)) = rig.trailer {
+            // Rest, coupled, on the strip.
+            let (mut settle_tick, mut at_3s, mut at_end) = (0u64, PAD_START, PAD_START);
+            let (mut worst_margin, mut travel) = (f32::MAX, (f32::MAX, f32::MIN));
+            let (mut truck_kg, mut trailer_kg, mut pitch, mut gap) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            let (log, hash) = simulate(
+                &mut Pad::new(),
+                rig,
+                Kind::Rest,
+                PAD_START,
+                [0.0, -1.0],
+                |s| (s.tick < 20 * HZ).then_some(Controls { parking_brake: true, ..Controls::default() }),
+                |s, t| {
+                    let Some(t) = t else { return };
+                    if Vec3::from(s.velocity).length() > 0.01 || Vec3::from(t.velocity).length() > 0.01 {
+                        settle_tick = s.tick;
+                    }
+                    if s.tick == 3 * HZ {
+                        at_3s = s.position;
+                    }
+                    if s.tick >= 3 * HZ {
+                        for (i, l) in limits.iter().enumerate() {
+                            worst_margin = worst_margin.min(s.suspension[i].min(l.1 - s.suspension[i]));
+                        }
+                        for (i, l) in trailer_limits.iter().enumerate() {
+                            let x = t.suspension[i];
+                            worst_margin = worst_margin.min(x.min(l.1 - x));
+                            travel = (travel.0.min(x), travel.1.max(x));
+                        }
+                        gap = gap.max(t.pivot_gap);
+                    }
+                    at_end = s.position;
+                    truck_kg = s.wheel_load.iter().sum::<f32>() / 9.81;
+                    trailer_kg = t.wheel_load.iter().sum::<f32>() / 9.81;
+                    pitch = t.articulation[1].to_degrees();
+                },
+                &mut health,
+                Some(&mut tick_ns),
+            );
+            let settle = settle_tick as f32 / HZ as f32;
+            let drift_cm = dist(at_3s, at_end) * 100.0;
+            rows.push(row(format!("{name}: rest coupled, settles (truck and trailer under 1 cm/s for good)"), format!("{settle:.2} s"), "<= 3 s", Some(settle <= 3.0)));
+            rows.push(row(
+                format!("{name}: rest coupled, suspension inside its travel after 3 s"),
+                format!(
+                    "nearest limit {worst_margin:.3} m away over all {} wheels; trailer wheels at {:.3} to {:.3} m (design {:.3} m, fully compressed {:.3} m)",
+                    limits.len() + trailer_limits.len(),
+                    travel.0,
+                    travel.1,
+                    trailer_limits[0].0,
+                    trailer_limits[0].1
+                ),
+                "> 0 m from full droop and full compression",
+                Some(worst_margin > 0.0),
+            ));
+            rows.push(row(
+                format!("{name}: rest coupled, weight on the wheels at 20 s"),
+                format!(
+                    "truck wheels {truck_kg:.0} kg, trailer wheels {trailer_kg:.0} kg, together {:.0} kg of {:.0} kg; trailer pitch against the truck {pitch:+.2} deg; coupling points {:.1} mm apart at most",
+                    truck_kg + trailer_kg,
+                    rig.mass,
+                    gap * 1000.0
+                ),
+                "wheels carry the weight within 1 %; coupling within 5 mm",
+                Some(((truck_kg + trailer_kg) / rig.mass - 1.0).abs() < 0.01 && gap < 0.005),
+            ));
+            rows.push(row(format!("{name}: rest coupled, drift from 3 s to 20 s"), format!("{drift_cm:.3} cm"), "< 1 cm", Some(drift_cm < 1.0)));
+            recorded.push(pad_run(Kind::Rest, log, hash));
+
+            // Straight acceleration and braking.
+            let (b, log, hash) = brake_run(rig, &mut health, Some(&mut tick_ns));
+            rows.push(row(
+                format!("{name}: 0 to 60 mph, full throttle"),
+                match b.t60 {
+                    Some(t) => format!("{t:.1} s over {:.0} ft; 0 to 30 mph {:.1} s; {} shifts", b.d60 * FT, b.t30.unwrap_or(0.0), b.shifts),
+                    None => "60 mph not reached".into(),
+                },
+                "reported; reaches 60 mph",
+                Some(b.t60.is_some()),
+            ));
+            rows.push(row(
+                format!("{name}: full brake from 60 mph to a stop"),
+                format!(
+                    "{:.0} ft ({:.1} m) in {:.2} s from {:.1} mph; mean {:.2} g (viscous slip term {:.2} g of it); heading change {:.2} deg; most truck-trailer angle {:.2} deg; lowest wheel speed over road speed: truck {:.2}, trailer {:.2}",
+                    b.d * FT,
+                    b.d,
+                    b.t,
+                    b.from / MPH,
+                    b.g,
+                    b.viscous_g,
+                    b.yaw_dev,
+                    b.max_fold,
+                    b.min_ratio,
+                    b.min_ratio_trailer
+                ),
+                "reported; stops, heading within 5 deg, no jackknife (under 15 deg)",
+                Some(b.stopped && b.from >= 59.0 * MPH && b.yaw_dev < 5.0 && b.max_fold < 15.0),
+            ));
+            recorded.push(pad_run(Kind::Brake, log, hash));
+
+            // The 30 m circle.
+            let (c, log, hash) = circle_run(rig, circle_steer, &mut health, Some(&mut tick_ns));
+            let axle_z = trailer.axles.iter().map(|a| a.z).sum::<f32>() / trailer.axles.len() as f32;
+            let reach = f64::from(axle_z - trailer.kingpin[2]);
+            rows.push(row(
+                format!("{name}: steering held for a 30 m radius at 20 mph, last 10 s of 30 s"),
+                format!(
+                    "{:.3} g lateral at {:.1} mph; radius held {:.1} m ({:.0} ft); truck-trailer angle {:.1} deg (a trailer {reach:.1} m from coupling to axles following without slip on this radius: {:.1} deg); most lean truck {:.1}, trailer {:.1} deg",
+                    c.lat_g,
+                    c.v / f64::from(MPH),
+                    c.held,
+                    c.held * FT,
+                    c.fold.abs(),
+                    (reach / c.held).min(1.0).asin().to_degrees(),
+                    c.lean,
+                    c.trailer_lean
+                ),
+                "reported; radius 30 m +/- 20 %, both upright (lean under 25 deg)",
+                Some(c.n > 0 && (c.held - 30.0).abs() < 6.0 && c.lean < 25.0 && c.trailer_lean < 25.0),
+            ));
+            recorded.push(pad_run(Kind::Circle, log, hash));
+        }
+
+        let (l, log, hash) = lane_run(rig, probe.steer_limit(0.0), &mut health, Some(&mut tick_ns));
+        rows.push(row(
+            format!("{name}: lane change, 12 ft to the left in 3 s at 45 mph, then 9 s"),
+            if l.started {
+                format!(
+                    "ends {:+.2} m from the new lane's line; overshoot {:.2} m; peak {:.2} g lateral; lowest speed {:.1} mph; most lean truck {:.1} deg{}",
+                    l.end_error,
+                    l.overshoot,
+                    l.peak_g,
+                    l.low_speed / MPH,
+                    l.lean,
+                    if rig.trailer.is_some() {
+                        format!(", trailer {:.1} deg; most truck-trailer angle {:.1} deg, {:+.2} deg at the end; trailer yaw rate peak {:.2} x the truck's", l.trailer_lean, l.max_fold, l.end_fold, l.amplification)
+                    } else {
+                        String::new()
+                    }
+                )
+            } else {
+                "45 mph not reached".into()
+            },
+            "in the new lane within 0.3 m, upright (lean under 25 deg), trailer straight again within 1 deg",
+            Some(l.started && l.end_error.abs() < 0.3 && l.lean < 25.0 && l.trailer_lean < 25.0 && l.end_fold.abs() < 1.0),
+        ));
+        recorded.push(pad_run(Kind::Lane, log, hash));
+    }
+
+    // Every tick of every run.
     rows.push(row(
-        "no blow-up, no fall-through (every tick of the four runs)",
+        "no blow-up, no fall-through, coupling holds (every tick of every run)",
         match &health.first_bad {
             Some(b) => b.clone(),
-            None => format!("none; origin {:.3} to {:.3} m over the ground; body touched the ground on {} ticks", health.low, health.high, health.body_touched),
+            None => format!(
+                "none; origin {:.3} to {:.3} m over the ground; truck body touched the ground on {} ticks, trailer body on {}; coupling points {:.1} mm apart at most",
+                health.low,
+                health.high,
+                health.body_touched,
+                health.trailer_touched,
+                health.max_gap * 1000.0
+            ),
         },
-        "none, body never touches",
-        Some(health.first_bad.is_none() && health.body_touched == 0),
+        "none, bodies never touch, coupling within 5 cm",
+        Some(health.first_bad.is_none() && health.body_touched == 0 && health.trailer_touched == 0),
     ));
     rows.push(row(
         "heap allocations inside Truck::tick",
-        format!("{} over {} ticks; the first tick of the process, counted apart, made {first_tick_allocations}", health.allocations, health.ticks),
-        "0",
-        Some(health.allocations == 0),
+        format!("{} over {} ticks; the first tick of the process made {first_tick_allocations}", health.allocations, health.ticks),
+        "0, the first tick included",
+        Some(health.allocations == 0 && first_tick_allocations == 0),
     ));
     tick_ns.sort_unstable();
     let pick = |q: f64| f64::from(tick_ns[((tick_ns.len() - 1) as f64 * q) as usize]) / 1e6;
     rows.push(row(
-        "tick cost",
+        "tick cost, all runs",
         format!("median {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks ({} Hz, {} sub-steps)", pick(0.5), pick(0.99), pick(1.0), tick_ns.len(), TICK_HZ, SUBSTEPS),
         "reported",
         None,
@@ -661,16 +1164,26 @@ fn main() -> Result<()> {
         for r in &recorded {
             let mut player = InputPlayer::new(&r.log);
             let mut pad = Pad::new();
-            let ground: &mut dyn Ground = if r.kind == Kind::Rest { &mut map } else { &mut pad };
-            let (_, hash) = simulate(ground, &spec, r.kind, r.position, r.heading, |_| player.next(), |_| {}, &mut unused, None);
+            let ground: &mut dyn Ground = if r.on_map { &mut map } else { &mut pad };
+            let (_, hash) = simulate(ground, &rigs[r.rig], r.kind, r.position, r.heading, |_| player.next(), |_, _| {}, &mut unused, None);
             same &= hash == r.hash;
-            hashes.push(format!("{hash:016x}"));
+            hashes.push(hash);
         }
         drop(map.finish());
     }
-    println!("recorded hashes (rest, straight, brake, circle): {}", recorded.iter().map(|r| format!("{:016x}", r.hash)).collect::<Vec<_>>().join(" "));
-    println!("replayed hashes, one worker:                    {}", hashes.join(" "));
-    rows.push(row("replay hash: every log replayed with a one-worker pool equals its recording", if same { "identical".into() } else { "DIFFERENT".into() }, "identical", Some(same)));
+    for (index, rig) in rigs.iter().enumerate() {
+        let of_rig = |h: &dyn Fn(usize) -> u64| recorded.iter().enumerate().filter(|(_, r)| r.rig == index).map(|(i, _)| format!("{:016x}", h(i))).collect::<Vec<_>>().join(" ");
+        let kinds = recorded.iter().filter(|r| r.rig == index).map(|r| format!("{:?}", r.kind).to_lowercase()).collect::<Vec<_>>().join(", ");
+        println!("{} ({kinds}):", rig.name);
+        println!("  recorded hashes:             {}", of_rig(&|i| recorded[i].hash));
+        println!("  replayed hashes, one worker: {}", of_rig(&|i| hashes[i]));
+    }
+    rows.push(row(
+        format!("replay hash: each of the {} logs replayed with a one-worker pool equals its recording", recorded.len()),
+        if same { "identical".into() } else { "DIFFERENT".into() },
+        "identical",
+        Some(same),
+    ));
 
     println!();
     println!("| Check | Measured | Limit | Result |");

@@ -86,4 +86,68 @@ impl ReplayHash {
     pub fn push(&mut self, state: &TruckState) {
         self.0 = state.hash_into(self.0);
     }
+
+    /// Folds a coupled trailer's state in, after the truck's of the same tick.
+    pub fn push_trailer(&mut self, state: &TrailerState) {
+        self.0 = state.hash_into(self.0);
+    }
+}
+
+/// A coupled trailer after a tick. Plain values, as [`TruckState`]. SI units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TrailerState {
+    /// Trailer model origin, world frame, metres.
+    pub position: [f64; 3],
+    /// Rotation as a quaternion (x, y, z, w); the same axes as the truck's.
+    pub orientation: [f32; 4],
+    /// Velocity of the centre of mass, world frame, m/s.
+    pub velocity: [f32; 3],
+    /// Angular velocity, world frame, rad/s.
+    pub angular_velocity: [f32; 3],
+    /// Wheel spin, rad/s. Order: axles front to back, left then right.
+    pub wheel_speed: [f32; MAX_WHEELS],
+    /// Suspension compression from full droop, metres.
+    pub suspension: [f32; MAX_WHEELS],
+    /// Load each wheel carries, newtons.
+    pub wheel_load: [f32; MAX_WHEELS],
+    pub wheel_count: u32,
+    /// Yaw, pitch and roll of the trailer against the truck, radians (yaw
+    /// positive with the trailer's nose to the truck's left).
+    pub articulation: [f32; 3],
+    /// Distance between the truck's fifth wheel and the trailer's coupling point, metres.
+    pub pivot_gap: f32,
+    /// Bit 0: the trailer body touched the ground.
+    pub flags: u32,
+}
+
+impl TrailerState {
+    /// Folds this state into a running hash: every field, bit for bit.
+    pub fn hash_into(&self, seed: u64) -> u64 {
+        let mut b = [0u8; 256];
+        let mut at = 0;
+        let mut put = |bytes: &[u8]| {
+            b[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
+        };
+        for v in self.position {
+            put(&v.to_bits().to_le_bytes());
+        }
+        let f32s = self
+            .orientation
+            .iter()
+            .chain(&self.velocity)
+            .chain(&self.angular_velocity)
+            .chain(&self.wheel_speed)
+            .chain(&self.suspension)
+            .chain(&self.wheel_load)
+            .chain(&self.articulation)
+            .chain([&self.pivot_gap]);
+        for v in f32s {
+            put(&v.to_bits().to_le_bytes());
+        }
+        put(&self.wheel_count.to_le_bytes());
+        put(&self.flags.to_le_bytes());
+        xxh3_64_with_seed(&b[..at], seed)
+    }
 }
