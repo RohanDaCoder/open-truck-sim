@@ -294,6 +294,11 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, m
         .iter()
         .map(|x| {
             let Some(s) = defs.building_schemes.get(&x.b.scheme.to_string()) else { return Vec::new() };
+            // `player_limiter` schemes (invisible wall, dead end, direction
+            // blocker) only stop the player; their models are editor markers.
+            if s.get("player_limiter") == Some("true") {
+                return Vec::new();
+            }
             s.all("models")
                 .filter_map(|m| defs.building_models.get(m.split_once('.').map_or(m, |p| p.1)))
                 .filter_map(|u| u.get("model_desc").map(|p| (p.to_string(), u.get("look_name").map_or(0, wts_formats::token))))

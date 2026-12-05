@@ -226,11 +226,19 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
     }
 }
 
-/// Half the width a template covers right of its centre line, counting only
-/// the parts the road's `variant` shows.
-fn template_half_width(template: &Model, variant: u64, offset: f32) -> f32 {
+/// How far a template reaches from the road's centre line on its own side
+/// (`.0`, from the largest `x + offset`) and across it (`.1`, from the
+/// smallest), counting only the parts the road's `variant` shows. A template
+/// that spans the whole road (an asymmetric `template_right` with no
+/// `template_left`) reaches different distances on the two sides.
+fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
     let variant = template.variant_index(variant);
-    template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions).map(|p| (p[0] + offset).abs()).fold(0.0, f32::max)
+    let (mut lo, mut hi) = (0.0f32, 0.0f32);
+    for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions) {
+        lo = lo.min(p[0] + offset);
+        hi = hi.max(p[0] + offset);
+    }
+    (hi, -lo)
 }
 
 /// The cross-section of a terrain strip: profile, its coefficient.
@@ -622,12 +630,14 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
             let mut half = [0.0f32; 2];
             if let Some(t) = right {
                 bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, &mut out);
-                half[0] = template_half_width(t, r.right_template_variant.0, offset);
-                half[1] = half[0];
+                let (own, across) = template_reach(t, r.right_template_variant.0, offset);
+                half = [half[0].max(own), half[1].max(across)];
             }
             if let Some(t) = left {
                 bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, &mut out);
-                half[1] = template_half_width(t, r.left_template_variant.0, offset);
+                // Laid turned half round: its own side is the road's left.
+                let (own, across) = template_reach(t, r.left_template_variant.0, offset);
+                half = [half[0].max(across), half[1].max(own)];
             }
             if let Some(d) = data {
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
@@ -696,4 +706,19 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
     missing.sort();
     scene.stats.missing = missing;
     scene
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wts_formats::model::Piece;
+
+    #[test]
+    fn asymmetric_template_reaches_each_side_separately() {
+        // A whole-road template: 7 m right of the centre line, 3.5 m left.
+        let piece = Piece { positions: vec![[-3.5, 0.0, 0.0], [7.0, 0.0, 0.0], [0.0, 0.0, -10.0]], ..Default::default() };
+        let m = Model { pieces: vec![piece], ..Default::default() };
+        assert_eq!(template_reach(&m, 0, 0.0), (7.0, 3.5));
+        assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
+    }
 }
