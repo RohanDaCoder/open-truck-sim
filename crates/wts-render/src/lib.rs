@@ -2134,9 +2134,9 @@ const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
 /// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
 const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
 /// Exposure for the day frame, fixed: the stock game adapts it to the picture and our spec
-/// does not have the adapted value, so this one is fitted to the sunlit road at the Barstow
+/// does not have the adapted value, so this one is fitted to the lit road, wall, plants and gravel at the Barstow
 /// compare spot. Env `WTS_EXPOSURE` overrides it.
-const EXPOSURE: f32 = 0.18;
+const EXPOSURE: f32 = 0.165;
 
 fn exposure() -> f32 {
     static E: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
