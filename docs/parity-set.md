@@ -1,0 +1,239 @@
+# Parity set: stock against ours at twelve spots
+
+Twelve fixed spots in ATS. At each one the stock game takes a picture, our engine renders the
+same view, and a score file says how far apart the two are. Render work is measured against
+this set: fix something, rerun our side, read the numbers and look at the side-by-side.
+
+First run: 2026-12-05, ATS stock map, our engine at commit `ee4dad3` plus this document's commit.
+
+## The spots
+
+All pictures are 1920x1080, clock 1:00 pm, no rain or overcast, traffic off, chase camera
+(`cam2`). The list lives in `bench/parity-spots.json`.
+
+| Id | Covers | Where | Position x, y, z |
+|---|---|---|---|
+| `barstow` | city junction | Barstow T-junction (the M0 compare spot) | -95851.8, 23.3, 12555.4 |
+| `desert_i15` | open desert highway | I-15 east of Barstow | -91561.2, 22.3, 10763.9 |
+| `forest` | forest road | Sierra road north of Truckee | -108105.3, 166.8, -18451.8 |
+| `grade` | mountain grade | US-395 climb | -99739.1, 63.2, -3235.5 |
+| `bridge` | bridge over water | I-40 Colorado River bridge | -84544.7, 38.5, 15484.1 |
+| `tunnel` | tunnel | CA-1 tunnel portals | -116629.4, 33.3, -7714.1 |
+| `interchange` | interchange with signs | I-15 gantries at Barstow | -96965.2, 22.8, 12647.4 |
+| `rest` | rest area | CA-190 rest area | -95630.1, 81.0, 3833.0 |
+| `yard` | industrial yard | Barstow rail yard | -96486.6, 20.1, 11858.5 |
+| `farmland` | farmland | I-5 in the Central Valley | -111891.3, 8.5, -20228.1 |
+| `main_street` | town main street | Truckee main street | -106059.7, 68.2, -16139.2 |
+| `long_view` | long view | Nevada two-lane toward the mesas | -90482.0, 128.0, -11581.8 |
+
+Spots that were tried and replaced:
+
+- Bridge: the first start pose was on the center line and the game dropped the truck on the
+  median barrier, where it tipped over. The pose moved 23 ft to the right, onto a lane.
+- Long view: the first pick (highest road in the region) was a dirt track between pines with no
+  view. A second pick gave a blank white game picture. The third, a Nevada highway facing the
+  mesas, is the one in the set.
+- Farmland: the first pose was on the I-5 median guardrail. It moved 26 ft onto the right lanes.
+- Dropped as duplicates of a category: a second farm road, a supermarket lot, a depot, a second
+  rest area and a downtown Los Angeles junction. Their poses are in the candidate lists named
+  under "Where the files are".
+
+## How to rerun
+
+Both commands need `ots.exe` and `wts-baseline.exe` built in release mode in the same folder.
+
+Whole set, game included (about 6 minutes: one game launch, 12 teleports, 12 renders):
+
+```
+ots parity --spots bench/parity-spots.json --out A:/dev/wts-parity/set \
+  --runner A:/dev/world-truck-sim/run/rw-runner/rw-run.exe --repo A:/dev/roadwright \
+  --mod A:/dev/world-truck-sim/run/m0-start-mod --run-dir A:/dev/world-truck-sim/run/parity \
+  --queue "spira-tool heavy -n parity-game -t 590 --game --"
+```
+
+Our side only, no game launch (37 s for the twelve on a busy PC; about 1 to 2.5 s per spot):
+
+```
+ots parity --spots bench/parity-spots.json --out A:/dev/wts-parity/set --ours-only
+```
+
+Other switches: `--only ID,ID` runs some spots and leaves the tables alone; `--score-only`
+rescores existing pictures after a change to the boxes in the spots file.
+
+How the game side works (`wts-baseline shots`): one `rw-run` launch with its own home folder
+under `run/parity`, muted, at 1920x1080 with traffic off. The command then talks to the game
+through the bridge console. It sets `g_bad_weather_factor 0`, and for each spot it teleports,
+waits until the truck stands still at the right place and heading, sets weather and clock
+(`g_set_weather 0`, `g_set_time 13 0`), waits 14 s, and presses the screenshot key. The truck's
+real pose at that moment goes into `<id>.game.json`, and our camera is built from that pose:
+29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 19.9 degrees down, 55 degrees
+vertical field of view.
+
+## Where the files are
+
+Nothing from the game is in the repo. Pictures and score files are in `A:/dev/wts-parity/set/`:
+
+- `<id>.game.png`, `<id>.game.json`: the stock picture and the pose it was taken at
+- `<id>.ours.png`: our render
+- `<id>.side.png`: stock on the left with the masked boxes framed, ours on the right
+- `<id>.score.json`: every number below, plus the eight-by-six grid cells with the most game
+  edges that have no partner in ours
+- `scores.md`, `scores.tsv`: the table
+
+Candidate poses that were tried: `A:/dev/wts-parity/find/cand2.json` and `cand3.json`. The
+finder that listed them is `cargo run --release -p wts-lab-ideas --example spot_find`.
+
+## What each number says
+
+All numbers leave out the masked boxes: the truck, the mirror, the route advisor, the
+speedometer and the strip where the game shows notices.
+
+| Number | What it is | It can tell | It cannot tell |
+|---|---|---|---|
+| dE all | Mean CIE76 color difference between the two pictures, on 8x8 pixel block means | How far the picture is from stock overall. Under 5 is close; over 20 is plain to see. | What is wrong. A dark sky and a missing building can give the same number. |
+| sky, road, terrain, vegetation, buildings | dE between the mean colors of fixed boxes per spot | Whether a surface type has the right overall color and brightness | Texture detail or shape. A box is a fixed rectangle, so a camera offset or a missing object changes what is inside it. `-` means the spot has no such box. |
+| dL, da, db | Mean lightness and color offsets, ours minus stock (CIELAB) | Brightness and tint. Positive db is too yellow, negative too blue. | Where in the picture |
+| stops | Exposure offset, log2 of mean linear luminance, ours over stock | Too bright (positive) or too dark | Whether the cause is the sun, the sky, the tone curve or missing dark objects |
+| edges missing % | Share of stock edge cells (4 px cells, Sobel) with no edge in ours within 2 cells, after the best whole-picture shift | Objects, markings and outlines that stock has and we lack or have elsewhere | Which object. Grass tufts and tree leaves count as much as a missing building. |
+| edges extra % | The same from our side | Things we draw that stock does not: stray geometry, seams, cloud streaks | Same limit |
+| shift px | The whole-picture shift that lines the edges up best | Camera mismatch. 0,0 is aligned. Over about 16 px means the box and edge numbers of that spot are less sharp. | Per-object misplacement |
+
+Known limits of the set:
+
+- Fair-weather clouds in the game differ from launch to launch (clear at some spots, cumulus at
+  others). Rain and overcast are off. The sky number moves by a few points between game runs
+  for that reason; the other numbers moved by under 1 point between two game runs.
+- The game's chase camera settles a little differently on curves and slopes. `interchange`
+  (-24,-28 px), `desert_i15` (0,-24), `main_street` (-4,-20) and `farmland` (-40,8) are the
+  spots with a shift. The edge numbers are taken after the shift; the boxes are not moved.
+- The truck is masked, so truck rendering is outside this set.
+- One picture per spot at standstill. Flicker, pop-in and anything that moves are not covered.
+
+## Scores, first run (2026-12-05)
+
+| Spot | dE all | sky | road | terrain | vegetation | buildings | dL | da | db | stops | edges missing % | edges extra % | shift px |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `barstow` | 22.6 | 35.3 | 11.6 | 9.7 | 12.1 | 16.4 | +1.0 | -0.6 | +1.0 | +0.04 | 7 | 16 | 0,-4 |
+| `desert_i15` | 18.9 | 16.4 | 3.0 | 12.9 | 6.2 | - | +3.6 | +0.9 | +8.6 | +0.14 | 17 | 32 | 0,-24 |
+| `forest` | 19.6 | - | 4.5 | 4.8 | 11.8 | - | -7.5 | +1.6 | -0.3 | -0.32 | 3 | 4 | 0,0 |
+| `grade` | 15.7 | 17.1 | 17.5 | 5.7 | 4.2 | - | +7.6 | +0.2 | +1.6 | +0.32 | 24 | 22 | -4,0 |
+| `bridge` | 22.5 | 5.0 | 5.8 | 38.7 | 31.3 | 34.9 | +12.4 | -1.1 | +0.8 | +0.48 | 23 | 34 | 4,0 |
+| `tunnel` | 23.3 | - | 22.1 | 13.8 | - | 8.0 | +15.3 | -0.1 | +8.1 | +0.67 | 3 | 13 | 0,0 |
+| `interchange` | 18.3 | 20.2 | 8.2 | 9.3 | 41.7 | 4.9 | +6.7 | +1.1 | +0.6 | +0.34 | 43 | 46 | -24,-28 |
+| `rest` | 25.6 | 13.7 | 34.8 | 9.1 | 15.6 | 9.8 | +15.0 | +0.7 | +5.4 | +0.59 | 34 | 27 | 0,-12 |
+| `yard` | 24.2 | 4.6 | 4.6 | 21.5 | 22.1 | 14.9 | +9.2 | -2.6 | +5.0 | +0.44 | 19 | 19 | 0,0 |
+| `farmland` | 47.3 | 39.3 | 35.4 | 48.6 | 20.0 | - | -35.8 | -3.9 | -13.9 | -1.82 | 36 | 25 | -40,8 |
+| `main_street` | 41.4 | 41.0 | 49.9 | - | 17.0 | 11.9 | -32.3 | -4.7 | -9.5 | -2.09 | 34 | 9 | -4,-20 |
+| `long_view` | 16.1 | 11.6 | 8.4 | 9.5 | 26.4 | - | +7.9 | -0.1 | +0.4 | +0.35 | 31 | 26 | 0,-4 |
+| **mean of 12** | 24.6 | 20.4 | 17.2 | 16.7 | 18.9 | 14.4 | +0.3 | -0.7 | +0.6 | -0.07 | 23 | 23 | |
+
+The mean exposure offset of -0.07 stops hides two opposite errors: ten spots are 0.0 to 0.7
+stops too bright and two are about 2 stops too dark.
+
+## Defects per spot
+
+Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,
+near, far). No spot is free of defects.
+
+**barstow**
+1. Sky, whole top: ours has streaky white clouds on a saturated blue; stock has a pale sky with soft cumulus.
+2. Far side of the junction, center: the yellow chevron barrier and the red store are missing; a white building stands in their place.
+3. Left third, near: a different plant set (ours: palms and dense shrubs; stock: one pine, a flowering bush, orange flowers on red gravel).
+4. Right third: two large trees and a low concrete planter that stock does not have; stock's hedge and fence along the sidewalk are missing.
+5. Light pole on the left casts no shadow across the gravel.
+
+**desert_i15**
+1. Right lane and shoulder, near to middle: a large yellow grass ground patch lies over the road.
+2. Road edges, both sides: bright green flat strips.
+3. Far mountains: washed out to near white; stock shows brown ridges with dark shrubs.
+4. Both verges: grass tufts missing; the hill on the right has no Joshua trees or shrubs and is replaced by flat sand and a row of power poles.
+5. Sky: streaky clouds; stock is clear.
+
+**forest**
+1. Right edge, middle: a sky-blue flat surface where the slope drops away (a hole or water plane in the terrain).
+2. Road edges, near left and right: bright green strips.
+3. Road: ours has a double yellow center line and white concrete curbs; stock has a plain road with a single edge line and no curb.
+4. Verges: ours is short green-brown grass; stock is red-brown forest floor with leaf litter.
+5. Trees: darker and denser, and the tall trunks in stock's right half are missing.
+
+**grade**
+1. Horizon, whole width: a dense dark pine row; stock has bare hills with scattered trees.
+2. Left verge, near to far: the tall dry grass is missing; ours is flat sand.
+3. Right edge, top: a large dead tree and floating dark blobs in the sky that stock does not have.
+4. Road edges: bright green strips; the left yellow edge line is barely visible.
+5. Road surface is lighter than stock (road box dE 17.5).
+
+**bridge**
+1. Water, right half: flat light cyan with no reflection or waves; stock is dark blue with reflections.
+2. Median, center left: the continuous concrete barrier is broken into separate tilted blocks with a green strip next to it.
+3. Right side: the steel bridge railing is missing; a guardrail end and a green sign panel float past the deck edge.
+4. Left, far: the rail bridge and its bank are pale and untextured; stock's are dark steel and brown earth.
+5. Left half: the second carriageway's barrier and railing are missing.
+
+**tunnel**
+1. Left slope, near to middle: large white untextured patches on the ground.
+2. Right side: the brown rock-colored wall is replaced by gray concrete blocks with gaps, on a white band.
+3. Road edges: bright green strips.
+4. Above the right portal: the message sign is a black box; its gantry is missing.
+5. Rock face on the right: texture at a different scale, lighter, without the dark crevices.
+
+**interchange**
+1. Left, near to middle: the sound wall is drawn as separate tilted panels with gaps.
+2. Right, middle: the concrete median barrier is missing except for a few loose blocks; a row of box-like wall pieces stands behind it.
+3. Gantries, top center: the green sign boards are missing; only the frames are drawn.
+4. Both verges: roadside bushes missing (vegetation box dE 41.7); green flat strips.
+5. Top left: a large pale building corner that stock does not show.
+
+**rest**
+1. Near half of the picture: the road is buried under sand; it only appears from the middle distance.
+2. Road, middle distance: washed out to near white with green strips on both sides (road box dE 34.8).
+3. Rest area, left, far: parked cars, the bus and people are missing.
+4. Both verges: bushes, grass tufts and marker posts missing.
+5. Left, far: a dark flat slab under the rest area platform.
+
+**yard**
+1. Near, left and center: an orange net fence stands across the lane and the company sign is far too large and close.
+2. Near right and left: bright green ground strips.
+3. Left, middle distance: silos, loaders, cable drums, pipes and stacked goods are missing.
+4. Right: the fence line is missing; ours shows short loose fence pieces.
+5. Gravel piles: flat gray without stones; sky has streaky clouds.
+
+**farmland**
+1. Whole picture: about 1.8 stops too dark with a dark gray-blue sky.
+2. Median, center left: a large sky-blue flat patch with a dark green block in front of it.
+3. Top: a slab of terrain texture hangs in the sky across the upper left.
+4. Left: the guardrail is drawn as loose floating posts; the fence along the far carriageway has a garbled stretched texture.
+5. Right: the orchard rows and the dry grass verge are missing; ours has dark flat ground and a few dark trees.
+
+**main_street**
+1. Whole picture: about 2.1 stops too dark; dark slate sky with no sun on the facades.
+2. Road: parking bay lines on the right, the hatched area and the center line are mostly missing; dark green strips run along both sides.
+3. Left: the store fronts are plain white boards; stock has painted brick, signs and awnings.
+4. Right, middle: the fire truck is missing; parked cars differ in place and model.
+5. Far, center: the mountain backdrop is missing; ours shows dark trees and a white band.
+
+**long_view**
+1. Right half, near to middle: the bush belt along the road is reduced to three thin strips.
+2. Both verges: grass tufts and small shrubs missing; ours is flat orange sand.
+3. Right, far: a dark fence line and a second road that stock hides behind bushes.
+4. Far ridge, left: paler, with white cliffs where stock has brown layered rock under them.
+5. Road edges: pale concrete-like shoulders and small green chips; stock has a gray gravel shoulder.
+
+## Ranked worklist
+
+The same cause grouped across spots, most visible to a player first. "Check" names the number
+that should move when the group is fixed.
+
+| # | Defect group | Spots | Check |
+|---|---|---|---|
+| 1 | Scene far too dark with a dark slate sky in the Sierra and Central Valley (area lighting or climate not applied) | `main_street`, `farmland`, lightly `forest` | stops from -2.1 and -1.8 toward 0; sky box |
+| 2 | Wrong ground: sky-blue flat patches where terrain should be, terrain over the road, a terrain slab in the sky, white ground patches | `farmland`, `forest`, `desert_i15`, `rest`, `tunnel` | terrain and road boxes; edges extra |
+| 3 | Bright green untextured strips along road edges | every spot except `barstow` | edges extra; look at the road edges |
+| 4 | Small plants missing or wrong: grass tufts, bushes, orchard rows; wrong tree sets | `desert_i15`, `grade`, `long_view`, `rest`, `interchange`, `barstow`, `farmland`, `forest` | vegetation box; edges missing |
+| 5 | Barriers, walls, railings, guardrails and fences broken into loose or tilted pieces, or with a garbled texture | `interchange`, `bridge`, `tunnel`, `farmland`, `yard`, `long_view` | edges missing and extra at the road sides |
+| 6 | Signs and props: sign boards, message sign, parked vehicles, yard goods, misplaced fence and oversized company sign | `interchange`, `tunnel`, `rest`, `yard`, `main_street`, `barstow` | edges missing; buildings box |
+| 7 | Sky: streaky clouds on saturated blue at every spot; far mountains washed out, no haze | all with sky; `desert_i15`, `long_view` for the mountains | sky box (mean 20.4) |
+| 8 | Water drawn flat cyan without reflection | `bridge` | terrain box of `bridge` (38.7) |
+| 9 | Road surface: washed out at distance, lighter asphalt, missing parking and crossing markings, wrong center line and curbs | `rest`, `grade`, `tunnel`, `main_street`, `forest` | road box |
+| 10 | Buildings without their textures (white fronts, pale bridge steel) | `main_street`, `bridge`, `barstow` | buildings box |
+| 11 | Desert spots 0.3 to 0.7 stops too bright | `tunnel`, `rest`, `bridge`, `yard`, `long_view`, `grade`, `interchange` | stops |

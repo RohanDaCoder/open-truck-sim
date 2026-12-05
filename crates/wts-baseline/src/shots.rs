@@ -206,6 +206,8 @@ fn session(a: &Args, pipe_name: &str, child: &mut std::process::Child, home: &Pa
         eprintln!("  truck placed after {:.1} s", t0.elapsed().as_secs_f64());
         hold(p, 4.0)?;
         console(p, "rw_enable_cheats")?;
+        // No rain or overcast rolls during the run (the profile default is a small chance of them).
+        console(p, "g_bad_weather_factor 0")?;
         for l in &a.lines {
             console(p, l)?;
         }
