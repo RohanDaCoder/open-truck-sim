@@ -1,13 +1,48 @@
 #version 460
+// Sky: drawn after the opaque passes at the far plane, so it shades only the
+// pixels nothing covered. Gradient, sun disc and glow, and one cloud layer
+// from value noise on a flat sheet.
 #include "common.glsl"
 layout(location = 0) in vec2 i_ndc;
 layout(location = 0) out vec4 o_color;
+
+float hash(vec2 p) {
+    p = fract(p * vec2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        s += a * noise(p);
+        p = p * 2.03 + vec2(17.0, 5.0);
+        a *= 0.5;
+    }
+    return s;
+}
+
 void main() {
     // Reverse-Z: depth 1 is the near plane, so this point lies on the view ray.
     vec4 p = F.inv_view_proj * vec4(i_ndc, 1.0, 1.0);
     vec3 dir = normalize(p.xyz / p.w);
     float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(F.horizon.rgb, F.zenith.rgb, pow(h, 0.6));
-    float sun = pow(max(dot(dir, F.sun.xyz), 0.0), 600.0);
-    o_color = vec4(sky + vec3(1.0, 0.95, 0.85) * sun, 1.0);
+    vec3 sky = mix(F.horizon.rgb, F.zenith.rgb, pow(h, 0.45));
+    float sd = max(dot(dir, F.sun.xyz), 0.0);
+    sky += F.sun_color.rgb * (pow(sd, 2000.0) * 8.0 + pow(sd, 24.0) * 0.06);
+    if (dir.y > 0.01) {
+        // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
+        vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
+        float cover = smoothstep(0.52, 0.78, fbm(at));
+        float lit = 0.75 + 0.25 * fbm(at * 2.7 + F.sun.xz * 0.6);
+        vec3 cloud = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
+        sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
+    }
+    o_color = vec4(tonemap(sky), 1.0);
 }

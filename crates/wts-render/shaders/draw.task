@@ -25,7 +25,7 @@ void main() {
         Meshlet m = meshlets[mi];
         vec3 c = origin_rel(I) + basis(I) * m.sphere.xyz;
         // Cone (back-face) culling waits for M1: SCS winding is not verified yet.
-        if (sphere_visible(c, m.sphere.w * I.hi.w)) {
+        if (view_visible(c, m.sphere.w * I.hi.w)) {
             uint s = atomicAdd(n_visible, 1u);
             P.meshlets[s] = mi;
         }

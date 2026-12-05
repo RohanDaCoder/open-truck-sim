@@ -19,5 +19,5 @@ void main() {
     o_nrm = B * nrm;
     o_uv = uv;
     o_mat = d.a.y;
-    gl_Position = F.view_proj * vec4(o_rel, 1.0);
+    gl_Position = view_clip(o_rel);
 }

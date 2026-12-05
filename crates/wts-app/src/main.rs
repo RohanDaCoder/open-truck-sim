@@ -291,6 +291,7 @@ fn main() -> Result<()> {
         "shot" => shot::shot(&c, args),
         "bench" => shot::bench(&c, args),
         "compare" => compare::compare(&args),
+        "px" => compare::px(&args),
         _ => {
             eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);

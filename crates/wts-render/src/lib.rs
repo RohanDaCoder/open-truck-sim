@@ -43,9 +43,19 @@ macro_rules! spv {
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
-const BUCKETS: u64 = 3;
-/// Timestamps: frame start, after cull, after opaque + cut-out, after blend.
-const STAMPS: u32 = 4;
+/// Camera passes: opaque, cut-out, blended.
+const CAMERA_BUCKETS: u32 = 3;
+/// Sun-shadow cascades, one command bucket each (after the camera buckets).
+const CASCADES: u32 = 4;
+const BUCKETS: u64 = (CAMERA_BUCKETS + CASCADES) as u64;
+/// Side of one cascade in the 2x2 shadow atlas, texels. Matches SHADOW_RES in common.glsl.
+const SHADOW_RES: u32 = 2048;
+/// Far edge of each cascade, metres from the camera.
+const CASCADE_FAR: [f32; CASCADES as usize] = [20.0, 70.0, 250.0, 900.0];
+/// Half depth of the shadow boxes along the sun direction, metres.
+const SHADOW_DEPTH: f32 = 1500.0;
+/// Timestamps: frame start, after cull, after shadows, after opaque + cut-out + sky, after blend.
+const STAMPS: u32 = 5;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Camera {
@@ -81,6 +91,7 @@ pub struct Options {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GpuTimes {
     pub cull_ms: f64,
+    pub shadow_ms: f64,
     pub opaque_ms: f64,
     pub blend_ms: f64,
     pub total_ms: f64,
@@ -106,6 +117,7 @@ struct Pipes {
     set_layout: vk::DescriptorSetLayout,
     cull: vk::Pipeline,
     sky: vk::Pipeline,
+    shadow: vk::Pipeline,
     /// opaque, cut-out, blended
     draw: [vk::Pipeline; 3],
 }
@@ -127,8 +139,12 @@ pub struct Renderer {
     opts: Options,
     pipes: Pipes,
     sampler: vk::Sampler,
+    shadow_sampler: vk::Sampler,
     color: Img,
     depth: Img,
+    shadow: Img,
+    /// Unit vector towards the sun.
+    sun: Vec3,
     readback: Buf,
     frame_ubo: Buf,
     queries: vk::QueryPool,
@@ -238,12 +254,37 @@ impl Renderer {
             vk::ImageAspectFlags::DEPTH,
             "depth",
         )?;
+        let shadow = ctx.image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(DEPTH)
+                .extent(vk::Extent3D { width: SHADOW_RES * 2, height: SHADOW_RES * 2, depth: 1 })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED),
+            vk::ImageAspectFlags::DEPTH,
+            "shadow atlas",
+        )?;
+        // Reverse-Z: lit when the point is at least as near the sun as the stored depth.
+        let shadow_sampler = unsafe {
+            d.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .compare_enable(true)
+                    .compare_op(vk::CompareOp::GREATER_OR_EQUAL),
+                None,
+            )?
+        };
         let readback = ctx.buffer(u64::from(w * h * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "readback")?;
         let frame_ubo = ctx.buffer(size_of::<Frame>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "frame")?;
         let queries = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(STAMPS), None)? };
         let cb = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0] };
         let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None)? };
-        Ok(Renderer { ctx, opts, pipes, sampler, color, depth, readback, frame_ubo, queries, cb, fence, scene: None, mesh })
+        Ok(Renderer { ctx, opts, pipes, sampler, shadow_sampler, color, depth, shadow, sun: sun_dir(120.0, 42.0), readback, frame_ubo, queries, cb, fence, scene: None, mesh })
     }
 
     pub fn device_name(&self) -> &str {
@@ -265,8 +306,9 @@ impl Renderer {
         let mut bindings = vec![n(0, vk::DescriptorType::UNIFORM_BUFFER, all)];
         bindings.extend((1..=9).map(|b| n(b, ssbo, all)));
         bindings.push(n(10, vk::DescriptorType::SAMPLER, vk::ShaderStageFlags::FRAGMENT));
-        bindings.push(n(11, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
-        let mut flags = vec![vk::DescriptorBindingFlags::empty(); 11];
+        bindings.push(n(11, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, vk::ShaderStageFlags::FRAGMENT));
+        bindings.push(n(12, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
+        let mut flags = vec![vk::DescriptorBindingFlags::empty(); 12];
         let uab_flag = if uab { vk::DescriptorBindingFlags::UPDATE_AFTER_BIND } else { vk::DescriptorBindingFlags::empty() };
         flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT | uab_flag);
         let layout_flags = if uab { vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL } else { vk::DescriptorSetLayoutCreateFlags::empty() };
@@ -293,9 +335,15 @@ impl Renderer {
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
-        let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool| -> Result<vk::Pipeline> {
+        let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool, shadow: bool| -> Result<vk::Pipeline> {
             let formats = [COLOR];
-            let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats).depth_attachment_format(DEPTH);
+            let mut rendering = vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH);
+            if !shadow {
+                rendering = rendering.color_attachment_formats(&formats);
+            }
+            // Reverse-Z: a positive bias means closer. Decals come toward the camera;
+            // shadow casters go away from the sun.
+            let (bias, slope) = if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
@@ -304,9 +352,9 @@ impl Renderer {
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0)
-                .depth_bias_enable(blend)
-                .depth_bias_constant_factor(if blend { 4.0 } else { 0.0 })
-                .depth_bias_slope_factor(if blend { 1.0 } else { 0.0 });
+                .depth_bias_enable(blend || shadow)
+                .depth_bias_constant_factor(bias)
+                .depth_bias_slope_factor(slope);
             let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(depth_test)
@@ -321,7 +369,7 @@ impl Renderer {
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                 .alpha_blend_op(vk::BlendOp::ADD)
                 .color_write_mask(vk::ColorComponentFlags::RGBA)];
-            let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
+            let cb = if shadow { vk::PipelineColorBlendStateCreateInfo::default() } else { vk::PipelineColorBlendStateCreateInfo::default().attachments(&att) };
             let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let dyn_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
             let vin = vk::PipelineVertexInputStateCreateInfo::default();
@@ -345,9 +393,24 @@ impl Renderer {
                 vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(sky_f).name(c"main"),
             ],
             false,
+            true,
             false,
             false,
         )?;
+        let shadow_f = shader(d, spv!("shadow.frag"))?;
+        let shadow = {
+            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
+            let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
+                vec![
+                    vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::TASK_EXT).module(task).name(c"main"),
+                    vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::MESH_EXT).module(meshm).name(c"main"),
+                    fs,
+                ]
+            } else {
+                vec![vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"), fs]
+            };
+            graphics(&stages, true, true, false, true)?
+        };
         let mut draw = [vk::Pipeline::null(); 3];
         for (pass, p) in draw.iter_mut().enumerate() {
             let value = (pass as u32).to_le_bytes();
@@ -363,14 +426,14 @@ impl Renderer {
             } else {
                 vec![vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"), fs]
             };
-            *p = graphics(&stages, pass != 2, true, pass == 2)?;
+            *p = graphics(&stages, pass != 2, true, pass == 2, false)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, sky_v, sky_f] {
+            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, draw })
+        Ok(Pipes { layout, set_layout, cull, sky, shadow, draw })
     }
 
     /// Uploads textures (batched through one staging buffer) and returns the images.
@@ -484,7 +547,7 @@ impl Renderer {
         let materials = ctx.upload(bytemuck::cast_slice(&mats), storage, "materials")?;
         let n = flat.draws.len().max(1) as u64;
         let cmds = ctx.buffer(BUCKETS * n * 6 * 4, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
-        let counts = ctx.buffer(16, storage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "counts")?;
+        let counts = ctx.buffer(BUCKETS * 4, storage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "counts")?;
         let (textures, texture_bytes) = self.upload_textures(&flat.textures[..flat.textures.len() - dropped_textures])?;
         let ctx = &mut self.ctx;
         let d = &ctx.device;
@@ -494,6 +557,7 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 9 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 1 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_count },
         ];
         let pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().flags(if ctx.update_after_bind { vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND } else { vk::DescriptorPoolCreateFlags::empty() }).max_sets(1).pool_sizes(&sizes), None)? };
@@ -506,14 +570,16 @@ impl Renderer {
             .map(|&b| [vk::DescriptorBufferInfo::default().buffer(b).range(vk::WHOLE_SIZE)])
             .collect();
         let samp = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        let shadow_info = [vk::DescriptorImageInfo::default().sampler(self.shadow_sampler).image_view(self.shadow.view).image_layout(vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL)];
         let images: Vec<vk::DescriptorImageInfo> = textures.iter().map(|t| vk::DescriptorImageInfo::default().image_view(t.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)).collect();
         let mut writes = vec![vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo)];
         for (i, info) in ssbos.iter().enumerate() {
             writes.push(vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1 + i as u32).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(info));
         }
         writes.push(vk::WriteDescriptorSet::default().dst_set(set).dst_binding(10).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&samp));
+        writes.push(vk::WriteDescriptorSet::default().dst_set(set).dst_binding(11).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&shadow_info));
         if !images.is_empty() {
-            writes.push(vk::WriteDescriptorSet::default().dst_set(set).dst_binding(11).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&images));
+            writes.push(vk::WriteDescriptorSet::default().dst_set(set).dst_binding(12).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&images));
         }
         unsafe { d.update_descriptor_sets(&writes, &[]) };
 
@@ -558,7 +624,7 @@ impl Renderer {
             d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())?;
             d.cmd_reset_query_pool(cb, self.queries, 0, STAMPS);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE, self.queries, 0);
-            d.cmd_fill_buffer(cb, s.counts, 0, 16, 0);
+            d.cmd_fill_buffer(cb, s.counts, 0, BUCKETS * 4, 0);
             barrier(
                 d,
                 cb,
@@ -602,6 +668,50 @@ impl Renderer {
                     vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
                 ),
             );
+            // Sun shadows: the four cascades into one 2x2 depth atlas.
+            let shadow_write = (
+                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+            );
+            image_barrier(d, cb, self.shadow.image, vk::ImageAspectFlags::DEPTH, vk::ImageLayout::UNDEFINED, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, none, shadow_write);
+            let shadow_att = vk::RenderingAttachmentInfo::default()
+                .image_view(self.shadow.view)
+                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+            let atlas = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: SHADOW_RES * 2, height: SHADOW_RES * 2 } };
+            d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(atlas).layer_count(1).depth_attachment(&shadow_att));
+            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[s.set], &[]);
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.shadow);
+            if !self.mesh {
+                d.cmd_bind_index_buffer(cb, s.index, 0, vk::IndexType::UINT32);
+            }
+            for k in 0..CASCADES {
+                let (x, y) = ((k & 1) * SHADOW_RES, (k >> 1) * SHADOW_RES);
+                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: x as f32, y: y as f32, width: SHADOW_RES as f32, height: SHADOW_RES as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: x as i32, y: y as i32 }, extent: vk::Extent2D { width: SHADOW_RES, height: SHADOW_RES } }]);
+                let bucket = CAMERA_BUCKETS + k;
+                d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
+                let offset = u64::from(bucket) * maxd * stride;
+                if let Some(m) = &self.ctx.mesh {
+                    m.cmd_draw_mesh_tasks_indirect_count(cb, s.cmds, offset, s.counts, u64::from(bucket) * 4, s.draws, stride as u32);
+                } else {
+                    d.cmd_draw_indexed_indirect_count(cb, s.cmds, offset, s.counts, u64::from(bucket) * 4, s.draws, stride as u32);
+                }
+            }
+            d.cmd_end_rendering(cb);
+            image_barrier(
+                d,
+                cb,
+                self.shadow.image,
+                vk::ImageAspectFlags::DEPTH,
+                vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL,
+                shadow_write,
+                (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
+            );
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, self.queries, 2);
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -618,14 +728,13 @@ impl Renderer {
             d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }]);
             d.cmd_set_scissor(cb, 0, &[area]);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[s.set], &[]);
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.sky);
-            d.cmd_draw(cb, 3, 1, 0, 0);
-            if !self.mesh {
-                d.cmd_bind_index_buffer(cb, s.index, 0, vk::IndexType::UINT32);
-            }
-            for bucket in 0..BUCKETS as u32 {
+            for bucket in 0..CAMERA_BUCKETS {
                 if bucket == 2 {
-                    d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 2);
+                    // The sky goes after everything that writes depth, so it
+                    // shades only the pixels left at the far plane.
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.sky);
+                    d.cmd_draw(cb, 3, 1, 0, 0);
+                    d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 3);
                 }
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[bucket as usize]);
                 d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
@@ -637,7 +746,7 @@ impl Renderer {
                 }
             }
             d.cmd_end_rendering(cb);
-            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 3);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 4);
             image_barrier(
                 d,
                 cb,
@@ -667,7 +776,8 @@ impl Renderer {
         let (hx, lx) = split(cam.position[0]);
         let (hy, ly) = split(cam.position[1]);
         let (hz, lz) = split(cam.position[2]);
-        let sun = Vec3::new(-0.35, 0.8, 0.45).normalize();
+        let sun = self.sun;
+        let (shadow_vp, shadow_info) = self.cascades(cam, w / h);
         let proj_scale = self.opts.height as f32 * self.opts.supersample as f32 / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
         Frame {
             view_proj: vp.to_cols_array_2d(),
@@ -675,13 +785,59 @@ impl Renderer {
             cam_hi: [hx, hy, hz, 0.0],
             cam_lo: [lx, ly, lz, 0.0],
             planes,
-            sun: [sun.x, sun.y, sun.z, 0.38],
-            fog: [0.70, 0.76, 0.82, 0.00022],
-            horizon: [0.72, 0.79, 0.86, 1.0],
-            zenith: [0.33, 0.50, 0.75, 1.0],
+            sun: [sun.x, sun.y, sun.z, 0.0],
+            fog: [FOG[0], FOG[1], FOG[2], 0.00012],
+            horizon: [FOG[0], FOG[1], FOG[2], 1.0],
+            zenith: [0.10, 0.24, 0.62, 1.0],
             params: [proj_scale, self.opts.lod_pixels * self.opts.supersample as f32, self.scene.as_ref().map_or(0, |s| s.draws) as f32, self.scene.as_ref().map_or(1, |s| s.draws.max(1)) as f32],
             flags: [u32::from(self.mesh), debug_view(), 0, 0],
+            shadow_vp,
+            shadow_info,
+            sun_color: [SUN[0], SUN[1], SUN[2], EXPOSURE],
+            sky_amb: SKY_AMB,
+            ground_amb: GROUND_AMB,
         }
+    }
+
+    /// Points the sun: azimuth in degrees clockwise from north, elevation in degrees up.
+    pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
+        self.sun = sun_dir(azimuth, elevation);
+    }
+
+    /// One orthographic box per cascade, fitted to the bounding sphere of its
+    /// slice of the view frustum. A sphere keeps the box the same size as the
+    /// camera turns, and its centre moves in whole texels, so shadow edges
+    /// do not crawl.
+    fn cascades(&self, cam: &Camera, aspect: f32) -> ([[[f32; 4]; 4]; CASCADES as usize], [[f32; 4]; CASCADES as usize]) {
+        let l = self.sun;
+        let right = Vec3::Y.cross(l).normalize();
+        let up = l.cross(right);
+        let (l64, right64, up64) = (l.as_dvec3(), right.as_dvec3(), up.as_dvec3());
+        let fwd = cam.forward();
+        let pos = DVec3::from_array(cam.position);
+        let half = (cam.fov_y.to_radians() * 0.5).tan();
+        // Squared tangent of the angle from the view axis to a frustum corner.
+        let t2 = half * half * (1.0 + aspect * aspect);
+        let mut vps = [[[0.0f32; 4]; 4]; CASCADES as usize];
+        let mut info = [[0.0f32; 4]; CASCADES as usize];
+        let mut near = cam.near;
+        for k in 0..CASCADES as usize {
+            let far = CASCADE_FAR[k];
+            let c = (0.5 * (near + far) * (1.0 + t2)).min(far);
+            let r = ((far - c) * (far - c) + far * far * t2).sqrt().ceil();
+            let texel = f64::from(2.0 * r / SHADOW_RES as f32);
+            let centre = pos + fwd * f64::from(c);
+            let sx = (centre.dot(right64) / texel).floor() * texel;
+            let sy = (centre.dot(up64) / texel).floor() * texel;
+            let tx = ((pos.dot(right64) - sx) / f64::from(r)) as f32;
+            let ty = ((pos.dot(up64) - sy) / f64::from(r)) as f32;
+            let tz = 0.5 - (fwd.dot(l64) * f64::from(c)) as f32 / (2.0 * SHADOW_DEPTH);
+            let (xr, yr, zr) = (right / r, up / r, l / (2.0 * SHADOW_DEPTH));
+            vps[k] = [[xr.x, yr.x, zr.x, 0.0], [xr.y, yr.y, zr.y, 0.0], [xr.z, yr.z, zr.z, 0.0], [tx, ty, tz, 1.0]];
+            info[k] = [1.0 / r, texel as f32, 0.0, 0.0];
+            near = far;
+        }
+        (vps, info)
     }
 
     /// Renders one frame and waits for it. Returns the GPU times.
@@ -702,9 +858,10 @@ impl Renderer {
         unsafe { d.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
         let period = f64::from(self.ctx.props.limits.timestamp_period) / 1e6;
         let ms = |a: usize, b: usize| stamps[b].saturating_sub(stamps[a]) as f64 * period;
-        let t = GpuTimes { cull_ms: ms(0, 1), opaque_ms: ms(1, 2), blend_ms: ms(2, 3), total_ms: ms(0, 3) };
+        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4) };
+        wts_trace::gpu_time("gpu shadow", t.shadow_ms);
         wts_trace::gpu_time("gpu cull", t.cull_ms);
-        wts_trace::gpu_time("gpu opaque+cutout", t.opaque_ms);
+        wts_trace::gpu_time("gpu opaque+cutout+sky", t.opaque_ms);
         wts_trace::gpu_time("gpu blend", t.blend_ms);
         wts_trace::gpu_time("gpu frame", t.total_ms);
         Ok(t)
@@ -793,6 +950,8 @@ impl Drop for Renderer {
             d.destroy_fence(self.fence, None);
             d.destroy_query_pool(self.queries, None);
             d.destroy_sampler(self.sampler, None);
+            d.destroy_sampler(self.shadow_sampler, None);
+            d.destroy_pipeline(self.pipes.shadow, None);
             for p in self.pipes.draw {
                 d.destroy_pipeline(p, None);
             }
@@ -805,6 +964,8 @@ impl Drop for Renderer {
         let depth = std::mem::replace(&mut self.depth, Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None });
         self.ctx.free_image(color);
         self.ctx.free_image(depth);
+        let shadow = std::mem::replace(&mut self.shadow, Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None });
+        self.ctx.free_image(shadow);
         let rb = std::mem::replace(&mut self.readback, Buf { buf: vk::Buffer::null(), alloc: None, size: 0 });
         let ubo = std::mem::replace(&mut self.frame_ubo, Buf { buf: vk::Buffer::null(), alloc: None, size: 0 });
         self.ctx.free_buffer(rb);
@@ -816,4 +977,18 @@ impl Drop for Renderer {
 fn debug_view() -> u32 {
     static VIEW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| std::env::var("WTS_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Scene-linear light levels for a clear late morning. Placeholders until the
+/// game's own climate profiles (`def/climate/*`) are read.
+const SUN: [f32; 3] = [3.0, 2.85, 2.6];
+const SKY_AMB: [f32; 4] = [0.50, 0.62, 0.85, 0.0];
+const GROUND_AMB: [f32; 4] = [0.30, 0.27, 0.24, 0.0];
+const FOG: [f32; 3] = [0.75, 0.90, 1.15];
+const EXPOSURE: f32 = 1.0;
+
+/// Unit vector towards the sun from a compass azimuth and an elevation, degrees.
+fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {
+    let (a, e) = (azimuth.to_radians(), elevation.to_radians());
+    Vec3::new(a.sin() * e.cos(), e.sin(), -a.cos() * e.cos())
 }

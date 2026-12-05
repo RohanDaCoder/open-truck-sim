@@ -51,6 +51,11 @@ pub struct Frame {
     pub zenith: [f32; 4],
     pub params: [f32; 4],
     pub flags: [u32; 4],
+    pub shadow_vp: [[[f32; 4]; 4]; 4],
+    pub shadow_info: [[f32; 4]; 4],
+    pub sun_color: [f32; 4],
+    pub sky_amb: [f32; 4],
+    pub ground_amb: [f32; 4],
 }
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.
@@ -68,7 +73,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 32);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 3);
     }
 
     #[test]

@@ -9,6 +9,27 @@ layout(location = 2) in vec2 i_uv;
 layout(location = 3) flat in uint i_mat;
 layout(location = 0) out vec4 o_color;
 
+// Fraction of sunlight reaching the point: first cascade that holds it, 3x3 PCF
+// on hardware-filtered comparisons. The lookup is moved along the normal by a
+// texel or so, which removes acne without a large depth bias.
+float sun_shadow(vec3 rel, vec3 n) {
+    for (uint k = 0u; k < CASCADES; ++k) {
+        float texel = F.shadow_info[k].y;
+        vec4 q = F.shadow_vp[k] * vec4(rel + n * texel * 1.5, 1.0);
+        if (any(greaterThan(abs(q.xy), vec2(0.985)))) continue;
+        vec2 uv = (q.xy * 0.5 + 0.5 + vec2(float(k & 1u), float(k >> 1u))) * 0.5;
+        float ts = 0.5 / SHADOW_RES;
+        float s = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                s += texture(shadow_map, vec3(uv + vec2(x, y) * ts, q.z + 0.00002));
+            }
+        }
+        return s / 9.0;
+    }
+    return 1.0;
+}
+
 void main() {
     Material M = mats[i_mat];
     vec4 c = vec4(1.0);
@@ -18,15 +39,24 @@ void main() {
     if (PASS == 2u && c.a < 0.02) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
-    if (!gl_FrontFacing) n = -n;
+    // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
+    // the generated road strips and the terrain wind opposite ways.
+    if (dot(n, i_rel) > 0.0) n = -n;
     float d = dot(n, F.sun.xyz);
+    // Leaves are thin: light passes through, so both sides take the sun.
     if (PASS == 1u) d = abs(d) * 0.8 + 0.2;
-    vec3 col = c.rgb * (max(d, 0.0) * 0.85 + F.sun.w);
+    float sh = d > 0.0 ? sun_shadow(i_rel, n) : 0.0;
+    vec3 amb = mix(F.ground_amb.rgb, F.sky_amb.rgb, n.y * 0.5 + 0.5);
+    vec3 col = c.rgb * (F.sun_color.rgb * max(d, 0.0) * sh + amb);
     float f = 1.0 - exp(-length(i_rel) * F.fog.w);
-    col = mix(col, F.fog.rgb, f);
-    // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash.
+    col = tonemap(mix(col, F.fog.rgb, f));
+    // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
+    // 4 = sun shadow term, 5 = vertex normal, 6 = facing (green front, red back).
     if (F.flags.y == 1u) col = vec3(fract(i_uv), 0.0);
     if (F.flags.y == 2u) col = c.rgb;
     if (F.flags.y == 3u) col = vec3(float(i_mat % 7u) / 6.0, float(i_mat % 5u) / 4.0, float(i_mat % 3u) / 2.0);
+    if (F.flags.y == 4u) col = vec3(sh);
+    if (F.flags.y == 5u) col = normalize(i_nrm) * 0.5 + 0.5;
+    if (F.flags.y == 6u) col = gl_FrontFacing ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     o_color = vec4(col, PASS == 2u ? c.a : 1.0);
 }

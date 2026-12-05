@@ -44,7 +44,12 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 horizon;
     vec4 zenith;
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
-    uvec4 flags;        // x: 1 = mesh-shader commands
+    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view
+    mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
+    vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
+    vec4 sun_color;     // rgb sun radiance; w exposure
+    vec4 sky_amb;       // rgb light from the sky on an up-facing surface
+    vec4 ground_amb;    // rgb bounce light on a down-facing surface
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -57,7 +62,8 @@ layout(set = 0, binding = 7, std430) readonly buffer MeshletTris { uint mtris[];
 layout(set = 0, binding = 8, std430) buffer Commands { uint cmds[]; };
 layout(set = 0, binding = 9, std430) buffer Counts { uint counts[]; };
 layout(set = 0, binding = 10) uniform sampler samp;
-layout(set = 0, binding = 11) uniform texture2D textures[];
+layout(set = 0, binding = 11) uniform sampler2DShadow shadow_map;
+layout(set = 0, binding = 12) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
@@ -71,6 +77,35 @@ bool sphere_visible(vec3 c, float r) {
         if (dot(F.planes[p].xyz, c) + F.planes[p].w < -r) return false;
     }
     return true;
+}
+
+// Buckets 0..2 are the camera passes; 3..6 are the sun-shadow cascades.
+const uint SHADOW_BUCKET = 3u;
+const uint CASCADES = 4u;
+const float SHADOW_RES = 2048.0;
+
+bool shadow_visible(uint k, vec3 c, float r) {
+    float s = r * F.shadow_info[k].x;
+    // Smaller than about one texel: casts nothing worth drawing.
+    if (s * SHADOW_RES < 1.0) return false;
+    vec4 p = F.shadow_vp[k] * vec4(c, 1.0);
+    return all(lessThanEqual(abs(p.xy), vec2(1.0 + s)));
+}
+
+bool view_visible(vec3 c, float r) {
+    return pc.bucket < SHADOW_BUCKET ? sphere_visible(c, r) : shadow_visible(pc.bucket - SHADOW_BUCKET, c, r);
+}
+
+vec4 view_clip(vec3 rel) {
+    if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
+    return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
+}
+
+// Scene-linear radiance to display-linear (the target is sRGB-encoded).
+// ACES fit by Krzysztof Narkowicz (public domain).
+vec3 tonemap(vec3 x) {
+    x *= F.sun_color.w;
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {

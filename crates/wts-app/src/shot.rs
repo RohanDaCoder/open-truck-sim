@@ -13,6 +13,8 @@ struct ShotArgs {
     camera: Camera,
     opts: Options,
     radius: f64,
+    /// Sun azimuth (degrees clockwise from north) and elevation.
+    sun: Option<(f32, f32)>,
     out: PathBuf,
     frames: usize,
     /// Bench: metres per frame along the view direction.
@@ -44,6 +46,7 @@ fn parse(args: &mut Vec<String>) -> Result<ShotArgs> {
             mesh_shaders,
             lod_pixels: take(args, "--lod-px").and_then(|s| s.parse().ok()).unwrap_or(1.0),
         },
+        sun: take(args, "--sun").map(|s| floats(&s, 2, "--sun")).transpose()?.map(|v| (v[0] as f32, v[1] as f32)),
         radius: take(args, "--radius").and_then(|r| r.parse().ok()).unwrap_or(700.0),
         out: take(args, "--out").unwrap_or_else(|| "out/shot.png".into()).into(),
         frames: take(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(300),
@@ -100,6 +103,9 @@ fn prepare(c: &Common, a: &ShotArgs) -> Result<(World, Renderer)> {
     if !scene.stats.missing.is_empty() {
         println!("missing ({}): {}", scene.stats.missing.len(), scene.stats.missing.iter().take(12).cloned().collect::<Vec<_>>().join(", "));
     }
+    if let Some((az, el)) = a.sun {
+        r.set_sun(az, el);
+    }
     Ok((world, r))
 }
 
@@ -111,7 +117,7 @@ pub fn shot(c: &Common, mut args: Vec<String>) -> Result<()> {
     let t = r.render(&a.camera)?;
     let rgba = r.read_rgba()?;
     write_png(&a.out, a.opts.width, a.opts.height, &rgba)?;
-    println!("gpu: cull {:.3} ms, opaque+cutout {:.3} ms, blend {:.3} ms, frame {:.3} ms", t.cull_ms, t.opaque_ms, t.blend_ms, t.total_ms);
+    println!("gpu: cull {:.3} ms, shadow {:.3} ms, opaque+cutout+sky {:.3} ms, blend {:.3} ms, frame {:.3} ms", t.cull_ms, t.shadow_ms, t.opaque_ms, t.blend_ms, t.total_ms);
     println!("wrote {}", a.out.display());
     Ok(())
 }

@@ -26,7 +26,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GLSLC");
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
-    for name in ["cull.comp", "draw.vert", "draw.task", "draw.mesh", "draw.frag", "sky.vert", "sky.frag"] {
+    for name in ["cull.comp", "draw.vert", "draw.task", "draw.mesh", "draw.frag", "shadow.frag", "sky.vert", "sky.frag"] {
         let src = PathBuf::from("shaders").join(name);
         println!("cargo:rerun-if-changed={}", src.display());
         let status = Command::new(&glslc)

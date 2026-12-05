@@ -1,25 +1,13 @@
 #version 460
-// One thread per draw item: frustum test of its bounding sphere, LOD pick by
-// projected error, then one indirect command appended to its material bucket.
+// One thread per draw item: LOD pick by projected error, then one indirect
+// command appended to each bucket that can see it: its material bucket when
+// the bounding sphere is inside the camera frustum, and each sun-shadow
+// cascade whose box it touches (blended materials cast no shadow).
 #include "common.glsl"
 layout(local_size_x = 64) in;
 
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= uint(F.params.z)) return;
-    DrawItem d = draws[i];
-    Instance I = inst[d.a.x];
-    vec3 c = origin_rel(I) + basis(I) * d.sphere.xyz;
-    float r = d.sphere.w * I.hi.w;
-    if (!sphere_visible(c, r)) return;
-    float dist = max(length(c) - r, 0.05);
-    uint lod = 0u;
-    for (uint l = 1u; l < d.b.w; ++l) {
-        if (d.lod_error[l] * I.hi.w / dist * F.params.x < F.params.y) lod = l;
-    }
+void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
-    uint flags = mats[d.a.y].m.y;
-    uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
     uint slot = atomicAdd(counts[bucket], 1u);
     uint at = bucket * uint(F.params.w) + slot;
     if (F.flags.x == 0u) {
@@ -38,5 +26,27 @@ void main() {
         cmds[o + 1u] = 1u;
         cmds[o + 2u] = 1u;
         cmds[o + 3u] = i | (lod << 28u);
+    }
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(F.params.z)) return;
+    DrawItem d = draws[i];
+    Instance I = inst[d.a.x];
+    vec3 c = origin_rel(I) + basis(I) * d.sphere.xyz;
+    float r = d.sphere.w * I.hi.w;
+    // The shadow passes use the camera's LOD, so a caster matches what is seen.
+    float dist = max(length(c) - r, 0.05);
+    uint lod = 0u;
+    for (uint l = 1u; l < d.b.w; ++l) {
+        if (d.lod_error[l] * I.hi.w / dist * F.params.x < F.params.y) lod = l;
+    }
+    uint flags = mats[d.a.y].m.y;
+    uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
+    if (sphere_visible(c, r)) emit(bucket, i, lod, d);
+    if (bucket == 2u || (flags & MAT_WATER) != 0u) return;
+    for (uint k = 0u; k < CASCADES; ++k) {
+        if (shadow_visible(k, c, r)) emit(SHADOW_BUCKET + k, i, lod, d);
     }
 }

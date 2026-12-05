@@ -66,3 +66,33 @@ pub fn compare(args: &[String]) -> Result<()> {
     println!("wrote {out} ({w}x{h})");
     Ok(())
 }
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `wts px IMAGE x0,y0,x1,y1 ...`: mean colour of each box, as sRGB bytes and
+/// as linear light, to compare a surface between the game and our render.
+pub fn px(args: &[String]) -> Result<()> {
+    let img = read(Path::new(args.first().context("px IMAGE x0,y0,x1,y1 ...")?))?;
+    for b in &args[1..] {
+        let v: Vec<u32> = b.split(',').map(str::parse).collect::<Result<_, _>>().with_context(|| format!("box {b}"))?;
+        if v.len() != 4 || v[2] > img.w || v[3] > img.h || v[0] >= v[2] || v[1] >= v[3] {
+            bail!("box {b}: want x0,y0,x1,y1 inside {}x{}", img.w, img.h);
+        }
+        let (mut s, mut lin) = ([0.0f64; 3], [0.0f64; 3]);
+        for y in v[1]..v[3] {
+            for x in v[0]..v[2] {
+                let i = ((y * img.w + x) * 4) as usize;
+                for c in 0..3 {
+                    s[c] += f64::from(img.px[i + c]);
+                    lin[c] += srgb_to_linear(f64::from(img.px[i + c]) / 255.0);
+                }
+            }
+        }
+        let n = f64::from((v[2] - v[0]) * (v[3] - v[1]));
+        let luma = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) / n;
+        println!("{b}: srgb {:.0} {:.0} {:.0}  linear {:.3} {:.3} {:.3}  luma {luma:.3}", s[0] / n, s[1] / n, s[2] / n, lin[0] / n, lin[1] / n, lin[2] / n);
+    }
+    Ok(())
+}

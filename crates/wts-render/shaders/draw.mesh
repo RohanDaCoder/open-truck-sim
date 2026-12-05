@@ -31,7 +31,7 @@ void main() {
         o_nrm[k] = B * nrm;
         o_uv[k] = uv;
         o_mat[k] = d.a.y;
-        gl_MeshVerticesEXT[k].gl_Position = F.view_proj * vec4(rel, 1.0);
+        gl_MeshVerticesEXT[k].gl_Position = view_clip(rel);
     }
     for (uint t = lid; t < tc; t += 64u) {
         uint p = mtris[d.b.z + m.m.y + t];
