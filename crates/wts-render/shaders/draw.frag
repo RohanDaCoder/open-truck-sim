@@ -13,7 +13,7 @@ layout(location = 0) out vec4 o_color;
 // on hardware-filtered comparisons. The lookup is moved along the normal by a
 // texel or so, which removes acne without a large depth bias.
 float sun_shadow(vec3 rel, vec3 n) {
-    for (uint k = 0u; k < CASCADES; ++k) {
+    for (uint k = 0u; k < F.flags.z; ++k) {
         float texel = F.shadow_info[k].y;
         vec4 q = F.shadow_vp[k] * vec4(rel + n * texel * 1.5, 1.0);
         if (any(greaterThan(abs(q.xy), vec2(0.985)))) continue;
@@ -25,7 +25,10 @@ float sun_shadow(vec3 rel, vec3 n) {
                 s += texture(shadow_map, vec3(uv + vec2(x, y) * ts, q.z + 0.00002));
             }
         }
-        return s / 9.0;
+        s /= 9.0;
+        // The last cascade in use fades out towards its edge, so shadows do not end on a line.
+        if (k + 1u == F.flags.z) s = mix(s, 1.0, smoothstep(0.8, 0.985, max(abs(q.x), abs(q.y))));
+        return s;
     }
     return 1.0;
 }

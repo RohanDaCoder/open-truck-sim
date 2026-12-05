@@ -44,7 +44,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 horizon;
     vec4 zenith;
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
-    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view
+    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use
     mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
@@ -86,8 +86,8 @@ const float SHADOW_RES = 2048.0;
 
 bool shadow_visible(uint k, vec3 c, float r) {
     float s = r * F.shadow_info[k].x;
-    // Smaller than about one texel: casts nothing worth drawing.
-    if (s * SHADOW_RES < 1.0) return false;
+    // Under about six texels across: its shadow would be a smudge, not worth a draw.
+    if (s * SHADOW_RES < 6.0) return false;
     vec4 p = F.shadow_vp[k] * vec4(c, 1.0);
     return all(lessThanEqual(abs(p.xy), vec2(1.0 + s)));
 }

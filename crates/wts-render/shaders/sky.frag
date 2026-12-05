@@ -20,7 +20,7 @@ float noise(vec2 p) {
 
 float fbm(vec2 p) {
     float a = 0.5, s = 0.0;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 4; ++i) {
         s += a * noise(p);
         p = p * 2.03 + vec2(17.0, 5.0);
         a *= 0.5;
@@ -33,14 +33,16 @@ void main() {
     vec4 p = F.inv_view_proj * vec4(i_ndc, 1.0, 1.0);
     vec3 dir = normalize(p.xyz / p.w);
     float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(F.horizon.rgb, F.zenith.rgb, pow(h, 0.45));
+    vec3 sky = mix(F.horizon.rgb, F.zenith.rgb, pow(h, 0.35));
     float sd = max(dot(dir, F.sun.xyz), 0.0);
     sky += F.sun_color.rgb * (pow(sd, 2000.0) * 8.0 + pow(sd, 24.0) * 0.06);
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
         vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
-        float cover = smoothstep(0.52, 0.78, fbm(at));
-        float lit = 0.75 + 0.25 * fbm(at * 2.7 + F.sun.xz * 0.6);
+        float v = fbm(at);
+        float cover = smoothstep(0.50, 0.66, v);
+        // Thick middles are brighter than thin edges; one noise lookup serves both.
+        float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
         vec3 cloud = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
         sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
     }

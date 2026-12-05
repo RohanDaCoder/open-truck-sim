@@ -36,7 +36,6 @@ void main() {
     Instance I = inst[d.a.x];
     vec3 c = origin_rel(I) + basis(I) * d.sphere.xyz;
     float r = d.sphere.w * I.hi.w;
-    // The shadow passes use the camera's LOD, so a caster matches what is seen.
     float dist = max(length(c) - r, 0.05);
     uint lod = 0u;
     for (uint l = 1u; l < d.b.w; ++l) {
@@ -46,7 +45,13 @@ void main() {
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
     if (sphere_visible(c, r)) emit(bucket, i, lod, d);
     if (bucket == 2u || (flags & MAT_WATER) != 0u) return;
-    for (uint k = 0u; k < CASCADES; ++k) {
-        if (shadow_visible(k, c, r)) emit(SHADOW_BUCKET + k, i, lod, d);
+    for (uint k = 0u; k < F.flags.z; ++k) {
+        if (!shadow_visible(k, c, r)) continue;
+        // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
+        uint sl = lod;
+        for (uint l = lod + 1u; l < d.b.w; ++l) {
+            if (d.lod_error[l] * I.hi.w < F.shadow_info[k].y) sl = l;
+        }
+        emit(SHADOW_BUCKET + k, i, sl, d);
     }
 }

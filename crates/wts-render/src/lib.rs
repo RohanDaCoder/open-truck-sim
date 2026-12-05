@@ -788,9 +788,9 @@ impl Renderer {
             sun: [sun.x, sun.y, sun.z, 0.0],
             fog: [FOG[0], FOG[1], FOG[2], 0.00012],
             horizon: [FOG[0], FOG[1], FOG[2], 1.0],
-            zenith: [0.10, 0.24, 0.62, 1.0],
+            zenith: [0.07, 0.20, 0.66, 1.0],
             params: [proj_scale, self.opts.lod_pixels * self.opts.supersample as f32, self.scene.as_ref().map_or(0, |s| s.draws) as f32, self.scene.as_ref().map_or(1, |s| s.draws.max(1)) as f32],
-            flags: [u32::from(self.mesh), debug_view(), 0, 0],
+            flags: [u32::from(self.mesh), debug_view(), cascade_count(), 0],
             shadow_vp,
             shadow_info,
             sun_color: [SUN[0], SUN[1], SUN[2], EXPOSURE],
@@ -981,14 +981,25 @@ fn debug_view() -> u32 {
 
 /// Scene-linear light levels for a clear late morning. Placeholders until the
 /// game's own climate profiles (`def/climate/*`) are read.
-const SUN: [f32; 3] = [3.0, 2.85, 2.6];
-const SKY_AMB: [f32; 4] = [0.50, 0.62, 0.85, 0.0];
-const GROUND_AMB: [f32; 4] = [0.30, 0.27, 0.24, 0.0];
-const FOG: [f32; 3] = [0.75, 0.90, 1.15];
+const SUN: [f32; 3] = [4.2, 3.6, 2.8];
+const SKY_AMB: [f32; 4] = [0.22, 0.30, 0.45, 0.0];
+const GROUND_AMB: [f32; 4] = [0.15, 0.13, 0.11, 0.0];
+const FOG: [f32; 3] = [0.55, 0.78, 1.20];
 const EXPOSURE: f32 = 1.0;
 
 /// Unit vector towards the sun from a compass azimuth and an elevation, degrees.
 fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {
     let (a, e) = (azimuth.to_radians(), elevation.to_radians());
     Vec3::new(a.sin() * e.cos(), e.sin(), -a.cos() * e.cos())
+}
+
+/// Cascades drawn unless `WTS_CASCADES` says otherwise: sun shadows out to 250 m.
+/// The fourth (to 900 m) redraws most of the scene and costs more than the first
+/// three together (0.35 ms against 0.18 ms at Barstow), so it waits for cached far cascades.
+const DEFAULT_CASCADES: u32 = 3;
+
+/// Shadow cascades in use, from env `WTS_CASCADES` (0 turns sun shadows off), read once.
+fn cascade_count() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("WTS_CASCADES").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_CASCADES).min(CASCADES))
 }
