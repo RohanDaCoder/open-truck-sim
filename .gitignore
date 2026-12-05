@@ -1,0 +1,7 @@
+/target/
+/target-*/
+/cache/
+/out/
+/run/
+*.trace
+*.tracy

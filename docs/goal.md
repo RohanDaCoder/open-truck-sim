@@ -1,0 +1,118 @@
+# World Truck Sim: the goal
+
+Set by the owner on 2026-12-04. Every agent working here reads this first.
+
+## What it is
+
+A new truck-driving engine written in Rust that plays the content from the player's own
+American Truck Simulator and Euro Truck Simulator 2 installs: maps, trucks, trailers, models,
+textures, sound. It is a reimplementation, the way OpenMW is for Morrowind. It is not a recomp
+or a decomp: no SCS code is translated or copied. SCS's files are only the input, and every
+system that runs them is ours.
+
+The bar: peak performance and better graphics than any driving game, on every CPU core and
+fully GPU-driven.
+
+## Why a new engine and not a recomp
+
+- A static recomp of `amtrucks.exe` gives back the same program on the same CPU, with the same
+  limits. It can at best match SCS's speed.
+- A decomp gives readable SCS code and SCS's design. It goes stale with every SCS update, and
+  it can never be shared.
+- A new engine is fast by design. It survives SCS updates because only the file parsers
+  depend on SCS, and it can be published, because players bring their own game.
+
+Decompiling is used only to answer specific questions, under the clean-room rule in
+`AGENTS.md`.
+
+## Owner's list (all of it is in scope)
+
+- **Performance:**
+  - multithreaded everywhere and fully GPU-driven;
+  - faster loading;
+  - more draw distance for less cost;
+  - more graphics options.
+- **Updates:** a new SCS release only means re-converting its changed files. The engine keeps
+  working.
+- **World:**
+  - ATS, ETS2 and community map mods merged into one world;
+  - variable map scale;
+  - a connected globe, plus room for fictional areas;
+  - no precision errors far from the map center.
+- **Graphics:**
+  - modern lighting, ambient lighting and occlusion;
+  - street lights and headlights as real lights;
+  - dynamic procedural sky, stars, clouds and weather;
+  - reflections and water;
+  - better trees and scenery;
+  - a photo mode.
+- **Driving:**
+  - new truck physics, suspension and tire model;
+  - better AI traffic and pathing.
+- **Sound:** an improved sound engine with occlusion.
+- **Tooling:**
+  - AI control, an MCP server and a CLI;
+  - tracing and profiling built in;
+  - in-game editing;
+  - full modding support.
+- **Later:** a fishing mode.
+
+## Performance rules (the design, not an afterthought)
+
+1. **GPU-driven rendering.** The GPU culls objects itself (frustum and occlusion).
+   - Geometry is split into meshlets and drawn with mesh shaders, with a compute fallback.
+   - Textures and buffers are bindless, and each pass is a few indirect draws.
+   - Async compute is used for anything that can overlap.
+2. **Vulkan directly** through `ash`, with no abstraction layer in the hot path. That gives
+   mesh shaders, ray tracing, async compute and timeline semaphores.
+3. **Every core busy.** A work-stealing job system runs streaming, physics, AI traffic,
+   audio, animation and draw preparation. The main thread only schedules.
+4. **Cooked assets.** On first run, SCS's models, textures and sectors are converted into our
+   own GPU-ready format and cached:
+   - meshlets and automatic levels of detail;
+   - flat stand-ins for distant objects;
+   - BC7 textures.
+
+   Only changed files are re-converted after an SCS update. Loading is memory-mapped async
+   I/O with GPU decompression.
+5. **Data-oriented layout.** Game state lives in tight arrays (ECS). Frames allocate nothing
+   on the heap, and each frame gets an arena.
+6. **64-bit world positions.** Rendering is camera-relative in 32-bit, so precision is the
+   same anywhere on a globe.
+7. **Measured, always.** Tracy is built in from day one. A scripted benchmark route runs
+   headless on every change and logs frame times per system. A slowdown fails the check.
+
+## Milestones
+
+Each milestone gives something that runs, and each has a check that does not depend on our
+own opinion.
+
+| # | Milestone | Done means | Checked by |
+|---|---|---|---|
+| M0 | One stock-map spot renders | Archives, sectors, models, materials and textures load. Roads, prefabs, terrain and vegetation are built the way SCS builds them. Vulkan base, job system, asset cooker and Tracy are in place | Side-by-side with an in-game ATS screenshot of the same spot and camera, taken through Roadwright's rw-runner |
+| M1 | Stream the whole map | Free camera over all of ATS, with sector streaming and 64-bit positions | A 500 mi scripted fly-through: frame-time log with no frame over 33 ms, and faster than ATS at the same spots and settings |
+| M2 | Drive one truck | Stock truck and its .sii data, chase and cab cameras, wheel input, our physics | The same route driven in real ATS (rw-bridge telemetry) and in ours: speed, braking and turning traces compared |
+| M3 | Living world | Day and night, sky, weather, lights, AI traffic on the nav graph, sound | Side-by-sides and benchmark route; traffic runs an hour with no stuck or crashed cars |
+| M4 | The game | Jobs, trailers, economy, saves, UI | A full delivery played end to end |
+| M5 | Past SCS | Merged ATS, ETS2 and community maps, variable scale, globe, editor, photo mode | Drive from ATS to ETS2 through one world; benchmark holds |
+
+## Reuse from Roadwright (`A:\dev\roadwright`)
+
+The format and tooling crates come first:
+- `rw-hashfs` (archives) and `rw-scsmap` (sectors);
+- `rw-catalog` and `rw-atlas` (piece data);
+- `rw-sim` (truck model base);
+- `rw-bridge` (telemetry from the real game);
+- `rw-runner` (muted, isolated test launches of the real game).
+
+`rw-render` is wgpu-based and offline. Treat it as a reference, not the base.
+
+## Going public (not yet)
+
+The repo is private until there is a real screenshot of the engine running. Before it goes
+public:
+- read SCS's EULA and modding terms;
+- check the name against SCS's trademarks;
+- pick a license;
+- set up donations (GitHub Sponsors or similar);
+- follow `~/.claude/policies/public-releases.md`.
