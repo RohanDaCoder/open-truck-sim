@@ -91,7 +91,8 @@ pub struct FrameLog {
     /// `"fixed"` or `"realtime"`.
     pub clock: String,
     pub dt_s: f64,
-    /// Route miles per map metre, for turning `route_m` into miles.
+    /// Statute miles of map per map metre (1 / 1609.344): turns `route_m` into
+    /// the route mile the gate prints. Map distance, not game miles.
     pub miles_per_m: f64,
     pub frames: usize,
     /// Frames that ran after the buffers were full and were not recorded.
@@ -207,7 +208,7 @@ pub fn fly(route: &Route, clock: Clock, systems: &[&str], mut frame: impl FnMut(
         route: route.name.clone(),
         clock: clock_name.into(),
         dt_s,
-        miles_per_m: route.map_scale / METERS_PER_MILE,
+        miles_per_m: 1.0 / METERS_PER_MILE,
         frames,
         dropped,
         total_ms,

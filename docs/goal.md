@@ -100,11 +100,16 @@ own opinion.
 | # | Milestone | Done means | Checked by |
 |---|---|---|---|
 | M0 | One stock-map spot renders | Archives, sectors, models, materials and textures load. Roads, prefabs, terrain and vegetation are built the way SCS builds them. Vulkan base, job system, asset cooker and Tracy are in place | Side-by-side with an in-game ATS screenshot of the same spot and camera, taken through Roadwright's rw-runner |
-| M1 | Stream the whole map | Free camera over all of ATS, with sector streaming and 64-bit positions | A 500 mi scripted fly-through: frame-time log with no frame over 33 ms, and faster than ATS at the same spots and settings |
+| M1 | Stream the whole map | Free camera over all of ATS, with sector streaming and 64-bit positions | A scripted fly-through of the gate route (`bench/route-ats-gate.json`: the densest sectors around Barstow and the roads between them, about 49 km of map flown at 4x truck speed in under 10 minutes; owner 2026-12-05, replaces the 500 mi route): frame-time log with no frame over 33 ms, and faster than ATS at the same spots and settings |
 | M2 | Drive one truck | Stock truck and its .sii data, chase and cab cameras, wheel input, our physics | The same route driven in real ATS (rw-bridge telemetry) and in ours: speed, braking and turning traces compared |
 | M3 | Living world | Day and night, sky, weather, lights, AI traffic on the nav graph, sound | Side-by-sides and benchmark route; traffic runs an hour with no stuck or crashed cars |
 | M4 | The game | Jobs, trailers, economy, saves, UI | A full delivery played end to end |
 | M5 | Past SCS | Merged ATS, ETS2 and community maps, variable scale, globe, editor, photo mode | Drive from ATS to ETS2 through one world; benchmark holds |
+
+Benchmarks for M1 (owner 2026-12-05): the Barstow gate route is the pass or fail check. A set of the
+densest stock city centers (`bench/cities/`), one short run each, is measured in the engine and in
+the real game at the same spots. A collage mode that loads those city sectors side by side for a
+heavier-than-stock load is engine-only (no ATS comparison) and lands with the streaming work.
 
 Where the 2026-12-05 additions land:
 - Telemetry and data API: the data bus and first read-only channels (camera, frame stats,
