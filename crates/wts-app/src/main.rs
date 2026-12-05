@@ -182,6 +182,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 *counts.entry(item.data.name()).or_default() += 1;
                 match &item.data {
                     ItemData::Prefab(pf) => {
+                        println!("prefab {} variant {} parts {:?} semaphore profile {} origin {} flags {:#x}", pf.head.model, pf.head.variant, pf.head.additional_parts.iter().map(ToString::to_string).collect::<Vec<_>>(), pf.semaphore_profile, pf.head.origin_index, item.header.flags);
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
                     }
@@ -233,6 +234,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     fb.x,
                     fb.z
                 );
+            }
+        }
+        "ppd" => {
+            // Raw semaphore records of a prefab descriptor: 84 bytes each, as hex words and floats.
+            let vfs = Vfs::open(&c.game)?;
+            let b = vfs.read(args.first().context("ppd PATH")?)?;
+            let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let (count, at) = (u(0x10) as usize, u(0x3c) as usize);
+            println!("{count} semaphores at {at:#x}");
+            for i in 0..count {
+                let o = at + i * 84;
+                let words: Vec<String> = (0..21).map(|k| { let w = u(o + k * 4); let f = f32::from_bits(w); if f.abs() > 1e-4 && f.abs() < 1e5 { format!("{f:.3}") } else { format!("{w:#x}") } }).collect();
+                println!("{i}: {} | profile token {:?}", words.join(" "), wts_formats::token_text(u64::from(u(o + 56)) | u64::from(u(o + 60)) << 32));
             }
         }
         _ => bail!("probe cities | near X Z R | roads X Z R | ls DIR | cat PATH | extract PATH OUT"),

@@ -42,3 +42,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: Time shadow cascades one by one (`WTS_CASCADES=0..4` with `wts bench`). The 250-900 m cascade cost more than the first three together, so it is off by default.
 - 2026-12-05: `git checkout <file>` writes CRLF here, and multi-line `perl -0pi` patterns with `\n` then miss without an error. Strip `\r` after a checkout, or use the Edit tool.
 - 2026-12-05: In `perl -e 's|a|b|'` an escaped `\|` in the pattern still means "or" and wrecks the file. Use another delimiter when the text has pipes.
+- 2026-12-05: Traffic lights were missing because signals are not in the prefab model: the descriptor only has slots, and a semaphore profile names the model per slot. Fix: when a whole class of object is missing, dump one item's descriptor and def units first (`wts probe ppd`, `wts probe near`) before reading model files.

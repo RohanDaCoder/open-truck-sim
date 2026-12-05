@@ -56,6 +56,7 @@ pub struct Stats {
     pub items: BTreeMap<&'static str, usize>,
     pub models: usize,
     pub prefabs: usize,
+    pub semaphores: usize,
     pub roads: usize,
     pub terrain_strips: usize,
     pub patches: usize,
@@ -475,7 +476,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                         Some(DataPayload::Prefab(d)) => d.look.0,
                         _ => 0,
                     };
-                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look));
+                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags));
                 }
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
@@ -523,7 +524,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
             .cloned()
             .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
             .collect();
-        for (p, node, pmd, ppd, look) in &prefabs {
+        for (p, node, pmd, ppd, look, flags) in &prefabs {
             let Some(Some(desc)) = descs.get(ppd) else {
                 missing.insert(format!("ppd {ppd}"));
                 continue;
@@ -541,6 +542,23 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             scene.stats.prefabs += 1;
+            // Traffic signals: item flag bit 19 shows them (SCS modding wiki, prefab item).
+            // The map item's profile wins; without one, each slot names its own.
+            if flags & (1 << 19) != 0 {
+                let own = p.semaphore_profile.to_string();
+                for s in &desc.semaphores {
+                    let profile = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                    let Some(sem) = defs.semaphore_pmd(profile, s.id) else { continue };
+                    wants.push(ModelWant {
+                        pmd: sem.to_string(),
+                        look: 0,
+                        variant: 0,
+                        parts: Vec::new(),
+                        instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
+                    });
+                    scene.stats.semaphores += 1;
+                }
+            }
         }
     }
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
@@ -594,6 +612,14 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
         scene.instances.push(w.instance);
         let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
         let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
+        // Debug (env WTS_MODEL_DEBUG=<path substring>): parts of a model, which are shown, and their materials.
+        if std::env::var("WTS_MODEL_DEBUG").is_ok_and(|k| w.pmd.contains(&k)) {
+            println!("model {} variant {} look {} wants parts {:?}", w.pmd, variant, look, w.parts);
+            for (pi, name) in m.part_names.iter().enumerate() {
+                let mats: Vec<String> = m.mesh.submeshes.iter().filter(|s| s.part as usize == pi).filter_map(|s| m.materials.get(look).and_then(|r| r.get(s.material as usize))).map(|x| format!("{x:?}")).collect();
+                println!("  part {pi} {name:?} shown {} extra {} mats {}", m.shows(variant, pi), extra.contains(&pi), mats.join(" "));
+            }
+        }
         for (si, s) in m.mesh.submeshes.iter().enumerate() {
             let part = s.part as usize;
             if !(m.shows(variant, part) || extra.contains(&part)) {

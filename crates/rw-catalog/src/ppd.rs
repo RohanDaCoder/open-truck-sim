@@ -14,6 +14,7 @@ const NODE_SIZE: usize = 0x68;
 const CURVE_SIZE: usize = 0x84;
 const SPAWN_SIZE: usize = 0x24;
 const TRIGGER_SIZE: usize = 0x30;
+const SEMAPHORE_SIZE: usize = 0x54;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PrefabNode {
@@ -55,9 +56,23 @@ pub struct TriggerPoint {
     pub position: [f32; 3],
 }
 
+/// A traffic signal slot of a prefab. Which model stands there comes from a
+/// semaphore profile (`/def/world/semaphore_profile*.sii`): its `model` list is
+/// indexed by `id`. Layout from the SCS modding wiki's prefab descriptor page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Semaphore {
+    pub position: [f32; 3],
+    /// Quaternion, scalar first.
+    pub rotation: [f32; 4],
+    pub id: u32,
+    /// The profile used when the map item names none.
+    pub profile: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Descriptor {
     pub version: u32,
+    pub semaphores: Vec<Semaphore>,
     pub nodes: Vec<PrefabNode>,
     pub curves: Vec<NavCurve>,
     pub spawn_points: Vec<SpawnPoint>,
@@ -167,6 +182,15 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let curve_offset = b.u32(0x34)? as usize;
     let spawn_offset = b.u32(0x40)? as usize;
     let trigger_offset = b.u32(0x54)? as usize;
+    let semaphore_offset = b.u32(0x3c)? as usize;
+    let semaphores = b
+        .table(semaphore_offset, semaphore_count, SEMAPHORE_SIZE)?
+        .into_iter()
+        .map(|at| {
+            let profile = u64::from(b.u32(at + 56)?) | u64::from(b.u32(at + 60)?) << 32;
+            Ok(Semaphore { position: b.floats(at)?, rotation: b.floats(at + 12)?, id: b.u32(at + 32)?, profile: crate::token_text(profile) })
+        })
+        .collect::<Result<_, Error>>()?;
 
     let nodes = b
         .table(node_offset, node_count, NODE_SIZE)?
@@ -225,6 +249,7 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
 
     Ok(Descriptor {
         version,
+        semaphores,
         nodes,
         curves,
         spawn_points,

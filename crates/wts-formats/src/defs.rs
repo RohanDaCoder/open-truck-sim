@@ -58,6 +58,8 @@ pub struct WorldDefs {
     pub curve_models: BTreeMap<String, Unit>,
     pub signs: BTreeMap<String, Unit>,
     pub far_models: BTreeMap<String, Unit>,
+    pub semaphore_profiles: BTreeMap<String, Unit>,
+    pub semaphore_models: BTreeMap<String, Unit>,
 }
 
 impl WorldDefs {
@@ -78,7 +80,26 @@ impl WorldDefs {
             curve_models: d("curve_model"),
             signs: d("sign"),
             far_models: d("far_model"),
+            semaphore_profiles: d("semaphore_profile"),
+            semaphore_models: d("semaphore_model"),
         }
+    }
+
+    /// The `.pmd` standing at signal slot `id` under a semaphore profile, if any.
+    /// A profile that lists no models uses the one it inherits from. (A profile
+    /// that overrides only some slots of its parent is not merged yet: the sii
+    /// reader drops array indices.)
+    pub fn semaphore_pmd(&self, profile: &str, id: u32) -> Option<&str> {
+        let mut unit = self.semaphore_profiles.get(profile)?;
+        for _ in 0..8 {
+            if unit.all("model").next().is_some() {
+                break;
+            }
+            let parent = unit.get("inherited")?;
+            unit = self.semaphore_profiles.get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
+        }
+        let name = unit.all("model").nth(id as usize)?;
+        self.semaphore_models.get(name)?.get("model_desc")
     }
 
     /// LOD chain of a model token: (distance it starts at, `.pmd`), near first.
