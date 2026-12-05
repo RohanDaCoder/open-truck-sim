@@ -69,6 +69,11 @@ Look like stock, run better than stock. Two kinds of work are in scope for now:
   through better techniques (GPU-driven drawing, cluster LOD, impostors, streaming, compression).
   These must not change how the picture looks at stock settings.
 
+Before proposing or starting performance or rendering work, read `docs/research/README.md`. It
+indexes every research document and holds the ledger of what has been tested on our data, what
+has not, and what must be retested as the engine reaches parity. Update its row the same day you
+test something.
+
 New looks (GI, volumetric lighting and clouds, procedural sky) wait until the side-by-side and
 telemetry checks pass for what the game already does.
 
