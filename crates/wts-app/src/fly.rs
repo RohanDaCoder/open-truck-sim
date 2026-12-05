@@ -848,3 +848,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let _ = Path::new(".");
     std::process::exit(i32::from(!verdict.passed()));
 }
+
+/// `wts play` builds on the streaming code above (a child module, so it can use it as it is).
+#[path = "play.rs"]
+pub(crate) mod play;
