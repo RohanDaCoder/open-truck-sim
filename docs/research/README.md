@@ -19,7 +19,7 @@ Rules:
 | `dot-performance-research.md` | Outside report (Dot). 15 ranked ideas, 78 candidates, 21-source survey. Strict: only a proof may remove a draw. | 2026-12-05 |
 | `muse-performance-research.html` | Outside report (Muse). 15 ranked ideas, 66 candidates, 36-source survey. | 2026-12-05 |
 | `codex-road-engine-research.md` | Outside report (Codex, first round). 15 ranked ideas, 92 candidates, 17-source survey. Every gain is an assumed scenario, not a measurement. Its search log (`work/research/road-engine/prior-art-searches.md`) was not supplied. | 2026-12-05 |
-| `gemini-1d-road-research.md` | Outside report (Gemini), pasted as text, tables flattened. 15 ranked ideas, 72 candidates, 19-source survey. Gains are modeled; its "could not verify" section arrived empty, so treat every V mark as unchecked. | 2026-12-05 |
+| `gemini-1d-road-research.md` | Outside report (Gemini), pasted as text, tables flattened. 15 ranked ideas, 72 candidates, 19-source survey. Gains are modeled. Its "could not verify" section and the mip formula were recovered from the shared page and appended; the Disocclusion Buffer and four other papers were read from abstracts only. | 2026-12-05 |
 | `internal-surveys.md` | Our own three web surveys: libraries to borrow, rendering sources, newest techniques. | 2026-12-05 |
 | `../ideas.md` | Our own ideas with six measurements on the gate route's 46 sectors. Tool: `crates/wts-lab-ideas`. | 2026-12-05 |
 | `../materials.md` | What each SCS material effect computes, from SCS Blender Tools, and where our shading differs. | 2026-12-05 |

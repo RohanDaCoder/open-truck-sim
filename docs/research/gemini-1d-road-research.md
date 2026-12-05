@@ -685,3 +685,34 @@ Every item below rests on a secondary source ⁠(S)⁠, an incomplete primary ex
 12. https://github.com/microsoft/Game-Asset-Conditioning-Library/blob/main/Shaders/Shuffle/readme.md (Game-Asset-Conditioning-Library/Shaders/Shuffle/readme.md at main)
 13. https://gpuopen.com/learn/introducing-amd-dgf-supercompression/ (Introducing AMD DGF SuperCompression - AMD GPUOpen)
 
+
+---
+
+## Addendum: parts missing from the pasted text
+
+Recovered 2026-12-05 from the shared page, https://share.gemini.google/L1nRe0cj3z7Y. The page also has the
+tables in their original layout.
+
+### Formula missing from idea 3 (mip ceiling)
+
+At 4K (2160 rows) and 60° vertical FOV, one screen pixel subtends θ_px = (π/3) / 2160 = 0.0004848 rad.
+For a placement with texel density ρ (texels per meter) at minimum road distance d_min:
+
+    mip_floor = max(0, floor(log2(ρ · d_min · θ_px)) − 1)
+
+### Section 4: What we could not verify (full text)
+
+- **User-supplied engine and stock baselines (U).** Stock ATS/ETS2 frame rates (149–451 FPS across 11 spots), stock save load times (25–36 s), engine dense medium-step GPU time (~0.5 ms), sector sizes (4 km, 86 MB max), cached/cold load latencies (117 ms p95 / 840 ms cold), 400,000 plants/sector, 32 s / 11–25 GB cook output, 16× job scaling, and 281,000 4 KB IOPS come solely from your project brief; all derived arithmetic in Section 1 depends directly on those measurements.
+- **All Part B modeled gain assumptions (U).** Continental road length (~8,000 km in-engine), average cluster count (~2,063/sector), hilly/urban road-tube PVS culling ratios (50–75%), LRU dead-trailing occupancy (40–50%), net sector-wide mip-ceiling VRAM savings (15–30%), trailer mirror occlusion coverage (25–45%), 5-mirror GPU baseline cost (0.75–1.50 ms), Far-Vista Shell compressed byte size (~1.5–2.5 MB/sector), Near-Ribbon 4 km tape size (~25 MB), FastLanes/G-ALP real-world plant compression ratio (3.5×–4.8×), and dead road-unreachable geometry percentages (25–40%) are engineering estimates requiring the 2-to-5-day decisive experiments under each idea before committing build weeks.
+- **Windows 11 native NVMe driver (nvmedisk.sys) benchmarks (S).** The +64.89% 4K random read, +22.71% 64K random read, -38.46% 4K latency, and -7.78% to -12% CPU figures come from secondary press reporting (Tom's Hardware citing StorageReview, March 9, 2026; Igor's Lab; PC Gamer; Windows Central), not a primary Microsoft benchmark publication.
+- **DirectStorage 1.4 / GACL 1.2 GPU Zstd throughput, BLER baseline, and RX 9000 driver version (V/S).** Microsoft's December 1, 2026 primary blog reports "up to 10%" lossless shuffle and "up to 50%" lossy BLER at ≥40 dB PSNR without publishing absolute GB/s GPU Zstd decode throughput or specifying the texture corpus baseline; the specific AMD fix version (Adrenalin 26.11.2) and some CPU-fallback details come from secondary coverage (Tom's Hardware, TweakTown, WindowsForum).
+- **VK_EXT_device_generated_commands and VK_EXT_descriptor_heap real-world driver pitfalls (S).** The NVIDIA DGC slowdowns (15 ms → 90 ms; compute DGC → ~170 ms) come from a developer forum report (Feb 2025), DXVK 3.2 disabling VK_EXT_descriptor_heap on AMD Windows drivers comes from VideoCardz, and Granite's March 29, 2026 microbenchmark timings (11 µs vs 17.6 µs; 389–405 ns vs 693–726 ns) were verified from a blog search excerpt without the tested GPU model visible in the fetched full text.
+- **AMD DGF-SDK exact LICENSE.md text and HPG 2024 Section 5 render tables (V/U).** Although GPUOpen-LibrariesAndSDKs/DGF-SDK contains a LICENSE.md file and AMD's February 2025 GPUOpen blog reports RX 7900 XT frame times (0.26–1.33 ms), we could not inspect the raw text of LICENSE.md or Section 5 of the HPG 2024 PDF—do not reuse DGF-SDK source code until LICENSE.md is confirmed GPLv3-compatible.
+- **G-ALP (cwida/FastLanesGpu-Damon2025) repository license (U).** While cwida/FastLanes and cwida/ALP are verified MIT and the DaMoN 2025 paper is CC-BY-4.0, no license file was readable in cwida/FastLanesGpu-Damon2025—treat that CUDA repo as ideas-only and write clean-room SPIR-V compute kernels from the paper.
+- **Meta OpenZL exact BSD clause variant (V/S).** Upstream meta/openzl states "BSD licensed", and third-party bindings cite BSD-3-Clause, but we did not inspect the raw meta/openzl/LICENSE file text directly to distinguish 2-clause vs. 3-clause BSD (both are GPLv3-compatible).
+- **Brotli-G GPU decompression throughput (GB/s) (U).** Primary GPUOpen docs and GitHub confirm MIT/BCP-78 licensing and +10–20% BC1–BC5 pre-conditioning ratio gains, but no primary GB/s GPU decompression benchmark comparing Brotli-G against GDeflate or Zstd was published in the accessed docs.
+- **Unavailable full PDFs / paywalled papers (V: abstract/metadata only).** For Disocclusion Buffer (SIGGRAPH Asia 2025), Trim Regions (SIGGRAPH 2023), UltraMeshRenderer (ACM TOG 2025), Amulet (arXiv:2608.10423, Aug 2026), and Real-Time Procedural Generation with GPU Work Graphs (HPG 2024 preprint), full paper tables/code links were inaccessible or behind paywalls; claims are strictly restricted to what appeared in verified abstracts, university repository entries, SIGGRAPH schedules, or course slides.
+- **Academic artifact repository licenses (S/U).** Triangel's MIT license was verified only from a secondary HPCA 2026 citation table rather than SamAinsworth/gem5-triangel/LICENSE; Berti (casper-iitb/Berti-MICRO2022) and FastMVR (cg-tuwien/FastMVR) had no license visible in their README excerpts—treat all three as ideas-only and implement clean-room in Rust.
+- **Stock ATS/ETS2 Prism3D internals and TruckLib (S).** Community observations on ETS2/ATS r_mirror_view_distance city FPS drops (up to 40%), 5-mirror draw costs, and SCS Bezier road/sector structures come from player forums, tuning guides, and reverse-engineered tooling (TruckLib, map format v907), not SCS Software primary engineering docs. Note also that TruckLib is licensed GPL-2.0 (potentially GPL-2.0-only, which is incompatible with GPLv3 unless explicitly GPL-2.0-or-later)—do not reuse TruckLib code.
+- **Linux MGLRU 7.2 performance and upstream status (S).** Both the >100% slow-IO MongoDB gain in Linux 7.2 and the March 2026 LSFMM+BPF debate over MGLRU maintenance rest on secondary/editorial reporting (Alessandro Miliucci blog; LWN).
+- **Scope of prior-art novelty verdicts (U).** Every "new as far as we can find" verdict reflects targeted searches across graphics/systems conferences (SIGGRAPH, HPG, I3D, Eurographics, SOSP, NSDI, FAST, VLDB, SIGMOD, ISCA, MICRO), developer blogs, and Google Patents on December 5, 2026—not a formal patent-clearance search or inspection of closed-source proprietary simulators or unreleased SCS Software source code.
