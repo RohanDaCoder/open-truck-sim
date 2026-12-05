@@ -200,6 +200,7 @@ impl Decoder {
     /// the buffer: the flat blob, `raw_len` bytes, 16-byte aligned.
     pub fn decode(&mut self, codec: u8, src: &[u8], raw_len: usize) -> Result<&[u8]> {
         wts_trace::span!("cache decode");
+        let _load = wts_trace::load::scope("zstd").values(src.len() as u64, raw_len as u64, 0);
         let words = raw_len.div_ceil(16);
         if self.buf.len() < words {
             self.buf.resize(words, 0);
@@ -261,6 +262,7 @@ impl Store {
 
     fn open_with(index: &Path, strict: bool) -> Result<Store> {
         wts_trace::zone!("cache open");
+        wts_trace::load_zone!("store open");
         let cache = index.parent().unwrap_or(Path::new("."));
         let file = File::open(index).with_context(|| index.display().to_string())?;
         // SAFETY: the cooker replaces the index by rename and only appends to
@@ -337,6 +339,7 @@ impl Store {
     /// raw, else decoded into `dec`.
     pub fn blob<'a>(&'a self, e: &IndexEntry, dec: &'a mut Decoder) -> Result<&'a [u8]> {
         let stored = self.stored(e).with_context(|| format!("{}: no stored bytes", self.path(e)))?;
+        wts_trace::load::mapped(if e.kind == KIND_TEXTURE { "store texture" } else { "store mesh" }, u64::from(e.pack), e.offset, stored, u64::from(e.raw_len), e.path_hash);
         match e.codec {
             CODEC_RAW => Ok(stored),
             c => dec.decode(c, stored, e.raw_len as usize),

@@ -235,7 +235,8 @@ impl ReadRequest {
         let (Some(mut buf), Some(done)) = (self.buf.take(), self.done.take()) else { return };
         buf.len = *result.as_ref().unwrap_or(&0);
         if let Some(io) = self.queue_depth.take() {
-            io.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let left = io.in_flight.fetch_sub(1, Ordering::SeqCst) - 1;
+            wts_trace::load::io("complete", left, buf.len);
         }
         let done_value = ReadDone { result, buf, offset: self.offset };
         match done {
@@ -535,6 +536,7 @@ impl Io {
     fn submit(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, done: Completion, more: bool) {
         assert!(len <= buf.capacity(), "read of {len} bytes into a {} byte buffer", buf.capacity());
         let depth = self.shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        wts_trace::load::io("submit", depth, len);
         if wts_trace::tracy_client::Client::is_connected() {
             if let Some(c) = wts_trace::tracy_client::Client::running() {
                 c.plot(wts_trace::tracy_client::plot_name!("io reads in flight"), depth as f64);

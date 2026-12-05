@@ -403,6 +403,7 @@ pub struct Renderer {
 }
 
 fn shader(d: &ash::Device, code: &[u8]) -> Result<vk::ShaderModule> {
+    let _load = wts_trace::load::scope("shader module").values(code.len() as u64, 0, 0);
     let words: Vec<u32> = code.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     Ok(unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)? })
 }
@@ -504,10 +505,14 @@ impl Renderer {
     }
 
     pub fn with_config(opts: Options, config: RenderConfig) -> Result<Self> {
+        wts_trace::load_zone!("renderer create");
         let mut ctx = Ctx::new(&Wants { mesh_shaders: opts.mesh_shaders })?;
         let mesh = ctx.mesh.is_some();
         let d = ctx.device.clone();
+        let load = wts_trace::load::scope("pipelines (all)");
         let pipes = Self::pipelines(&d, mesh, ctx.max_textures, ctx.update_after_bind)?;
+        drop(load);
+        let load = wts_trace::load::scope("render targets + buffers");
         let anisotropy = ctx.props.limits.max_sampler_anisotropy.min(16.0);
         let sampler = unsafe {
             d.create_sampler(
@@ -692,7 +697,9 @@ impl Renderer {
             keep_depth: false,
             occl: None,
         };
+        drop(load);
         r.write_buffer_descriptors();
+        let _load = wts_trace::load::scope("reserve scene arrays");
         if let Some(reserve) = r.config.reserve {
             r.reserve_arenas(&reserve)?;
         }
@@ -856,6 +863,7 @@ impl Renderer {
         let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]).push_constant_ranges(&push), None)? };
 
         let cull_m = shader(d, spv!("cull.comp"))?;
+        let load = wts_trace::load::scope("pipeline").text(|| "cull (compute)".into());
         let cull = unsafe {
             d.create_compute_pipelines(
                 vk::PipelineCache::null(),
@@ -866,6 +874,7 @@ impl Renderer {
             )
             .map_err(|(_, e)| e)?[0]
         };
+        drop(load);
         let vert = shader(d, spv!("draw.vert"))?;
         let task = shader(d, spv!("draw.task"))?;
         let meshm = shader(d, spv!("draw.mesh"))?;
@@ -923,6 +932,7 @@ impl Renderer {
                 .dynamic_state(&dyn_state)
                 .layout(layout)
                 .push_next(&mut rendering);
+            let _load = wts_trace::load::scope("pipeline").values(stages.len() as u64, u64::from(shadow), u64::from(blend)).text(|| format!("graphics: {} stages, depth_write {depth_write}, blend {blend}, shadow {shadow}, color_write {color_write}", stages.len()));
             Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None).map_err(|(_, e)| e)?[0] })
         };
         let sky = graphics(
@@ -1400,6 +1410,7 @@ impl Renderer {
     fn submit_wait(&self) -> Result<()> {
         let d = &self.ctx.device;
         unsafe {
+            wts_trace::load_zone!("gpu submit + wait");
             d.reset_fences(&[self.fence])?;
             let started = self.pass_timer.is_some().then(Instant::now);
             d.queue_submit(self.ctx.queue, &[vk::SubmitInfo::default().command_buffers(&[self.cb])], self.fence)?;
@@ -1462,6 +1473,8 @@ impl Renderer {
     /// Records the pending array copies and clears, then upload slices from
     /// the front of the queue until `budget` bytes of staging are used.
     fn record_transfers(&mut self, budget: u64) {
+        let mut load = wts_trace::load::scope("upload: copy to staging");
+        let mut tex_moved = 0u64;
         let started = Instant::now();
         let d = &self.ctx.device;
         let cb = self.cb;
@@ -1645,6 +1658,11 @@ impl Renderer {
                 }
             };
             let moved = used - before;
+            if matches!(job.kind, JobKind::Tex { .. }) {
+                tex_moved += moved;
+            }
+            load.set(0, used);
+            load.set(1, tex_moved);
             job.bytes = job.bytes.saturating_sub(moved);
             self.queued_bytes = self.queued_bytes.saturating_sub(moved);
             if !finished {
@@ -2058,6 +2076,7 @@ impl Renderer {
     /// Renders one frame and waits for it. Returns the GPU and render-thread times.
     pub fn render(&mut self, cam: &Camera) -> Result<GpuTimes> {
         wts_trace::zone!("render frame");
+        let _load = wts_trace::load::scope("render frame").values(self.frame_no, 0, 0);
         let t0 = Instant::now();
         self.cam_pos = DVec3::from_array(cam.position);
         self.upload_ms = 0.0;
