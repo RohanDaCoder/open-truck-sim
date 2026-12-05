@@ -49,7 +49,9 @@ pub const MAX_SLOPE_COS: f32 = 0.35;
 /// The one place that reads a generated mesh out of a package. When
 /// `SectorPackage::decode_mesh` lands, only this function changes.
 fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) {
-    if let Some(m) = pkg.generated(mesh) {
+    if let Some(i) = pkg.generated_index(mesh) {
+        let mut m = Default::default();
+        pkg.decode_mesh(i, &mut m);
         f(&m.vertices, &m.indices, &m.submeshes);
     }
 }
