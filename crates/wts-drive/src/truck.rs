@@ -26,8 +26,9 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use wts_input::Controls;
 
 use crate::collision::CollisionView;
-use crate::data::{SuspensionClass, TruckSpec};
-use crate::state::{MAX_WHEELS, ReplayHash, TruckState};
+use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
+use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
+use crate::trailer::{self, Body, Trailer};
 use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
 pub use crate::wheels::{STEP_US, SUBSTEPS};
 
@@ -124,6 +125,14 @@ pub struct Tuning {
     /// Body corners against the ground: stiffness as body weights per metre, and friction. Ours.
     pub body_stiffness: f32,
     pub body_friction: f32,
+    /// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4, section 9 row 19 `[inferred]`: 0..1, default 0.5.
+    pub trailer_stability: f32,
+    /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
+    pub anti_slip: bool,
+    /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin is not a body of its own here, so it changes nothing yet.
+    pub cabin_suspension_stiffness: f32,
+    /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
+    pub bumps: f32,
 }
 
 impl Default for Tuning {
@@ -153,6 +162,10 @@ impl Default for Tuning {
             contact_hold: 3,
             body_stiffness: 20.0,
             body_friction: 0.5,
+            trailer_stability: 0.5,
+            anti_slip: false,
+            cabin_suspension_stiffness: 1.0,
+            bumps: 1.0,
         }
     }
 }
@@ -200,6 +213,10 @@ struct Consts {
     c_retarder: f32,
     /// Tires, dampers, brake curve.
     wheel: WheelConsts,
+    /// Weather factor on grip and brakes (5.2).
+    weather: f32,
+    /// Working point of the springs (6.2).
+    work: f32,
     // Steering.
     lock_deg: f32,
     table_n: usize,
@@ -257,6 +274,19 @@ pub struct Truck {
     body_touched: bool,
     tick: u64,
     hash: ReplayHash,
+    /// Fifth-wheel point, chassis frame (8.3).
+    fifth_wheel: Vec3,
+    trailer: Option<Trailer>,
+    /// Differential lock (4.5).
+    diff_lock: bool,
+    // Anti-slip (5.7): smoothed brake request per wheel, what is left after
+    // the axle's smaller one is taken off, the throttle limit, and the torque
+    // the driven tires passed and were sent in the last sub-step.
+    slip_request: [f32; MAX_WHEELS],
+    slip_extra: [f32; MAX_WHEELS],
+    throttle_limit: f32,
+    torque_passed: f32,
+    torque_sent: f32,
 }
 
 /// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear.
@@ -360,6 +390,8 @@ impl Truck {
             SuspensionClass::Heavy => (1.0, 1.0),
         };
         let table_n = (spec.max_steering_angle.round() as usize).clamp(1, (STEER_TABLE - 1) / 2);
+        let w0 = (0.5 + 4.5e-9 * spec.mass_kg).min(0.68);
+        let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let c = Consts {
             mass,
             com: Vec3::new(0.0, cog, 0.0),
@@ -395,11 +427,11 @@ impl Truck {
             },
             lock_deg: table_n as f32,
             table_n,
+            weather,
+            work,
         };
 
         // Suspension and brakes per wheel, 6.2 and 5.7.
-        let w0 = (0.5 + 4.5e-9 * spec.mass_kg).min(0.68);
-        let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let any_fixed = spec.axles.iter().any(|x| !x.steered);
         let mut wheels = [Wheel::default(); MAX_WHEELS];
         let mut n = 0;
@@ -477,6 +509,14 @@ impl Truck {
             drop(tick_zone());
         }
         Truck {
+            fifth_wheel: Vec3::from(spec.fifth_wheel),
+            trailer: None,
+            diff_lock: false,
+            slip_request: [0.0; MAX_WHEELS],
+            slip_extra: [0.0; MAX_WHEELS],
+            throttle_limit: 1.0,
+            torque_passed: 0.0,
+            torque_sent: 0.0,
             spec,
             tuning,
             c,
@@ -517,6 +557,94 @@ impl Truck {
             body_touched: false,
             tick: 0,
             hash: ReplayHash::default(),
+        }
+    }
+
+    /// Couples a semi-trailer carrying `cargo_kg` to the fifth wheel (8.3):
+    /// the trailer is put level behind the truck, turned like it, with its
+    /// coupling point on the truck's, and the truck's springs are resized for
+    /// the fifth-wheel load (6.7). A trailer already coupled is replaced.
+    /// Not for use inside a frame: it sets the trailer up.
+    pub fn attach_trailer(&mut self, spec: TrailerSpec, cargo_kg: f32) {
+        let setup = trailer::Setup {
+            physics: &self.spec.physics,
+            wheel: self.c.wheel,
+            stability: self.tuning.trailer_stability,
+            stiffness: self.tuning.suspension_stiffness,
+            brake_intensity: self.tuning.brake_intensity,
+            weather: self.c.weather,
+            body: (self.tuning.body_stiffness, self.tuning.body_friction),
+        };
+        let pivot = self.pos + self.rot * self.fifth_wheel;
+        let t = Trailer::new(spec, cargo_kg, &setup, pivot, self.rot, self.linvel);
+        self.size_springs(t.pin_load_kg);
+        self.trailer = Some(t);
+    }
+
+    /// Uncouples the trailer and gives its data back; the truck's springs
+    /// return to their kerb-weight size.
+    pub fn detach_trailer(&mut self) -> Option<TrailerSpec> {
+        let t = self.trailer.take()?;
+        self.size_springs(0.0);
+        Some(t.spec)
+    }
+
+    /// The coupled trailer's data.
+    pub fn trailer_spec(&self) -> Option<&TrailerSpec> {
+        self.trailer.as_ref().map(|t| &t.spec)
+    }
+
+    /// The coupled trailer as it is now.
+    pub fn trailer_state(&self) -> Option<TrailerState> {
+        self.trailer.as_ref().map(|t| t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel))
+    }
+
+    /// Mass of the coupled trailer with its cargo, kg (0 with none).
+    pub fn trailer_mass(&self) -> f32 {
+        self.trailer.as_ref().map_or(0.0, |t| t.mass)
+    }
+
+    /// Static load the coupled trailer puts on the fifth wheel, kg (6.7).
+    pub fn fifth_wheel_load(&self) -> f32 {
+        self.trailer.as_ref().map_or(0.0, |t| t.pin_load_kg)
+    }
+
+    /// Lowest and highest suspension compression of trailer wheel `i`, metres.
+    pub fn trailer_suspension_limits(&self, i: usize) -> Option<(f32, f32)> {
+        self.trailer.as_ref().map(|t| t.suspension_limits(i))
+    }
+
+    /// The differential lock (4.5): on, every driven wheel turns at the mean
+    /// driven speed.
+    pub fn set_diff_lock(&mut self, on: bool) {
+        self.diff_lock = on;
+    }
+
+    pub fn diff_lock(&self) -> bool {
+        self.diff_lock
+    }
+
+    /// Resizes the springs and dampers for a fifth-wheel load of `pin_kg`
+    /// (6.7): every rear axle takes the same share, the front axle the rest.
+    fn size_springs(&mut self, pin_kg: f32) {
+        let ph = &self.spec.physics;
+        let axles = &self.spec.axles;
+        let count = axles.len().min(MAX_WHEELS / 2);
+        let z0 = axles[0].z;
+        let rear: f32 = axles[1..count].iter().map(|a| z0 - a.z).sum();
+        let p = if rear != 0.0 { pin_kg * (z0 - self.fifth_wheel.z) / rear } else { 0.0 };
+        for (i, axle) in axles[..count].iter().enumerate() {
+            let share = if i == 0 { pin_kg - (count as f32 - 1.0) * p } else { p };
+            let f0 = (axle.kerb_load_kg + share).max(0.05 * axle.kerb_load_kg) * 4.905;
+            let l_free = axle.residual_travel / (1.0 - self.c.work);
+            let spring = f0 / spring_curve(self.c.work);
+            let scale = axle.damping_factor.unwrap_or(if axle.steered { ph.damping_scaling_front_factor } else { ph.damping_scaling_rear_factor });
+            let f_ax = if axle.steered { 0.24 } else { 0.8 } * scale;
+            let damper = f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt();
+            for w in &mut self.wheels[2 * i..2 * i + 2] {
+                w.spring = spring;
+                w.damper = damper;
+            }
         }
     }
 
@@ -763,7 +891,8 @@ impl Truck {
             // "Can still accelerate on this grade in this gear": full-throttle
             // drive force against grade, rolling loss and drag (terms `[inferred]`).
             let force = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, 1.0, self.engine_omega) * self.ratio(n) * self.c.final_drive / radius;
-            if force > self.c.mass * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
+            // The mass pulled is the truck's and the trailer's (ours: the spec gives the test no formula).
+            if force > (self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
                 target = self.search(n, n_max, 0.3, f, grade, speed);
             }
         } else if rpm < down && n >= 2 && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
@@ -784,6 +913,29 @@ impl Truck {
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs, self.steer, self.tuning.abs_turn_steer);
         let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
+        if let Some(t) = self.trailer.as_mut() {
+            t.begin_step(&self.frame_origin, view, self.tuning.abs);
+        }
+        // Anti-slip, one evaluation a step (5.7).
+        if self.tuning.anti_slip {
+            let n = self.wheel_count;
+            for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
+                let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+                let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
+                let wanted = if w.powered && rho > 1.04 { 0.3 } else { 0.0 };
+                *request = 0.5 * (*request + wanted);
+            }
+            for i in (0..n).step_by(2) {
+                let small = self.slip_request[i].min(self.slip_request[i + 1]);
+                self.slip_extra[i] = self.slip_request[i] - small;
+                self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
+            }
+            let ratio = if self.torque_sent > 1.0 { (self.torque_passed / self.torque_sent).clamp(0.2, 1.0) } else { 1.0 };
+            self.throttle_limit = if ratio < self.throttle_limit { ratio } else { self.throttle_limit + 0.05 * (ratio - self.throttle_limit) };
+        } else {
+            self.slip_extra = [0.0; MAX_WHEELS];
+            self.throttle_limit = 1.0;
+        }
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);
@@ -797,10 +949,16 @@ impl Truck {
                 self.frame_origin[k] += f64::from(shift.to_array()[k]);
             }
             self.pos = t - shift;
+            if let Some(trailer) = self.trailer.as_mut() {
+                trailer.pos -= shift;
+            }
         }
         self.tick += 1;
         let state = self.state(&input);
         self.hash.push(&state);
+        if let Some(t) = &self.trailer {
+            self.hash.push_trailer(&t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel));
+        }
         state
     }
 
@@ -871,7 +1029,8 @@ impl Truck {
         let rpm_e = self.engine_omega * RPM;
         let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
         let u_idle = (((e.rpm_idle - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
-        let mut u = if self.stalled { 0.0 } else { input.throttle.clamp(0.0, 1.0).max(u_idle) };
+        let asked = if self.tuning.anti_slip { input.throttle.clamp(0.0, 1.0).min(self.throttle_limit) } else { input.throttle.clamp(0.0, 1.0) };
+        let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
         let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
         let hysteresis = if in_gear { e.rpm_limit_hysteresis } else { e.rpm_limit_neutral_hysteresis };
         if hysteresis > 0.0 {
@@ -921,11 +1080,18 @@ impl Truck {
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = input.brake.clamp(0.0, 1.0);
         let fade = 1.0 - 0.5 * self.brake_temp / self.spec.physics.max_brake_temperature;
-        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: [0.0; MAX_WHEELS] };
-        wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
+        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra };
+        self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
+        self.torque_sent = t_wheel * c.driven;
 
-        // Open differential guard (4.5).
-        if c.driven > 0.0 {
+        // Differential (4.5): locked, every driven wheel takes the mean speed;
+        // open, the guard.
+        if self.diff_lock && c.driven > 0.0 {
+            let mean = self.driven_omega();
+            for w in self.wheels[..n].iter_mut().filter(|w| w.powered) {
+                w.omega = mean;
+            }
+        } else if c.driven > 0.0 {
             let sum: f32 = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega).sum();
             if sum.abs() > 1.0 && self.wheels[..n].iter().any(|w| w.powered && w.omega.abs() < 0.1) {
                 let floor = 0.1 * sign(sum);
@@ -1033,6 +1199,17 @@ impl Truck {
         self.linvel = linvel + acc.force * (H / c.mass);
         let local = rot.inverse() * acc.torque;
         self.angvel = angvel + rot * (local * c.inv_inertia) * H;
+        // The trailer's own forces, then the fifth wheel on both bodies'
+        // velocities, before either pose moves (8.3).
+        if let Some(t) = self.trailer.as_mut() {
+            t.substep(&self.frame_origin, view, pedal, input.parking_brake);
+            let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / c.mass, inv_inertia: c.inv_inertia };
+            let mut b = t.body();
+            trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);
+            (self.linvel, self.angvel) = (a.linvel, a.angvel);
+            (t.linvel, t.angvel) = (b.linvel, b.angvel);
+            t.integrate();
+        }
         let com_new = com_w + self.linvel * H;
         self.rot = (Quat::from_scaled_axis(self.angvel * H) * rot).normalize();
         self.pos = com_new - self.rot * c.com;
