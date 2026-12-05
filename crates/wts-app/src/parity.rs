@@ -3,7 +3,7 @@
 //! ```text
 //! ots parity --spots bench/parity-spots.json --out DIR
 //!            [--ours-only | --score-only] [--only ID,ID]
-//!            [--runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR]
+//!            [--runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR [--queue "WORDS"]]
 //! ```
 //!
 //! Per spot of the list:
@@ -400,6 +400,9 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if let Some(o) = &only {
             cmd.args(["--only", &o.join(",")]);
+        }
+        if let Some(q) = take(&mut args, "--queue") {
+            cmd.args(["--queue", &q]);
         }
         let status = cmd.status().with_context(|| exe.display().to_string())?;
         if !status.success() {

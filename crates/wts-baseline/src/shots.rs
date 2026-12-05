@@ -5,6 +5,7 @@
 //! wts-baseline shots --spots FILE --runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD
 //!                    --run-dir DIR --out DIR [--only ID,ID] [--size 1920x1080] [--time "13 0"]
 //!                    [--weather 0] [--settle 14] [--cam cam2] [--console LINE]... [--per-launch N]
+//!                    [--queue "spira-tool heavy -n parity-game -t 590 --game --"]
 //! ```
 //!
 //! One launch covers as many spots as fit in eight minutes: the game starts in preview mode on
@@ -16,6 +17,9 @@
 //! - the game's own screenshot, moved to `<out>/<id>.game.png`;
 //! - `<out>/<id>.game.json`: where the truck stood (telemetry), which the engine camera is built
 //!   from, and the game clock.
+//!
+//! `--queue` words go in front of every `rw-run` command, so each game launch (at most 570 s)
+//! is its own job of the machine's job queue.
 //!
 //! Traffic is off (`g_traffic 0`), so no car differs between two captures.
 
@@ -65,6 +69,8 @@ struct Args {
     cam: String,
     lines: Vec<String>,
     per_launch: usize,
+    /// Words put in front of every `rw-run` command (a job queue).
+    queue: Vec<String>,
 }
 
 pub fn main(mut args: Vec<String>) -> Result<()> {
@@ -84,6 +90,7 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
         cam: take(&mut args, "--cam").unwrap_or_else(|| "cam2".into()),
         lines: Vec::new(),
         per_launch: take(&mut args, "--per-launch").map_or(Ok(usize::MAX), |s| s.parse())?,
+        queue: take(&mut args, "--queue").map(|q| q.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
     };
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     while let Some(l) = take(&mut args, "--console") {
@@ -120,7 +127,14 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
     eprintln!("== launch on {} ({} spots to go)", first.id, todo.len());
     let home = a.run_dir.join("home");
     let start = format!("{},{},{},{},{}", first.pos[0], first.pos[1], first.pos[2], first.forward[0], first.forward[1]);
-    let mut c = Command::new(&a.runner);
+    let mut c = match a.queue.split_first() {
+        Some((program, rest)) => {
+            let mut c = Command::new(program);
+            c.args(rest).arg(&a.runner);
+            c
+        }
+        None => Command::new(&a.runner),
+    };
     c.args(["launch", "--repo", &a.repo, "--mod", &a.start_mod, "--preview", map, "--bridge"])
         .arg("--home")
         .arg(&home)
