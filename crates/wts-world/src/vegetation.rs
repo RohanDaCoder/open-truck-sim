@@ -210,13 +210,13 @@ fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64)>) {
 /// Plants for every Road and Terrain item of `map` whose strips reach `area`.
 /// Deterministic; at most [`MAX_PLACEMENTS`] results.
 pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
-    scatter_in(defs, map, area.into())
+    scatter_in(defs, map, area.into(), MAX_PLACEMENTS)
 }
 
 /// [`scatter`] for a region. A circle takes the plants that stand inside it;
 /// a sector takes every plant of the roads and terrain it owns (see
 /// [`Region`]), also those that stand past its edge.
-pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region) -> Vec<Placement> {
+pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usize) -> Vec<Placement> {
     wts_trace::zone!("world vegetation");
     let mut spheres = Vec::new();
     for item in &map.items {
@@ -229,8 +229,6 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region) -> Vec<Pl
     }
     let mut cache = HashMap::new();
     let mut out = Vec::new();
-    // A sector is sixteen square kilometres: its cap is only a guard against bad data.
-    let cap = if area.circle().is_some() { MAX_PLACEMENTS } else { MAX_SECTOR_PLACEMENTS };
     for item in &map.items {
         if out.len() >= cap {
             break;

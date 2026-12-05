@@ -43,14 +43,14 @@ impl Bag {
         }
         b
     }
-    /// Removes one point within the tolerance of `p`.
-    fn take(&mut self, p: DVec3) -> bool {
+    /// Removes one point within `tolerance` of `p`.
+    fn take(&mut self, p: DVec3, tolerance: f64) -> bool {
         let (cx, cy, cz) = Self::cell(p);
         for x in cx - 1..=cx + 1 {
             for y in cy - 1..=cy + 1 {
                 for z in cz - 1..=cz + 1 {
                     if let Some(v) = self.0.get_mut(&(x, y, z)) {
-                        if let Some(i) = v.iter().position(|q| q.distance(p) <= TOLERANCE) {
+                        if let Some(i) = v.iter().position(|q| q.distance(p) <= tolerance) {
                             v.swap_remove(i);
                             return true;
                         }
@@ -78,13 +78,24 @@ impl Window {
 
 /// Every point of `a` inside the window must be in `b` (searched in a window 1 m larger), once.
 fn unmatched(a: &[DVec3], b: &[DVec3], w: Window) -> (usize, usize) {
+    let near: Vec<DVec3> = b.iter().copied().filter(|p| w.holds(*p, 1.0)).collect();
     let inside: Vec<DVec3> = a.iter().copied().filter(|p| w.holds(*p, 0.0)).collect();
     let mut bag = Bag::of(&b.iter().copied().filter(|p| w.holds(*p, 1.0)).collect::<Vec<_>>());
-    (inside.iter().filter(|p| !bag.take(**p)).count(), inside.len())
+    // Exact partners first, so that two vertices a millimetre apart cannot take each other's partner.
+    let rest: Vec<DVec3> = inside.iter().copied().filter(|p| !bag.take(*p, TOLERANCE / 20.0)).collect();
+    let lost: Vec<DVec3> = rest.iter().copied().filter(|p| !bag.take(*p, TOLERANCE)).collect();
+    for p in lost.iter().take(8) {
+        let d = near.iter().map(|q| q.distance(*p)).fold(f64::INFINITY, f64::min);
+        println!("  unmatched {:.4} {:.4} {:.4}: nearest in the other build {d:.4} m away", p.x, p.y, p.z);
+    }
+    (lost.len(), inside.len())
 }
 
 fn package_points(p: &SectorPackage) -> (Vec<DVec3>, Vec<DVec3>, usize) {
-    let instances: Vec<DVec3> = p.instances.iter().map(|i| p.world(i)).collect();
+    // Placed objects are the instances that draw a model. The anchors of generated meshes are not
+    // objects: a mesh grid cell on the edge has one anchor per sector, each with that sector's part.
+    let placed: std::collections::BTreeSet<u32> = p.draws.iter().filter(|d| p.generated(d.mesh).is_none()).map(|d| d.instance).collect();
+    let instances: Vec<DVec3> = placed.iter().map(|i| p.world(&p.instances[*i as usize])).collect();
     let mut vertices = Vec::new();
     let mut crossing = 0;
     let mut seen = std::collections::HashSet::new();
@@ -142,8 +153,11 @@ fn neighbors_match_the_whole_area_build_along_their_edge() {
     let sectors = index.sectors_in([center.x - m, center.z - m, center.x + m, center.z + m]);
     let loaded = map::load(&vfs, &jobs, &route.map, &sectors).expect("sectors load");
     let cache = wts_cook::Cache::new(&tmp.join("cook")).expect("cook cache");
-    let scene = wts_world::build(&vfs, &jobs, &cache, &defs, &loaded, area);
-    let old_instances: Vec<DVec3> = scene.instances.iter().map(|i| DVec3::from(i.position)).collect();
+    // No plant limit: the plain build stops at 20,000 plants, which this area passes.
+    let scene = wts_world::build::build_with_plant_cap(&vfs, &jobs, &cache, &defs, &loaded, area, usize::MAX);
+    println!("whole-area build: {} plants, {} models", scene.stats.vegetation, scene.stats.models);
+    let placed: std::collections::BTreeSet<u32> = scene.draws.iter().filter(|d| d.mesh < scene.first_generated_mesh).map(|d| d.instance).collect();
+    let old_instances: Vec<DVec3> = placed.iter().map(|i| DVec3::from(scene.instances[*i as usize].position)).collect();
     let mut old_vertices = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for d in scene.draws.iter().filter(|d| d.mesh >= scene.first_generated_mesh) {

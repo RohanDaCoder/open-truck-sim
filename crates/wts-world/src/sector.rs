@@ -554,7 +554,7 @@ impl SectorBuilder {
         let map = self.load(id)?;
         let region = Region::sector(id.x, id.z);
         let owned = map.items.iter().filter(|i| i.data.node_uids().first().and_then(|u| map.node_pos(*u)).is_some_and(|p| region.holds(p))).count();
-        let g = gather(&me.vfs, &me.jobs, &me.defs, &me.ground, &map, region, &|p| self.model(p).map(|m| (m.min, m.max)));
+        let g = gather(&me.vfs, &me.jobs, &me.defs, &me.ground, &map, region, &|p| self.model(p).map(|m| (m.min, m.max)), crate::vegetation::MAX_SECTOR_PLACEMENTS);
         drop(map);
         let origin = id.origin();
         let local = |p: DVec3| (p - origin).as_vec3().to_array();
