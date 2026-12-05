@@ -204,6 +204,7 @@ impl Assets {
                 submeshes: v.submeshes().to_vec(),
                 min: v.header.min,
                 max: v.header.max,
+                ..Default::default()
             })
         })
         .flatten();

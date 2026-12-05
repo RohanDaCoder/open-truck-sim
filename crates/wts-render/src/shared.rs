@@ -449,7 +449,8 @@ impl Renderer {
             self.mats.push(None);
             self.mats.len() as u32 - 1
         });
-        let value = Material { m: [tex, m.flags, 0, 0], tint: [m.tint[0], m.tint[1], m.tint[2], 1.0] };
+        // One texture per streamed material so far: the extra layers of scene.rs are not streamed yet.
+        let value = Material::plain(tex, m.flags, m.tint);
         self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, ELEM[A_MAT], JobKind::Mat { slot });

@@ -87,7 +87,7 @@ const A_DRAW: usize = 5;
 const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
-const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 32];
+const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
 const ARENA_NAME: [&str; 8] = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
 /// Descriptor binding of each array (the index array is bound as an index buffer only).
 const ARENA_BINDING: [Option<u32>; 8] = [Some(4), None, Some(5), Some(6), Some(7), Some(1), Some(2), Some(3)];
@@ -606,7 +606,7 @@ impl Renderer {
             depth,
             shadow,
             shadow_ready: false,
-            sun: sun_dir(120.0, 42.0),
+            sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             readback,
             frame_ubo,
             queries,
@@ -1857,14 +1857,14 @@ impl Renderer {
             cam_lo: [lx, ly, lz, 0.0],
             planes,
             sun: [sun.x, sun.y, sun.z, 0.0],
-            fog: [FOG[0], FOG[1], FOG[2], 0.00012],
-            horizon: [FOG[0], FOG[1], FOG[2], 1.0],
-            zenith: [0.07, 0.20, 0.66, 1.0],
+            fog: [FOG[0], FOG[1], FOG[2], FOG_CURVE[0]],
+            horizon: [FOG_SUN[0], FOG_SUN[1], FOG_SUN[2], FOG_CURVE[1]],
+            zenith: [FOG_CURVE[2], FOG_CURVE[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
             flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
-            sun_color: [SUN[0], SUN[1], SUN[2], EXPOSURE],
+            sun_color: [SUN[0], SUN[1], SUN[2], exposure()],
             sky_amb: SKY_AMB,
             ground_amb: GROUND_AMB,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
@@ -2131,13 +2131,28 @@ fn debug_view() -> u32 {
     *VIEW.get_or_init(|| std::env::var("WTS_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Scene-linear light levels for a clear late morning. Placeholders until the
-/// game's own climate profiles (`def/climate/*`) are read.
-const SUN: [f32; 3] = [4.2, 3.6, 2.8];
-const SKY_AMB: [f32; 4] = [0.22, 0.30, 0.45, 0.0];
-const GROUND_AMB: [f32; 4] = [0.15, 0.13, 0.11, 0.0];
-const FOG: [f32; 3] = [0.55, 0.78, 1.20];
-const EXPOSURE: f32 = 1.0;
+/// Scene-linear light levels of the stock game's clear day at 1 pm, from our behaviour spec
+/// of that frame: sun radiance (diffuse and specular alike) and one flat ambient colour.
+/// Fixed for now; the game's climate profiles (`def/climate/*`) are not read yet.
+const SUN: [f32; 3] = [23.14, 19.54, 15.24];
+const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
+const GROUND_AMB: [f32; 4] = SKY_AMB;
+/// Fog colour looking away from the sun and towards it (same spec).
+const FOG: [f32; 3] = [1.233, 2.220, 4.723];
+const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
+/// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
+const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
+/// Exposure for the day frame, fixed: the stock game adapts it to the picture and our spec
+/// does not have the adapted value, so this one is fitted to the lit road, wall, plants and gravel at the Barstow
+/// compare spot. Env `WTS_EXPOSURE` overrides it.
+const EXPOSURE: f32 = 0.165;
+
+fn exposure() -> f32 {
+    static E: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()).unwrap_or(EXPOSURE))
+}
+/// Sun for the same frame: azimuth clockwise from north and elevation, degrees.
+const DAY_SUN: (f32, f32) = (194.5, 78.5);
 
 /// Unit vector towards the sun from a compass azimuth and an elevation, degrees.
 fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {

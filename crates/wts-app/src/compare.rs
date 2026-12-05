@@ -47,20 +47,26 @@ fn scale(img: &Rgba, h: u32) -> Rgba {
     Rgba { w, h, px }
 }
 
+/// `wts compare GAME.png OURS.png [MORE.png ...] OUT.png`: the pictures side by side at one height.
 pub fn compare(args: &[String]) -> Result<()> {
-    let [a, b, out] = args else { bail!("compare GAME.png OURS.png OUT.png") };
-    let (a, b) = (read(Path::new(a))?, read(Path::new(b))?);
-    let h = a.h.min(b.h).min(1080);
-    let (a, b) = (scale(&a, h), scale(&b, h));
+    let [inputs @ .., out] = args else { bail!("compare GAME.png OURS.png [MORE.png ...] OUT.png") };
+    if inputs.len() < 2 {
+        bail!("compare GAME.png OURS.png [MORE.png ...] OUT.png");
+    }
+    let imgs = inputs.iter().map(|p| read(Path::new(p))).collect::<Result<Vec<_>>>()?;
+    let h = imgs.iter().map(|i| i.h).min().unwrap_or(0).min(1080);
+    let imgs: Vec<Rgba> = imgs.iter().map(|i| scale(i, h)).collect();
     let gap = 8;
-    let w = a.w + gap + b.w;
+    let w = imgs.iter().map(|i| i.w).sum::<u32>() + gap * (imgs.len() as u32 - 1);
     let mut px = vec![255u8; (w * h * 4) as usize];
-    for (img, x0) in [(&a, 0), (&b, a.w + gap)] {
+    let mut x0 = 0;
+    for img in &imgs {
         for y in 0..h {
             let src = &img.px[(y * img.w * 4) as usize..((y + 1) * img.w * 4) as usize];
             let at = ((y * w + x0) * 4) as usize;
             px[at..at + src.len()].copy_from_slice(src);
         }
+        x0 += img.w + gap;
     }
     crate::shot::write_png(Path::new(out), w, h, &px)?;
     println!("wrote {out} ({w}x{h})");
@@ -94,5 +100,78 @@ pub fn px(args: &[String]) -> Result<()> {
         let luma = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) / n;
         println!("{b}: srgb {:.0} {:.0} {:.0}  linear {:.3} {:.3} {:.3}  luma {luma:.3}", s[0] / n, s[1] / n, s[2] / n, lin[0] / n, lin[1] / n, lin[2] / n);
     }
+    Ok(())
+}
+
+/// Mean colour of a box in linear light.
+fn box_mean(img: &Rgba, b: [u32; 4]) -> Result<[f64; 3]> {
+    if b[2] > img.w || b[3] > img.h || b[0] >= b[2] || b[1] >= b[3] {
+        bail!("box {b:?} is not inside {}x{}", img.w, img.h);
+    }
+    let mut lin = [0.0f64; 3];
+    for y in b[1]..b[3] {
+        for x in b[0]..b[2] {
+            let i = ((y * img.w + x) * 4) as usize;
+            for c in 0..3 {
+                lin[c] += srgb_to_linear(f64::from(img.px[i + c]) / 255.0);
+            }
+        }
+    }
+    let n = f64::from((b[2] - b[0]) * (b[3] - b[1]));
+    Ok(lin.map(|v| v / n))
+}
+
+/// Linear sRGB to CIE L*a*b* (D65).
+fn lab(c: [f64; 3]) -> [f64; 3] {
+    let x = (0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2]) / 0.95047;
+    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let z = (0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2]) / 1.08883;
+    let f = |t: f64| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+    [116.0 * f(y) - 16.0, 500.0 * (f(x) - f(y)), 200.0 * (f(y) - f(z))]
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// `wts regions GAME.png OURS.png name=x0,y0,x1,y1[/x0,y0,x1,y1] ...`: per named
+/// region, the mean colour of the box in each picture and the colour error
+/// between the two means (CIE76 delta E in L*a*b*; 2.3 is about one just
+/// noticeable step). A second box after `/` is the same surface in OURS when
+/// the two cameras do not line up. Regions that share a name before `.` are
+/// also averaged into one line (`road.1`, `road.2` -> `road`).
+pub fn regions(args: &[String]) -> Result<()> {
+    let (game, ours) = (read(Path::new(args.first().context("regions GAME.png OURS.png name=box ...")?))?, read(Path::new(args.get(1).context("OURS.png")?))?);
+    let mut groups: Vec<(String, f64, u32)> = Vec::new();
+    println!("{:<14} {:>15} {:>15} {:>7}  {:>6} {:>6} {:>6}", "region", "game sRGB", "ours sRGB", "dE", "dL", "da", "db");
+    for spec in &args[2..] {
+        let (name, boxes) = spec.split_once('=').with_context(|| format!("region {spec}: want name=box"))?;
+        let parse = |t: &str| -> Result<[u32; 4]> {
+            let v: Vec<u32> = t.split(',').map(str::parse).collect::<Result<_, _>>().with_context(|| format!("box {t}"))?;
+            <[u32; 4]>::try_from(v).map_err(|_| anyhow::anyhow!("box {t}: want x0,y0,x1,y1"))
+        };
+        let (a, b) = boxes.split_once('/').unwrap_or((boxes, boxes));
+        let (ga, oa) = (box_mean(&game, parse(a)?)?, box_mean(&ours, parse(b)?)?);
+        let (gl, ol) = (lab(ga), lab(oa));
+        let d = [ol[0] - gl[0], ol[1] - gl[1], ol[2] - gl[2]];
+        let de = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let s = |c: [f64; 3]| format!("{:>3.0} {:>3.0} {:>3.0}", linear_to_srgb(c[0]) * 255.0, linear_to_srgb(c[1]) * 255.0, linear_to_srgb(c[2]) * 255.0);
+        println!("{name:<14} {:>15} {:>15} {de:>7.1}  {:>+6.1} {:>+6.1} {:>+6.1}", s(ga), s(oa), d[0], d[1], d[2]);
+        let group = name.split('.').next().unwrap_or(name).to_string();
+        match groups.iter_mut().find(|g| g.0 == group) {
+            Some(g) => {
+                g.1 += de;
+                g.2 += 1;
+            }
+            None => groups.push((group, de, 1)),
+        }
+    }
+    println!("--");
+    let mut total = 0.0;
+    for (name, sum, n) in &groups {
+        println!("{name:<14} mean dE {:>6.1}  ({n} boxes)", sum / f64::from(*n));
+        total += sum / f64::from(*n);
+    }
+    println!("{:<14} mean dE {:>6.1}", "all", total / groups.len().max(1) as f64);
     Ok(())
 }

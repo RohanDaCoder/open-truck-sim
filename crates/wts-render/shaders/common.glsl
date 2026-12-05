@@ -4,7 +4,7 @@
 
 struct DrawItem {
     uvec4 a;        // instance, material, vertex base, index base (global)
-    uvec4 b;        // meshlet base, meshlet-vertex base, meshlet-triangle base, lod count
+    uvec4 b;        // meshlet base, meshlet-vertex base, meshlet-triangle base, lod count (low 3 bits) | extras offset << 3
     vec4 sphere;    // bounds in model space: centre, radius
     uvec4 lods[4];  // first index, index count, first meshlet, meshlet count
     vec4 lod_error; // per LOD, model units
@@ -21,8 +21,10 @@ struct Instance {
 };
 
 struct Material {
-    uvec4 m;        // texture index (~0 = none), flags, -, -
-    vec4 tint;
+    uvec4 m;        // base texture (~0 = none), flags, second layer, third layer
+    vec4 tint;      // diffuse colour; a: add_ambient
+    uvec4 k;        // effect kind (FX_*), -, -, -
+    vec4 spec;      // specular colour; a: shininess
 };
 
 struct Meshlet {
@@ -36,6 +38,10 @@ const uint MAT_BLEND = 2u;
 const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
 const uint MAX_CHUNKS = 1024u;
+// Effect kinds: keep in step with gpu_types.rs.
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u;
+// Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
+const uint HAS_EXTRAS = 0x80000000u;
 
 layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 view_proj;     // camera-relative
@@ -44,17 +50,17 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cam_lo;
     vec4 planes[5];     // camera-relative, inside when dot(n, p) + d >= 0
     vec4 sun;           // xyz towards the sun; w ambient
-    vec4 fog;           // rgb haze; w density per metre
-    vec4 horizon;
-    vec4 zenith;
+    vec4 fog;           // rgb fog colour away from the sun; w clear distance (m)
+    vec4 horizon;       // rgb fog colour towards the sun; w halvings per metre
+    vec4 zenith;        // x fog height offset (m), y halvings of fog density per metre up
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
     uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use,
                         // w: bit k set = cascade k is redrawn this frame
     mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
-    vec4 sky_amb;       // rgb light from the sky on an up-facing surface
-    vec4 ground_amb;    // rgb bounce light on a down-facing surface
+    vec4 sky_amb;       // rgb flat ambient light
+    vec4 ground_amb;    // unused (same as sky_amb)
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
 } F;
@@ -120,11 +126,35 @@ vec4 view_clip(vec3 rel) {
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
 }
 
-// Scene-linear radiance to display-linear (the target is sRGB-encoded).
-// ACES fit by Krzysztof Narkowicz (public domain).
-vec3 tonemap(vec3 x) {
-    x *= F.sun_color.w;
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+// Distance fog of the stock game's clear day (behaviour spec of the stock frame): none for
+// the first F.fog.w metres, then the light let through halves every 1 / F.horizon.w
+// metres, thinner with height above the camera. The fog colour leans from F.fog.rgb to
+// F.horizon.rgb as the view turns to the sun. The sky dome shows the fog colour itself.
+vec3 fog_color(vec3 dir) {
+    float s = clamp(dot(dir, F.sun.xyz), 0.0, 1.0);
+    return mix(F.fog.rgb, F.horizon.rgb, s * s);
+}
+
+vec3 apply_fog(vec3 col, vec3 rel) {
+    float dist = length(rel);
+    float thin = min(exp2(-F.zenith.y * (rel.y + F.zenith.x)), 1.0);
+    float t = min(exp2(-F.horizon.w * max(dist - F.fog.w, 0.0) * thin), 1.0);
+    return mix(fog_color(rel / max(dist, 1e-4)), col, t);
+}
+
+// Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's
+// tone curve, from our behaviour spec of its day frame. It works on the luminance of the
+// exposed colour in log2 steps (toe, straight middle of slope 1.2376, shoulder reaching
+// white at 11.52) and scales the colour by the result, so hue is kept.
+vec3 tonemap(vec3 c) {
+    c *= F.sun_color.w;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    if (lum <= 1e-8) return vec3(0.0);
+    float x = log2(lum), y;
+    if (x < -10.404) y = pow(max(x + 17.288, 0.0), 1.704) * exp2(-2.420) - 17.288;
+    else if (x <= -1.512) y = 1.2376 * (x + 10.404) - 12.288;
+    else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
+    return clamp(c * (exp2(y) / lum), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {
@@ -142,4 +172,19 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
     pos = vec3(verts[o], verts[o + 1u], verts[o + 2u]);
     nrm = oct_decode(floatBitsToUint(verts[o + 3u]));
     uv = vec2(verts[o + 4u], verts[o + 5u]);
+}
+
+// Colour (as stored, 0..1) and UV sets 1 and 2 of vertex `i`. `offset` is the
+// draw's extras offset (DrawItem.b.w >> 3): the extras of a mesh follow its
+// vertices in the same array, 6 words each. Zero means the mesh has none; the
+// result is then colour 0.5 (times 2 = unchanged) and UV set 0 three times.
+void fetch_extra(uint i, uint offset, vec2 uv0, out vec4 col, out vec4 uv12) {
+    if (offset == 0u) {
+        col = vec4(0.5);
+        uv12 = vec4(uv0, uv0);
+        return;
+    }
+    uint o = (i + offset) * 6u;
+    col = unpackUnorm4x8(floatBitsToUint(verts[o]));
+    uv12 = vec4(verts[o + 1u], verts[o + 2u], verts[o + 3u], verts[o + 4u]);
 }

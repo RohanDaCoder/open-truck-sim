@@ -29,7 +29,7 @@ pub mod texture;
 
 pub use cache::Cache;
 pub use store::{Decoder, Store, open};
-pub use mesh::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
+pub use mesh::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, PieceExtra, Submesh, Vertex, VertexExtra, cook_mesh, cook_mesh_ex};
 pub use texture::{CookedTexture, cook_texture};
 
 /// Bumped whenever a cooked layout or the cooking itself changes.

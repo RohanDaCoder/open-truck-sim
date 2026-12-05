@@ -338,6 +338,7 @@ fn main() -> Result<()> {
         "fly" => fly::fly(&c, args),
         "play" => fly::play::play(&c, args),
         "px" => compare::px(&args),
+        "regions" => compare::regions(&args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);

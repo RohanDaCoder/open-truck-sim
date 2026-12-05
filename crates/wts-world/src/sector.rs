@@ -332,6 +332,7 @@ impl SectorPackage {
                         meshlet_triangles: r.pods()?,
                         meshlets: r.pods()?,
                         submeshes: r.pods()?,
+                        ..Default::default()
                     }));
                 }
                 1 => {

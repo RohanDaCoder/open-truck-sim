@@ -8,6 +8,8 @@ layout(location = 0) in vec3 i_rel;
 layout(location = 1) in vec3 i_nrm;
 layout(location = 2) in vec2 i_uv;
 layout(location = 3) flat in uint i_mat;
+layout(location = 4) in vec4 i_col;
+layout(location = 5) in vec4 i_uv12;
 layout(location = 0) out vec4 o_color;
 
 // Fraction of sunlight reaching the point: first cascade that holds it, 3x3 PCF
@@ -38,35 +40,126 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
     return 1.0;
 }
 
-void main() {
-    Material M = mats[i_mat];
-    vec4 c = vec4(1.0);
-    if (M.m.x != 0xFFFFFFFFu) c = texture(sampler2D(textures[nonuniformEXT(M.m.x)], samp), i_uv);
+vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
+vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
+
+// Colour and alpha of the surface before lighting: the effect's texture layers,
+// the material's diffuse colour and the vertex colour times 2.
+// Formulas: docs/materials.md section 4, from SCS Blender Tools (GPL-2.0-or-later)
+// eut2/dif/__init__.py, eut2/dif_spec_mult_dif_spec/__init__.py,
+// eut2/dif_spec_mult_dif_spec_iamod_dif_spec/__init__.py, eut2/dif_weight_dif/__init__.py,
+// eut2/dif_spec_over_dif_opac/__init__.py, eut2/dif_spec_oclu/__init__.py and
+// eut2/std_node_groups/vcolor_input_ng.py; `amod` has no public graph and follows
+// our behaviour spec of the stock frame (layer by mask times vertex alpha).
+vec4 surface(Material M, bool extras, out float base_a) {
+    vec4 base = tex_or_white(M.m.x, i_uv);
+    vec3 vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
+    float va = extras ? i_col.a : 0.5;
+    // A mesh with no second UV set or colour draws the base layer of any effect.
+    uint kind = extras || M.k.x >= FX_LEAVES ? M.k.x : FX_DIF;
+    vec4 c = base;
+    base_a = base.a;
     c.rgb *= M.tint.rgb;
-    if (PASS == 1u && c.a < 0.5) discard;
+    if (kind == FX_AMOD) {
+        // Vertex alpha above 0.5 multiplies the over layer onto the base, below 0.5
+        // replaces the base with it, exactly 0.5 shows the base alone.
+        float s = 2.0 * va - 1.0;
+        float w = tex_or_white(M.m.w, i_uv12.xy).r * abs(s);
+        vec4 over = tex(M.m.z, i_uv12.xy);
+        if (s > 0.0) over *= base;
+        c = mix(c, over, w);
+    } else if (kind == FX_MULT) {
+        c *= tex(M.m.z, i_uv12.xy);
+    } else if (kind == FX_MULT_IAMOD) {
+        c *= tex(M.m.z, i_uv12.xy) * mix(tex_or_white(M.m.w, i_uv12.zw), vec4(1.0), clamp(2.0 * va, 0.0, 1.0));
+    } else if (kind == FX_WEIGHT) {
+        c.rgb = M.tint.rgb * mix(base.rgb, tex(M.m.z, i_uv12.xy).rgb, clamp(2.0 * va, 0.0, 1.0));
+    } else if (kind == FX_OVER_OPAC) {
+        vec4 over = tex(M.m.z, i_uv12.xy);
+        c.rgb = M.tint.rgb * mix(base.rgb, over.rgb, over.a);
+    } else if (kind == FX_OCLU) {
+        c.rgb *= tex(M.m.z, i_uv12.xy).r;
+    }
+    // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
+    // frame); only red is baked shade.
+    c.rgb *= kind >= FX_LEAVES ? vec3(vc2.r) : vc2;
+    // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
+    if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
+    return c;
+}
+
+void main() {
+    bool extras = (i_mat & HAS_EXTRAS) != 0u;
+    uint mat = i_mat & ~HAS_EXTRAS;
+    Material M = mats[mat];
+    float base_a;
+    vec4 c = surface(M, extras, base_a);
+    // Cut-outs keep every pixel with alpha of 0.05 or more (docs/materials.md section 4.1
+    // and our behaviour spec of the stock frame). Plants fade out over the last fifth of
+    // their draw distance through a screen dither; the stock dither changes every frame
+    // and is smoothed by its temporal pass, ours is fixed.
+    if (PASS == 1u) {
+        if (c.a < 0.05) discard;
+        if ((M.m.y & MAT_VEG) != 0u) {
+            float fade = clamp(5.0 - 5.0 * length(i_rel) / F.view.y, 0.0, 1.0);
+            // Interleaved gradient noise (Jorge Jimenez, 2014).
+            if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+        }
+    }
     if (PASS == 2u && c.a < 0.02) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
     // the generated road strips and the terrain wind opposite ways.
     if (dot(n, i_rel) > 0.0) n = -n;
-    float d = dot(n, F.sun.xyz);
-    // Leaves are thin: light passes through, so both sides take the sun.
-    if (PASS == 1u || PASS == 3u) d = abs(d) * 0.8 + 0.2;
+    vec3 L = F.sun.xyz;
+    vec3 V = -normalize(i_rel);
+    float dist = length(i_rel);
+    // Highlight colour: the material's specular times the base alpha (docs/materials.md
+    // sections 3.6 and 4.2, from SCS Blender Tools eut2/dif_spec/__init__.py); zero on
+    // effects with no `spec` part.
+    vec3 spec_c = M.spec.rgb * base_a;
+    float add_amb = M.tint.a;
+    if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
+    if (M.k.x == FX_LEAVES) {
+        // Leaves (behaviour spec of the stock frame): mask green weights the highlight,
+        // mask red adds ambient, and near leaves are lit as if they faced up or the sun.
+        vec4 mask = tex_or_white(M.m.z, i_uv);
+        if (M.m.z == 0xFFFFFFFFu) mask = vec4(0.0, 1.0, 0.0, 1.0);
+        spec_c = M.spec.rgb * mask.g;
+        add_amb = 2.0 * mask.r;
+        float k = pow(0.5 + 0.5 * dot(n, L), 4.0);
+        vec3 Fv = normalize(mix(vec3(0.0, 1.0, 0.0), L, k));
+        float w = mask.r != 0.0 ? 1.0 - 0.75 * (1.0 - clamp((dist - 50.0) / 400.0, 0.0, 1.0)) : 1.0;
+        n = normalize(Fv + w * (n - Fv));
+    }
+    float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
-    vec3 amb = mix(F.ground_amb.rgb, F.sky_amb.rgb, n.y * 0.5 + 0.5);
-    vec3 col = c.rgb * (F.sun_color.rgb * max(d, 0.0) * sh + amb);
-    float f = 1.0 - exp(-length(i_rel) * F.fog.w);
-    col = tonemap(mix(col, F.fog.rgb, f));
+    // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
+    // away from the sun, less on near faces seen head-on. The stock frame also multiplies
+    // by screen-space occlusion, which we do not have yet (taken as 1).
+    float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
+    float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
+        * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
+    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + F.sky_amb.rgb * A;
+    vec3 H = normalize(L + V);
+    vec3 specular = F.sun_color.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
+    vec3 col = c.rgb * (diffuse + add_amb * F.sky_amb.rgb) + spec_c * specular;
+    col = tonemap(apply_fog(col, i_rel));
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
     // 4 = sun shadow term, 5 = vertex normal, 6 = facing (green front, red back).
     if (F.flags.y == 1u) col = vec3(fract(i_uv), 0.0);
     if (F.flags.y == 2u) col = c.rgb;
-    if (F.flags.y == 3u) col = vec3(float(i_mat % 7u) / 6.0, float(i_mat % 5u) / 4.0, float(i_mat % 3u) / 2.0);
+    if (F.flags.y == 3u) col = vec3(float(mat % 7u) / 6.0, float(mat % 5u) / 4.0, float(mat % 3u) / 2.0);
     if (F.flags.y == 4u) col = vec3(sh);
     if (F.flags.y == 5u) col = normalize(i_nrm) * 0.5 + 0.5;
     if (F.flags.y == 6u) col = gl_FrontFacing ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    // 7 = vertex colour as stored, 8 = vertex alpha, 9 = UV set 1, 10 = effect kind.
+    if (F.flags.y == 7u) col = i_col.rgb;
+    if (F.flags.y == 8u) col = vec3(i_col.a);
+    if (F.flags.y == 9u) col = vec3(fract(i_uv12.xy), extras ? 1.0 : 0.0);
+    if (F.flags.y == 10u) col = vec3(float(M.k.x % 3u) / 2.0, float(M.k.x % 4u) / 3.0, float(M.k.x) / 8.0);
     o_color = vec4(col, PASS == 2u ? c.a : 1.0);
 }
