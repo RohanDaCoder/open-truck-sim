@@ -26,11 +26,26 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GLSLC");
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
-    for name in ["cull.comp", "draw.vert", "draw.task", "draw.mesh", "draw.frag", "shadow.frag", "sky.vert", "sky.frag"] {
-        let src = PathBuf::from("shaders").join(name);
+    // (output name, source, extra define): cull_mask.comp is cull.comp with the measuring mask.
+    let shaders = [
+        ("cull.comp", "cull.comp", None),
+        ("cull_mask.comp", "cull.comp", Some("-DWTS_MASK")),
+        ("occl.comp", "occl.comp", None),
+        ("draw.vert", "draw.vert", None),
+        ("draw.task", "draw.task", None),
+        ("draw.mesh", "draw.mesh", None),
+        ("draw.frag", "draw.frag", None),
+        ("shadow.frag", "shadow.frag", None),
+        ("sky.vert", "sky.vert", None),
+        ("sky.frag", "sky.frag", None),
+    ];
+    for (name, source, define) in shaders {
+        let src = PathBuf::from("shaders").join(source);
         println!("cargo:rerun-if-changed={}", src.display());
         let status = Command::new(&glslc)
-            .args(["--target-env=vulkan1.3", "-O", "-o"])
+            .args(["--target-env=vulkan1.3", "-O"])
+            .args(define)
+            .arg("-o")
             .arg(out.join(format!("{name}.spv")))
             .arg(&src)
             .status()

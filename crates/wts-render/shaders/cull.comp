@@ -6,6 +6,10 @@
 // materials cast no shadow; vegetation casts only near the camera).
 #include "common.glsl"
 layout(local_size_x = 64) in;
+#ifdef WTS_MASK
+// Measuring only: one bit per draw slot; a set bit keeps the draw out of the camera passes.
+layout(set = 1, binding = 1, std430) readonly buffer Mask { uint hidden_bits[]; };
+#endif
 
 void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
@@ -46,6 +50,8 @@ void main() {
     float dist = max(length(c) - r, 0.05);
     uint flags = mats[d.a.y].m.y;
     bool veg = (flags & MAT_VEG) != 0u;
+    // Measuring filter (off when F.band.y is 0): one distance band, one material class.
+    if (F.band.y > 0.0 && (dist < F.band.x || dist >= F.band.y || (F.band.z == 1.0 && !veg) || (F.band.z == 2.0 && veg))) return;
     // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
     float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
@@ -54,7 +60,11 @@ void main() {
     }
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
     bool near_enough = dist < (veg ? F.view.y : F.view.x) && r * F.params.x >= F.view.z * dist;
-    if (near_enough && sphere_visible(c, r)) emit(bucket, i, lod, d);
+    bool shown = near_enough && sphere_visible(c, r);
+#ifdef WTS_MASK
+    if (((hidden_bits[i >> 5u] >> (i & 31u)) & 1u) != 0u) shown = false;
+#endif
+    if (shown) emit(bucket, i, lod, d);
     if (bucket == 2u || (flags & MAT_WATER) != 0u) return;
     // Trees cast shadows to F.veg.x; small plants only to F.veg.y.
     if (veg && dist > (r < F.veg.z ? F.veg.y : F.veg.x)) return;
