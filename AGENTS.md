@@ -98,4 +98,4 @@ Before calling any render or screenshot good:
 ## Shaders
 
 `wts-render` compiles its shaders with `glslc` at build time. It is not on PATH here, so build with
-`GLSLC=A:\dev	oolchains\VulkanSDK.4.363.1\Bin\glslc.exe` set (or `VULKAN_SDK` pointing at that SDK).
+`GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe` set (or `VULKAN_SDK` pointing at that SDK).
