@@ -113,7 +113,7 @@ Each row names the cheapest test the source proposes. None of these gains is est
 | Shader variants with decisions that cannot change on a road stretch removed | Codex2 7 | Ten costliest materials: find one constant, expensive branch; image must stay bit-equal | Parity materials. Recompiling can change rounding. |
 | Precomputed draw order per stretch; data layout picked per PC in idle time; pipeline libraries and device-generated commands | Codex2 10, 11, survey 9, 10 | CPU submission time for one frozen opaque draw group; two layouts on three traces | `wts fly` merged; buffer-switch profile first |
 | Rule: release a resource only after every pass and in-flight GPU use is done with it (windshield, mirrors, shadows) | Codex2 14 | Log each pass that uses a resource; change sun, mirrors and direction | Mirrors and shadows. A correctness rule, not a gain. |
-| 5,236 of 16,341 material paths named by packages not found in the cook cache | ideas.md | Classify the missing paths | Nothing; needs an owner |
+| 5,236 of 16,341 material paths named by packages not found in the cook cache | ideas.md | Classify the missing paths | Done 2026-12-05, `docs/missing-materials.md`: all 5,236 were terrain names with a `#rrggbb` paint colour looked up whole; 0 missing after `terrain::split_tint`. ideas.md G to I not rerun (at most 10 material paths of textures were left out). |
 
 ## Everything retested at parity
 
