@@ -414,6 +414,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let (p0, p1) = (at + rot * (origin_l + qy * cp0), at + rot * (origin_l + qy * cp1));
             let (f0, f1) = (rot * (qy * cd0), -(rot * end_dir));
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats = crate::terrain::keyed(&mats, &quads.colors);
             // Rows: the stored grid's when it has one (moved vertices index it),
             // else about one per 4 m of arc.
             let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };

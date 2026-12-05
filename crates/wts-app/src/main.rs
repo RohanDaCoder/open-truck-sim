@@ -171,6 +171,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let index = MapIndex::open(&vfs, &c.map);
             let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
             println!("sectors: {}", sectors.iter().map(|s| s.stem.as_str()).collect::<Vec<_>>().join(" "));
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
             let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
             let mut counts = std::collections::BTreeMap::<&str, usize>::new();
             let mut prefabs = std::collections::BTreeMap::<String, (usize, [f64; 3])>::new();
@@ -185,6 +186,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         println!("prefab {} variant {} parts {:?} semaphore profile {} origin {} flags {:#x}", pf.head.model, pf.head.variant, pf.head.additional_parts.iter().map(ToString::to_string).collect::<Vec<_>>(), pf.semaphore_profile, pf.head.origin_index, item.header.flags);
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
+                    }
+                    ItemData::Model(m) => println!("model {} look {} variant {} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
+                    ItemData::Terrain(t) => {
+                        println!("terrain at {:.1} {:.1} {:.1} len {:.1} seed {} spheres {}", p[0], p[1], p[2], t.length, t.random_seed, t.vegetation_spheres.len());
+                        for (name, s, q) in [("right", &t.right, &t.right_terrain), ("left", &t.left, &t.left_terrain)] {
+                            let mut vals = q.quads.clone();
+                            vals.sort_unstable();
+                            vals.dedup();
+                            println!("  {name}: {:.1} m profile {} x{} detail {}..{} mats {:?} colors {:08x?} grid {}x{} distinct {:x?}", s.terrain_size.to_f64(), s.profile, s.profile_coef, s.detail_vegetation_min, s.detail_vegetation_max, q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.colors, q.size_x, q.size_y, vals);
+                            for v in &s.vegetation {
+                                println!("    veg {} density {} hi {} scale {} from {} to {}", v.name, v.density.to_f64(), v.high_poly_distance.to_f64(), v.scale_type, v.start.to_f64(), v.end.to_f64());
+                            }
+                        }
                     }
                     ItemData::City(city) => println!("city {} at {:.1} {:.1} {:.1}", city.city, p[0], p[1], p[2]),
                     _ => {}
@@ -234,6 +248,18 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     fb.x,
                     fb.z
                 );
+                if let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) {
+                    println!("  seed {} profiles {} x{} / {} x{} spheres {:?}", d.random_seed, road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, d.vegetation_spheres.iter().map(|s| (s.center.x, s.center.z, s.radius, s.kind)).collect::<Vec<_>>());
+                    for (name, s) in [("right", &d.right), ("left", &d.left)] {
+                        let mut vals: Vec<u32> = s.terrain.quads.clone();
+                        vals.sort_unstable();
+                        vals.dedup();
+                        println!("  {name}: terrain {:.1} m, sidewalk {}, mats {:?}, colors {:08x?}, grid {}x{} ({} values, distinct {:x?}), moved {}", s.terrain_size.to_f64(), s.sidewalk, s.terrain.materials.iter().map(|m| (m.material.to_string(), m.rotation)).collect::<Vec<_>>(), s.terrain.colors, s.terrain.size_x, s.terrain.size_y, s.terrain.quads.len(), vals, s.terrain.offsets.len());
+                        for v in &s.vegetation {
+                            println!("    veg {} density {} hi {} scale {} from {} to {}", v.name, v.density.to_f64(), v.high_poly_distance.to_f64(), v.scale_type, v.start.to_f64(), v.end.to_f64());
+                        }
+                    }
+                }
             }
         }
         "ppd" => {

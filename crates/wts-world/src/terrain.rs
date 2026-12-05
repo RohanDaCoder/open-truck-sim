@@ -154,9 +154,43 @@ pub fn quad_offset(quads: &QuadInfo, along_idx: u16, across_idx: u16) -> Option<
         .map(|o| [o.value.x, o.value.y, o.value.z])
 }
 
-/// Material index of each cell of a `cols` x `rows` grid whose vertex grid
-/// (`(cols + 1) * (rows + 1)` values, row-major, material in the low four
-/// bits) is painted: the material most of the cell's four corners carry, the
+/// Material and colour of one painted vertex value, packed as
+/// `material | colour << 4` (an index into [`keyed`]'s list).
+///
+/// Bit layout read off the stock map data (Barstow, 2026-12): bits 0-3 first
+/// material, 4-7 second material, 8-11 the second material's weight in
+/// sixteenths, 12-15 index into the quad grid's colour list. A vertex shows
+/// its second material once that weight passes half; the two are not blended.
+pub fn vertex_key(q: u32) -> usize {
+    let (m0, m1, weight, color) = (q & 0xf, (q >> 4) & 0xf, (q >> 8) & 0xf, (q >> 12) & 0xf);
+    ((if weight >= 8 { m1 } else { m0 }) | color << 4) as usize
+}
+
+/// Material keys for every value [`vertex_key`] can give: `mats` once per
+/// colour of the grid, each with a `#rrggbb` suffix when the colour is not
+/// white. The renderer multiplies the material by that colour. Colours are
+/// stored red-low (`0x00bbggrr`): the Barstow verge reads `0x00cacaec` and is
+/// pink in the game.
+pub fn keyed(mats: &[String], colors: &[u32]) -> Vec<String> {
+    if mats.is_empty() {
+        return Vec::new();
+    }
+    let white = [0x00ff_ffff];
+    let colors = if colors.is_empty() { &white[..] } else { &colors[..colors.len().min(16)] };
+    let mut out = Vec::with_capacity(colors.len() * 16);
+    for c in colors {
+        let (r, g, b) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
+        for m in 0..16 {
+            let name = mats.get(m).unwrap_or(&mats[0]);
+            out.push(if (r, g, b) == (255, 255, 255) { name.clone() } else { format!("{name}#{r:02x}{g:02x}{b:02x}") });
+        }
+    }
+    out
+}
+
+/// Key ([`vertex_key`]) of each cell of a `cols` x `rows` grid whose vertex
+/// grid (`(cols + 1) * (rows + 1)` values, row-major) is painted: the key
+/// most of the cell's four corners carry, the
 /// first corner on a tie. Matches Roadwright's painted patch, which matched
 /// game screenshots. Fewer values than vertices gives material 0 everywhere.
 pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
@@ -166,7 +200,7 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
     (0..cols * rows)
         .map(|k| {
             let at = k / cols * (cols + 1) + k % cols;
-            let corners = [at, at + 1, at + cols + 1, at + cols + 2].map(|i| (quads[i] & 0xf) as usize);
+            let corners = [at, at + 1, at + cols + 1, at + cols + 2].map(|i| vertex_key(quads[i]));
             corners.into_iter().rev().max_by_key(|&m| corners.iter().filter(|&&o| o == m).count()).unwrap_or(0)
         })
         .collect()
@@ -190,6 +224,12 @@ mod tests {
         assert_eq!(cell_materials(&[0x13, 0x23, 0, 0x33, 0x42, 0], 2, 1)[0], 3);
         // Too few values: material 0.
         assert_eq!(cell_materials(&[1, 1], 2, 1), vec![0, 0]);
+        // Second material past half weight wins; the colour index sits above the material.
+        assert_eq!(vertex_key(0xa21), 2);
+        assert_eq!(vertex_key(0x321), 1);
+        assert_eq!(vertex_key(0x1111033), 3 | 1 << 4);
+        let k = keyed(&["a".to_string(), "b".to_string()], &[0x00ff_ffff, 0x00ca_caec]);
+        assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
     }
 
     use wts_formats::sii;

@@ -17,7 +17,12 @@
 //! Nothing here comes from the game binaries.
 //!
 //! Approximated (the wiki leaves these open):
-//! - density is read as plants per 100 square metres of strip;
+//! - density is read as plants per [`DENSITY_AREA`] square metres of strip.
+//!   That figure is fitted to one game shot (Barstow T-junction, 2026-12-05:
+//!   about 25 plants on a 48 m x 28 m verge whose three bands sum to 1200);
+//! - a band ends at the edge of the side terrain even when its end distance
+//!   is larger (Barstow stores 200 m on a 27.7 m verge);
+//! - a model appears in proportion to its `occurrence[]` in the set;
 //! - start and end are metres from the road edge, and the road edge is taken
 //!   as a fixed half width from the centre line ([`ROAD_HALF_WIDTH`]);
 //!   Terrain items are measured from their own curve;
@@ -39,6 +44,8 @@ use crate::map::Loaded;
 
 /// Safety cap on placements returned by one [`scatter`] call.
 pub const MAX_PLACEMENTS: usize = 20_000;
+/// Square metres of strip that hold `density` plants (fitted, see the module doc).
+pub const DENSITY_AREA: f64 = 65_000.0;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
 const MAX_PER_BAND: usize = 3_000;
 /// Assumed distance from a road's centre line to its edge, metres.
@@ -130,16 +137,18 @@ struct Band<'a> {
     side: f64,
     /// Added to the start and end distances (road half width for roads).
     base: f64,
+    /// Width of the side terrain, metres: no plant stands beyond it.
+    width: f64,
     seed: u64,
 }
 
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Area, out: &mut Vec<Placement>, cap: usize) {
     let density = band.veg.density.to_f64();
-    let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64());
+    let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64().min(band.width));
     if density <= 0.0 || band.models.is_empty() || end <= start || curve.length() <= 0.0 {
         return;
     }
-    let expect = curve.length() * (end - start) * density / 100.0;
+    let expect = curve.length() * (end - start) * density / DENSITY_AREA;
     let mut rng = Rng::new(band.seed);
     // Random rounding keeps the expected count exact for fractional values.
     let mut count = expect.floor() as usize + usize::from(rng.unit() < expect.fract());
@@ -179,9 +188,11 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<String>>, name: &st
     let short = |n: &str| n.split_once('.').map_or(n.to_string(), |x| x.1.to_string());
     let mut pmds = Vec::new();
     if let Some(u) = defs.vegetation.get(name) {
-        for m in u.all("model") {
+        // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
+        let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
+        for (i, m) in u.all("model").enumerate() {
             if let Some(hi) = defs.vegetation_models.get(&short(m)).and_then(|v| v.get("hi_poly_model")) {
-                pmds.push(hi.to_string());
+                pmds.extend(std::iter::repeat_n(hi.to_string(), weights.get(i).copied().unwrap_or(1)));
             }
         }
     }
@@ -215,25 +226,25 @@ pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
             break;
         }
         // (nodes, sides as (+1/-1, bands), seed, base offset)
-        let (n0, n1, seed, base, sides): (u64, u64, u32, f64, [(f64, &[Vegetation; 3]); 2]);
+        let (n0, n1, seed, base, sides): (u64, u64, u32, f64, [(f64, f64, &[Vegetation; 3]); 2]);
         let data;
         match &item.data {
             ItemData::Road(r) => {
                 let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
                 data = d;
                 (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, ROAD_HALF_WIDTH);
-                sides = [(1.0, &data.right.vegetation), (-1.0, &data.left.vegetation)];
+                sides = [(1.0, data.right.terrain_size.to_f64(), &data.right.vegetation), (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation)];
             }
             ItemData::Terrain(t) => {
                 (n0, n1, seed, base) = (t.node0_uid, t.node1_uid, t.random_seed, 0.0);
-                sides = [(1.0, &t.right.vegetation), (-1.0, &t.left.vegetation)];
+                sides = [(1.0, t.right.terrain_size.to_f64(), &t.right.vegetation), (-1.0, t.left.terrain_size.to_f64(), &t.left.vegetation)];
             }
             _ => continue,
         }
         let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
         let reach = sides
             .iter()
-            .flat_map(|(_, bands)| bands.iter().map(|v| v.end.to_f64()))
+            .flat_map(|(_, width, bands)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
             + base;
         let curve = Curve::from_nodes(a, b);
@@ -244,14 +255,14 @@ pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
         if !near {
             continue;
         }
-        for (si, (side, bands)) in sides.iter().enumerate() {
+        for (si, (side, width, bands)) in sides.iter().enumerate() {
             for (bi, veg) in bands.iter().enumerate() {
                 if veg.name.0 == 0 {
                     continue;
                 }
                 let models = resolve(defs, &mut cache, &veg.name.to_string());
                 let seed = mix(seed, item.header.uid, (si * 3 + bi) as u64);
-                place_band(&curve, &Band { veg, models: &models, side: *side, base, seed }, &spheres, &area, &mut out, MAX_PLACEMENTS);
+                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed }, &spheres, &area, &mut out, MAX_PLACEMENTS);
             }
         }
     }
@@ -292,7 +303,7 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string(), "/b.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, seed: 7 }, spheres, &area, &mut out, MAX_PLACEMENTS);
+        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, width: 1e9, seed: 7 }, spheres, &area, &mut out, MAX_PLACEMENTS);
         out
     }
 
@@ -309,17 +320,17 @@ mod tests {
 
     #[test]
     fn count_follows_density() {
-        // 1000 m x 10 m strip at 2 plants per 100 m2 = 200.
-        let p = run(1.0, &veg(2.0, 5.0, 15.0), &[], big());
-        assert!((199..=201).contains(&p.len()), "{}", p.len());
-        assert_eq!(p, run(1.0, &veg(2.0, 5.0, 15.0), &[], big()));
+        // 1000 m x 10 m strip at density 2000: 10000 * 2000 / 65000 = 307.7.
+        let p = run(1.0, &veg(2000.0, 5.0, 15.0), &[], big());
+        assert!((307..=308).contains(&p.len()), "{}", p.len());
+        assert_eq!(p, run(1.0, &veg(2000.0, 5.0, 15.0), &[], big()));
     }
 
     #[test]
     fn strip_bounds_and_sides() {
         // Road runs toward -Z, so the right side is -X... check by the rule used.
-        let right = run(1.0, &veg(2.0, 5.0, 15.0), &[], big());
-        let left = run(-1.0, &veg(2.0, 5.0, 15.0), &[], big());
+        let right = run(1.0, &veg(2000.0, 5.0, 15.0), &[], big());
+        let left = run(-1.0, &veg(2000.0, 5.0, 15.0), &[], big());
         assert!(right.iter().all(|p| (5.0..=15.0).contains(&p.position[0].abs())));
         assert!(right.iter().all(|p| p.position[0].signum() == right[0].position[0].signum()));
         assert!(left.iter().all(|p| p.position[0].signum() == -right[0].position[0].signum()));
@@ -328,7 +339,7 @@ mod tests {
 
     #[test]
     fn area_and_spheres_cull() {
-        let v = veg(2.0, 5.0, 15.0);
+        let v = veg(2000.0, 5.0, 15.0);
         let small = Area { center: [0.0, 0.0, 0.0], radius: 100.0 };
         let p = run(1.0, &v, &[], small);
         assert!(!p.is_empty() && p.len() < 100);
@@ -342,7 +353,7 @@ mod tests {
         assert!(run(1.0, &veg(0.0, 5.0, 15.0), &[], big()).is_empty());
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(2.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, seed: 1 }, &[], &big(), &mut out, 10);
+        place_band(&curve, &Band { veg: &veg(2000.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, width: 1e9, seed: 1 }, &[], &big(), &mut out, 10);
         assert!(out.is_empty());
     }
 
@@ -351,7 +362,7 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(50.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, seed: 3 }, &[], &big(), &mut out, 100);
+        place_band(&curve, &Band { veg: &veg(5000.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, width: 1e9, seed: 3 }, &[], &big(), &mut out, 100);
         assert_eq!(out.len(), 100);
     }
 }
