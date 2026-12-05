@@ -11,6 +11,7 @@
 //! wts compare GAME.png OURS.png OUT.png   side by side, game left
 //! wts fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
+//! wts play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (wts play --help)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -335,6 +336,7 @@ fn main() -> Result<()> {
         "bench" => shot::bench(&c, args),
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
+        "play" => fly::play::play(&c, args),
         "px" => compare::px(&args),
         _ => {
             eprintln!("usage: wts probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");

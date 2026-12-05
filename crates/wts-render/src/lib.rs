@@ -28,6 +28,8 @@
 //! A frame records about forty commands and allocates nothing.
 
 pub mod chunks;
+pub mod dynamic;
+pub mod present;
 pub mod ctx;
 pub mod gpu_types;
 pub mod scene;
@@ -375,6 +377,8 @@ pub struct Renderer {
     stat_camera_tris: u64,
     stat_shadow_tris: u64,
     stat_camera_draws: u64,
+    /// The moving object (`dynamic.rs`).
+    dynamic: dynamic::Dynamic,
 }
 
 fn shader(d: &ash::Device, code: &[u8]) -> Result<vk::ShaderModule> {
@@ -660,6 +664,7 @@ impl Renderer {
             stat_camera_tris: 0,
             stat_shadow_tris: 0,
             stat_camera_draws: 0,
+            dynamic: dynamic::Dynamic::default(),
         };
         r.write_buffer_descriptors();
         if let Some(reserve) = r.config.reserve {
@@ -1648,6 +1653,7 @@ impl Renderer {
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE, self.queries, 0);
         }
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
+        self.record_dynamic();
         let d = &self.ctx.device;
         let (w, h) = (self.opts.width * self.opts.supersample, self.opts.height * self.opts.supersample);
         let draw_cap = self.arenas[A_DRAW].ranges.cap().max(1);
@@ -1965,6 +1971,7 @@ impl Renderer {
         self.record(mask)?;
         self.update_visibility();
         self.write_chunk_offsets(cam);
+        self.write_dynamic_offset(cam);
         let frame = self.frame_data(cam, mask);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         let before = t0.elapsed();
