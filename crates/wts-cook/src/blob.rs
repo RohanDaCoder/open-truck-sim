@@ -206,7 +206,8 @@ pub fn cook_model_blob(path: &str, pmd: &[u8], pmg: &[u8]) -> anyhow::Result<Vec
         visible: model.desc.visible.clone(),
         materials: model.desc.materials.iter().map(|row| row.iter().map(|m| resolve_material(path, m)).collect()).collect(),
     };
-    Ok(mesh_blob(&mesh, &meta))
+    Ok(crate::codec::canonical_mesh(mesh_blob(&mesh, &meta)))
+
 }
 
 /// A mesh blob read in place.

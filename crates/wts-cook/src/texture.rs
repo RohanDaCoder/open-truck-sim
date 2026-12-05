@@ -63,6 +63,30 @@ pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
     Ok(CookedTexture { width: t.width, height: t.height, format: Format::Bc7, srgb: t.srgb, repeat: t.repeat, mips })
 }
 
+/// A two-channel 16-bit source (normal map x and y) as BC5: each channel is
+/// rounded to 8 bits and block-compressed on its own. Levels stop at the last
+/// whole-block size.
+///
+/// Measured and not used by [`cook_texture`]: on ETS2's six R16G16 truck
+/// normals BC5 came out at 44.3 to 49.0 dB against the 16-bit source, the BC7
+/// path at 46.5 to 50.8 dB, at the same size (docs/bench-cook.md). Neither is
+/// exact; keeping these textures 16-bit needs a format the renderer accepts.
+pub fn cook_rg16_bc5(t: &Texture) -> CookedTexture {
+    let mut mips = Vec::new();
+    let (mut w, mut h) = (t.width, t.height);
+    for level in &t.rg16 {
+        if w % 4 != 0 || h % 4 != 0 {
+            break;
+        }
+        let rg: Vec<u8> = level.chunks_exact(2).map(|p| wts_formats::texture::narrow16(p[0], p[1])).collect();
+        let surface = intel_tex_2::RgSurface { data: &rg, width: w, height: h, stride: w * 2 };
+        mips.push(intel_tex_2::bc5::compress_blocks(&surface));
+        w /= 2;
+        h /= 2;
+    }
+    CookedTexture { width: t.width, height: t.height, format: Format::Bc5, srgb: false, repeat: t.repeat, mips }
+}
+
 impl CookedTexture {
     pub fn bytes(&self) -> usize {
         self.mips.iter().map(Vec::len).sum()
@@ -107,7 +131,7 @@ mod tests {
     #[test]
     fn rgba_becomes_bc7() {
         let px: Vec<u8> = (0..16 * 16).flat_map(|i| [(i % 251) as u8, 40, 200, 255]).collect();
-        let t = Texture { width: 16, height: 16, format: Format::Rgba8, srgb: true, mips: vec![px], repeat: [true, false] };
+        let t = Texture { width: 16, height: 16, format: Format::Rgba8, srgb: true, mips: vec![px], repeat: [true, false], rg16: Vec::new() };
         let c = cook_texture(&t).unwrap();
         assert_eq!(c.format, Format::Bc7);
         assert_eq!(c.mips[0].len(), 16 * 16);

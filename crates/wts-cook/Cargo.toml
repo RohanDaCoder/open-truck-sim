@@ -20,3 +20,12 @@ wts-formats = { workspace = true }
 wts-trace = { workspace = true }
 xxhash-rust = { workspace = true }
 zstd = "0.14"
+
+# Only the measurement example (examples/loadbench.rs) uses these.
+[dev-dependencies]
+bcdec_rs = "0.2"
+gdeflate = { workspace = true }
+lz4_flex = "0.14"
+wts-jobs = { workspace = true }
+wts-stream = { workspace = true }
+wts-world = { workspace = true }

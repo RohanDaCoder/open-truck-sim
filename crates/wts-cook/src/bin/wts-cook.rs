@@ -1,7 +1,8 @@
 //! `wts-cook`: the whole-map cooker.
 //!
 //! ```text
-//! wts-cook all    [--game DIR] [--defs DIR ...] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]
+//! wts-cook all    [--game DIR] [--defs DIR ...] [--cache DIR] [--budget-secs N] [--level N] [--mesh-level N] [--texture-max N] [--threads N]
+
 //! wts-cook stats  [--cache DIR]
 //! wts-cook verify [--cache DIR] [--threads N]
 //! wts-cook ls     [--game DIR] --path DIR [--path DIR ...]
@@ -73,6 +74,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--cache" => a.opts.cache = PathBuf::from(value()?),
             "--budget-secs" => a.opts.budget = Duration::from_secs(value()?.parse()?),
             "--level" => a.opts.level = value()?.parse()?,
+            "--mesh-level" => a.opts.mesh_level = value()?.parse()?,
             "--texture-max" => a.opts.texture_max = value()?.parse()?,
             "--threads" => a.threads = value()?.parse()?,
             "--path" => a.paths.push(value()?.clone()),

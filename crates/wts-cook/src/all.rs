@@ -30,7 +30,7 @@ use wts_formats::vfs::Vfs;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::blob::{self, normalize, path_hash};
-use crate::store::{self, CACHE_VERSION, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
+use crate::store::{self, CACHE_VERSION, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
 use crate::texture::cook_texture;
 
 /// Bumped when a reader learns a format. A failure recorded by an older
@@ -43,21 +43,29 @@ fn still_valid(e: &IndexEntry) -> bool {
 
 pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook";
 
+/// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
+/// source (R16G16), which has no [`Format`] of its own.
+pub const AUX_RG16: u8 = 8;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub cache: PathBuf,
     /// Stop taking new work after this long; the run is then incomplete and
     /// the next one carries on.
     pub budget: Duration,
-    /// zstd level; 0 stores blobs raw.
+    /// zstd level for textures and materials; 0 stores every blob raw.
     pub level: i32,
+    /// zstd level for meshes, which also go through the index filter
+    /// ([`crate::codec`]).
+    pub mesh_level: i32,
     /// Long-side cap for textures (top mips above it are dropped).
     pub texture_max: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { cache: PathBuf::from(DEFAULT_CACHE), budget: Duration::from_secs(540), level: 3, texture_max: 16384 }
+        // Levels from the measured table in docs/bench-cook.md.
+        Options { cache: PathBuf::from(DEFAULT_CACHE), budget: Duration::from_secs(540), level: 9, mesh_level: 19, texture_max: 16384 }
     }
 }
 
@@ -334,6 +342,12 @@ impl<'a> Cooker<'a> {
                 return Ok((raw.len(), CODEC_RAW, raw));
             }
             wts_trace::span!("cook zstd");
+            if kind == KIND_MESH {
+                if let Some(packed) = self.pack_mesh(&raw) {
+                    return Ok((raw.len(), CODEC_MESH, packed));
+                }
+                return Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.mesh_level)?));
+            }
             Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.level)?))
         });
         let (raw_len, codec, bytes) = match packed {
@@ -366,6 +380,21 @@ impl<'a> Cooker<'a> {
             let _ = self.save(&mut s, false);
         }
         Outcome::Cooked { raw: raw_len as u64, stored: bytes.len() as u64 }
+    }
+
+    /// A mesh blob as a [`CODEC_MESH`] entry, checked: None unless decoding
+    /// the entry gives the blob back byte for byte.
+    fn pack_mesh(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let stream = crate::codec::mesh_pack(raw)?;
+        let mut check = crate::codec::aligned(raw.len());
+        let out = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut check)[..raw.len()];
+        crate::codec::mesh_unpack(&stream, out).ok()?;
+        if out != raw {
+            return None;
+        }
+        let mut packed = (stream.len() as u32).to_le_bytes().to_vec();
+        packed.extend(zstd::bulk::compress(&stream, self.opts.mesh_level).ok()?);
+        Some(packed)
     }
 
     /// Runs one item with its path on the watchdog's board.
@@ -515,9 +544,13 @@ impl<'a> Cooker<'a> {
         let head = [source.width, source.height, source.format.code(), u32::from(source.srgb), u32::from(source.repeat[0]), u32::from(source.repeat[1])];
         let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&head)];
         parts.extend(source.mips.iter().map(Vec::as_slice));
+        parts.extend(source.rg16.iter().map(Vec::as_slice));
         let key = key_of(KIND_TEXTURE, 0, &parts);
+        let two_channel = !source.rg16.is_empty();
         let cooked_format = if source.format.is_bc() { source.format } else { Format::Bc7 };
-        let aux = [source.format.code() as u8 | u8::from(source.srgb) << 4, cooked_format.code() as u8];
+
+        let source_code = if two_channel { AUX_RG16 } else { source.format.code() as u8 };
+        let aux = [source_code | u8::from(source.srgb) << 4, cooked_format.code() as u8];
         self.put(tobj, KIND_TEXTURE, stamp, key, aux, || Ok(blob::texture_blob(&cook_texture(&source)?)))
     }
 
@@ -783,7 +816,8 @@ archives not mounted ({}):
 
 /// Texture formats in the cache: (source format, sRGB, cooked format) to count.
 pub fn texture_formats(store: &store::Store) -> BTreeMap<(String, bool, String), usize> {
-    let name = |c: u8| Format::from_code(u32::from(c)).map_or_else(|| format!("code {c}"), |f| format!("{f:?}"));
+    let name = |c: u8| if c == AUX_RG16 { "Rg16".to_string() } else { Format::from_code(u32::from(c)).map_or_else(|| format!("code {c}"), |f| format!("{f:?}")) };
+
     let mut out = BTreeMap::new();
     for e in store.entries().iter().filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK) {
         *out.entry((name(e.aux[0] & 15), e.aux[0] & 16 != 0, name(e.aux[1]))).or_default() += 1;

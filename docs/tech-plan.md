@@ -257,30 +257,38 @@ Milestone: M0 a plain async layer (threads + `ReadFile`); M1 IoRing/io_uring bac
 
 ### 2.3 GPU decompression
 
-Recommended: **do not use GPU decompression in M0-M3.** Use `zstd` (0.14.5) on job-system threads,
-64 KB-1 MB chunks, cooked files grouped per sector. 30 cores decoding zstd at 1-2 GB/s each
-(vendor ballpark, to be measured here) far exceed a single NVMe's 7 GB/s. Cooked textures stay
-BC-compressed on the GPU anyway; zstd only wraps the file. Also cook with RDO (rate-distortion
-optimized) BC encoding to raise the zstd ratio ([bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo), MIT; Rust
-encoders: `intel_tex_2` 0.5.0 MIT/Apache-2.0, `texpresso` 2.0.2 MIT).
+Decided from measurements (2026-12-05, `docs/bench-cook.md`): **no GPU decompression.** Cooked
+blobs are wrapped in `zstd` and decoded on job threads: level 9 for textures and materials,
+and for meshes a meshoptimizer index filter (triangle list and meshlet vertex lists) followed by
+level 19. On the ATS cache that is 10.26 GiB against 11.24 GiB at level 3.
 
-SCS textures arrive as DDS with block compression already; do not re-encode lossily unless the
-cooker's input is uncompressed. (Check on real files at M0: count formats in `base.scs`.)
+Why zstd on the CPU is enough:
+- Decode runs at about 1 GiB/s of ready bytes per thread and 10 to 19 GiB/s across the job
+  threads. Everything the first gate-route sector names (7,336 blobs, 1.87 GiB ready) reads and
+  decodes in 0.6 to 0.7 s, of which decode is at most 0.13 s.
+- 42,004 of the 42,040 ATS textures arrive block-compressed and pass through untouched. zstd
+  only wraps them (ratio 1.4 to 1.8), so the codec has little left to win.
+- LZ4 decodes 4 to 6 times faster per thread and stores 22% more texture bytes (ratio 1.315
+  against 1.608). Decode is not the limit, so the bytes matter more.
+- GDeflate on the CPU stores slightly more than zstd 9 (1.591 against 1.602 at its best level)
+  and decodes 4 to 5 times slower (about 0.2 to 0.3 GiB/s per thread). The `gdeflate` crate's
+  compressor also crashed on one 1.4 MiB blob.
 
-GPU path if CPU decode proves the bottleneck: **GDeflate** compute shaders. Microsoft's GDeflate
-sample ([microsoft/DirectStorage](https://github.com/microsoft/DirectStorage), MIT) includes the HLSL source of the GPU
-decompressor, which can be built through Slang for Vulkan compute; the CPU codec library
-(libdeflate-based) is in the same tree. Vendor path: `VK_NV_memory_decompression` +
-`VK_NV_copy_memory_indirect` (NVIDIA only, shipped since Vulkan 1.3.233, [Khronos](https://www.khronos.org/news/permalink/nvidia-ships-vulkan-extensions-to-support-accelerated-rtx-io-on-windows-and-linux)). Not portable, so
-only an add-on.
+What GPU GDeflate would need from the renderer, if a later measurement asks for it:
+- A compute pipeline built from the HLSL decompressor in Microsoft's GDeflate sample
+  ([microsoft/DirectStorage](https://github.com/microsoft/DirectStorage), MIT), compiled for
+  Vulkan through Slang. `VK_NV_memory_decompression` is NVIDIA only and can be no more than an
+  add-on.
+- Cooked streams framed in GDeflate's 64 KiB tiles, with the tile table uploaded next to them.
+- Two staging buffers per batch: one for the compressed tiles, one for the decoded bytes,
+  followed by a GPU copy into the texture mips or the vertex and index buffers.
+- A CPU fallback for meshes, because physics and the sector builder read mesh bytes on the CPU.
 
-Fallback: LZ4 (`lz4_flex` 0.14.2) for the hot working set where decode speed matters more than ratio.
+Revisit only if Tracy shows decode above 10% of streaming job time on the gate route, or a
+stall traced to it. Rate-distortion re-encoding of textures is out: it would change pixels of
+textures the game ships already compressed.
 
-Proof: M1 fly-through logs CPU ms per streamed MB and the fraction of job time spent decoding
-(Tracy zone sums). Switch to GPU decode only if decode is above 10% of total frame-thread CPU
-time or any stall in the gate route and city-center set is traced to it.
-
-Milestone: zstd at M0; measurement at M1; GDeflate compute decision at M1 end.
+Milestone: done at M1 (zstd 9, mesh filter + zstd 19); nothing planned after.
 
 ### 2.4 Texture streaming and virtual textures
 

@@ -90,6 +90,10 @@ pub struct Texture {
     pub mips: Vec<Vec<u8>>,
     /// Wrap (true) or clamp, in u and v.
     pub repeat: [bool; 2],
+    /// For a two-channel 16-bit source (R16G16): its tight levels as stored,
+    /// little-endian (r, g) pairs, level for level with `mips` (which then
+    /// holds the 8-bit narrowing). Empty for every other source.
+    pub rg16: Vec<Vec<u8>>,
 }
 
 impl Texture {
@@ -98,6 +102,9 @@ impl Texture {
     pub fn cap(&mut self, max: u32) {
         while self.mips.len() > 1 && self.width.max(self.height) > max {
             self.mips.remove(0);
+            if !self.rg16.is_empty() {
+                self.rg16.remove(0);
+            }
             self.width = (self.width / 2).max(1);
             self.height = (self.height / 2).max(1);
         }
@@ -182,9 +189,9 @@ pub const DXGI_R8_UNORM: u32 = 61;
 
 /// DXGI_FORMAT_R16G16_UNORM (35 in the same list): two 16-bit channels. A few
 /// ETS2 truck normal maps use it. There is no 16-bit [`Format`] yet, so each
-/// level is narrowed to RGBA8 on read: x and y keep their top 8 bits, blue and
-/// alpha are 255. That loses precision the source has; a two-channel 16-bit
-/// format in the cache would keep it.
+/// level is narrowed to RGBA8 on read (x and y rounded to 8 bits, blue and
+/// alpha 255) and the 16-bit levels are kept next to it in [`Texture::rg16`],
+/// for a cooker that wants the full precision.
 pub const DXGI_R16G16_UNORM: u32 = 35;
 
 /// (format, sRGB, source bytes per pixel when the level must be widened to
@@ -211,10 +218,15 @@ fn source_level_size(format: Format, widen: Option<usize>, w: u32, h: u32) -> (u
     }
 }
 
+/// A little-endian 16-bit unorm value as the nearest 8-bit unorm value.
+pub fn narrow16(lo: u8, hi: u8) -> u8 {
+    ((u32::from(u16::from_le_bytes([lo, hi])) * 255 + 32767) / 65535) as u8
+}
+
 fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
     match widen {
-        // Two little-endian 16-bit channels: keep the high byte of each.
-        Some(4) => level.chunks_exact(4).flat_map(|p| [p[1], p[3], 255, 255]).collect(),
+        // Two little-endian 16-bit channels, each rounded to 8 bits.
+        Some(4) => level.chunks_exact(4).flat_map(|p| [narrow16(p[0], p[1]), narrow16(p[2], p[3]), 255, 255]).collect(),
         Some(_) => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
         None => level,
     }
@@ -223,10 +235,11 @@ fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
 /// Splits a packed pixel blob into tight mip levels of the first face. Rows
 /// are padded to `pitch_align` (not the last row), levels start on
 /// `image_align`.
-pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(Format, bool, Vec<Vec<u8>>)> {
+pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(Format, bool, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
     let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
     let mut at = 0usize;
     let mut mips = Vec::new();
+    let mut rg16 = Vec::new();
     for m in first_mip..meta.mips {
         let (w, h) = ((meta.width >> m).max(1), (meta.height >> m).max(1));
         let (row, rows) = source_level_size(format, widen, w, h);
@@ -240,11 +253,14 @@ pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(F
         for r in 0..rows {
             tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
         }
+        if widen == Some(4) {
+            rg16.push(tight.clone());
+        }
         mips.push(finish_level(widen, tight));
         at += size;
     }
     ensure!(!mips.is_empty(), "texture blob too short ({} bytes)", blob.len());
-    Ok((format, srgb, mips))
+    Ok((format, srgb, mips, rg16))
 }
 
 /// A loose `.tobj`: the `.dds` it points at and its address modes.
@@ -289,6 +305,7 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
         if u(92) == 0x00ff_0000 { (Format::Bgra8, false) } else { (Format::Rgba8, false) }
     };
     let mut levels = Vec::new();
+    let mut rg16 = Vec::new();
     for m in 0..mips {
         let (w, h) = ((width >> m).max(1), (height >> m).max(1));
         let (row, rows) = source_level_size(format, widen, w, h);
@@ -296,9 +313,12 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
         if at + size > b.len() {
             break;
         }
+        if widen == Some(4) {
+            rg16.push(b[at..at + size].to_vec());
+        }
         levels.push(finish_level(widen, b[at..at + size].to_vec()));
         at += size;
     }
     ensure!(!levels.is_empty(), "DDS has no pixel data");
-    Ok(Texture { width, height, format, srgb, mips: levels, repeat: [true, true] })
+    Ok(Texture { width, height, format, srgb, mips: levels, repeat: [true, true], rg16 })
 }
