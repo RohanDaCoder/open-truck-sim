@@ -23,6 +23,7 @@ pub mod collision;
 pub mod data;
 pub mod state;
 pub mod truck;
+mod wheels;
 
 pub use collision::{CollisionView, CollisionWorld, Hit, SectorCollision};
 pub use data::{TruckChoice, TruckSpec};

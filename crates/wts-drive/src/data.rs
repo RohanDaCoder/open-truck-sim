@@ -565,3 +565,4 @@ impl TruckSpec {
         reference - front
     }
 }
+

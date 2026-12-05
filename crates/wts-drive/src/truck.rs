@@ -28,24 +28,16 @@ use wts_input::Controls;
 use crate::collision::CollisionView;
 use crate::data::{SuspensionClass, TruckSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TruckState};
+use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+pub use crate::wheels::{STEP_US, SUBSTEPS};
 
 /// Simulation steps per second (2.1).
 pub const TICK_HZ: u32 = 60;
-/// Vehicle sub-steps per step (2.3).
-pub const SUBSTEPS: u32 = 3;
-/// Length of a step, microseconds (2.1).
-pub const STEP_US: i64 = 16_666;
 /// The most frame time one frame may add, microseconds (2.1).
 pub const MAX_FRAME_US: i64 = 100_000;
 /// Most steps one frame runs (what the clamp above allows).
 pub const MAX_STEPS_PER_FRAME: u32 = 7;
 
-const DT: f32 = STEP_US as f32 * 1e-6;
-const H: f32 = DT / SUBSTEPS as f32;
-const G: f32 = 9.81;
-const RPM: f32 = 30.0 / std::f32::consts::PI;
-/// The suspension probe starts this far above the wheel centre at full compression.
-const RAY_HEAD: f32 = 0.5;
 /// The physics frame is moved when the truck is this far from its origin, metres.
 const REBASE_AT: f32 = 256.0;
 /// Most entries of a steering table: -70 to 70 degrees.
@@ -184,80 +176,6 @@ enum Phase {
     Waiting,
 }
 
-/// The spring curve of 6.1: 21 samples from 0 to 1, linear between them.
-const SPRING_CURVE: [f32; 21] =
-    [0.0, 0.05, 0.10, 0.15, 0.20, 0.251, 0.303, 0.361, 0.413, 0.464, 0.523, 0.592, 0.643, 0.696, 0.748, 0.821, 0.896, 0.962, 1.027, 1.593, 2.159];
-
-fn spring_curve(x: f32) -> f32 {
-    let a = x.abs();
-    let c = if a >= 0.999 {
-        2.159 * a
-    } else {
-        let t = a * 20.0;
-        let i = (t as usize).min(19);
-        SPRING_CURVE[i] + (SPRING_CURVE[i + 1] - SPRING_CURVE[i]) * (t - i as f32)
-    };
-    c.copysign(x)
-}
-
-fn approach(v: f32, target: f32, step: f32) -> f32 {
-    if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-/// Sign with zero for zero.
-fn sign(v: f32) -> f32 {
-    if v > 0.0 {
-        1.0
-    } else if v < 0.0 {
-        -1.0
-    } else {
-        0.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Wheel {
-    // Fixed.
-    /// Wheel centre at kerb weight, chassis frame ("mount" in the spec; that
-    /// it is this point is our reading of 5.3 and 6.4).
-    mount: Vec3,
-    radius: f32,
-    /// Free length of the spring, metres (6.2).
-    l_free: f32,
-    travel: f32,
-    /// Spring scale `k`, newtons per unit of the curve (6.2).
-    spring: f32,
-    /// Damper coefficient, newtons per unit of compression rate (6.2).
-    damper: f32,
-    inertia: f32,
-    /// Base brake torque of the axle times the balance factor (5.6, 5.7).
-    brake: f32,
-    powered: bool,
-    steered: bool,
-    parking: bool,
-    right: bool,
-    // State.
-    omega: f32,
-    /// Bristle deflection, metres: longitudinal (positive backward), lateral (positive right).
-    z: [f32; 2],
-    /// Spring compression as a fraction of the free length.
-    x: f32,
-    rates: [f32; 5],
-    rate_at: usize,
-    load: f32,
-    contact: bool,
-    /// Sub-steps since the last probe hit.
-    air: u32,
-    /// Zero-crossing latch timer, seconds (5.4).
-    latch: f32,
-    abs_open: bool,
-    /// Road-wheel angle, radians, positive right.
-    angle: f32,
-}
 
 /// Constants worked out once from the spec and the tuning.
 #[derive(Debug, Clone, Copy)]
@@ -280,18 +198,8 @@ struct Consts {
     driven: f32,
     c_trans: f32,
     c_retarder: f32,
-    // Tires.
-    stiffness: [f32; 2],
-    damping: [f32; 2],
-    viscous: [f32; 2],
-    mu_k: [f32; 2],
-    mu_s: [f32; 2],
-    rolling: f32,
-    wheel_viscous: f32,
-    // Suspension.
-    rebound: f32,
-    high_speed: f32,
-    sway: f32,
+    /// Tires, dampers, brake curve.
+    wheel: WheelConsts,
     // Steering.
     lock_deg: f32,
     table_n: usize,
@@ -462,16 +370,22 @@ impl Truck {
             driven,
             c_trans,
             c_retarder: 30.0 * ph.transmission_viscosity_retarder_factor,
-            stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
-            damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
-            viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
-            mu_k: tuning.mu_kinetic.map(|m| m * grip),
-            mu_s: tuning.mu_static.map(|m| m * grip),
-            rolling,
-            wheel_viscous,
-            rebound,
-            high_speed,
-            sway: spec.sway_bar_stiffness * ph.sway_bar_stiffness_factor,
+            wheel: WheelConsts {
+                stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
+                damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
+                viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
+                mu_k: tuning.mu_kinetic.map(|m| m * grip),
+                mu_s: tuning.mu_static.map(|m| m * grip),
+                rolling,
+                crr_ratio: tuning.crr_ratio,
+                wheel_viscous,
+                rebound,
+                high_speed,
+                sway: spec.sway_bar_stiffness * ph.sway_bar_stiffness_factor,
+                contact_hold: tuning.contact_hold,
+                curve_peak: ph.braking_curve_peak_rel,
+                curve_rpm: ph.brake_characteristic_rpm,
+            },
             lock_deg: table_n as f32,
             table_n,
         };
@@ -853,37 +767,13 @@ impl Truck {
     /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
         wts_trace::span!("truck_tick");
-        let (up, fwd, right) = (self.rot * Vec3::Y, self.rot * Vec3::NEG_Z, self.rot * Vec3::X);
+        let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);
 
-        // ABS gates, one evaluation a step (5.7).
-        let com_w = self.pos + self.rot * self.c.com;
-        for w in &mut self.wheels[..self.wheel_count] {
-            if !self.tuning.abs {
-                w.abs_open = true;
-                continue;
-            }
-            let at = self.pos + self.rot * w.mount - up * w.radius;
-            let v = self.linvel + self.angvel.cross(at - com_w);
-            let v_f = v.dot(fwd * w.angle.cos() + right * w.angle.sin());
-            let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
-            // The inner side of a turn gets the lower threshold (`[inferred]`).
-            let inner = self.steer.abs() > self.tuning.abs_turn_steer && (self.steer > 0.0) == w.right;
-            if w.abs_open {
-                w.abs_open = rho >= if inner { 0.4 } else { 0.8 };
-            } else {
-                w.abs_open = rho > 0.95;
-            }
-        }
-
-        // Ground under the body points, looked up once a step: (point, normal) in the physics frame.
-        let mut ground = [None; 8];
-        for (g, p) in ground.iter_mut().zip(&self.body_points) {
-            let at = self.pos + self.rot * *p + Vec3::Y * 1.5;
-            let from = [0, 1, 2].map(|k| self.frame_origin[k] + f64::from(at.to_array()[k]));
-            *g = view.cast(from, [0.0, -1.0, 0.0], 2.2).map(|h| (at - Vec3::Y * h.distance, Vec3::from(h.normal)));
-        }
+        let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
+        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs, self.steer, self.tuning.abs_turn_steer);
+        let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);
@@ -908,11 +798,10 @@ impl Truck {
         let c = self.c;
         let n = self.wheel_count;
         let (pos, rot, linvel, angvel) = (self.pos, self.rot, self.linvel, self.angvel);
-        let (up, fwd, right) = (rot * Vec3::Y, rot * Vec3::NEG_Z, rot * Vec3::X);
-        let com_w = pos + rot * c.com;
-        let vel_at = |p: Vec3| linvel + angvel.cross(p - com_w);
+        let pose = Pose::new(self.frame_origin, pos, rot, linvel, angvel, c.com);
+        let (up, fwd, right, com_w) = (pose.up, pose.fwd, pose.right, pose.com_w);
+        let vel_at = |p: Vec3| pose.vel_at(p);
         let speed = linvel.dot(fwd);
-        let tilt_deg = up.y.clamp(-1.0, 1.0).acos().to_degrees();
 
         let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: com_w };
 
@@ -962,68 +851,7 @@ impl Truck {
         }
 
         // 2. and 3. Ground probes and suspension (5.8, section 6).
-        let mut normal = [Vec3::Y; MAX_WHEELS];
-        let mut spring_f = [0.0f32; MAX_WHEELS];
-        let mut damper_f = [0.0f32; MAX_WHEELS];
-        let mut hit_d = [1.0f32; MAX_WHEELS];
-        let mut rate = [0.0f32; MAX_WHEELS];
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            let from = pos + rot * w.mount + up * (w.travel + RAY_HEAD);
-            let from64 = [0, 1, 2].map(|k| self.frame_origin[k] + f64::from(from.to_array()[k]));
-            let hit = view.cast(from64, (-up).to_array(), RAY_HEAD + w.l_free + w.radius);
-            let was = w.contact;
-            w.contact = false;
-            if let Some(hit) = hit {
-                let d = (hit.distance - RAY_HEAD - w.radius) / w.l_free;
-                let x = 1.0 - d;
-                w.rates[w.rate_at] = if was { (x - w.x) / H } else { 0.0 };
-                w.rate_at = (w.rate_at + 1) % 5;
-                w.x = x;
-                w.contact = true;
-                w.air = 0;
-                let v_c = w.rates.iter().sum::<f32>() / 5.0;
-                // Damper, 6.3.
-                let mut v = v_c.abs();
-                if v > 0.05 {
-                    v = 0.05 + (v - 0.05) * c.high_speed;
-                }
-                if v_c < 0.0 {
-                    v *= c.rebound;
-                }
-                damper_f[i] = w.damper * v.min(5.0).copysign(v_c);
-                spring_f[i] = spring_curve(x) * w.spring;
-                normal[i] = Vec3::from(hit.normal);
-                hit_d[i] = d;
-                rate[i] = v_c;
-            } else {
-                w.rates = [0.0; 5];
-                w.x = 0.0;
-                w.air = w.air.saturating_add(1);
-            }
-        }
-        // Anti-roll bar, first axle only (6.5).
-        if n >= 2 && self.wheels[0].contact && self.wheels[1].contact {
-            let ratio = (5.0 * (self.wheels[0].x - self.wheels[1].x).abs() * c.sway).min(0.6);
-            let (small, big) = if spring_f[0] <= spring_f[1] { (0, 1) } else { (1, 0) };
-            let moved = ratio * spring_f[small].max(0.0);
-            spring_f[small] -= moved;
-            spring_f[big] += moved;
-        }
-        let susp_fade = (1.0 - (tilt_deg - 50.0) / 30.0).clamp(0.0, 1.0);
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            let mut f = 0.0;
-            if w.contact {
-                f = (spring_f[i] + damper_f[i]).max(0.0);
-                if hit_d[i] < 0.2 && rate[i] > 0.0 {
-                    f *= (1.0 + 2.5 * (0.2 - hit_d[i])).powi(2).min(2.25);
-                }
-                f *= susp_fade;
-                acc.add(normal[i] * f, pos + rot * w.mount);
-            }
-            w.load = f;
-        }
+        let normal = wheels::suspension(&mut self.wheels[..n], &pose, view, &c.wheel, &mut acc);
 
         // 4a. Engine torque from last sub-step's engine speed (3.5, 3.6, 3.8).
         let e = &self.spec.engine;
@@ -1081,148 +909,11 @@ impl Truck {
         self.drive_torque = engage * t_drive;
 
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
-        let ph = &self.spec.physics;
-        let fade = 1.0 - 0.5 * self.brake_temp / ph.max_brake_temperature;
         let pedal = input.brake.clamp(0.0, 1.0);
-        let tire_fade = (1.0 - (tilt_deg - 70.0) / 15.0).clamp(0.0, 1.0);
-        let [k_x, k_y] = c.stiffness;
-        let [d_x, d_y] = c.damping;
-        let [c_x, c_y] = c.viscous;
-        let ([mkx, mky], [msx, msy]) = (c.mu_k, c.mu_s);
-        let mut zy_new = [0.0f32; MAX_WHEELS];
-        let mut slip_y = [0.0f32; MAX_WHEELS];
-        let mut speed_x = [0.0f32; MAX_WHEELS];
-        let mut touching = [false; MAX_WHEELS];
-        for i in 0..n {
-            let w = &mut self.wheels[i];
-            let r = w.radius;
-            let curve = 1.0 + (ph.braking_curve_peak_rel - 1.0) / (1.0 + w.omega.abs() * RPM / ph.brake_characteristic_rpm);
-            let mut u_i = if w.abs_open { pedal } else { 0.0 };
-            if w.parking && input.parking_brake {
-                u_i = 1.0;
-            }
-            let t_b = u_i * w.brake * fade * curve;
-            let (t_w, inertia, mut b) = if w.powered { (t_wheel, w.inertia + i_add, c.wheel_viscous + b_add) } else { (0.0, w.inertia, c.wheel_viscous) };
-            let slow = w.omega.abs() < 0.01;
-            if slow {
-                b += 100.0 * t_b;
-            }
-            let t_c = if slow { 0.0 } else { t_b.copysign(w.omega) };
-            w.latch -= H;
-            if !(w.contact && w.load > 0.0) {
-                // Off the ground (5.3, 5.4).
-                if w.air > self.tuning.contact_hold {
-                    w.z = [w.z[0] * 0.1, w.z[1] * 0.1];
-                }
-                let mut w_new = (w.omega + H * (t_w - t_c) / inertia) / (1.0 + H * b / inertia);
-                if !w.powered && t_b == 0.0 {
-                    w_new = approach(w_new, 0.0, H);
-                }
-                if w.latch <= 0.0 && w.omega * w_new < 0.0 {
-                    w_new = 0.0;
-                    w.latch = 0.2;
-                }
-                w.omega = w_new;
-                continue;
-            }
-            let load = w.load;
-            let (sin_a, cos_a) = w.angle.sin_cos();
-            let along = fwd * cos_a + right * sin_a;
-            let side = right * cos_a - fwd * sin_a;
-            let at = pos + rot * w.mount - up * r;
-            let v = vel_at(at);
-            // The spec's longitudinal axis points backward: v_x = -(forward speed).
-            let (v_x, v_y) = (-v.dot(along), v.dot(side));
-            let (s_x, s_y) = (v_x + r * w.omega, v_y);
-            // Sliding ratio (5.3).
-            let (small_x, small_y) = (s_x.abs() <= 0.001, s_y.abs() <= 0.001);
-            let q = if small_x && small_y {
-                0.0
-            } else if small_x {
-                mky * mky * s_y.abs() / (mky + (msy - mky) * (-0.25 * s_y.abs()).exp())
-            } else if small_y {
-                mkx * mkx * s_x.abs() / (mkx + (msx - mkx) * (-0.25 * s_x.abs()).exp())
-            } else {
-                let n_k = ((mkx * mkx * s_x).powi(2) + (mky * mky * s_y).powi(2)).sqrt();
-                let g_k = n_k / ((mkx * s_x).powi(2) + (mky * s_y).powi(2)).sqrt();
-                let g_st = ((msx * msx * s_x).powi(2) + (msy * msy * s_y).powi(2)).sqrt() / ((msx * s_x).powi(2) + (msy * s_y).powi(2)).sqrt();
-                n_k / (g_k + (g_st - g_k) * (-0.25 * (s_x * s_x + s_y * s_y).sqrt()).exp())
-            };
-            let (sigma_x, sigma_y) = (k_x * q / (mkx * mkx), k_y * q / (mky * mky));
-            zy_new[i] = (w.z[1] + H * s_y) / (1.0 + H * sigma_y);
-            slip_y[i] = s_y;
-            speed_x[i] = v_x;
-            touching[i] = true;
+        let fade = 1.0 - 0.5 * self.brake_temp / self.spec.physics.max_brake_temperature;
+        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: [0.0; MAX_WHEELS] };
+        wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
 
-            // Backward Euler on (wheel speed, longitudinal deflection), 5.4.
-            let t_rr = sign(w.omega) * (100.0 * w.omega.abs()).min(1.0) * c.rolling * self.tuning.crr_ratio * load * r;
-            let cd = c_x + d_x;
-            let a11 = 1.0 + H * (r * r * load * cd + b) / inertia;
-            let a12 = H * r * load * (k_x - sigma_x * d_x) / inertia;
-            let b1 = w.omega + H * (t_w - t_c - t_rr - r * load * v_x * cd) / inertia;
-            let (a21, a22) = (-H * r, 1.0 + H * sigma_x);
-            let b2 = w.z[0] + H * v_x;
-            let det = a11 * a22 - a12 * a21;
-            let mut w_new = (b1 * a22 - a12 * b2) / det;
-            let mut zx_new = (a11 * b2 - a21 * b1) / det;
-            // Zero-crossing latch.
-            if w.latch <= 0.0 && w.omega * w_new < 0.0 {
-                w_new = 0.0;
-                w.latch = 0.2;
-                zx_new = if v_x.abs() >= 1.0 && t_b > 0.0 {
-                    sign(v_x) * (mkx + (msx - mkx) * (-0.25 * v_x.abs()).exp()) / k_x
-                } else if fwd.y.abs() > 0.05 {
-                    fwd.y / k_x
-                } else {
-                    0.0
-                };
-            }
-            let f_x = -load * (k_x * zx_new + d_x * (zx_new - w.z[0]) + c_x * (r * w_new + v_x));
-            // Brake hold.
-            if t_c != 0.0 && w_new * -v_x < 0.0 && t_b / r > f_x.abs() + t_rr.abs() / r {
-                w_new = 0.0;
-            }
-            w.omega = w_new;
-            w.z[0] = zx_new;
-            acc.add(along * (-f_x * tire_fade), at);
-        }
-        // Lateral coupling between the wheels of the non-steered axles, per side (5.3).
-        let any_fixed = self.wheels[..n].iter().any(|w| !w.steered);
-        for right_side in [false, true] {
-            let in_group = |w: &Wheel, i: usize| touching[i] && w.right == right_side && (!w.steered || !any_fixed);
-            let (mut sum, mut count) = (0.0f32, 0.0f32);
-            for (i, w) in self.wheels[..n].iter().enumerate() {
-                if in_group(w, i) {
-                    sum += zy_new[i];
-                    count += 1.0;
-                }
-            }
-            if count >= 2.0 {
-                let mean = sum / count;
-                for (i, w) in self.wheels[..n].iter().enumerate() {
-                    if in_group(w, i) {
-                        zy_new[i] += 0.25 * (mean - zy_new[i]);
-                    }
-                }
-            }
-        }
-        for i in 0..n {
-            if !touching[i] {
-                continue;
-            }
-            let w = &mut self.wheels[i];
-            let (sin_a, cos_a) = w.angle.sin_cos();
-            let side = right * cos_a - fwd * sin_a;
-            let m_y = if zy_new[i].abs() > 0.002 { 1.5 } else { 1.0 };
-            let f_y = -w.load * (m_y * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]);
-            w.z[1] = zy_new[i];
-            acc.add(side * (f_y * tire_fade), pos + rot * w.mount - up * w.radius);
-            // Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
-            if speed_x[i].abs() >= 1e-4 && slip_y[i].abs() >= 1e-4 {
-                let alpha = (-slip_y[i] / speed_x[i]).atan();
-                acc.torque += normal[i] * (0.1 * f_y * (-18.0 * alpha * alpha).exp() * tire_fade);
-            }
-        }
         // Open differential guard (4.5).
         if c.driven > 0.0 {
             let sum: f32 = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega).sum();
@@ -1323,22 +1014,8 @@ impl Truck {
         }
         acc.force += Vec3::new(0.0, -c.mass * G, 0.0);
 
-        // 7. Body corners against the ground: a stiff spring, damper and friction (ours).
-        let weight = c.mass * G;
-        let k_body = self.tuning.body_stiffness * weight;
-        let c_body = (k_body * c.mass).sqrt();
-        for (bp, gr) in self.body_points.iter().zip(ground) {
-            let Some((gp, gn)) = gr else { continue };
-            let at = pos + rot * *bp;
-            let depth = (*gp - at).dot(*gn);
-            if depth <= 0.0 {
-                continue;
-            }
-            let v = vel_at(at);
-            let vn = v.dot(*gn);
-            let push = (k_body * depth - c_body * vn).max(0.0);
-            let slide = v - *gn * vn;
-            acc.add(*gn * push - slide * (self.tuning.body_friction * push / (slide.length() + 0.1)), at);
+        // 7. Body corners against the ground (ours).
+        if wheels::body_contacts(&self.body_points, ground, &pose, c.mass, self.tuning.body_stiffness, self.tuning.body_friction, &mut acc) {
             self.body_touched = true;
         }
 
@@ -1379,17 +1056,3 @@ impl Truck {
     }
 }
 
-/// Force and torque on the chassis, summed over a sub-step.
-struct Forces {
-    force: Vec3,
-    torque: Vec3,
-    com: Vec3,
-}
-
-impl Forces {
-    /// A force acting at a world-frame point.
-    fn add(&mut self, f: Vec3, at: Vec3) {
-        self.force += f;
-        self.torque += (at - self.com).cross(f);
-    }
-}
