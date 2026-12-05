@@ -2878,6 +2878,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-lab-ideas"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "wts-cook",
+ "wts-formats",
+ "wts-jobs",
+ "wts-stream",
+ "wts-trace",
+ "wts-world",
+]
+
+[[package]]
 name = "wts-render"
 version = "0.0.1"
 dependencies = [
