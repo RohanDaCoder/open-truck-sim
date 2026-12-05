@@ -16,6 +16,7 @@
 //! - D: from how many compass directions roads can see each object.
 //! - E: sector reloads under a memory budget, eviction with and without
 //!   knowledge of the route ahead.
+//! - F: decode time of generated meshes and how many are identical copies.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -127,6 +128,10 @@ struct SecOut {
     pkg_bytes: u64,
     decoded_bytes: u64,
     cached: bool,
+    /// Decode time of baked meshes and of recipes, milliseconds.
+    decode_ms: [f64; 2],
+    /// Per generated mesh: content hash, mesh class, decoded bytes, recipe, stored bytes.
+    dups: Vec<(u64, u8, u64, bool, u64)>,
 }
 
 fn xf(o: &[f64; 3], inst: &SectorInstance, v: [f32; 3]) -> [f64; 3] {
@@ -267,8 +272,22 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
         if gen_inst[g] == u32::MAX {
             continue;
         }
+        let t = Instant::now();
         p.decode_mesh(g, &mut m);
+        let recipe = p.mesh_is_recipe(g);
+        out.decode_ms[usize::from(recipe)] += t.elapsed().as_secs_f64() * 1000.0;
         out.decoded_bytes += (m.vertices.len() * 24 + m.indices.len() * 4) as u64;
+        // Content hash of the decoded mesh (FNV-1a over 32-bit words).
+        let mut h = 0xcbf2_9ce4_8422_2325u64 ^ m.vertices.len() as u64;
+        let mut eat = |w: u32| h = (h ^ u64::from(w)).wrapping_mul(0x0100_0000_01b3);
+        for v in &m.vertices {
+            for w in [v.pos[0].to_bits(), v.pos[1].to_bits(), v.pos[2].to_bits(), v.normal, v.uv[0].to_bits(), v.uv[1].to_bits()] {
+                eat(w);
+            }
+        }
+        m.indices.iter().for_each(|&i| eat(i));
+        let mesh_class = p.mesh_classes.get(g).copied().unwrap_or_default() as u8;
+        out.dups.push((h, mesh_class, (m.vertices.len() * 24 + m.indices.len() * 4) as u64, recipe, p.mesh_stored_bytes(g) as u64));
         let inst = &p.instances[gen_inst[g] as usize];
         let class = match p.mesh_classes.get(g).copied().unwrap_or_default() {
             MeshClass::Road => C_ROAD,
@@ -467,6 +486,40 @@ fn main() -> Result<()> {
     let mut model_mats: HashSet<(u32, u32)> = HashSet::new();
     let mut sector_decoded: HashMap<SectorId, u64> = HashMap::new();
     let (mut pkg_bytes, mut decoded_bytes, mut largest) = (0u64, 0u64, 0u64);
+    // F. Identical generated meshes and decode time (printed here, while the per-sector lists exist).
+    {
+        println!("\n== F. Generated meshes: decode time and identical copies across the {} sectors ==", outs.len());
+        let ms = outs.iter().fold([0.0f64; 2], |a, o| [a[0] + o.1.decode_ms[0], a[1] + o.1.decode_ms[1]]);
+        println!("decode, summed over meshes (6 sectors at a time): baked {:.0} ms, recipes {:.0} ms ({:.1} % of decode time)", ms[0], ms[1], pct(ms[1], ms[0] + ms[1]));
+        let mut seen: HashMap<u64, u32> = HashMap::new();
+        // class, recipe -> meshes, decoded bytes, stored bytes, repeat meshes, repeat decoded bytes, repeat stored bytes
+        let mut rows: std::collections::BTreeMap<(u8, bool), [u64; 6]> = Default::default();
+        for (_, o) in &outs {
+            for &(h, class, bytes, recipe, stored) in &o.dups {
+                let n = seen.entry(h ^ bytes.rotate_left(32)).or_insert(0);
+                let r = rows.entry((class, recipe)).or_default();
+                r[0] += 1;
+                r[1] += bytes;
+                r[2] += stored;
+                if *n > 0 {
+                    r[3] += 1;
+                    r[4] += bytes;
+                    r[5] += stored;
+                }
+                *n += 1;
+            }
+        }
+        println!("{:<9} {:<7} {:>8} {:>12} {:>11} {:>9} {:>14} {:>7} {:>13} {:>7}", "class", "kept as", "meshes", "decoded MiB", "stored MiB", "repeats", "rep. dec. MiB", "%", "rep. st. MiB", "%");
+        let mut tot = [0u64; 6];
+        for ((class, recipe), r) in &rows {
+            let name = ["Road", "Terrain", "Patch", "Item", "Sidewalk"].get(*class as usize).copied().unwrap_or("?");
+            println!("{name:<9} {:<7} {:>8} {:>12.1} {:>11.1} {:>9} {:>14.1} {:>7.1} {:>13.1} {:>7.1}", if *recipe { "recipe" } else { "baked" }, r[0], mib(r[1]), mib(r[2]), r[3], mib(r[4]), pct(r[4] as f64, r[1] as f64), mib(r[5]), pct(r[5] as f64, r[2] as f64));
+            for k in 0..6 {
+                tot[k] += r[k];
+            }
+        }
+        println!("{:<9} {:<7} {:>8} {:>12.1} {:>11.1} {:>9} {:>14.1} {:>7.1} {:>13.1} {:>7.1}", "all", "", tot[0], mib(tot[1]), mib(tot[2]), tot[3], mib(tot[4]), pct(tot[4] as f64, tot[1] as f64), mib(tot[5]), pct(tot[5] as f64, tot[2] as f64));
+    }
     for (i, o) in &outs {
         let base = objs.len() as u32;
         objs.extend_from_slice(&o.objs);

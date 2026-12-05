@@ -16,7 +16,7 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 ## Short version
 
 - 40 candidates were written down before any was judged. 14 web searches covered 15 of them.
-- Five assumptions were measured on real data: the 46 sector packages the gate route loads.
+- Six measurements were run on real data, the 46 sector packages the gate route loads: five test an assumption, and F was added later for the outside report.
 - Two ideas came out well supported: visibility lists per stretch of road, and loading by road
   ribbon in place of square sectors.
 - Three ideas were killed by their measurement: baking scenery from one side only, trimming
@@ -27,7 +27,7 @@ The ideas below ask what each of those facts lets us compute ahead, skip, or mov
 ## How the measurements were made
 
 One tool, `crates/wts-lab-ideas/examples/corridor.rs`, reads the sector cache and the cook store
-through the public APIs and prints all five results. One run takes 11 s.
+through the public APIs and prints every result. One run takes about 10 s.
 
 ```
 cargo run --release -p wts-lab-ideas --example corridor -- --cache <scratch dir> --ro A:/dev/cache/wts-world-m1fly/usa
@@ -198,6 +198,7 @@ every direction.
   [Republique's rail-camera culling](https://developers.meta.com/horizon/blog/occlusion-culling-for-mobile-vr-part-2-moving-cameras-and-other-insights/),
   which bakes visibility at points along a camera rail and uses the union of two neighbors.
   General background: [Durand et al. 2000](https://people.csail.mit.edu/fredo/PUBLI/Sig2000/occluext.pdf).
+  The outside research report lists more direct prior art (see "Against the outside research report").
   What we would add: lists over a whole road graph with junctions, stored as changes from one
   stretch to the next, and used to decide loading as well as drawing. The patent claims were
   read on 2026-12-05 and the bake below was chosen with them in mind (owner's legal notes).
@@ -370,6 +371,76 @@ the same quality target.
 - **Material names missing from the store.** 5,236 of 16,341 material paths named by the
   packages were not found in `A:/dev/cache/wts-cook`. Not looked into; it may be look or variant
   names that never get drawn, or a gap in the cook.
+
+## Against the outside research report
+
+Added 2026-12-05, after `docs/research/muse-performance-research.md` landed on main (78
+candidates, 15 ranked). This section says where the two documents overlap, what that report's
+prior art does to the verdicts above, and what our numbers say about its estimates and kill
+tests. Its entries are named by its own rank ("report 4") or code ("V01").
+
+### Overlap
+
+| This document | The report | Note |
+|---|---|---|
+| Shortlist 1, visibility lists per road stretch | Report 4 (V01, V23) and report 9 (V02, V10) | Same idea. The report asks for a proof ("certificate"); our lists should meet that bar. Use the report's design and failure policy. |
+| Candidate 6, hard deadlines from the speed limit | Report 6 (V03, S03, S09, S27) | Covered there in more depth. |
+| Candidate 28, eviction that knows the route | Report 7 (S07, S08, S17, C13) | Covered there; measurement E answers part of its kill test. |
+| Candidate 10, one culling pass for main view and mirrors | Report 5 (C11, V15) and 13 (V05, V20) | Covered there. |
+| Shortlist 6, idle-time re-cook of driven roads | Report 2 (C04, S10, S14) | The report's version is narrower and better aimed: bake exact pages only where expansion blocks arrival. |
+| "Found on the way", bend curve models on the GPU | Report 2, 3 and 11 | The report bakes or pages the bent geometry on the CPU side; bending in the vertex shader is the other way to remove the same cost. |
+
+Not in the report, by keyword search of its text: road ribbons as the loading unit
+(shortlist 2), far layers redrawn at a rate set by the speed limit (shortlist 3), detail-level
+swaps timed to hidden moments (shortlist 4), and a frame-cost map learned per PC (shortlist 5).
+Those four are where this document adds something.
+
+### Prior art the report adds
+
+- Shortlist 1 is direct prior art, not a new use. Beyond the patent and the Republique articles
+  the report cites [Occlusion Horizons for Driving through Urban Scenery](https://people.eecs.berkeley.edu/~sequin/PAPERS/I3D01_HorizonCull.pdf)
+  (2001), [continuous from-segment visibility](https://cs.purdue.edu/cgvlab/www/publications/voicu2025vr/)
+  (Voicu et al. 2025), [camera-path event packets](https://patents.google.com/patent/US10109103B2/en)
+  (a patent on visibility changes sent along a camera path) and
+  [Epok's path-based optimization](https://epokengine.github.io/docs/world-optimization/).
+  Candidate 12 (lists stored as changes between stretches) falls under the camera-path patent's
+  subject and needs the same kind of claim reading before it is built. These links were taken
+  from the report and not opened here.
+- Candidate 6: the report cites route-prefetch patents
+  ([US9916763B2](https://patents.google.com/patent/US9916763B2/en),
+  [US20260104268A1](https://patents.google.com/patent/US20260104268A1/en)).
+- Candidate 28: the report cites [Seer](https://www.usenix.org/conference/nsdi24/presentation/lei)
+  and [Baleen](https://www.usenix.org/conference/fast24/presentation/wong) for caches that use
+  known future requests.
+
+### Our numbers against its estimates
+
+| Report item | Its assumption or kill test | Measured here | Reading |
+|---|---|---|---|
+| Report 4, interval certificate | "a certificate removes 40% of comparable work" | Terrain alone hides 41 to 51 % of in-range objects from a whole 200 m stretch (C) | The 40 % assumption holds on the gate route with terrain as the only blocker. Our test is not a proof and gives no credit rule for what GPU occlusion already rejects. |
+| Coordinator's question: share of a sector's instances ever visible from the road | none given | Of the objects within 1,500 m of the route, 62 to 71 % are seen from some spot on it; of everything in the 46 loaded sectors, 28 % is within 1,500 m at all (A, C) | Counting both, about 17 to 20 % of the loaded objects are ever seen on this drive. |
+| Report 2, exact prebaked pages | "if road expansion is 220 ms on the blocking path" | Decoding recipes takes 19,586 ms summed over the 46 sectors, 426 ms per sector on average, 97.8 % of all generated-mesh decode time (F) | Supported, and the cost sits in curve models, not roads: 4,220 curve-model meshes are 38 MiB stored and 6,557 MiB decoded; 14,601 road meshes are 9 MiB stored and 672 MiB decoded. |
+| Coordinator's question: share of cold build time spent expanding recipes | none given | Not measured as asked. Since package version 2 the cold build stores recipes and does not expand them; expansion happens at decode | The decode figure above is the number that matters now. Build stage shares can be read with `sector_probe`. |
+| Report 12, reuse identical bytes | "if 8% of a measured 20 GB install is truly duplicate payload"; kill test: a histogram by class | 17 of 81,014 generated meshes repeat an earlier one byte for byte: 0.6 of 7,868 MiB decoded, 0.1 of 872 MiB stored (F) | Killed for generated meshes. By the report's own rule, "focus on the recipe cache instead". Models and textures are already shared by path and were not hashed. |
+| Report 7, next-use eviction | Kill test: compare least-recent, a perfect oracle and the policy at the same budget | Sector level, one drive: the oracle saves 1 load of 48 at the tightest budget, none above it (E) | No gain at sector size on a one-way drive. The report's test also asks for a repeated drive and page-level sizes, which were not run. |
+| Report 10, junction packing | Kill test: distinct page intersections at ten forks | Not measured | The report's "only if the baseline physically duplicates" matters here: packages name models by path, so models are stored once already. |
+
+Output of measurement F:
+
+```
+decode, summed over meshes (6 sectors at a time): baked 431 ms, recipes 19586 ms (97.8 % of decode time)
+class     kept as   meshes  decoded MiB  stored MiB   repeats  rep. dec. MiB       %  rep. st. MiB       %
+Road      recipe     14601        672.2         8.6        10            0.5     0.1           0.0     0.1
+Terrain   baked      42158        499.1       642.1         0            0.0     0.0           0.0     0.0
+Patch     baked         80          1.0         1.2         0            0.0     0.0           0.0     0.0
+Item      recipe      4220       6557.1        38.4         0            0.0     0.0           0.0     0.0
+Sidewalk  baked      19955        138.9       181.8         7            0.1     0.1           0.1     0.1
+all                  81014       7868.3       872.2        17            0.6     0.0           0.1     0.0
+```
+
+"Repeats" compares decoded vertices and indices exactly, so two meshes that differ in the last
+bit count as different. Stored sizes of baked meshes include their meshlet data, which is why
+they exceed the decoded size counted here (vertices and indices only).
 
 ## Full candidate list
 
