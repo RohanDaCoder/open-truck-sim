@@ -69,8 +69,15 @@ shading model, package format v2, gate route near Barstow only (49 km, 46 sector
 
 | Item | Source | Where | Reports |
 |---|---|---|---|
-| Route-aware prefetch and memory-adaptive budget | owner; Dot 6; Muse 9, 14 | worker `wts-stream2` | four `stream_fly` runs |
-| Truck physics from the drivetrain spec | wts-re spec | worker `wts-drive2` | `drive_test` output |
+| Stock driving baseline (telemetry at each gameplay setting) | owner 2026-12-05 | worker `wts-drivebase` | `docs/bench-drive.md` |
+| Drivable truck in the window (`wts play`) | owner | worker `wts-play` | scripted 60 s run |
+| GPU time per pass and distance band; two-phase Hi-Z check (group a) | Muse survey 19, 31; ideas.md I | worker `wts-gputime` | `docs/bench-gpu.md` |
+| GPU bending of curve models (group b) | ideas.md F | worker `wts-bend` | before and after table |
+| Stock shading parity, first pass | render-frame spec | worker `wts-parity1` | error table at Barstow |
+| First drivable frame trace (group c) | Codex 1; owner | worker `wts-loadtrace` | `docs/bench-load.md` |
+| 5,236 missing materials; Billings and Nampa fall-through | ideas.md | worker `wts-matfix` | `docs/missing-materials.md` |
+| Trailer and spec mismatches in `wts-drive` | wts-re spec | worker `wts-drive3` | `drive_test` output |
+| Route-aware prefetch and RAM-following budget: merged (cde3da7), off by default; route head start 39.1 s against 7.5 s, 0 late, 0 thrash; shrink path ran only in tests | wts-stream2 | main | retest on real low memory |
 
 ## Ledger: not tested
 
