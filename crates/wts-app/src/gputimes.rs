@@ -263,6 +263,28 @@ pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: 
     let _ = writeln!(out, "info\t{scope}\tpixels differing, hidden (hi-z) draws removed against all\t{}", differing_pixels(&pictures[0], &pictures[1]));
     let _ = writeln!(out, "info\t{scope}\tpixels differing, hidden (exact) draws removed against all\t{}", differing_pixels(&pictures[0], &pictures[2]));
     let _ = writeln!(out, "info\t{scope}\tpixels differing, last frame against the first (same settings)\t{}", differing_pixels(&pictures[0], &timed));
+    // The exact picture checks, with the draw order fixed.
+    renderer.set_ordered_culling(true)?;
+    let ordered = |renderer: &mut Renderer, timing: bool, mask: Option<&[u32]>| -> Result<Vec<u8>> {
+        renderer.set_pass_timing(timing)?;
+        renderer.set_hidden_mask(mask)?;
+        for _ in 0..4 {
+            renderer.render(cam)?;
+        }
+        renderer.read_rgba()
+    };
+    let base = ordered(renderer, false, None)?;
+    let again = ordered(renderer, false, None)?;
+    let with_timing = ordered(renderer, true, None)?;
+    let no_hiz = ordered(renderer, true, Some(&hidden.mask_hiz))?;
+    let no_exact = ordered(renderer, true, Some(&hidden.mask_exact))?;
+    renderer.set_hidden_mask(None)?;
+    renderer.set_ordered_culling(false)?;
+    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, pass timing off against off	{}", differing_pixels(&base, &again));
+    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, pass timing on against off	{}", differing_pixels(&base, &with_timing));
+    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, hidden (hi-z) draws removed against all	{}", differing_pixels(&with_timing, &no_hiz));
+    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, hidden (exact) draws removed against all	{}", differing_pixels(&with_timing, &no_exact));
+    let _ = writeln!(out, "info	{scope}	fixed draw order against the normal order: pixels differing	{}", differing_pixels(&base, &plain));
     if let Some(dir) = shots {
         std::fs::create_dir_all(dir)?;
         let name = scope.replace(' ', "-");

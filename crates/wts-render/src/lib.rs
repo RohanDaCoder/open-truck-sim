@@ -70,6 +70,11 @@ fn measure_spirv() -> (&'static [u8], &'static [u8]) {
     (spv!("occl.comp"), spv!("cull_mask.comp"))
 }
 
+/// SPIR-V of the culling that keeps every draw at its own command slot (measuring only).
+fn ordered_spirv() -> &'static [u8] {
+    spv!("cull_ordered.comp")
+}
+
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 /// Camera passes: opaque, cut-out, blended.
@@ -1727,11 +1732,11 @@ impl Renderer {
                     vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE | if self.mesh { vk::AccessFlags2::NONE } else { vk::AccessFlags2::INDEX_READ },
                 ),
             );
-            match self.occl.as_deref().filter(|o| o.mask_on) {
-                // Measuring: culling that also drops the draws in the hidden mask.
+            match self.occl.as_deref().filter(|o| o.mask_on || o.ordered) {
+                // Measuring: culling that also drops the draws in the hidden mask, or keeps a fixed draw order.
                 Some(o) => {
                     d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, o.layout, 0, &[self.set, o.set], &[]);
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, o.cull_mask);
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, if o.ordered { o.cull_ordered } else { o.cull_mask });
                 }
                 None => {
                     d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.layout, 0, &[self.set], &[]);

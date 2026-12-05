@@ -30,6 +30,7 @@ fn main() {
     let shaders = [
         ("cull.comp", "cull.comp", None),
         ("cull_mask.comp", "cull.comp", Some("-DWTS_MASK")),
+        ("cull_ordered.comp", "cull.comp", Some("-DWTS_ORDERED")),
         ("occl.comp", "occl.comp", None),
         ("draw.vert", "draw.vert", None),
         ("draw.task", "draw.task", None),

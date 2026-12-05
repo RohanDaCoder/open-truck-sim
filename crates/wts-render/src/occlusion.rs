@@ -101,10 +101,12 @@ pub(crate) struct Occl {
     pub set: vk::DescriptorSet,
     records_pipe: vk::Pipeline,
     pub cull_mask: vk::Pipeline,
+    pub cull_ordered: vk::Pipeline,
     records: Buf,
     mask: Buf,
     depth: Buf,
     pub mask_on: bool,
+    pub ordered: bool,
 }
 
 impl Occl {
@@ -113,6 +115,7 @@ impl Occl {
         unsafe {
             d.destroy_pipeline(self.records_pipe, None);
             d.destroy_pipeline(self.cull_mask, None);
+            d.destroy_pipeline(self.cull_ordered, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_pool(self.pool, None);
             d.destroy_descriptor_set_layout(self.set_layout, None);
@@ -156,8 +159,8 @@ impl Renderer {
                 ],
                 &[],
             );
-            let mut pipes = [vk::Pipeline::null(); 2];
-            for (p, code) in pipes.iter_mut().zip([occl_spv, cull_mask_spv]) {
+            let mut pipes = [vk::Pipeline::null(); 3];
+            for (p, code) in pipes.iter_mut().zip([occl_spv, cull_mask_spv, crate::ordered_spirv()]) {
                 let module = crate::shader(&d, code)?;
                 let made = d.create_compute_pipelines(
                     vk::PipelineCache::null(),
@@ -169,7 +172,7 @@ impl Renderer {
                 d.destroy_shader_module(module, None);
                 *p = made.map_err(|(_, e)| e)?[0];
             }
-            self.occl = Some(Box::new(Occl { set_layout, layout, pool, set, records_pipe: pipes[0], cull_mask: pipes[1], records, mask, depth, mask_on: false }));
+            self.occl = Some(Box::new(Occl { set_layout, layout, pool, set, records_pipe: pipes[0], cull_mask: pipes[1], cull_ordered: pipes[2], records, mask, depth, mask_on: false, ordered: false }));
         }
         Ok(())
     }
@@ -194,8 +197,22 @@ impl Renderer {
                 dst[bytes.len()..].fill(0);
                 o.mask_on = true;
             }
-            None => o.mask_on = false,
+            None => {
+                // The ordered culling always reads the mask: clear it.
+                o.mask.mapped()[..(MASK_WORDS * 4) as usize].fill(0);
+                o.mask_on = false;
+            }
         }
+        Ok(())
+    }
+
+    /// Measuring only: the culling writes every draw's command at its own slot, so the
+    /// draw order, and with it every pixel where two surfaces share a plane, is the same
+    /// each frame. Much slower (one empty command per unused draw slot); for comparing
+    /// two pictures pixel for pixel, never for timing. `frame_stats` is meaningless while on.
+    pub fn set_ordered_culling(&mut self, on: bool) -> Result<()> {
+        self.ensure_occl()?;
+        self.occl.as_mut().unwrap().ordered = on;
         Ok(())
     }
 
@@ -204,6 +221,9 @@ impl Renderer {
     /// allocates and takes tens of milliseconds.
     pub fn measure_hidden(&mut self, cam: &Camera) -> Result<HiddenReport> {
         self.ensure_occl()?;
+        if self.occl.as_ref().unwrap().ordered {
+            bail!("measure_hidden needs the ordered culling off");
+        }
         let was_masked = std::mem::replace(&mut self.occl.as_mut().unwrap().mask_on, false);
         self.keep_depth = true;
         let rendered = self.render(cam);

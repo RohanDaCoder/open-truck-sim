@@ -6,6 +6,12 @@
 // materials cast no shadow; vegetation casts only near the camera).
 #include "common.glsl"
 layout(local_size_x = 64) in;
+#ifdef WTS_ORDERED
+// Measuring only: every draw's command sits at its own slot (an empty command when it is
+// not drawn), so the draw order is the same every frame and two pictures can be compared
+// pixel for pixel. The count of every bucket becomes the number of draw slots.
+#define WTS_MASK
+#endif
 #ifdef WTS_MASK
 // Measuring only: one bit per draw slot; a set bit keeps the draw out of the camera passes.
 layout(set = 1, binding = 1, std430) readonly buffer Mask { uint hidden_bits[]; };
@@ -13,7 +19,11 @@ layout(set = 1, binding = 1, std430) readonly buffer Mask { uint hidden_bits[]; 
 
 void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
+#ifdef WTS_ORDERED
+    uint slot = i;
+#else
     uint slot = atomicAdd(counts[bucket], 1u);
+#endif
     // Statistics: triangles at the chosen LOD, per bucket.
     atomicAdd(counts[SHADOW_BUCKET + CASCADES + bucket], L.y / 3u);
     uint at = bucket * uint(F.params.w) + slot;
@@ -39,6 +49,14 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uint(F.params.z)) return;
+#ifdef WTS_ORDERED
+    for (uint b = 0u; b < SHADOW_BUCKET + CASCADES; ++b) {
+        uint o = (b * uint(F.params.w) + i) * (F.flags.x == 0u ? 6u : 4u);
+        cmds[o] = 0u;
+        cmds[o + 1u] = 0u;
+        atomicMax(counts[b], i + 1u);
+    }
+#endif
     DrawItem d = draws[i];
     // A free slot is all zero (lod count 0).
     if (d.b.w == 0u) return;
