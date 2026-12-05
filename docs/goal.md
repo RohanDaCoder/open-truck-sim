@@ -38,6 +38,9 @@ Decompiling is used only to answer specific questions, under the clean-room rule
   - ATS, ETS2 and community map mods merged into one world;
   - variable map scale;
   - a connected globe, plus room for fictional areas;
+  - far endgame (owner 2026-12-05): the whole US at real scale from open data, stored locally
+    when the player has the space and streamed otherwise; an engine that can then carry other
+    sims on the same world, such as a flight sim;
   - no precision errors far from the map center.
 - **Graphics:**
   - modern lighting, ambient lighting and occlusion;
