@@ -328,6 +328,19 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
         scene.triangle_count()
     );
     println!("cache {:?}", world.cache.stats());
+    if std::env::var_os("WTS_LIST_MATERIALS").is_some() {
+        // One row per material of the scene: draws, generated or model, what the renderer reads from it.
+        let mut uses = vec![(0usize, false); scene.materials.len()];
+        for d in &scene.draws {
+            uses[d.material as usize].0 += 1;
+            uses[d.material as usize].1 |= d.mesh >= scene.first_generated_mesh;
+        }
+        for (m, (n, generated)) in scene.materials.iter().zip(uses) {
+            let i = wts_render::scene::material_info(&world.vfs, m);
+            let effect = wts_formats::material::Material::load(&world.vfs, m.split('#').next().unwrap_or(m)).map_or_else(|e| format!("does not load: {e:#}"), |x| x.effect);
+            println!("material\t{n} draws\t{}\t{m}\t{effect}\ttexture {:?}\ttint {:?}\thidden {}", if generated { "generated" } else { "model" }, i.texture, i.tint, i.hidden);
+        }
+    }
     for m in s.missing.iter().take(40) {
         println!("missing {m}");
     }
