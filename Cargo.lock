@@ -951,9 +951,11 @@ dependencies = [
  "bytemuck",
  "glam",
  "gpu-allocator",
+ "png",
  "wts-cook",
  "wts-formats",
  "wts-jobs",
+ "wts-stream",
  "wts-trace",
  "wts-world",
 ]

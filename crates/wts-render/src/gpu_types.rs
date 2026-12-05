@@ -18,7 +18,9 @@ pub struct DrawItem {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 pub struct Instance {
+    /// Position (high part, or the sector-local position for a chunk instance); w: largest axis scale.
     pub hi: [f32; 4],
+    /// Position, low part; w: chunk slot + 1, or 0 for a whole-scene instance.
     pub lo: [f32; 4],
     pub c0: [f32; 4],
     pub c1: [f32; 4],
@@ -35,6 +37,10 @@ pub struct Material {
 pub const MAT_CUTOUT: u32 = 1;
 pub const MAT_BLEND: u32 = 2;
 pub const MAT_WATER: u32 = 4;
+/// Trees, bushes and grass: own draw distance, LOD scale and shadow range.
+pub const MAT_VEG: u32 = 8;
+/// Chunk slots (matches MAX_CHUNKS in common.glsl).
+pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
 
 #[repr(C)]
@@ -56,6 +62,10 @@ pub struct Frame {
     pub sun_color: [f32; 4],
     pub sky_amb: [f32; 4],
     pub ground_amb: [f32; 4],
+    /// object draw distance, vegetation draw distance, smallest radius drawn (px), vegetation LOD scale
+    pub view: [f32; 4],
+    /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
+    pub veg: [f32; 4],
 }
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.
@@ -73,7 +83,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 32);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 3);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 5);
     }
 
     #[test]
