@@ -18,7 +18,7 @@ use wts_jobs::Jobs;
 use wts_nav::query::{Hit, RouteScratch};
 use wts_nav::{Graph, eflag};
 
-use crate::defs::{DRAWN_TRAILER, Defs};
+use crate::defs::Defs;
 use crate::sites::{Site, Spot, spot};
 
 /// Offers generated per yard.
@@ -82,11 +82,11 @@ pub fn is_unload(s: &Spot) -> bool {
 
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
 /// places, the one with a lane nearest to a point [`APPROACH_M`] along its
-/// axis, in front of it or behind it (a place a truck can pull through),
-/// which is where a truck turns off the road to it.
+/// axis, in front of it or behind it, which is where a truck turns off the road to it.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     let mut best: Option<(Hit, Option<usize>)> = None;
     for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s)) {
+        // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
         for m in [-APPROACH_M, APPROACH_M] {
             if let Some(hit) = graph.nearest_with(before(s, m), 1.0, eflag::FROM_MAIN)
                 && best.is_none_or(|b| hit.distance < b.0.distance)
@@ -151,7 +151,7 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
         let (to, unload) = arrive(graph, &sites[p.dest])?;
         let road_m = road_m(graph, from, to)?;
         let map_km = road_m * scale / 1000.0;
-        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.trailers[trailer].name == DRAWN_TRAILER, from, to, pickup, unload })
+        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.drawable(trailer), from, to, pickup, unload })
     });
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
     out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));

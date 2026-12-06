@@ -33,16 +33,25 @@ pub mod spot {
 #[derive(Clone, Copy, Debug)]
 pub struct Spot {
     pub position: [f64; 3],
-    /// The direction a trailer standing here points its nose (x, z), unit
-    /// length: opposite to the way the map node faces. That is read off the
-    /// map, not from a source: at Barstow the nodes of four of seven pick-up
-    /// places face straight away from the yard's exit lane and none faces it.
+    /// The way the map node faces (x, z), negated, unit length. Pass 1 took this
+    /// as the nose direction of a trailer standing in the place, and the pick-up
+    /// start still does (a pick-up trailer then points at the yard's exit; at
+    /// Barstow the nodes of four of seven pick-up places face straight away from
+    /// it). For unloading places the top views show the opposite: a dock's node
+    /// sits at the wall and faces out over the lot, so the parking check uses
+    /// [`Spot::axis`].
     pub heading: [f64; 2],
     /// The node's raw flag word of the company item.
     pub flags: u32,
 }
 
 impl Spot {
+    /// The way the node faces: from an unloading place's tail end out over the
+    /// lot. A trailer backed in points its nose this way.
+    pub fn axis(&self) -> [f64; 2] {
+        [-self.heading[0], -self.heading[1]]
+    }
+
     pub fn kind(&self) -> u8 {
         (self.flags & 0xF) as u8
     }

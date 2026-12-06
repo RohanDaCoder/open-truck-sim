@@ -1,0 +1,294 @@
+//! The scripted driver's way into an unloading place: turn round, line the rig
+//! up on the place's axis nose out, then reverse the trailer's tail onto the
+//! node. Plain numbers in and controls out, no game types, so a test can drive
+//! it against a model or the truck simulation.
+//!
+//! The method is the textbook one for backing a semi-trailer, from the
+//! kinematics of a hitched rig (no source is needed beyond that; the gains are
+//! ours and were tuned on the simulation, see `docs/jobs.md`):
+//! - The tail moves along the trailer's own axis, backwards. Measured against
+//!   the place's axis (`u` along the way the node faces, `v` to its right) a
+//!   trailer whose nose is turned `psi` to the right moves its tail
+//!   `-s sin(psi)` sideways, so a tail standing right of the axis wants
+//!   `psi > 0`: `psi_want = atan2(v, look)`, capped.
+//! - Backing at speed `s`, the trailer turns at `-(s / L) sin(phi)` where
+//!   `phi` is the truck's heading minus the trailer's. So the trailer's turn
+//!   comes from the angle between truck and trailer: `phi_want` follows the
+//!   error of `psi`, capped well inside a jackknife.
+//! - Backing, the truck's own heading turns at `-s tan(delta) / W` (steer
+//!   `delta` to the right is positive), so `delta` follows the error of `phi`.
+
+/// What the driver knows about the truck.
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    /// Metres between the steered axle and the drive axles.
+    pub wheelbase: f64,
+    /// The road wheels' lock, radians; the controls' steer of 1.0.
+    pub max_steer: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Forward at full lock until the truck points out of the place.
+    Turn,
+    /// Forward along the axis until the trailer has straightened behind the truck.
+    Align,
+    Reverse,
+    /// Forward again after the rig folded too far or the way was blocked.
+    Recover,
+    /// The tail is on the node.
+    Hold,
+}
+
+/// One frame's facts. Positions are map (x, z) in metres; directions are unit vectors.
+#[derive(Clone, Copy, Debug)]
+pub struct Input {
+    pub truck: [f64; 2],
+    pub heading: [f64; 2],
+    /// Along the truck's heading, m/s (negative backing).
+    pub speed: f32,
+    /// The gear now: negative reverse.
+    pub gear: i32,
+    /// The middle of the trailer's rear end.
+    pub tail: [f64; 2],
+    /// From the trailer's tail towards its front.
+    pub nose: [f64; 2],
+    pub dt: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cmd {
+    /// -1 (left) to 1 (right) of the road wheels' lock.
+    pub steer: f32,
+    pub throttle: f32,
+    pub brake: f32,
+    /// The gear wanted (informational: the pulses below do the shifting).
+    pub reverse: bool,
+    /// One-frame presses of the gearbox's range buttons.
+    pub gear_up: bool,
+    pub gear_down: bool,
+}
+
+pub struct Backing {
+    pub phase: Phase,
+    pulses: u32,
+    wait: f64,
+    p: Params,
+    origin: [f64; 2],
+    axis: [f64; 2],
+    right_turn: Option<bool>,
+    since: f64,
+    travelled: f64,
+    stalled_s: f64,
+    folds: u32,
+    pub log: Option<String>,
+}
+
+/// Where the tail should stop: this far short of the node, metres (the check allows -1.5 to 3).
+const STOP_U: f64 = 0.8;
+/// Backing speed, m/s, far and near.
+const BACK_FAST: f64 = 1.3;
+const BACK_SLOW: f64 = 0.7;
+/// Forward speed turning round, m/s.
+const TURN_SPEED: f64 = 2.2;
+/// The trailer's turn the tail's error asks for, at most, radians.
+const PSI_MAX: f64 = 0.62;
+/// The articulation the driver asks for, at most, radians.
+const PHI_MAX: f64 = 0.7;
+/// Beyond this articulation the rig is folding up: pull forward, radians.
+const PHI_FOLD: f64 = 1.1;
+
+fn wrap(a: f64) -> f64 {
+    let t = std::f64::consts::TAU;
+    (a + std::f64::consts::PI).rem_euclid(t) - std::f64::consts::PI
+}
+
+impl Backing {
+    /// `origin` is the node, `axis` the way it faces (out over the lot).
+    pub fn new(origin: [f64; 2], axis: [f64; 2], p: Params) -> Backing {
+        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, log: None }
+    }
+
+    fn v_axis(&self) -> [f64; 2] {
+        [-self.axis[1], self.axis[0]]
+    }
+
+    /// Angle of a direction against the axis, positive towards the axis's right.
+    fn ang(&self, d: [f64; 2]) -> f64 {
+        let v = self.v_axis();
+        (d[0] * v[0] + d[1] * v[1]).atan2(d[0] * self.axis[0] + d[1] * self.axis[1])
+    }
+
+    /// (u, v) of a point: metres along the axis from the node, and to its right.
+    pub fn uv(&self, p: [f64; 2]) -> (f64, f64) {
+        let (dx, dz) = (p[0] - self.origin[0], p[1] - self.origin[1]);
+        let v = self.v_axis();
+        (dx * self.axis[0] + dz * self.axis[1], dx * v[0] + dz * v[1])
+    }
+
+    pub fn done(&self) -> bool {
+        self.phase == Phase::Hold
+    }
+
+    fn enter(&mut self, phase: Phase, note: &str, i: &Input) {
+        if self.phase != phase {
+            let (u, v) = self.uv(i.tail);
+            self.log = Some(format!("backing: {:?} -> {:?} ({note}); tail {u:.1} m out, {v:+.1} m right of the axis", self.phase, phase));
+            self.phase = phase;
+            self.since = 0.0;
+            self.travelled = 0.0;
+        }
+    }
+
+    /// Pure pursuit of a point, forward: steer for the controls.
+    fn pursue(&self, i: &Input, target: [f64; 2]) -> f32 {
+        let right = [-i.heading[1], i.heading[0]];
+        let (dx, dz) = (target[0] - i.truck[0], target[1] - i.truck[1]);
+        let (x, z) = (dx * right[0] + dz * right[1], dx * i.heading[0] + dz * i.heading[1]);
+        let angle = if z <= 0.5 { self.p.max_steer.copysign(x) } else { (self.p.wheelbase * 2.0 * x / (x * x + z * z).max(1.0)).atan() };
+        (angle / self.p.max_steer).clamp(-1.0, 1.0) as f32
+    }
+
+    fn speed_to(i: &Input, target: f64, forward: bool) -> (f32, f32) {
+        // `target` is a speed in the direction of travel; `have` the same.
+        let have = if forward { f64::from(i.speed) } else { -f64::from(i.speed) };
+        if have > target + 0.25 {
+            (0.0, ((have - target) * 0.5).clamp(0.15, 0.8) as f32)
+        } else {
+            (((target - have) * 0.35).clamp(0.0, 0.5) as f32, 0.0)
+        }
+    }
+
+    pub fn step(&mut self, i: &Input) -> Cmd {
+        self.since += i.dt;
+        let (u_tail, v_tail) = self.uv(i.tail);
+        let head = self.ang(i.heading);
+        let nose = self.ang(i.nose);
+        let phi = wrap(head - nose);
+        // Standing on the throttle and not moving: something is in the way.
+        let want_forward = self.phase != Phase::Reverse && self.phase != Phase::Hold;
+        let _ = want_forward;
+        match self.phase {
+            Phase::Turn => {
+                if self.right_turn.is_none() {
+                    // The side on which the turn ends nearer to the axis: a turn changes the lane by about two turning radii.
+                    let r = 12.0;
+                    let rr = [-i.heading[1], i.heading[0]];
+                    let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
+                    self.right_turn = Some(end(1.0) <= end(-1.0));
+                }
+                let right = self.right_turn.unwrap_or(true);
+                if head.abs() < 0.35 {
+                    self.enter(Phase::Align, "pointing out of the place", i);
+                    return self.step(i);
+                }
+                let steer = if right { 1.0 } else { -1.0 } * 0.95;
+                let (throttle, brake) = Self::speed_to(i, TURN_SPEED, true);
+                self.gear_gate(i, false, Cmd { steer, throttle, brake, reverse: false, ..Cmd::default() })
+            }
+            Phase::Align => {
+                self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
+                // Along the axis, drifting towards it.
+                let (u_truck, v_truck) = self.uv(i.truck);
+                let aim_u = u_truck + 14.0;
+                let aim_v = v_truck * 0.4;
+                let v = self.v_axis();
+                let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
+                let steer = self.pursue(i, target);
+                let (throttle, brake) = Self::speed_to(i, 2.0, true);
+                let straight = phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3;
+                if self.travelled > 8.0 && straight && u_tail > 12.0 {
+                    // Stand still, then shift to reverse.
+                    if i.speed.abs() > 0.25 {
+                        return Cmd { brake: 0.6, reverse: false, ..Cmd::default() };
+                    }
+                    self.enter(Phase::Reverse, "rig straight", i);
+                    return self.step(i);
+                }
+                self.gear_gate(i, false, Cmd { steer, throttle, brake, reverse: false, ..Cmd::default() })
+            }
+            Phase::Reverse => {
+                if u_tail <= STOP_U {
+                    self.enter(Phase::Hold, "tail on the node", i);
+                    return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
+                }
+                if phi.abs() > PHI_FOLD || nose.abs() > 1.0 {
+                    self.folds += 1;
+                    self.enter(Phase::Recover, "the rig folded", i);
+                    return self.step(i);
+                }
+                // Not moving while backing: blocked.
+                let backing = -f64::from(i.speed);
+                if self.since > 3.0 && backing < 0.1 && i.gear < 0 {
+                    self.stalled_s += i.dt;
+                } else {
+                    self.stalled_s = 0.0;
+                }
+                if self.stalled_s > 2.5 {
+                    self.stalled_s = 0.0;
+                    self.enter(Phase::Recover, "blocked", i);
+                    return self.step(i);
+                }
+                let look = (u_tail * 0.6 + 4.0).clamp(6.0, 22.0);
+                let psi_want = v_tail.atan2(look).clamp(-PSI_MAX, PSI_MAX);
+                let phi_want = (-2.0 * (psi_want - nose)).clamp(-PHI_MAX, PHI_MAX);
+                let delta = (1.6 * (phi - phi_want)).clamp(-self.p.max_steer, self.p.max_steer);
+                let target = if u_tail < 6.0 { BACK_SLOW } else { BACK_FAST };
+                let (throttle, brake) = Self::speed_to(i, target, false);
+                self.gear_gate(i, true, Cmd { steer: (delta / self.p.max_steer) as f32, throttle, brake, reverse: true, ..Cmd::default() })
+            }
+            Phase::Recover => {
+                // Forward, the truck turning towards the trailer's line to unfold the rig.
+                self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
+                let delta = (-1.2 * phi).clamp(-self.p.max_steer, self.p.max_steer);
+                let (throttle, brake) = Self::speed_to(i, 1.6, true);
+                if self.travelled > 10.0 || self.since > 14.0 {
+                    if i.speed.abs() > 0.25 {
+                        return Cmd { brake: 0.6, reverse: false, ..Cmd::default() };
+                    }
+                    if self.folds > 4 {
+                        // Gave up: stay.
+                        return Cmd { brake: 1.0, ..Cmd::default() };
+                    }
+                    self.enter(Phase::Align, "unfolded", i);
+                    return self.step(i);
+                }
+                self.gear_gate(i, false, Cmd { steer: (delta / self.p.max_steer) as f32, throttle, brake, reverse: false, ..Cmd::default() })
+            }
+            Phase::Hold => Cmd { brake: 1.0, reverse: true, ..Cmd::default() },
+        }
+    }
+
+    /// While the gear is not the one wanted: stop, press the range button twice
+    /// (Drive, Neutral, Reverse and back), then a little throttle takes the
+    /// gearbox out of neutral into the range chosen.
+    fn gear_gate(&mut self, i: &Input, reverse: bool, c: Cmd) -> Cmd {
+        let right = if reverse { i.gear < 0 } else { i.gear > 0 };
+        if right {
+            self.pulses = 0;
+            self.wait = 0.0;
+            return c;
+        }
+        let mut out = Cmd { reverse, brake: 0.7, ..Cmd::default() };
+        if i.speed.abs() > 0.4 {
+            return out;
+        }
+        self.wait -= i.dt;
+        if self.pulses < 2 {
+            if self.wait <= 0.0 {
+                out.gear_up = !reverse;
+                out.gear_down = reverse;
+                self.pulses += 1;
+                self.wait = 0.6;
+            }
+        } else if self.wait < -2.5 {
+            // The range did not take: start over.
+            self.pulses = 0;
+        } else {
+            out.brake = 0.0;
+            out.throttle = 0.3;
+            out.steer = c.steer;
+        }
+        out
+    }
+}

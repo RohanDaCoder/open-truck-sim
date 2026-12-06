@@ -19,9 +19,75 @@ pub struct Line {
     pub along: Vec<f64>,
 }
 
+/// A bend sharper than this (degrees) is rounded.
+const ROUND_ABOVE_DEG: f32 = 8.0;
+/// The most of a bend's two sides that rounding takes, metres.
+const ROUND_REACH_M: f32 = 9.0;
+
 impl Line {
     pub fn length(&self) -> f64 {
         self.along.last().copied().unwrap_or(0.0)
+    }
+
+    /// A copy that runs on to `p` (when `p` is not already at its end): the
+    /// part from the last lane to the unloading place, for the maps.
+    pub fn with_end(&self, p: [f32; 2]) -> Line {
+        let mut out = Line { pts: self.pts.clone(), along: self.along.clone() };
+        if let Some(&last) = out.pts.last() {
+            let step = f64::from((p[0] - last[0]).hypot(p[1] - last[1]));
+            if step > 0.5 {
+                out.along.push(self.length() + step);
+                out.pts.push(p);
+            }
+        }
+        out
+    }
+
+    /// Rounds the sharp bends where lanes meet (the lane points there are far
+    /// apart, so the polyline cuts a junction corner square): each bend over
+    /// [`ROUND_ABOVE_DEG`] becomes a quadratic curve through the corner as its
+    /// control point, taking at most [`ROUND_REACH_M`] (and 45 percent of the
+    /// side) from each side. Ends stay where they are.
+    fn round_corners(&mut self) {
+        let n = self.pts.len();
+        if n < 3 {
+            return;
+        }
+        let mut pts: Vec<[f32; 2]> = Vec::with_capacity(n + 24);
+        pts.push(self.pts[0]);
+        for i in 1..n - 1 {
+            let (a, p, b) = (self.pts[i - 1], self.pts[i], self.pts[i + 1]);
+            let (ux, uz, vx, vz) = (p[0] - a[0], p[1] - a[1], b[0] - p[0], b[1] - p[1]);
+            let (lu, lv) = (ux.hypot(uz), vx.hypot(vz));
+            if lu < 1e-3 || lv < 1e-3 {
+                pts.push(p);
+                continue;
+            }
+            let cos = ((ux * vx + uz * vz) / (lu * lv)).clamp(-1.0, 1.0);
+            if cos.acos().to_degrees() <= ROUND_ABOVE_DEG {
+                pts.push(p);
+                continue;
+            }
+            let r = ROUND_REACH_M.min(0.45 * lu).min(0.45 * lv);
+            let (s, e) = ([p[0] - ux / lu * r, p[1] - uz / lu * r], [p[0] + vx / lv * r, p[1] + vz / lv * r]);
+            pts.push(s);
+            for k in 1..6 {
+                let t = k as f32 / 6.0;
+                let (w0, w1, w2) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
+                pts.push([w0 * s[0] + w1 * p[0] + w2 * e[0], w0 * s[1] + w1 * p[1] + w2 * e[1]]);
+            }
+            pts.push(e);
+        }
+        pts.push(self.pts[n - 1]);
+        self.along.clear();
+        let mut m = 0.0f64;
+        for (i, p) in pts.iter().enumerate() {
+            if i > 0 {
+                m += f64::from((p[0] - pts[i - 1][0]).hypot(p[1] - pts[i - 1][1]));
+            }
+            self.along.push(m);
+        }
+        self.pts = pts;
     }
 
     /// The point `m` metres from the start (clamped to the line).
@@ -116,6 +182,7 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
         }
         anchor = end;
     }
+    out.round_corners();
     out
 }
 
@@ -203,6 +270,34 @@ mod tests {
         assert!((t.remaining(&line) - 30.0).abs() < 1e-6);
         t.update(&line, 100.0, 80.0);
         assert!(t.remaining(&line).abs() < 1e-6 && (t.off - 30.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_square_corner_is_rounded_and_the_ends_stay() {
+        let mut line = bent();
+        line.round_corners();
+        assert_eq!(line.pts.first(), Some(&[0.0, 0.0]));
+        assert_eq!(line.pts.last(), Some(&[100.0, 50.0]));
+        assert!(line.pts.len() > 3 && line.along.len() == line.pts.len());
+        // No point is left on the old corner, and the curve stays inside it.
+        let near = line.pts.iter().map(|p| (p[0] - 100.0).hypot(p[1])).fold(f32::MAX, f32::min);
+        assert!(near > 2.0 && near < 5.0, "{near}");
+        // Rounding cuts the corner, so the line is shorter than the 150 m of the square corner, but only a little.
+        assert!(line.length() < 150.0 && line.length() > 144.0, "{}", line.length());
+        // A gentle bend is left alone.
+        let mut gentle = Line { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]], along: vec![0.0, 50.0, 100.1] };
+        gentle.round_corners();
+        assert_eq!(gentle.pts.len(), 3);
+    }
+
+    #[test]
+    fn the_maps_line_runs_on_to_the_place() {
+        let line = bent();
+        let longer = line.with_end([100.0, 80.0]);
+        assert_eq!(longer.pts.len(), 4);
+        assert!((longer.length() - 180.0).abs() < 1e-6);
+        // Already there: unchanged.
+        assert_eq!(line.with_end([100.0, 50.2]).pts.len(), 3);
     }
 
     #[test]
