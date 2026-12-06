@@ -81,7 +81,8 @@ const LOAD_RADIUS: [f64; 5] = [2500.0, 3500.0, 5500.0, 7500.0, 8500.0];
 const UNLOAD_RADIUS: [f64; 5] = [4500.0, 5500.0, 7500.0, 9500.0, 9500.0];
 /// Scene array reserve at view step 2, elements: 1.5 times what the first
 /// 5.5 km of the gate route had in use with 18 sectors loaded (measured 12-05).
-/// Vertices are held to the 4 GiB one storage buffer can span (178 M vertices).
+/// Vertices stay under one page of the vertex array (178 M vertices, 4 GiB); the array
+/// itself holds two pages and grows past the reserve without a copy.
 /// About 8.2 GB.
 const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 170 << 20, indices: 490 << 20, meshlets: 4200 << 10, meshlet_vertices: 256 << 20, meshlet_triangles: 164 << 20, draws: 2 << 20, instances: 1600 << 10, materials: 64 << 10 };
 /// Reserve per view step, relative to [`RESERVE_BASE`]. Steps 3 and 4 would

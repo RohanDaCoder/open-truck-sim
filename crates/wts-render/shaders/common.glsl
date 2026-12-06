@@ -398,23 +398,16 @@ vec3 oct_decode(uint n) {
     return normalize(v);
 }
 
-// The six words of element `i` of the vertex array (a vertex or its extra).
-void vert_words(uint i, out float w[6]) {
-    if (i < VERT_PAGE) {
-        uint o = i * 6u;
-        for (uint k = 0u; k < 6u; ++k) w[k] = vpage[0].v[o + k];
-    } else {
-        uint o = (i - VERT_PAGE) * 6u;
-        for (uint k = 0u; k < 6u; ++k) w[k] = vpage[1].v[o + k];
-    }
-}
+// Where element `i` of the vertex array is: its page and its first word there. The page is
+// picked by index, not by a branch: at Barstow the branch cost 0.036 ms of GPU time a frame
+// and the index nothing that could be measured (2026-12-06).
+#define VERT_AT(i, p, o) uint p = uint(i >= VERT_PAGE); uint o = (i - p * VERT_PAGE) * 6u;
 
 void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
-    float w[6];
-    vert_words(i, w);
-    pos = vec3(w[0], w[1], w[2]);
-    nrm = oct_decode(floatBitsToUint(w[3]));
-    uv = vec2(w[4], w[5]);
+    VERT_AT(i, p, o)
+    pos = vec3(vpage[nonuniformEXT(p)].v[o], vpage[nonuniformEXT(p)].v[o + 1u], vpage[nonuniformEXT(p)].v[o + 2u]);
+    nrm = oct_decode(floatBitsToUint(vpage[nonuniformEXT(p)].v[o + 3u]));
+    uv = vec2(vpage[nonuniformEXT(p)].v[o + 4u], vpage[nonuniformEXT(p)].v[o + 5u]);
 }
 
 // ---- models bent along a curve in the vertex stage (--gpu-bend) ----------------
@@ -514,8 +507,7 @@ void fetch_extra(uint i, uint offset, vec2 uv0, out vec4 col, out vec4 uv12) {
         uv12 = vec4(uv0, uv0);
         return;
     }
-    float w[6];
-    vert_words(i + offset, w);
-    col = unpackUnorm4x8(floatBitsToUint(w[0]));
-    uv12 = vec4(w[1], w[2], w[3], w[4]);
+    VERT_AT(i + offset, p, o)
+    col = unpackUnorm4x8(floatBitsToUint(vpage[nonuniformEXT(p)].v[o]));
+    uv12 = vec4(vpage[nonuniformEXT(p)].v[o + 1u], vpage[nonuniformEXT(p)].v[o + 2u], vpage[nonuniformEXT(p)].v[o + 3u], vpage[nonuniformEXT(p)].v[o + 4u]);
 }
