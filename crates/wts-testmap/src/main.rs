@@ -201,6 +201,16 @@ fn main() -> Result<()> {
     }
     let joined = join::place_and_join(cuts, &mut world, plan_name == "loop")?;
     let written = write_map(&world, &map_dir)?;
+    if plan_name == "probe-raw" {
+        // The stock files of the probe sector, byte for byte, over the ones just written.
+        let stem = sector_stem(-21, -2);
+        for ext in ["base", "aux", "snd", "data", "desc", "layer"] {
+            let from = format!("map/{src_map}/{stem}.{ext}");
+            if vfs.contains(&from) {
+                std::fs::write(map_dir.join(format!("{stem}.{ext}")), vfs.read(&from)?)?;
+            }
+        }
+    }
 
     // Root file: the stock one, so every map-wide setting stays what the game expects.
     let mbd_bytes = vfs.read(&format!("map/{src_map}.mbd"))?;

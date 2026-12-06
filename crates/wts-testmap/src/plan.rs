@@ -75,6 +75,16 @@ pub fn pieces(plan: &str, vfs: &Vfs, map: &str) -> Result<Vec<Vec<Piece>>> {
             dst: Some([0.0, 0.0]),
             climb: false,
         }]],
+        // Probes for a game-side load fault: one light desert sector at its stock place as cut and
+        // written by this tool (`probe-same`), with the stock files put over it (`probe-raw`), and
+        // moved to the origin (`probe-moved`).
+        "probe-same" | "probe-raw" | "probe-moved" => vec![vec![Piece {
+            name: "probe".into(),
+            what: "one desert sector, to find what the game will not load".into(),
+            src: sectors(-21, -2, -21, -2),
+            dst: (plan == "probe-moved").then_some([0.0, 0.0]),
+            climb: false,
+        }]],
         // The loop map. Squares are small so that one lap takes a few minutes.
         "loop" => vec![
             around("la-city", "dense city block with an interchange: Los Angeles centre", [-103268.0, 17304.0], 1000.0),
@@ -90,7 +100,7 @@ pub fn pieces(plan: &str, vfs: &Vfs, map: &str) -> Result<Vec<Vec<Piece>>> {
                 true,
             ),
         ],
-        other => bail!("unknown plan {other} (known: block, loop)"),
+        other => bail!("unknown plan {other} (known: block, loop, probe-same, probe-raw, probe-moved)"),
     };
     if let Some(i) = slots.iter().position(Vec::is_empty) {
         bail!("plan {plan}: slot {} has no usable place", i + 1);

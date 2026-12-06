@@ -1041,7 +1041,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("lane graph");
     let (mut lane, mut heading, lane_distance) = match (city, at) {
         (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
-        (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
+        (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), if route_loop.is_some() { 0 } else { wts_nav::eflag::MAIN }) /* test map loop hook: the loop is not the map's largest network */.context("no lane of the drivable network near the spot")?,
     };
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
