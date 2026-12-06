@@ -76,6 +76,8 @@ struct Player {
     voice: Option<VoiceId>,
     active: bool,
     start_now: bool,
+    /// A one-shot on a parameter sheet that has played out; it plays again after its conditions stop holding.
+    spent: bool,
     choice: usize,
     gain: f32,
     rate: f32,
@@ -238,6 +240,7 @@ impl EventInstance {
                 voice: None,
                 active: false,
                 start_now: false,
+                spent: false,
                 choice: 0,
                 gain: 0.0,
                 rate: 1.0,
@@ -342,10 +345,14 @@ impl EventInstance {
                 Trigger::Timeline { start, length } => self.cursor >= f64::from(start) && self.cursor < f64::from(start) + f64::from(length),
             };
             let was = p.active;
+            let holds = Self::holds(&self.params, &p.tests);
+            if !holds {
+                p.spent = false;
+            }
             p.active = !self.finished
-                && Self::holds(&self.params, &p.tests)
+                && holds
                 && match p.trigger {
-                    Trigger::Sheet => true,
+                    Trigger::Sheet => p.looping || !p.spent,
                     // A looping instrument sounds while the cursor is on it; a one-shot plays out once started.
                     Trigger::Timeline { .. } => if p.looping { inside } else { was || p.start_now },
                 };
@@ -385,6 +392,7 @@ impl EventInstance {
             {
                 p.voice = None;
                 if !p.looping {
+                    p.spent = true;
                     p.active = false;
                 }
             }
