@@ -199,7 +199,12 @@ fn read_cities(vfs: &Vfs) -> Vec<City> {
     }
     out.into_iter()
         .map(|(token, x, z, n)| {
-            let name = names.get(&token).cloned().unwrap_or_else(|| token.replace('_', " "));
+            // A city without a name in the file shows its token, capitalized.
+            let name = names.get(&token).cloned().unwrap_or_else(|| {
+                let t = token.replace('_', " ");
+                let mut c = t.chars();
+                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + c.as_str())
+            });
             City { name: name.chars().filter(char::is_ascii).collect(), x: (x / n) as f32, z: (z / n) as f32 }
         })
         .collect()
@@ -316,7 +321,7 @@ impl WorldMap {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, o: &mut Overlay, data: &MapData, window: (f32, f32), u: f32, pos: [f64; 3], forward: [f32; 2], font: Option<&Font>, arrow: Option<&Img>) {
         let (w, h) = window;
-        o.rect(0.0, 0.0, w, h, [38, 40, 44, 250]);
+        o.rect(0.0, 0.0, w, h, [38, 40, 44, 255]);
         let zoom = (f64::from(u) / self.scale) as f32;
         let origin = [w * 0.5, h * 0.5];
         // Far out, roads are drawn wider than they are, by the game's factors.
@@ -332,10 +337,39 @@ impl WorldMap {
             grow_px: (1.0 * u).max(1.0),
             over: [data.style.outline[0], data.style.outline[1], data.style.outline[2], 255],
         };
-        o.lines(0, data.total, &view);
-        view.grow_px = 0.0;
-        view.over = [0; 4];
-        o.lines(0, data.total, &view);
+        // Only the sectors in the window are drawn, as runs of neighbors in the
+        // line set; a view of more runs than fit draws the whole set.
+        let half = [f64::from(w) * 0.5 / f64::from(zoom), f64::from(h) * 0.5 / f64::from(zoom)];
+        let mut runs = [(0u32, 0u32); 40];
+        let mut n = 0;
+        for s in &data.sectors {
+            let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
+            let seen = s.count > 0 && x0 < self.center[0] + half[0] && x0 + SECTOR_SIZE > self.center[0] - half[0] && z0 < self.center[1] + half[1] && z0 + SECTOR_SIZE > self.center[1] - half[1];
+            if !seen {
+                continue;
+            }
+            if n > 0 && runs[n - 1].0 + runs[n - 1].1 == s.first {
+                runs[n - 1].1 += s.count;
+            } else if n < runs.len() {
+                runs[n] = (s.first, s.count);
+                n += 1;
+            } else {
+                runs[0] = (0, data.total);
+                n = 1;
+                break;
+            }
+        }
+        // Far out a road is a pixel or two wide and its outline would only darken it.
+        let passes = if self.scale > 30.0 { 1..2 } else { 0..2 };
+        for pass in passes {
+            if pass == 1 {
+                view.grow_px = 0.0;
+                view.over = [0; 4];
+            }
+            for &(first, count) in &runs[..n] {
+                o.lines(first, count, &view);
+            }
+        }
         let to_px = |x: f64, z: f64| [origin[0] + ((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
         if let Some(font) = font {
             let px = font.scale * u * 1.05;
