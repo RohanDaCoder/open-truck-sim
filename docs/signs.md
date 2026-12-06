@@ -267,3 +267,21 @@ does for a road side) and world-position UVs.
 On a copy of the store this added 9 materials and 9 textures in 5 s. With it the scripted
 Los Angeles and Oakland drives end with 0 models, 0 textures and 0 materials missing.
 `ots play` prints the names of missing materials after the count.
+
+### `ots play` pictures (streamed run, own store)
+
+`ots play --at POSE --script --seconds 6 --time 13:00 --cook <own store>` at the four poses; the
+chase picture is `<id>.play.png` next to the parity pictures. All four runs end with 0 models,
+0 textures and 0 materials missing.
+
+- `la_green244`: the lane is 0.1 m from the stock pose, so the picture is the stock view. Board
+  right of centre: arrow, NORTH, shield, SOUTH, LEFT LANE all drawn. Median at left: coloured
+  patches (above). Right kerb: dark band. Lower right: the hedge is a row of square blocks.
+- `green390`: the nearest lane heads another way (-0.752, 0.659), so the board is at upper left
+  from a different angle than stock. All three lines, arrow, shield and border drawn. Bright
+  green ground at the board's foot and a green strip along the right kerb (stand-in).
+- `blue270`: the nearest lane is 9.3 m off and the truck faces along the road; board right of
+  centre with FUEL, logos and arrows drawn; chain-link fence behind it.
+- `green390_back`: the lane heads away from the board, so this picture does not show the back.
+  The TO / NORTH / 15 plates at right are drawn; bright green strip under the fence at right.
+  A play picture of a board's back is still owed (`--at` takes no heading).
