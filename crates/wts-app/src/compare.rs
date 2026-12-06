@@ -251,3 +251,89 @@ pub fn regions(args: &[String]) -> Result<()> {
     println!("{:<14} mean dE {:>6.1}", "all", total / groups.len().max(1) as f64);
     Ok(())
 }
+
+/// `ots diff3 A.png B.png CONTROL.png [T]`: the differences between A and B that a
+/// control does not explain. CONTROL is A's own path rendered again with a change
+/// that must not matter (the camera a fraction of a millimetre further on): where A
+/// and CONTROL differ, the picture is not stable in A's own path (two surfaces in
+/// one plane, an edge on a pixel centre). The picture is cut into 8x8 blocks; a
+/// block is unstable when any of its pixels differs by more than T (default 2)
+/// between A and CONTROL. Prints the A-B differences inside and outside unstable
+/// blocks, and the stable blocks that differ, joined into regions with their boxes.
+pub fn diff3(args: &[String]) -> Result<()> {
+    let [a, b, c, rest @ ..] = args else { bail!("diff3 A.png B.png CONTROL.png [T]") };
+    let t: u8 = rest.first().map(|v| v.parse()).transpose().context("T")?.unwrap_or(2);
+    let (ia, ib, ic) = (read(Path::new(a))?, read(Path::new(b))?, read(Path::new(c))?);
+    if (ia.w, ia.h) != (ib.w, ib.h) || (ia.w, ia.h) != (ic.w, ic.h) {
+        bail!("sizes differ");
+    }
+    const B: u32 = 8;
+    let (bw, bh) = (ia.w.div_ceil(B), ia.h.div_ceil(B));
+    let d = |x: &Rgba, y: &Rgba, i: usize| (0..3).map(|k| x.px[i * 4 + k].abs_diff(y.px[i * 4 + k])).max().unwrap_or(0);
+    let mut unstable = vec![false; (bw * bh) as usize];
+    let mut control_over = 0u64;
+    for i in 0..(ia.w * ia.h) as usize {
+        if d(&ia, &ic, i) > t {
+            control_over += 1;
+            unstable[((i as u32 / ia.w) / B * bw + (i as u32 % ia.w) / B) as usize] = true;
+        }
+    }
+    // Per threshold: A-B differences in unstable blocks, in stable ones.
+    let levels = [0u8, 2, 8, 32];
+    let mut counts = [[0u64; 2]; 4];
+    let mut stable_diff = vec![0u32; (bw * bh) as usize];
+    let mut worst_stable = 0u8;
+    for i in 0..(ia.w * ia.h) as usize {
+        let v = d(&ia, &ib, i);
+        let block = ((i as u32 / ia.w) / B * bw + (i as u32 % ia.w) / B) as usize;
+        for (l, level) in levels.iter().enumerate() {
+            if v > *level {
+                counts[l][usize::from(!unstable[block])] += 1;
+            }
+        }
+        if v > t && !unstable[block] {
+            stable_diff[block] += 1;
+            worst_stable = worst_stable.max(v);
+        }
+    }
+    let n = f64::from(ia.w * ia.h);
+    println!("{a} vs {b}, control {c}: {} of {} blocks unstable in the control ({control_over} control pixels over {t})", unstable.iter().filter(|u| **u).count(), bw * bh);
+    for (l, level) in levels.iter().enumerate() {
+        println!("  over {level}: {} pixels ({:.4}%) in unstable blocks, {} ({:.4}%) in stable blocks", counts[l][0], 100.0 * counts[l][0] as f64 / n, counts[l][1], 100.0 * counts[l][1] as f64 / n);
+    }
+    // Stable blocks that differ, joined with their 8 neighbours into regions.
+    let mut seen = vec![false; (bw * bh) as usize];
+    let mut regions: Vec<(u64, [u32; 4])> = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..(bw * bh) as usize {
+        if stable_diff[start] == 0 || seen[start] {
+            continue;
+        }
+        let (mut px, mut bx) = (0u64, [u32::MAX, u32::MAX, 0, 0]);
+        seen[start] = true;
+        stack.push(start as u32);
+        while let Some(at) = stack.pop() {
+            let (x, y) = (at % bw, at / bw);
+            px += u64::from(stable_diff[at as usize]);
+            bx = [bx[0].min(x * B), bx[1].min(y * B), bx[2].max(x * B + B - 1), bx[3].max(y * B + B - 1)];
+            for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx < 0 || ny < 0 || nx >= bw as i32 || ny >= bh as i32 {
+                    continue;
+                }
+                let next = (ny as u32 * bw + nx as u32) as usize;
+                if stable_diff[next] > 0 && !seen[next] {
+                    seen[next] = true;
+                    stack.push(next as u32);
+                }
+            }
+        }
+        regions.push((px, bx));
+    }
+    regions.sort_unstable_by(|x, y| y.0.cmp(&x.0));
+    println!("  stable regions that differ by more than {t}: {}; largest difference there {worst_stable}", regions.len());
+    for (px, bx) in regions.iter().take(12) {
+        println!("    {px} pixels in {},{}..{},{}", bx[0], bx[1], bx[2], bx[3]);
+    }
+    Ok(())
+}

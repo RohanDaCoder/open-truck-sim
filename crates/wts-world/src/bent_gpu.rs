@@ -81,6 +81,10 @@ pub struct GpuBentGroup {
     pub center: [f32; 3],
     /// Every bent vertex of the group is within this of `center`.
     pub radius: f32,
+    /// The package draw this group stands for (into `SectorPackage::draws`). Groups come in
+    /// that order, so a renderer can keep the package's draw order: where two coplanar
+    /// layers tie in depth, the later draw wins, the same one as on the CPU path.
+    pub draw: u32,
 }
 
 /// The copies of one piece in one group.
@@ -167,7 +171,7 @@ impl SectorPackage {
         let mut reach_first: Vec<usize> = Vec::new();
         // Pieces of the group being walked: piece, copies, next list entry.
         let mut used: Vec<(u32, u32, u32)> = Vec::new();
-        for d in &self.draws {
+        for (di, d) in self.draws.iter().enumerate() {
             let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else { continue };
             let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else { continue };
             if !out.on_gpu[mi] {
@@ -222,7 +226,7 @@ impl SectorPackage {
                 None => (Vec3::from(m.center) + mid, radius + 0.01),
             };
             let group = out.groups.len() as u32;
-            out.groups.push(GpuBentGroup { mesh, material: d.material, center: center.to_array(), radius });
+            out.groups.push(GpuBentGroup { mesh, material: d.material, center: center.to_array(), radius, draw: di as u32 });
             // LOD steps of the whole submesh, the rule of `BentMesh::expand`:
             // a LOD is kept while it is at least a fifth smaller than the one before.
             let size = |l: usize| -> u64 { used.iter().map(|u| (&info[u.0 as usize], u.1)).map(|(p, n)| u64::from(p.lods[l.min(p.lod_count as usize - 1)].index_count) * u64::from(n)).sum() };

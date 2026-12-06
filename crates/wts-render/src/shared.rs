@@ -44,6 +44,13 @@ const FULL_MIPS_M: f32 = 400.0;
 const MAX_BIAS: u32 = 6;
 /// A texture is made coarser only when it would still be coarser this much closer.
 const COARSEN_MARGIN: f32 = 0.75;
+/// Measuring only: env `WTS_TEX_MARGIN` replaces [`COARSEN_MARGIN`]. At 1 a texture's first mip
+/// depends on the camera position alone, not on what was loaded before, so two runs that
+/// streamed in a different order show the same textures.
+fn coarsen_margin() -> f32 {
+    static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_TEX_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(COARSEN_MARGIN))
+}
 /// Texture changes started per evaluation.
 const RESTREAMS_PER_PASS: u32 = 8;
 /// With more than this waiting for upload, textures are not made coarser (sectors go first).
@@ -745,7 +752,7 @@ impl Renderer {
             let target = if want < e.base {
                 want
             } else {
-                let far = mip_level(e.dist * COARSEN_MARGIN, bias).min(e.max_base);
+                let far = mip_level(e.dist * coarsen_margin(), bias).min(e.max_base);
                 if far <= e.base || busy {
                     continue;
                 }
