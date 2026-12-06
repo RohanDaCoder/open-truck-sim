@@ -440,12 +440,12 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
-                        PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
+                        PhysicalKey::Code(k) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
                 }
             }
-            _ => {}
+            e => crate::hud::window_event(&e), // HUD hook (hud.rs): the mouse on the world map
         }
     }
 }
@@ -762,7 +762,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let (hwnd, hinstance) = window_handles(app.window.as_ref().context("the window did not open")?)?;
     let mut presenter = Presenter::new(&f.renderer, hwnd, hinstance, size.0, size.1, vsync)?;
-    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game); // HUD hook (hud.rs): the dashboard overlay
+    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game, &vfs, &graph, spot_pos); // HUD hook (hud.rs): the dashboard overlay
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
         Err(e) => {
@@ -1018,7 +1018,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
-        hud.frame(&mut f.renderer, presenter.extent(), &cur, dt, times.total_ms)?; // HUD hook (hud.rs)
+        hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, times.total_ms)?; // HUD hook (hud.rs)
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);

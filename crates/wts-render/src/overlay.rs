@@ -14,11 +14,21 @@
 //!    renderer's colour image, and [`Renderer::read_rgba`] then returns the
 //!    frame with the overlay on it. This works without a visible window.
 //!
-//! Limits, all fixed at start-up: [`MAX_ATLASES`] atlases, [`QUADS_PER_ATLAS`]
-//! quads per atlas per frame (more are dropped and counted in
-//! [`Overlay::dropped`]). One indexed draw call per atlas that has quads.
-//! Quads of one atlas are drawn in the order they were added; atlases are
-//! drawn in the order of their ids, the font atlas ([`FONT`]) first.
+//! Limits, all fixed at start-up: [`MAX_ATLASES`] atlases, [`MAX_QUADS`]
+//! quads and [`MAX_BATCHES`] draws per frame (more are dropped and counted in
+//! [`Overlay::dropped`]). Everything is drawn in the order it was added: a
+//! run of quads of one atlas is one indexed draw call, so a panel drawn
+//! after a picture covers it.
+//!
+//! Pictures: [`Overlay::add_atlas`] takes RGBA pixels, [`Overlay::add_texture`]
+//! a game texture in the format it is stored in (block-compressed included),
+//! as colour or as a signed distance field ([`TexKind::Sdf`]: the game's UI
+//! fonts and icons), which stays sharp at any size.
+//!
+//! Lines: [`Overlay::set_lines`] uploads a fixed set of segments once (the
+//! road map: [`MapSeg`], in metres), and [`Overlay::lines`] draws a range of
+//! them through a [`LineView`] (place, turn, zoom, clip rectangle) as one
+//! instanced draw call with smoothed edges. Nothing is rebuilt per frame.
 //!
 //! Text comes from one font atlas built at start-up (and again when
 //! [`Overlay::set_text_sizes`] is called, for a window that changed height):
@@ -42,10 +52,81 @@ use gpu_allocator::MemoryLocation;
 use crate::ctx::{Buf, Img};
 use crate::{COLOR, Renderer, image_barrier};
 
-/// Atlases an overlay can hold: the font atlas and three pictures.
-pub const MAX_ATLASES: usize = 4;
-/// Quads one atlas can draw in a frame.
-pub const QUADS_PER_ATLAS: usize = 2048;
+/// Atlases an overlay can hold: the font atlas and the pictures.
+pub const MAX_ATLASES: usize = 48;
+/// Quads a frame can draw, all atlases together.
+pub const MAX_QUADS: usize = 8192;
+/// Draws a frame can hold: a run of quads of one atlas, or one [`Overlay::lines`] call.
+pub const MAX_BATCHES: usize = 128;
+
+/// How the shader reads a texture added with [`Overlay::add_texture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TexKind {
+    /// Colour times the quad's colour.
+    Color,
+    /// A signed distance field in this channel (0 red .. 3 alpha): the quad's
+    /// colour, with the field's 0.5 contour as the smoothed edge.
+    Sdf(u8),
+    /// A multi-channel distance field in red, green and blue: the median of
+    /// the three is the distance (the game's UI fonts and one-shape icons).
+    Msdf,
+}
+
+/// One segment of the line set ([`Overlay::set_lines`]): ends in metres
+/// (x right, y down on screen before the view turns it), half its width in
+/// metres, and an sRGB colour.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct MapSeg {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub half_width: f32,
+    pub color: [u8; 4],
+}
+
+/// How [`Overlay::lines`] places the line set on the window.
+#[derive(Debug, Clone, Copy)]
+pub struct LineView {
+    /// Clip rectangle in window pixels: x, y, width, height.
+    pub clip: [f32; 4],
+    /// The window pixel where `center` lands.
+    pub origin: [f32; 2],
+    /// The point of the line set (metres) that lands on `origin`.
+    pub center: [f32; 2],
+    /// Turn applied around `center`, radians, clockwise on screen.
+    pub turn: f32,
+    /// Pixels per metre.
+    pub zoom: f32,
+    /// Multiplies every segment's width.
+    pub width_scale: f32,
+    /// No segment is drawn thinner than twice this, pixels.
+    pub min_half_px: f32,
+    /// Added to every half width, pixels (an outline pass uses it).
+    pub grow_px: f32,
+    /// Replaces the segments' own colours by `[r, g, b]` (sRGB bytes) to the
+    /// degree of the fourth byte: 0 keeps them, 255 replaces them.
+    pub over: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LinePush {
+    scale: [f32; 2],
+    origin: [f32; 2],
+    center: [f32; 2],
+    rot: [f32; 2],
+    zoom: f32,
+    width_scale: f32,
+    min_half_px: f32,
+    grow_px: f32,
+    over: [f32; 4],
+}
+
+#[derive(Clone, Copy)]
+enum Batch {
+    Quads { atlas: u8, first: u32, count: u32 },
+    Lines { first: u32, count: u32, clip: [f32; 4], push: LinePush },
+}
 /// Text sizes the font atlas can hold.
 pub const MAX_FACES: usize = 4;
 
@@ -92,6 +173,9 @@ struct Atlas {
     /// The view the shader samples (the font atlas has its own, with the swizzle).
     view: vk::ImageView,
     own_view: bool,
+    /// 1.0 for a signed distance field (read from the view's alpha).
+    sdf: f32,
+    size: [u32; 2],
 }
 
 /// The bytes of a system font fit for a dashboard: Bahnschrift, then Segoe
@@ -163,7 +247,14 @@ pub struct Overlay {
     white_uv: [f32; 2],
     atlases: Vec<Atlas>,
     vertices: Box<[Vertex]>,
-    quads: [u32; MAX_ATLASES],
+    quads: u32,
+    batches: [Batch; MAX_BATCHES],
+    batch_count: usize,
+    /// The line set and its segment count.
+    lines: Option<(Buf, u32)>,
+    line_layout: vk::PipelineLayout,
+    line_modules: [vk::ShaderModule; 2],
+    line_pipelines: Vec<(vk::Format, vk::Pipeline)>,
     size: [f32; 2],
     /// Quads that did not fit since start-up.
     pub dropped: u64,
@@ -193,12 +284,12 @@ impl Overlay {
         wts_trace::zone!("overlay init");
         let font = fontdue::Font::from_bytes(font, fontdue::FontSettings::default()).map_err(|e| anyhow!("overlay font: {e}"))?;
         let ctx = &mut r.ctx;
-        let vertices = vec![Vertex::zeroed(); MAX_ATLASES * QUADS_PER_ATLAS * 4].into_boxed_slice();
+        let vertices = vec![Vertex::zeroed(); MAX_QUADS * 4].into_boxed_slice();
         let vbuf = ctx.buffer(size_of_val(&*vertices) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay vertices")?;
-        let indices: Vec<u16> = (0..QUADS_PER_ATLAS as u16).flat_map(|q| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i)).collect();
+        let indices: Vec<u16> = (0..MAX_QUADS as u16).flat_map(|q| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i)).collect();
         let ibuf = ctx.upload(bytemuck::cast_slice(&indices), vk::BufferUsageFlags::INDEX_BUFFER, "overlay indices")?;
         let d = &ctx.device;
-        let (sampler, set_layout, pool, sets, layout, modules, queries) = unsafe {
+        let (sampler, set_layout, pool, sets, layout, modules, queries, line_layout, line_modules) = unsafe {
             let sampler = d.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -215,7 +306,7 @@ impl Overlay {
             let allocated = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts))?;
             let mut sets = [vk::DescriptorSet::null(); MAX_ATLASES];
             sets.copy_from_slice(&allocated);
-            let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(8)];
+            let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT).size(16)];
             let set_layouts = [set_layout];
             let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&push), None)?;
             let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
@@ -224,7 +315,10 @@ impl Overlay {
             };
             let modules = [module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay.vert.spv")))?, module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay.frag.spv")))?];
             let queries = d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2), None)?;
-            (sampler, set_layout, pool, sets, layout, modules, queries)
+            let line_push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(size_of::<LinePush>() as u32)];
+            let line_layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&line_push), None)?;
+            let line_modules = [module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay_lines.vert.spv")))?, module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay_lines.frag.spv")))?];
+            (sampler, set_layout, pool, sets, layout, modules, queries, line_layout, line_modules)
         };
         let mut o = Overlay {
             font,
@@ -232,7 +326,13 @@ impl Overlay {
             white_uv: [0.0; 2],
             atlases: Vec::with_capacity(MAX_ATLASES),
             vertices,
-            quads: [0; MAX_ATLASES],
+            quads: 0,
+            batches: [Batch::Quads { atlas: 0, first: 0, count: 0 }; MAX_BATCHES],
+            batch_count: 0,
+            lines: None,
+            line_layout,
+            line_modules,
+            line_pipelines: Vec::with_capacity(2),
             size: [1.0, 1.0],
             dropped: 0,
             built: 0,
@@ -280,9 +380,87 @@ impl Overlay {
         }
         let img = Self::texture(r, rgba, width, height, vk::Format::R8G8B8A8_SRGB, "overlay atlas")?;
         let id = self.atlases.len();
-        self.atlases.push(Atlas { view: img.view, img, own_view: false });
+        self.atlases.push(Atlas { view: img.view, img, own_view: false, sdf: 0.0, size: [width, height] });
         self.bind(r, id);
         Ok(AtlasId(id as u8))
+    }
+
+    /// Adds a game texture as an atlas, in the format it is stored in (its
+    /// top level only). Colour textures are read as sRGB whatever the file
+    /// says, as the game's UI does.
+    pub fn add_texture(&mut self, r: &mut Renderer, t: &wts_formats::texture::Texture, kind: TexKind) -> Result<AtlasId> {
+        use wts_formats::texture::Format as F;
+        if self.atlases.len() == MAX_ATLASES {
+            bail!("the overlay holds {MAX_ATLASES} atlases");
+        }
+        let srgb = kind == TexKind::Color;
+        let format = match (t.format, srgb) {
+            (F::Bc1, true) => vk::Format::BC1_RGBA_SRGB_BLOCK,
+            (F::Bc1, false) => vk::Format::BC1_RGBA_UNORM_BLOCK,
+            (F::Bc2, true) => vk::Format::BC2_SRGB_BLOCK,
+            (F::Bc2, false) => vk::Format::BC2_UNORM_BLOCK,
+            (F::Bc3, true) => vk::Format::BC3_SRGB_BLOCK,
+            (F::Bc3, false) => vk::Format::BC3_UNORM_BLOCK,
+            (F::Bc4, _) => vk::Format::BC4_UNORM_BLOCK,
+            (F::Bc5, _) => vk::Format::BC5_UNORM_BLOCK,
+            (F::Bc7, true) => vk::Format::BC7_SRGB_BLOCK,
+            (F::Bc7, false) => vk::Format::BC7_UNORM_BLOCK,
+            (F::Rgba8, true) => vk::Format::R8G8B8A8_SRGB,
+            (F::Rgba8, false) | (F::Rg16, _) => vk::Format::R8G8B8A8_UNORM,
+            (F::Bgra8, true) => vk::Format::B8G8R8A8_SRGB,
+            (F::Bgra8, false) => vk::Format::B8G8R8A8_UNORM,
+        };
+        let top = t.mips.first().context("overlay texture without a level")?;
+        let img = Self::texture(r, top, t.width, t.height, format, "overlay texture")?;
+        let id = self.atlases.len();
+        let atlas = match kind {
+            TexKind::Color => Atlas { view: img.view, img, own_view: false, sdf: 0.0, size: [t.width, t.height] },
+            TexKind::Msdf => Atlas { view: img.view, img, own_view: false, sdf: 2.0, size: [t.width, t.height] },
+            TexKind::Sdf(channel) => {
+                // The shader reads the field from alpha, whatever channel the file keeps it in.
+                let from = [vk::ComponentSwizzle::R, vk::ComponentSwizzle::G, vk::ComponentSwizzle::B, vk::ComponentSwizzle::A][usize::from(channel.min(3))];
+                let view = unsafe {
+                    r.ctx.device.create_image_view(
+                        &vk::ImageViewCreateInfo::default()
+                            .image(img.image)
+                            .view_type(vk::ImageViewType::TYPE_2D)
+                            .format(format)
+                            .components(vk::ComponentMapping { r: vk::ComponentSwizzle::ONE, g: vk::ComponentSwizzle::ONE, b: vk::ComponentSwizzle::ONE, a: from })
+                            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)),
+                        None,
+                    )?
+                };
+                Atlas { img, view, own_view: true, sdf: 1.0, size: [t.width, t.height] }
+            }
+        };
+        self.atlases.push(atlas);
+        self.bind(r, id);
+        Ok(AtlasId(id as u8))
+    }
+
+    /// Width and height of an atlas in texels.
+    pub fn atlas_size(&self, atlas: AtlasId) -> [u32; 2] {
+        self.atlases.get(usize::from(atlas.0)).map_or([1, 1], |a| a.size)
+    }
+
+    /// Replaces the line set ([`Overlay::lines`] draws ranges of it). Waits
+    /// for the GPU and allocates: for start-up, or once when a map is ready.
+    pub fn set_lines(&mut self, r: &mut Renderer, segments: &[MapSeg]) -> Result<()> {
+        wts_trace::zone!("overlay line set");
+        unsafe { r.ctx.device.device_wait_idle()? };
+        if let Some((old, _)) = self.lines.take() {
+            r.ctx.free_buffer(old);
+        }
+        if !segments.is_empty() {
+            let buf = r.ctx.upload(bytemuck::cast_slice(segments), vk::BufferUsageFlags::VERTEX_BUFFER, "overlay lines")?;
+            self.lines = Some((buf, segments.len() as u32));
+        }
+        Ok(())
+    }
+
+    /// Segments in the line set.
+    pub fn line_count(&self) -> u32 {
+        self.lines.as_ref().map_or(0, |l| l.1)
     }
 
     fn bind(&self, r: &Renderer, atlas: usize) {
@@ -405,57 +583,75 @@ impl Overlay {
         };
         self.faces = faces;
         self.white_uv = [WHITE as f32 * 0.5 / aw, WHITE as f32 * 0.5 / ah];
-        Ok(Atlas { img, view, own_view: true })
+        Ok(Atlas { img, view, own_view: true, sdf: 0.0, size: [width, rows] })
     }
 
     fn pipeline(&mut self, d: &ash::Device, format: vk::Format) -> Result<vk::Pipeline> {
         if let Some((_, p)) = self.pipelines.iter().find(|(f, _)| *f == format) {
             return Ok(*p);
         }
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.modules[0]).name(c"main"),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.modules[1]).name(c"main"),
-        ];
-        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(size_of::<Vertex>() as u32).input_rate(vk::VertexInputRate::VERTEX)];
-        let attributes = [
-            vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32_SFLOAT).offset(0),
-            vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32G32_SFLOAT).offset(8),
-            vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(16),
-        ];
-        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
-        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let blend_att = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .color_blend_op(vk::BlendOp::ADD)
-            .src_alpha_blend_factor(vk::BlendFactor::ONE)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .alpha_blend_op(vk::BlendOp::ADD)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
-        let formats = [format];
-        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
-        let info = [vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&assembly)
-            .viewport_state(&viewport)
-            .rasterization_state(&raster)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth)
-            .color_blend_state(&blend)
-            .dynamic_state(&dynamic)
-            .layout(self.layout)
-            .push_next(&mut rendering)];
-        let p = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| e).context("overlay pipeline")?[0];
+        let make = |modules: [vk::ShaderModule; 2], bindings: &[vk::VertexInputBindingDescription], attributes: &[vk::VertexInputAttributeDescription], layout: vk::PipelineLayout| -> Result<vk::Pipeline> {
+            let stages = [
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(modules[0]).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(modules[1]).name(c"main"),
+            ];
+            let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(bindings).vertex_attribute_descriptions(attributes);
+            let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+            let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+            let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            let blend_att = [vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD)
+                .color_write_mask(vk::ColorComponentFlags::RGBA)];
+            let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
+            let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+            let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+            let formats = [format];
+            let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+            let info = [vk::GraphicsPipelineCreateInfo::default()
+                .stages(&stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&assembly)
+                .viewport_state(&viewport)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&depth)
+                .color_blend_state(&blend)
+                .dynamic_state(&dynamic)
+                .layout(layout)
+                .push_next(&mut rendering)];
+            Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| e).context("overlay pipeline")?[0])
+        };
+        let p = make(
+            self.modules,
+            &[vk::VertexInputBindingDescription::default().binding(0).stride(size_of::<Vertex>() as u32).input_rate(vk::VertexInputRate::VERTEX)],
+            &[
+                vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32_SFLOAT).offset(0),
+                vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32G32_SFLOAT).offset(8),
+                vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(16),
+            ],
+            self.layout,
+        )?;
+        // The line set: one instance per segment, six vertices made in the shader.
+        let lines = make(
+            self.line_modules,
+            &[vk::VertexInputBindingDescription::default().binding(0).stride(size_of::<MapSeg>() as u32).input_rate(vk::VertexInputRate::INSTANCE)],
+            &[
+                vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(0),
+                vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32_SFLOAT).offset(16),
+                vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(20),
+            ],
+            self.line_layout,
+        )?;
         self.pipelines.push((format, p));
+        self.line_pipelines.push((format, lines));
         Ok(p)
     }
 
@@ -464,23 +660,40 @@ impl Overlay {
     /// Starts a frame's overlay for a window of this size in pixels; forgets
     /// the quads of the frame before.
     pub fn begin(&mut self, width: f32, height: f32) {
-        self.quads = [0; MAX_ATLASES];
+        self.quads = 0;
+        self.batch_count = 0;
         self.size = [width.max(1.0), height.max(1.0)];
         self.built += 1;
     }
 
-    fn quad(&mut self, atlas: usize, [x, y, w, h]: [f32; 4], [u0, v0, u1, v1]: [f32; 4], color: [u8; 4]) {
-        let n = self.quads[atlas] as usize;
-        if n == QUADS_PER_ATLAS || atlas >= self.atlases.len() {
+    /// One quad: corners in the order top left, top right, bottom left, bottom right.
+    fn quad4(&mut self, atlas: usize, p: [[f32; 2]; 4], [u0, v0, u1, v1]: [f32; 4], color: [u8; 4]) {
+        let n = self.quads as usize;
+        if n == MAX_QUADS || atlas >= self.atlases.len() {
             self.dropped += 1;
             return;
         }
-        let at = (atlas * QUADS_PER_ATLAS + n) * 4;
-        self.vertices[at] = Vertex { pos: [x, y], uv: [u0, v0], color };
-        self.vertices[at + 1] = Vertex { pos: [x + w, y], uv: [u1, v0], color };
-        self.vertices[at + 2] = Vertex { pos: [x, y + h], uv: [u0, v1], color };
-        self.vertices[at + 3] = Vertex { pos: [x + w, y + h], uv: [u1, v1], color };
-        self.quads[atlas] = n as u32 + 1;
+        match self.batch_count.checked_sub(1).map(|i| &mut self.batches[i]) {
+            Some(Batch::Quads { atlas: a, count, .. }) if usize::from(*a) == atlas => *count += 1,
+            _ => {
+                if self.batch_count == MAX_BATCHES {
+                    self.dropped += 1;
+                    return;
+                }
+                self.batches[self.batch_count] = Batch::Quads { atlas: atlas as u8, first: n as u32, count: 1 };
+                self.batch_count += 1;
+            }
+        }
+        let at = n * 4;
+        self.vertices[at] = Vertex { pos: p[0], uv: [u0, v0], color };
+        self.vertices[at + 1] = Vertex { pos: p[1], uv: [u1, v0], color };
+        self.vertices[at + 2] = Vertex { pos: p[2], uv: [u0, v1], color };
+        self.vertices[at + 3] = Vertex { pos: p[3], uv: [u1, v1], color };
+        self.quads = n as u32 + 1;
+    }
+
+    fn quad(&mut self, atlas: usize, [x, y, w, h]: [f32; 4], uv: [f32; 4], color: [u8; 4]) {
+        self.quad4(atlas, [[x, y], [x + w, y], [x, y + h], [x + w, y + h]], uv, color);
     }
 
     /// A solid rectangle.
@@ -489,10 +702,52 @@ impl Overlay {
         self.quad(0, [x, y, w, h], [u, v, u, v], color);
     }
 
+    /// A solid four-cornered shape: top left, top right, bottom left, bottom right.
+    pub fn solid(&mut self, corners: [[f32; 2]; 4], color: [u8; 4]) {
+        let [u, v] = self.white_uv;
+        self.quad4(0, corners, [u, v, u, v], color);
+    }
+
     /// Part of an atlas (`uv` is u0, v0, u1, v1 in 0..1) stretched over a
     /// rectangle, multiplied by `color` (white leaves it as it is).
     pub fn image(&mut self, atlas: AtlasId, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], color: [u8; 4]) {
         self.quad(usize::from(atlas.0), [x, y, w, h], uv, color);
+    }
+
+    /// [`Overlay::image`] onto any four corners (top left, top right, bottom
+    /// left, bottom right): a turned needle or arrow.
+    pub fn image_corners(&mut self, atlas: AtlasId, corners: [[f32; 2]; 4], uv: [f32; 4], color: [u8; 4]) {
+        self.quad4(usize::from(atlas.0), corners, uv, color);
+    }
+
+    /// Draws `count` segments of the line set from `first`, placed by `view`,
+    /// over what was added before and under what comes after.
+    pub fn lines(&mut self, first: u32, count: u32, view: &LineView) {
+        let have = self.line_count();
+        if count == 0 || first >= have {
+            return;
+        }
+        if self.batch_count == MAX_BATCHES {
+            self.dropped += 1;
+            return;
+        }
+        let lin = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let push = LinePush {
+            scale: [2.0 / self.size[0], 2.0 / self.size[1]],
+            origin: view.origin,
+            center: view.center,
+            rot: [view.turn.cos(), view.turn.sin()],
+            zoom: view.zoom,
+            width_scale: view.width_scale,
+            min_half_px: view.min_half_px,
+            grow_px: view.grow_px,
+            over: [lin(view.over[0]), lin(view.over[1]), lin(view.over[2]), f32::from(view.over[3]) / 255.0],
+        };
+        self.batches[self.batch_count] = Batch::Lines { first, count: count.min(have - first), clip: view.clip, push };
+        self.batch_count += 1;
     }
 
     /// Height of a line of text of this face, pixels (0 for a face that is not there).
@@ -540,7 +795,7 @@ impl Overlay {
 
     /// Quads of the frame being built.
     pub fn quad_count(&self) -> u32 {
-        self.quads.iter().sum()
+        self.quads
     }
 
     // ---- drawing --------------------------------------------------------------
@@ -551,13 +806,8 @@ impl Overlay {
         if self.uploaded == self.built {
             return;
         }
-        let mapped = self.vbuf.mapped();
-        for (atlas, &n) in self.quads.iter().enumerate() {
-            let at = atlas * QUADS_PER_ATLAS * 4;
-            let bytes: &[u8] = bytemuck::cast_slice(&self.vertices[at..at + n as usize * 4]);
-            let to = at * size_of::<Vertex>();
-            mapped[to..to + bytes.len()].copy_from_slice(bytes);
-        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.vertices[..self.quads as usize * 4]);
+        self.vbuf.mapped()[..bytes.len()].copy_from_slice(bytes);
         self.uploaded = self.built;
     }
 
@@ -592,18 +842,47 @@ impl Overlay {
             let color_att = [vk::RenderingAttachmentInfo::default().image_view(view).image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL).load_op(vk::AttachmentLoadOp::LOAD).store_op(vk::AttachmentStoreOp::STORE)];
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
             d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_att));
-            if self.quads.iter().any(|&n| n > 0) {
+            if self.batch_count > 0 {
+                let line_pipeline = self.line_pipelines.iter().find(|(f, _)| *f == format).map(|p| p.1);
                 d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
                 d.cmd_set_scissor(cb, 0, &[area]);
-                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                d.cmd_bind_vertex_buffers(cb, 0, &[self.vbuf.buf], &[0]);
                 d.cmd_bind_index_buffer(cb, self.ibuf.buf, 0, vk::IndexType::UINT16);
-                let scale = [2.0 / self.size[0], 2.0 / self.size[1]];
-                d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX, 0, bytemuck::bytes_of(&scale));
-                for (atlas, &n) in self.quads.iter().enumerate() {
-                    if n > 0 {
-                        d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[atlas]], &[]);
-                        d.cmd_draw_indexed(cb, n * 6, 1, 0, (atlas * QUADS_PER_ATLAS * 4) as i32, 0);
+                // Window pixels to target pixels (a picture's target can be another size).
+                let (sx, sy) = (extent.width as f32 / self.size[0], extent.height as f32 / self.size[1]);
+                // 0 nothing bound, 1 the quad pipeline, 2 the line pipeline.
+                let mut bound = 0;
+                for batch in &self.batches[..self.batch_count] {
+                    match *batch {
+                        Batch::Quads { atlas, first, count } => {
+                            if bound != 1 {
+                                d.cmd_set_scissor(cb, 0, &[area]);
+                                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                                d.cmd_bind_vertex_buffers(cb, 0, &[self.vbuf.buf], &[0]);
+                                bound = 1;
+                            }
+                            let push = [2.0 / self.size[0], 2.0 / self.size[1], self.atlases[usize::from(atlas)].sdf, 0.0];
+                            d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(&push));
+                            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[usize::from(atlas)]], &[]);
+                            d.cmd_draw_indexed(cb, count * 6, 1, first * 6, 0, 0);
+                        }
+                        Batch::Lines { first, count, clip, push } => {
+                            let (Some(lp), Some((buf, _))) = (line_pipeline, self.lines.as_ref()) else { continue };
+                            let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
+                            let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
+                            let x1 = ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32);
+                            let y1 = ((clip[1] + clip[3]) * sy).ceil().clamp(y0, extent.height as f32);
+                            if x1 <= x0 || y1 <= y0 {
+                                continue;
+                            }
+                            if bound != 2 {
+                                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, lp);
+                                d.cmd_bind_vertex_buffers(cb, 0, &[buf.buf], &[0]);
+                                bound = 2;
+                            }
+                            d.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: x0 as i32, y: y0 as i32 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }]);
+                            d.cmd_push_constants(cb, self.line_layout, vk::ShaderStageFlags::VERTEX, 0, bytemuck::bytes_of(&push));
+                            d.cmd_draw(cb, 6, count, 0, first);
+                        }
                     }
                 }
             }
@@ -643,11 +922,12 @@ impl Overlay {
         let d = r.ctx.device.clone();
         unsafe {
             let _ = d.device_wait_idle();
-            for (_, p) in self.pipelines.drain(..) {
+            for (_, p) in self.pipelines.drain(..).chain(self.line_pipelines.drain(..)) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_pipeline_layout(self.layout, None);
-            for m in self.modules {
+            d.destroy_pipeline_layout(self.line_layout, None);
+            for m in self.modules.into_iter().chain(self.line_modules) {
                 d.destroy_shader_module(m, None);
             }
             d.destroy_descriptor_pool(self.pool, None);
@@ -658,7 +938,10 @@ impl Overlay {
         for a in self.atlases.drain(..) {
             Self::free_atlas(r, a);
         }
-        let Overlay { vbuf, ibuf, .. } = self;
+        let Overlay { vbuf, ibuf, lines, .. } = self;
+        if let Some((b, _)) = lines {
+            r.ctx.free_buffer(b);
+        }
         r.ctx.free_buffer(vbuf);
         r.ctx.free_buffer(ibuf);
     }

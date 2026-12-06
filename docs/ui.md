@@ -51,7 +51,7 @@ parking brake, 1080 hazard, 1090 beacon, 1060 engine, 2401 / 2405 turn signals, 
 ## Not readable from public knowledge, or not found
 
 - Which state shows or hides a unit, and the text a unit gets, is in the game's code. We bind ids
-  to our simulation by hand (`crates/wts-app/src/ui_adviser.rs`).
+  to our simulation by hand (`crates/wts-app/src/ui/adviser.rs`).
 - The placement of the four world-map background tiles in world coordinates.
 - The effect files (`ui.rfx`, `ui.sdf.rfx`) are compiled; our shader for them is our own.
 - The mini-map's tilted 3D mode. Ours is top-down.

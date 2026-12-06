@@ -42,6 +42,7 @@ mod gputimes;
 mod hud;
 mod parity;
 mod shot;
+mod ui;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
