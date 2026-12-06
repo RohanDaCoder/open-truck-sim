@@ -633,7 +633,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if script { 60.0 } else { f64::INFINITY });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
     let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(300));
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");

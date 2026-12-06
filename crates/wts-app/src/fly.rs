@@ -4,6 +4,7 @@
 //! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!         [--at x,y,z --look yaw,pitch --fov deg]   the extra shot after the flight (default: Barstow junction, view B)
 //!         [--cook DIR] [--sector-cache DIR] [--budget-gib N] [--lookahead S]
+//!         [--texture-mib N]     GPU budget of streamed textures (default: by view step)
 //!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
 //!         [--gpu-bend]          curve models and road templates are bent in the vertex stage, not on the CPU
 //!         [--spots m,m,..]      after the flight, a settled shot at each of these route distances (metres)
@@ -179,7 +180,7 @@ struct MatRec {
     hidden: bool,
     texture: Option<String>,
     kind: u32,
-    mask: Option<String>,
+    layers: [Option<String>; 2],
     add_ambient: f32,
     specular: [f32; 3],
     shininess: f32,
@@ -187,7 +188,7 @@ struct MatRec {
 
 impl MatRec {
     fn of(i: MaterialInfo) -> Self {
-        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, mask: i.mask, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess }
+        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess }
     }
 }
 
@@ -274,7 +275,7 @@ struct Generated {
 }
 
 fn mesh_bytes(m: &CookedMesh) -> u64 {
-    (m.vertices.len() * 24 + m.indices.len() * 4 + m.meshlets.len() * 48 + m.meshlet_vertices.len() * 4 + m.meshlet_triangles.len() * 4) as u64
+    ((m.vertices.len() + m.extras.len()) * 24 + m.indices.len() * 4 + m.meshlets.len() * 48 + m.meshlet_vertices.len() * 4 + m.meshlet_triangles.len() * 4) as u64
 }
 
 thread_local! {
@@ -449,6 +450,7 @@ impl Assets {
                 meshlet_triangles: v.meshlet_triangles().to_vec(),
                 meshlets: v.meshlets().to_vec(),
                 submeshes: v.submeshes().to_vec(),
+                extras: v.extras().to_vec(),
                 min: v.header.min,
                 max: v.header.max,
                 ..Default::default()
@@ -519,17 +521,22 @@ impl Assets {
             }
         }
         let recs: Vec<Arc<MatRec>> = recs.into_iter().flatten().collect();
-        // Base textures, then the leaves masks, fetched as one batch.
+        // Base textures, then each layer, fetched as one batch.
         let n = recs.len();
         let mut tobjs: Vec<Option<&str>> = recs.iter().map(|r| r.texture.as_deref().filter(|_| !r.hidden)).collect();
-        tobjs.extend(recs.iter().map(|r| r.mask.as_deref().filter(|_| !r.hidden)));
+        for l in 0..2 {
+            tobjs.extend(recs.iter().map(|r| r.layers[l].as_deref().filter(|_| !r.hidden)));
+        }
         let textures = self.textures(&tobjs);
         let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
         recs.iter()
             .zip(&keys)
             .enumerate()
             .map(|(i, (rec, key))| {
-                let shading = SharedShading { kind: rec.kind, mask: shared(n + i), add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+                // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
+                let layers = [shared(n + i), shared(2 * n + i)];
+                let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
+                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()
@@ -865,11 +872,13 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let bend_audit = flag(&mut args, "--bend-audit");
     let spots: Vec<f64> = take(&mut args, "--spots").map(|a| a.split(',').map(|m| m.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--spots")?.unwrap_or_default();
     let with_bus = flag(&mut args, "--bus");
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
     let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
     let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
+    // Measuring aid: the GPU budget of streamed textures, in place of the view step's own.
+    let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok());
     let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
     let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
     let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(575);
@@ -949,7 +958,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         instances: scale(d.instances),
         materials: d.materials,
     };
-    let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
+    let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
     let renderer_s = since_start(Instant::now());
     wts_trace::load::mark("renderer ready");
