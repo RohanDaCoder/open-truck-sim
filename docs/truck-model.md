@@ -107,7 +107,7 @@ Chase view, from behind:
    smooth.
 
 Interior view:
-1. Left mirror, upper left: stock shows a live mirror picture; ours is a black rectangle.
+1. Left mirror, upper left: stock shows a live mirror picture; ours was a black rectangle (live since 2026-12-06, `docs/mirrors.md`).
 2. Air cleaner, lower left outside the door: stock is mirror chrome; ours is light gray with the
    perforation pattern and little reflection.
 3. Hood, center: stock paint is glossy with highlights; ours is near white with no detail.
@@ -182,7 +182,7 @@ positions are approximate):
    and tachometer from the default seat position; in the stock picture both dials show over the rim.
 4. Screen right of the gauges: dark in both. 
 5. Dial faces have no backlight in ours; no night picture of the cab was taken.
-6. Left mirror: black in ours (no mirror pass), live in stock.
+6. Left mirror: was black in ours, live since 2026-12-06 (`docs/mirrors.md`); live in stock.
 7. On-screen overlay: ours covers the lower left and right corners of the dash.
 
 Only the W900 was run. Other trucks use the same clip names and go through the same code, untested.
@@ -208,7 +208,7 @@ Only the W900 was run. Other trucks use the same clip names and go through the s
 | Door windows, wipers | `windows_model` and `wiper_model` are animated models; not drawn |
 | Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
 | Contact shadow | the truck casts no shadow on the ground |
-| Mirrors | `eut2.reflective` mirror faces are black; there is no mirror pass |
+| Mirrors | drawn since 2026-12-06 (`docs/mirrors.md`); the picture angle is set by eye, no stock picture at the same spot yet |
 | Dashboard screen, GPS | drawn dark; no UI on them |
 | Gauge values | fuel, air, temperatures, oil and battery are fixed placeholders; turn signal and high-beam lamps are not driven; faces are not backlit |
 | Trailer cables | the model looks for a `trlr_cables` locator; the chassis has `trlr_cables1` |

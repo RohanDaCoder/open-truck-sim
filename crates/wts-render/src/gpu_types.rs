@@ -174,7 +174,7 @@ pub struct Frame {
     pub mirror_planes: [[f32; 4]; 5 * MAX_MIRRORS],
     /// xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
     pub mirror_eye: [[f32; 4]; MAX_MIRRORS],
-    /// xyz: centre of the mirror glass relative to the main camera; w: 0 main mirror, 1 wide-angle
+    /// xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
     pub mirror_face: [[f32; 4]; MAX_MIRRORS],
     /// Mesh UV to the picture sheet: xy scale, zw offset.
     pub mirror_uv: [[f32; 4]; MAX_MIRRORS],
@@ -184,7 +184,7 @@ pub struct Frame {
 
 /// Mirror views drawn per frame at most (matches common.glsl).
 pub const MAX_MIRRORS: usize = 4;
-/// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = wide-angle mirror.
+/// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = the mirror on the driver's side.
 pub const MAT_MIRROR: u32 = 256;
 
 /// Map lights the shader takes per frame (the nearest ones).
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 32 + (128 + 80 + 64) * MAX_MIRRORS);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 10 + 16 * 8 + 16 * 2 + 64 * MAX_LAMPS + 32 + (128 + 80 + 64) * MAX_MIRRORS);
     }
 
     #[test]

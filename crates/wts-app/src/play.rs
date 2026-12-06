@@ -1559,7 +1559,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         gpu_ms_shown = times.total_ms;
         if let Some(m) = mirrors.as_mut() {
-            m.tally(times.mirror_ms); // mirrors hook
+            m.tally(&times); // mirrors hook
         }
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);

@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 use glam::{DMat3, DVec3, Mat3, Quat, Vec3};
 use wts_cook::CookedMesh;
 use wts_render::gpu_types::MAT_MIRROR;
-use wts_render::{MAX_MIRRORS, MirrorView, Renderer, SharedChunk, SharedMaterial};
+use wts_render::{GpuTimes, MAX_MIRRORS, MirrorView, Renderer, SharedChunk, SharedMaterial};
 
 /// Which mirror a base texture stands for: 0 the main mirror, 1 the driver_side-angle one.
 pub(super) fn kind_of(texture: Option<&str>) -> Option<u32> {
@@ -295,7 +295,10 @@ pub(super) struct Mirrors {
     /// The seat model's glass instances: instance, place, basis, and the way the glass faces.
     glass: Vec<(usize, Vec3, Mat3, Vec3)>,
     range_m: f32,
-    gpu_ms: f64,
+    /// Sums over the frames: cull, sun shadows, mirrors, opaque, blended, all.
+    gpu_ms: [f64; 6],
+    /// `OTS_MIRROR_VIEWS=0`: the glass stays but no view is drawn (for timing the rest).
+    blind: bool,
     frames: u64,
 }
 
@@ -331,7 +334,7 @@ impl Mirrors {
         let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(80.0);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
-        Some(Mirrors { sets, glass: own, range_m, gpu_ms: 0.0, frames: 0 })
+        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0 })
     }
 
     /// Before each frame: the views at the truck's pose, and which truck parts each view draws.
@@ -356,7 +359,7 @@ impl Mirrors {
                 rect: f.rect,
             };
         }
-        if let Err(e) = renderer.set_mirrors(&views[..fits.len().min(MAX_MIRRORS)], self.range_m) {
+        if let Err(e) = renderer.set_mirrors(&views[..if self.blind { 0 } else { fits.len().min(MAX_MIRRORS) }], self.range_m) {
             eprintln!("mirrors: {e:#}");
         }
         for (i, center, basis) in outside {
@@ -375,8 +378,10 @@ impl Mirrors {
         }
     }
 
-    pub(super) fn tally(&mut self, gpu_ms: f64) {
-        self.gpu_ms += gpu_ms;
+    pub(super) fn tally(&mut self, t: &GpuTimes) {
+        for (sum, ms) in self.gpu_ms.iter_mut().zip([t.cull_ms, t.shadow_ms, t.mirror_ms, t.opaque_ms, t.blend_ms, t.total_ms]) {
+            *sum += ms;
+        }
         self.frames += 1;
     }
 
@@ -392,9 +397,11 @@ impl Mirrors {
             per(s.draws),
             per(s.triangles),
             self.range_m,
-            self.gpu_ms / self.frames.max(1) as f64,
+            self.gpu_ms[2] / self.frames.max(1) as f64,
             s.worst_bucket,
             s.capacity,
         );
+        let g = self.gpu_ms.map(|v| v / self.frames.max(1) as f64);
+        println!("mirrors: GPU parts a frame: cull {:.3} ms, sun shadows {:.3}, mirrors {:.3}, opaque and sky {:.3}, blended {:.3}, all {:.3}", g[0], g[1], g[2], g[3], g[4], g[5]);
     }
 }
