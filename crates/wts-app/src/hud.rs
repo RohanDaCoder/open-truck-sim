@@ -154,7 +154,7 @@ const HELP: [&str; 4] = [
     "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake",
     "R reset    H couple trailer    L lights    F2 next city    M map    F5 map zoom",
     "T/G clock +/- 30 min    Y clock runs, stops    F4 collision view",
-    "F1 this help    F3 frame time    F12 picture    Esc quit",
+    "F1 this help    F3 frame time    F6 save    F12 picture    Esc quit",
 ];
 
 const TEXT: [u8; 4] = [240, 242, 245, 255];

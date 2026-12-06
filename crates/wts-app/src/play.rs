@@ -359,6 +359,7 @@ struct SimBox {
     tprev: TrailerState,
     tcur: TrailerState,
     coupled: bool,
+    resume: wts_drive::ResumeState,
 }
 
 struct Sim {
@@ -371,7 +372,7 @@ fn standing(position: [f64; 3], heading: [f64; 2]) -> TruckState {
     TruckState { position, orientation: Quat::from_rotation_y(yaw).to_array(), ..TruckState::default() }
 }
 
-fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>) {
+fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
     wts_trace::thread_name("play sim");
     let mut truck: Option<Truck> = None;
     loop {
@@ -390,9 +391,19 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     // Built outside the lock: the frame thread never waits for it.
                     let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
                     t.set_steering_mode(mode);
+                    let restored = resume_init.take().inspect(|r| t.restore(r)).is_some();
                     let trailer = hitch.as_mut().map(|h| h.start(&mut t));
+                    let rs = t.resume_state();
                     truck = Some(t);
                     b = sim.state.lock().unwrap();
+                    if restored {
+                        let q = Quat::from_array(rs.orientation);
+                        let spd = Vec3::from(rs.velocity).dot(q * Vec3::NEG_Z);
+                        (b.cur.orientation, b.cur.velocity, b.cur.angular_velocity, b.cur.gear, b.cur.rpm, b.cur.speed) =
+                            (rs.orientation, rs.velocity, rs.angular_velocity, rs.gear, rs.rpm, spd);
+                        b.prev = b.cur;
+                    }
+                    b.resume = rs;
                     if let Some((s, coupled)) = trailer {
                         (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
                     }
@@ -419,6 +430,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             let t = Instant::now();
             let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
+            let rs = truck.resume_state();
             let trailer = hitch.as_mut().map(|h| h.tick(truck, &state, toggle && i == 0));
             let mut b = sim.state.lock().unwrap();
             if b.reset.is_some() {
@@ -426,6 +438,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             }
             b.prev = b.cur;
             b.cur = state;
+            b.resume = rs;
             if let Some((s, coupled)) = trailer {
                 (b.tprev, b.tcur, b.coupled) = (b.tcur, s, coupled);
             }
@@ -998,7 +1011,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => (Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?), Jobs::new(c.jobs)),
     };
     let mut weather_args: Vec<String> = rain_arg.into_iter().flat_map(|v| ["--weather".to_string(), v]).collect();
-    let mut weather = crate::weather::Weather::take(&vfs, &mut weather_args)?;
+    let weather_def = save_hook.loaded.as_ref().and_then(|s| s.weather.as_deref());
+    let mut weather = crate::weather::Weather::take_with_default(&vfs, &mut weather_args, weather_def)?;
     phases.mark("game archives");
     let defs = Arc::new(WorldDefs::load(&vfs));
     phases.mark("definitions");
@@ -1063,10 +1077,23 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (lane, heading) = (p, h);
     }
     // Freight hook 3 of 7: the job's offer and route search; the truck starts with the loaded trailer in the source's pick-up place.
+    let (job_args, job_from_save) = match job_args {
+        Some(a) => (Some(a), false),
+        None => match save_hook.loaded.as_ref().and_then(|s| s.job.as_ref()).filter(|j| j.stage != "delivered") {
+            Some(j) => (Some(freight::Args::from_save(j.city.clone(), j.seed, j.offer)), true),
+            None => (None, false),
+        },
+    };
     let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
-    if let Some(j) = &job {
-        (lane, heading) = j.start;
+    if let Some(j) = job.as_mut() {
+        if job_from_save {
+            if let Some(sj) = save_hook.loaded.as_ref().and_then(|s| s.job.as_ref()) {
+                j.restore_from_save(&jobs, lane, sj);
+            }
+        } else {
+            (lane, heading) = j.start;
+        }
     }
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
@@ -1218,7 +1245,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             day.headlights = s.headlights;
         }
     }
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
+    let mut mapper = InputMapper::new(Bindings::parse(BINDINGS)?);
+    if save_hook.loaded.as_ref().is_some_and(|s| s.truck.parking_brake) {
+        mapper.set_parking_brake(true);
+    }
+    let mut app = App { window: None, mapper, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1290,7 +1321,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         None => Err(e),
     })).transpose()? {
->>>>>>> main
         Some((mut draw, hitch)) => {
             let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
             draw.moved_to(first as usize);
@@ -1353,14 +1383,23 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("start-up: {setup_s:.2} s to everything around the start drawn ({} sectors) and solid; ground at the start {:.2} m (lane {:.2} m)", f.need.len(), spawn[1], lane[1]);
     println!("start-up parts: program load {launch_s:.2} s, {}", phases.line());
 
+    let resume_init = save_hook.loaded.as_ref().map(|s| s.truck.to_resume_state());
+    let mut last_resume = resume_init.unwrap_or_default();
+    let mut init_state = standing(spawn, heading);
+    if let Some(rs) = resume_init {
+        let q = Quat::from_array(rs.orientation);
+        let spd = Vec3::from(rs.velocity).dot(q * Vec3::NEG_Z);
+        (init_state.orientation, init_state.velocity, init_state.angular_velocity, init_state.gear, init_state.rpm, init_state.speed) =
+            (rs.orientation, rs.velocity, rs.angular_velocity, rs.gear, rs.rpm, spd);
+    }
     let sim = Arc::new(Sim {
-        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: standing(spawn, heading), cur: standing(spawn, heading), done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0, hitch: false, tprev: TrailerState::default(), tcur: TrailerState::default(), coupled: false }),
+        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: init_state, cur: init_state, done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0, hitch: false, tprev: TrailerState::default(), tcur: TrailerState::default(), coupled: false, resume: last_resume }),
         wake: Condvar::new(),
     });
     let sim_join = {
         let (sim, spec) = (sim.clone(), spec.clone());
         let mode = if script { SteeringMode::Absolute } else { SteeringMode::Relative };
-        std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode, hitch))?
+        std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode, hitch, resume_init))?
     };
     sim.wake.notify_one();
     let mut autopilot = Autopilot {
@@ -1409,7 +1448,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // Wall time per frame of each part: sum and worst, ms.
     const PARTS: [&str; 6] = ["events + input", "truck: ground, exchange, pose", "stream", "render (CPU + wait for the GPU)", "GPU", "present"];
     let (mut part_sum, mut part_max) = ([0.0f64; 6], [0.0f64; 6]);
-    let mut last = standing(spawn, heading);
+    let mut last = init_state;
     let mut last_drawn = spawn;
     let mut gpu_ms_shown = 0.0f64;
     if thread_report {
@@ -1496,7 +1535,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         wts_trace::threads::section("play: sim exchange");
         let held = teaser.hold(ground_view.as_ref(), &spec, &rest, spawn[1]); // teaser hook: the truck stands where it was put
-        let (mut prev, mut cur, done, tprev, tcur, coupled) = {
+        let (mut prev, mut cur, done, tprev, tcur, coupled, rs) = {
             wts_trace::span!("play sim exchange");
             let mut b = sim.state.lock().unwrap();
             if let Some(to) = reset {
@@ -1528,7 +1567,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             // Trailer hook: T, and the scripted run's uncouple and couple once it stands (3 s and 1.5 s before the end).
             b.hitch |= std::mem::take(&mut app.hitch) || (script && job.is_none() && trailer_watch.due(time_s, seconds)) || job.as_mut().is_some_and(|j| j.take_hitch()); // freight hook 5 of 8: the scripted job uncouples once parked
-            (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
+            (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled, b.resume)
         };
         sim.wake.notify_one();
         if fixed_step {
@@ -1538,10 +1577,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (prev, cur) = (h, h);
         }
         last = cur;
+        last_resume = rs;
         (last_tcur, last_coupled) = (tcur, coupled);
         if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior));
+            save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
         }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
@@ -1783,7 +1823,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let wall_s = wall.elapsed().as_secs_f64();
     if save_hook.save_path.is_some() {
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-        save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior));
+        save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
     if thread_report {
         print!("{}", wts_trace::threads::report().table(5));

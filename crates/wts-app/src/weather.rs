@@ -34,9 +34,23 @@ pub struct Weather {
 impl Weather {
     pub const HELP: &'static str = "--weather MODE   weather: clear (default) or rain (def/climate/default/bad.sii)\n";
 
+    pub fn mode_name(&self) -> &'static str {
+        match self.mode {
+            WeatherMode::Clear => "clear",
+            WeatherMode::Rain => "rain",
+        }
+    }
+
     /// Takes `--weather` out of `args` and loads `bad.sii` / `game_data.sii` when `rain`.
     pub fn take(vfs: &Vfs, args: &mut Vec<String>) -> Result<Self> {
-        let mode = match take(args, "--weather").as_deref() {
+        Self::take_with_default(vfs, args, None)
+    }
+
+    /// Like [`Weather::take`], falling back to `default_mode` when `--weather` is omitted.
+    pub fn take_with_default(vfs: &Vfs, args: &mut Vec<String>, default_mode: Option<&str>) -> Result<Self> {
+        let cli = take(args, "--weather");
+        let chosen = cli.as_deref().or(default_mode);
+        let mode = match chosen {
             None | Some("clear") => WeatherMode::Clear,
             Some("rain") => WeatherMode::Rain,
             Some(other) => bail!("unknown --weather {other}: want clear or rain"),
