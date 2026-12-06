@@ -156,3 +156,8 @@ Before calling any render or screenshot good:
 - Two workers must not edit the same file in the same round. The coordinator names each worker's files in the
   brief; `crates/wts-render/src/lib.rs` and the shaders have one owner per round, and other renderer work waits or
   goes through that owner (2026-12-06: two finished renderer branches conflicted with two others).
+- A finished worker does not wait for its branch to land (coordinator 2026-12-06: two workers sat idle waiting for a
+  "landed" message). Send the done signal, then start the next task you were given from your own branch tip and merge
+  main when you finish it.
+- Every brief names the worker's files, Gemini's too (2026-12-06: Gemini and a Claude worker both fixed the same
+  wrong-yard routing in `wts-freight/src/offers.rs`). The coordinator publishes once every two or three landed batches.
