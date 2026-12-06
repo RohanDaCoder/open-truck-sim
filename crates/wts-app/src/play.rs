@@ -612,6 +612,7 @@ fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2
 pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
+        print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
         return Ok(());
     }
     os::raise_frame_thread();
@@ -627,6 +628,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         bail!("--view takes 0..4");
     }
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
+    let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if script { 60.0 } else { f64::INFINITY });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
@@ -696,6 +698,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     };
     let (lane, heading, lane_distance) = lane_pose(&graph, spot_pos, wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?;
+
+    // ---- sound hook 3 of 4: the device (the game goes on without one), the truck's sound, the sample loader thread.
+    // Every stock truck engine is a six; the cylinder count is not in the game's data.
+    let mut sound = {
+        let vfs = vfs.clone();
+        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
+    };
+    let peak_torque = spec.engine.torque_nm.max(1.0);
 
     let view = ViewDistance::from_step(view_step);
     let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
@@ -939,6 +949,24 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
+        // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
+        sound.frame(
+            &wts_audio::truck_sound::TruckSoundState {
+                rpm: cur.rpm,
+                throttle: cur.throttle,
+                engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
+                speed: cur.speed,
+                gear: cur.gear,
+                shifting: cur.flags & 1 != 0,
+                brake: cur.brake,
+                parking_brake: cur.flags & 2 != 0,
+                in_cab: view_mode == View::Interior,
+                ..Default::default()
+            },
+            app.window.as_ref().is_some_and(Window::has_focus),
+            dt as f32,
+        );
+
         lap(1, &mut part_sum, &mut part_max);
         // ---- the pose to draw: between the two latest states
         let t = (1.0 + issued as f64 + acc_us as f64 / STEP_US as f64 - done as f64).clamp(0.0, 2.0);
@@ -1045,6 +1073,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
+    sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
     // ---- the summary and the checks
     let (ticks, tick_mean_us, tick_max_us) = {

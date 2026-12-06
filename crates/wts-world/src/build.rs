@@ -573,7 +573,7 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
 /// meaning and the patch still draws.
 const FALLBACK_GROUND: &str = "/umatlib/ground/ground/grass_01_dry_w_tg0.mat";
 
-fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> {
+pub(crate) fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> {
     defs.terrain_profiles.get(token).and_then(Profile::parse)
 }
 

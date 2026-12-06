@@ -3053,6 +3053,7 @@ dependencies = [
  "png",
  "serde_json",
  "winit",
+ "wts-audio",
  "wts-bench",
  "wts-bus",
  "wts-cook",
