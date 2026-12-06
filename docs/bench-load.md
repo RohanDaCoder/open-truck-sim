@@ -57,10 +57,11 @@ are bytes and items the stage handled.
 | &nbsp;&nbsp;textures: decompress (zstd) | 1,222 | 2,217 | 1,361 | 2,368 | 1,271 in, 1,890 out | 1,869 |
 | &nbsp;&nbsp;mesh decode, baked meshes (copy) | 236 | 189 | 214 | 185 | 239 | 15,093 |
 | &nbsp;&nbsp;mesh decode, curve models (bend from recipes) | 2,913 (2,841 to 3,113) | 7,101 | 3,087 (3,067 to 3,147) | 7,214 | 12.3 | 4,479 |
-| &nbsp;&nbsp;material info (`.mat` read from the game archives) | 319 | 265 | 346 | 290 | 1.5 | 5,674 reads |
+| &nbsp;&nbsp;material info (`.mat` read from the game archives) | 319 | 265 | 346 | 290 | 1.5 | 5,674 reads of 4,735 files |
 | &nbsp;&nbsp;upload: copy to staging (main thread) | 333 (329 to 373) | 330 | 361 (359 to 365) | 358 | 3,908 | 495 |
 | &nbsp;&nbsp;upload: GPU submit and wait (main thread) | 127 | 20 | 130 | 21 | | 495 |
 | &nbsp;&nbsp;&nbsp;&nbsp;of which textures | | | | | 354 | |
+| &nbsp;&nbsp;upload: all main-thread upload work (the two rows above plus add chunk and place chunks; median of the per-run totals) | 527 | | | | | |
 | &nbsp;&nbsp;main thread waiting for jobs | 2,806 | | 3,235 | | | |
 | 8 first frame | 12 (11 to 13) | 6 | 4 (4 to 4) | 8 | | |
 | **Total, process start to first frame with all 14 sectors** | **4,258 (4,152 to 4,542)** | **14,274** | **4,749 (4,683 to 4,813)** | **15,227** | | |
@@ -97,7 +98,7 @@ What the table shows:
 - **Reserving the scene arrays takes 210 ms** for 8,300 MiB, of which 3,553 MiB is in use at
   the first frame. It took 1,585 ms in one earlier run with less free VRAM.
 - 78 textures and 5 models were decoded twice by jobs racing for the same asset.
-- `material info` reads 5,674 `.mat` files from the game archives while loading. The goal
+- `material info` made 5,674 `.mat` reads (4,735 distinct files) from the game archives while loading. Fixed since: see "Materials from the cooked cache" below. The goal
   says a load reads only the cooked cache.
 
 ## Dependency slice
@@ -110,7 +111,7 @@ Bytes read from disk or paged in for the start set, against the bytes the sector
 | sector cache files (whole-file reads) | 450.3 | 14 | 243.4 | 8 |
 | texture ranges in the cooked packs (mapped) | 1,166.5 | 1,791 | 845.0 | 1,247 |
 | model ranges in the cooked packs (mapped) | 135.8 | 3,332 | 73.8 | 2,088 |
-| `.mat` files in the game archives (mapped) | 1.2 | 4,735 | 0.7 | 2,781 |
+| `.mat` files in the game archives (mapped; distinct files, read 5,674 times) | 1.2 | 4,735 | 0.7 | 2,781 |
 | **total** | **1,753.8** | | **1,162.9** | |
 
 **Wasted share: 33.7 % of bytes (33.4 to 33.7 warm, 33.6 cold).** That is 591 MiB read for
@@ -138,7 +139,7 @@ What runs in sequence and does not have to:
    it leaves the path completely: uploads cannot start before the first chunk is prepared
    (310 ms after the request), and by then world setup plus 310 ms (539 ms) is longer than
    the renderer's 483 ms.
-2. **Uploads (527 ms of main-thread work) already overlap the jobs.** The main thread waits
+2. **Uploads (527 ms of main-thread work: add chunk, place chunks, copy to staging, GPU submit and wait) already overlap the jobs.** The main thread waits
    2,806 ms with nothing to do.
 3. **The sector jobs are bound by one job.** Sector (-26,4), 5,383 m away, has an 84.6 MiB
    cache file and its prepare job runs 2,911 ms (2,813 to 3,134), 2,855 ms of it CPU on one
@@ -146,7 +147,7 @@ What runs in sequence and does not have to:
    drawable by 2,773 ms in the first cold run. That one job then runs alone for 1.9 s.
 
 **If only the critical path remained: 3,774 ms warm (3,694 to 4,058), 4,294 ms cold (4,184
-to 4,296).** The chain is: before `main` 237, world setup 229, sector jobs 3,166, last
+to 4,296).** Each figure is the median of the per-run values (a run's total minus its own renderer time), so it is not the difference of the two medians (cold: 4,749 - 499 = 4,250). The chain is: before `main` 237, world setup 229, sector jobs 3,166, last
 upload 130, first frame 12. The saving against today is the renderer's 483 ms.
 
 The path stays that long because of the one bend job. Without the sectors beyond 4,000 m the
@@ -235,7 +236,7 @@ Ceilings from the timeline above, all from timings under load. None of these was
 | idea (ledger) | most it could save, warm | cold | where the number comes from |
 |---|---:|---:|---|
 | Dependency slice: load only what the first frames need | 1,903 ms | 2,028 ms | total minus the time the 8 sectors within 4,000 m were drawable (4,258 - 2,355; 4,749 - 2,721) |
-| Boot snapshot per save point | 2,470 ms | 2,764 ms | total minus a floor of: before `main` 236, one read of the 3,908 MiB the load uploads at the measured read rate (1,080 ms warm, 1,254 cold), upload 460 (491 cold), first frame |
+| Boot snapshot per save point | 2,470 ms (2,403 with all four upload rows, 527) | 2,764 ms | total minus a floor of: before `main` 236, one read of the 3,908 MiB the load uploads at the measured read rate (1,080 ms warm, 1,254 cold), upload 460 (491 cold), first frame |
 | Root index with first-use and dependency data | 229 ms | 282 ms | everything between `main` and the first sector request except the renderer (archives, defs, index, loader) |
 | Pipeline binaries | 2.4 ms | 2.4 ms | all 8 pipelines, driver cache warm |
 
@@ -261,6 +262,139 @@ Notes on each:
 Larger than any of the four: moving renderer create beside world setup (483 ms, no new data
 format), and the curve-model bend (7.1 s CPU, 2.9 s on the critical path in one job).
 
+
+## Materials from the cooked cache, grouped pack reads (2026-12-05)
+
+Branch `claude/blissful-carson-1bb1f6`. The loader no longer opens `.mat` files. A sector's
+materials, models and textures are each fetched as one batch through `Store::read_many`,
+which uses `store::read_plan` (blobs closer than 64 KiB in a pack share one buffered read,
+4 MiB at most). The cache format did not change (version 3001): the material blobs were
+already in `pack-small.wtsp`.
+
+Same start, same cooked cache and sector cache, warm. **All timings under load**: other
+workers' builds, renders and games ran the whole time, and loads took between 4.1 and 24 s
+depending on the minute. Runs were taken in before/after pairs and a run was kept only when
+its renderer was created by 1.2 s after process start (the figure on a quiet minute is 1.0);
+that rule looks at nothing the change touches. Before: the last three such runs of the old
+binary. After: the three such runs of the final binary.
+
+| | before | after |
+|---|---:|---:|
+| process start to first frame, all 14 sectors, ms (median, lowest to highest) | 4,767 (4,070 to 5,026) | 4,486 (4,364 to 5,019) |
+| all 8 sectors within 4,000 m drawable, ms | 2,688 (2,287 to 3,989) | 2,498 (2,384 to 3,054) |
+| CPU ms, all threads | 15,387 | 14,082 |
+| game archive files read while the sectors load | 5,674 (4,735 distinct files, 1.5 MiB) | **0** |
+| sector cache reads | 14 | 14 |
+| grouped pack reads | 0 | 5,698 (1,310 MiB, gaps included) |
+| &nbsp;&nbsp;materials | | 1,122 reads for 5,700 blobs, 94 MiB |
+| &nbsp;&nbsp;models | | 2,767 reads for 3,332 blobs, 157 MiB |
+| &nbsp;&nbsp;textures | | 1,807 reads for 1,854 blobs, 1,060 MiB |
+| read requests the load makes itself (sector files + archive files + pack reads) | 5,688 | 5,712 |
+| pack blobs paged in through a mapping | 5,209 (1,232 MiB) | 0 |
+| hard page faults while the sectors load | 289 | 0 (0 to 114) |
+| material info, CPU ms | 290 | 79 |
+| models: page-in, then grouped read, CPU ms | 90 | 92 |
+| textures: page-in, then grouped read, CPU ms | 493 | 315 |
+| textures decoded (1,854 on the GPU) | 1,871 | 1,854 |
+| models decoded (3,332 distinct) | 3,338 | 3,332 |
+| longest prepare job, ms | 3,115 (2,750 to 3,281) | 3,065 (2,934 to 3,339) |
+| main thread: upload work, four rows, ms | 558 (515 to 2,257) | 711 (572 to 786) |
+| &nbsp;&nbsp;add chunk | 6 | 7 |
+| &nbsp;&nbsp;place chunks in the scene arrays | 29 | 29 |
+| &nbsp;&nbsp;copy to staging | 365 | 457 |
+| &nbsp;&nbsp;GPU submit and wait | 158 | 218 |
+
+What the numbers say:
+
+- **Zero material reads from the game archives.** The trace counts every archive file read
+  between the first sector request and the first frame (`wts-loadtrace report`, row "game
+  archive files read while the sectors load"): 5,674 before, 0 after, in all three runs.
+  `ots fly` and `ots play` also print "materials not in the store"; it is 0 here.
+- **The wall time did not measurably change.** The medians differ by 281 ms, the ranges
+  overlap and the machine's own swing is larger. The path is still the one bend job.
+- **CPU fell by 1.3 s (8 %)**, of which material info is 0.21 s and texture read plus zstd
+  about 0.57 s. Part of that is the 17 textures and 6 models no longer decoded twice: jobs
+  now claim an asset before loading it and other jobs wait for it.
+- **The request count did not fall.** Materials group well (5 blobs per read). Models and
+  textures do not: their blobs are mostly further apart than 64 KiB, so grouping saves 565
+  model reads and 47 texture reads. What changed for them is the kind of request: explicit
+  buffered reads the loader issues in pack order, in place of page faults on a mapping.
+  Warm, a buffered read costs about what the page-ins did per MiB. A cold run was not made
+  for this change.
+- Material reads cover 94 MiB for under 2 MiB of blobs, because each sector's batch reads
+  its own 64 KiB gaps and the batches overlap. All 59,122 cooked materials sit in 6 grouped
+  reads of the small pack (`material_roundtrip` test), so reading that pack's material range
+  once at start would replace the 1,122 reads. Not done here.
+- The main-thread upload rows are higher after in this set. Nothing in the change runs on
+  the main thread and the uploaded bytes are the same (3,979 against 3,991 MiB); the copy
+  and the GPU wait are the rows most exposed to the other jobs on the machine.
+
+Picture check. `ots shot --at -95859.92,28.33,12559.27 --look 66.5,19.9` and the streamed
+loader's own shot (`ots fly --route bench/route-load-barstow.json --max-seconds 1.2 --shots
+<dir>`, picture `B_stream.png`), old binary against new, compared with `ots diff`:
+
+| pair | pixels that differ | by more than 8 | largest difference |
+|---|---:|---:|---:|
+| `ots shot`: new against new (noise floor) | 137 | 28 | 13 |
+| `ots shot`: old against new | 703 | 81 | 17 |
+| streamed: old against old (noise floor) | 529 | 61 | 24 |
+| streamed: new against new (noise floor) | 723 | 181 | 30 |
+| streamed: old against new | 724 | 182 | 154, one pixel |
+
+The pictures are not bit-equal, and they are not bit-equal between two runs of the same
+binary either: the cull pass compacts draws in an order that varies, and far coplanar
+surfaces flicker with it. The one large difference, pixel 1099,213 (sand against asphalt at
+the far junction), was followed over five streamed runs of each binary: dark in 4 of 5 old
+runs and 2 of 5 new ones, light in the others. It flips in both. No difference was found
+that only the new loader makes.
+
+A second check that does not depend on the camera: `cargo test -p wts-cook --test
+material_roundtrip` reads all 59,122 cooked ATS materials through `read_many` and compares
+effect, texture slots and attribute bits with a fresh parse of each `.mat`. All equal.
+
+One trap: the first `ots shot` after a cook-key change fills its own texture cache, and that
+run drew the road white (21 textures failed). The second run was right. Take comparison
+shots from a warm shot cache.
+
+### After merging main (shading parity, 2026-12-05)
+
+Main's shading parity added the effect kind, the leaves mask, `add_ambient`, specular and
+shininess to a streamed material. They all come from the parsed `.mat`, so the cooked blob
+already carries them: `material_info_of` builds the same record from the blob, and the
+leaves masks join the base textures in one grouped batch. Checked again on the merge
+(`fe868fc`), main at `5ee0513` as "before", under load, one run each unless said:
+
+- Game archive file reads while the sectors load: 5,639 on main, 0 after (two runs with the
+  sector cache warm; 5,851 grouped pack reads). A third run made 7,864 archive reads because
+  the shared sector cache had been rewritten by another session and all 14 sectors were
+  built again: the sector builder reads the archives, the material path still made none.
+- `ots shot` at the pose above, main against the merge: 0 pixels differ. Main against main
+  on the same minute: 213 pixels.
+- Streamed shot, main against the merge: 196 pixels (largest 30) and 20 pixels (largest 24)
+  in two pairs; main against main 21 pixels. One run of the merge taken on a busy minute
+  (renderer ready at 2.8 s, 491 MiB of mips on the GPU against 944) differed in 8.9 % of
+  pixels: the texture mips had not streamed in by the 1.2 s the shot is taken at.
+- `material_roundtrip`: 59,122 of 59,122 equal. `ots play --spot barstow --script --hidden`:
+  PLAY PASS, materials not in the store 0.
+
+### Sums in this document that did not agree
+
+- **Upload 527 ms against rows of 333 + 127 = 460.** 527 is the median of each run's total
+  over four main-thread scopes that do not overlap: add chunk, place chunks in the scene
+  arrays, copy to staging, GPU submit and wait. The timeline listed only the last two, and
+  medians of rows do not add up to the median of the totals. `wts-loadtrace report` now
+  prints the total and all four rows together (table above: 6 + 29 + 365 + 158 in the
+  reruns). The boot snapshot floor used 460; with 527 the warm floor is 1,855 ms and the
+  ceiling 2,403 ms, not 2,470.
+- **5,674 `.mat` reads against 4,735 ranges.** Both are right and count different things:
+  5,674 material names were resolved, each with a file read. Tinted names
+  (`file.mat#rrggbb`) share a file, and two jobs sometimes resolved the same name at once,
+  so the distinct files were 4,735 (1.2 MiB of the 1.5 MiB). The report now prints both.
+- **Cold critical path 4,294 ms against 4,749 - 499 = 4,250.** 4,294 is the median of each
+  cold run's own total minus its own renderer time. The total's median and the renderer's
+  median come from different runs, so their difference is another number. The report now
+  prints the per-run saving as its own row, and the per-run figure is the one to use.
+
 ## Run it again
 
 ```
@@ -269,4 +403,6 @@ wts fly --route bench/route-load-barstow.json --no-shots --max-seconds 1.2 --sec
 wts-loadtrace purge <cook cache> <sector cache> <game folder> <wts.exe>
 wts-loadtrace probe <file> 64
 wts-loadtrace report warm w1.tsv w2.tsv w3.tsv -- cold c1.tsv c2.tsv c3.tsv
+ots diff before.png after.png diff.png
+cargo test --release -p wts-cook --test material_roundtrip -- --nocapture
 ```
