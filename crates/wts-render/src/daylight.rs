@@ -59,7 +59,7 @@ impl Profile {
 }
 
 /// A number as the unit format writes it: plain decimal, or `&` and the eight hex digits of the float's bits.
-fn number(s: &str) -> Option<f32> {
+pub(crate) fn number(s: &str) -> Option<f32> {
     let s = s.trim();
     match s.strip_prefix('&') {
         Some(hex) => u32::from_str_radix(hex, 16).ok().map(f32::from_bits),
@@ -68,7 +68,7 @@ fn number(s: &str) -> Option<f32> {
 }
 
 /// A scalar or a `(a, b, c)` tuple; `None` for text.
-fn numbers(s: &str) -> Option<Vec<f32>> {
+pub(crate) fn numbers(s: &str) -> Option<Vec<f32>> {
     let s = s.trim();
     let inner = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(s);
     inner.split(',').map(number).collect()
@@ -84,8 +84,13 @@ pub struct Climate {
 impl Climate {
     /// Reads `def/climate/<climate>/nice.sii`. Empty when the file is not there.
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
+        Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"))
+    }
+
+    /// Reads any climate `.sii` file (`nice.sii` or `bad.sii`). Empty when the file is not there.
+    pub fn load_file(vfs: &Vfs, path: &str) -> Self {
         let mut profiles = Vec::new();
-        for u in units(vfs, &format!("def/climate/{climate}/nice.sii")) {
+        for u in units(vfs, path) {
             if u.kind != "sun_profile" {
                 continue;
             }
@@ -189,18 +194,45 @@ pub struct Daylight {
     pub stars: f32,
     /// Added to the ambient light on surfaces at night, in place of street lamp pools.
     pub lamp_fill: [f32; 3],
+    pub grade: Grade,
+}
+
+/// What the climate file says about exposure and colour after the light is worked out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grade {
+    /// Lowest and highest exposure the picture may settle at: `min_scale` and `max_scale`
+    /// times `target_gray`.
+    pub bounds: [f32; 2],
+    /// How far the meter moves the exposure: 1 by day, 0 once it is dark (the night value is fitted).
+    pub weight: f32,
+    /// `bright_adaptation_speed`, `dark_adaptation_speed`.
+    pub adapt: [f32; 2],
+    /// `color_saturation`.
+    pub saturation: f32,
+}
+
+impl Default for Grade {
+    /// No meter, colours as they are.
+    fn default() -> Self {
+        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0 }
+    }
 }
 
 impl Daylight {
-    /// The light at a clock hour. `lamps_on` is the sun elevation under which lamps are lit.
+    /// The light at a clock hour using the default clear-weather variant.
     pub fn at(c: &Climate, hours: f32, lamps_on: f32) -> Self {
+        Self::at_variant(c, hours, lamps_on, VARIANT)
+    }
+
+    /// The light at a clock hour and array variant. `lamps_on` is the sun elevation under which lamps are lit.
+    pub fn at_variant(c: &Climate, hours: f32, lamps_on: f32, variant: usize) -> Self {
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
         let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
         let around = c.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
-            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, VARIANT), b.get(key, VARIANT));
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
             std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
         };
         let mix1 = |key: &str| mix3(key)[0];
@@ -222,7 +254,8 @@ impl Daylight {
         let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
-        let natural = adapted * mix1("target_gray").max(0.01);
+        let gray = mix1("target_gray").max(0.01);
+        let natural = adapted * gray;
         let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
@@ -245,6 +278,12 @@ impl Daylight {
             sky_top,
             lamp_fill,
             stars,
+            grade: Grade {
+                bounds: [lo * gray, hi * gray],
+                weight: if hi > lo { 1.0 - dark } else { 0.0 },
+                adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
+                saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
+            },
         }
     }
 }

@@ -13,7 +13,7 @@ use wts_render::overlay::{LineView, Overlay, TextBuf};
 
 /// The route's color. The game's files have no entry for it (`/def/map_data.sii`
 /// colors roads only); stock draws its route line red.
-const COLOR: [u8; 4] = [226, 48, 40, 255];
+pub const COLOR: [u8; 4] = [226, 48, 40, 255];
 /// Line pieces drawn at most in one map.
 const MAX_PIECES: usize = 2400;
 
@@ -74,6 +74,16 @@ pub fn row(out: &mut TextBuf<64>) -> bool {
             None => false,
         },
         Err(_) => false,
+    }
+}
+
+/// The shown route for another painter (the cab GPS screen, gps.rs): its points, the segment
+/// the truck is on when the line is still drawn, and the destination.
+pub fn with_line(f: &mut dyn FnMut(&[[f32; 2]], Option<usize>, [f64; 2])) {
+    if let Ok(g) = SHOWN.try_lock()
+        && let Some(s) = g.as_ref()
+    {
+        f(&s.line.pts, s.show_line.then_some(s.segment), s.target);
     }
 }
 

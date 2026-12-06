@@ -49,9 +49,12 @@ mod flares;
 mod maplights;
 mod parity;
 mod pick;
+mod save;
 mod shot;
+mod spikes;
 mod ui;
 mod logo;
+mod weather;
 mod worldmap;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";

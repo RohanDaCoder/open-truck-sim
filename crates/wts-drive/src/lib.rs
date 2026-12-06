@@ -29,4 +29,4 @@ mod wheels;
 pub use collision::{CollisionView, CollisionWorld, Hit, SectorCollision};
 pub use data::{TrailerChoice, TrailerSpec, TruckChoice, TruckSpec, trailer_wheel_part};
 pub use state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
-pub use truck::{FrameClock, MAX_STEPS_PER_FRAME, Range, SUBSTEPS, SteeringMode, TICK_HZ, Truck, Tuning};
+pub use truck::{FrameClock, MAX_STEPS_PER_FRAME, Range, ResumeState, SUBSTEPS, SteeringMode, TICK_HZ, Truck, Tuning};

@@ -8,7 +8,7 @@
 //! (`/vehicle/truck/share/dashboard.tobj`, the word "DASHBOARD"); the game draws its UI over
 //! it. Here the layout is painted with `cpu_ui.rs`, at twice the layout size and reduced, and
 //! swapped into the texture the screen material uses (`Renderer::replace_texture`) when a
-//! shown value changes, at most four times a second.
+//! shown value changes, at most four times a second. The painting runs on a job.
 //!
 //! Widgets and their text come from the game's files: each `text_common` has a `value` and a
 //! `look_template` (`/ui/template/dashboard_text.<truck>.sii`, `%0` and `%1` are the value's
@@ -24,7 +24,7 @@
 //! service warning are not drawn.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wts_cook::CookedTexture;
 use wts_cook::blob::path_hash;
@@ -80,19 +80,27 @@ struct Widget {
     layer: i32,
 }
 
-pub struct Dash {
+/// What a paint needs; it runs on a job, one at a time.
+struct Painter {
     ui: Ui,
     widgets: Vec<Widget>,
     templates: HashMap<String, String>,
     size: (usize, usize),
     page: usize,
+    dump: Option<String>,
+}
+
+pub struct Dash {
+    painter: Arc<Mutex<Painter>>,
     /// Distance driven since the first call, metres, and the time of the last call.
     driven: f64,
     last_time: f64,
+    /// The values of the last paint asked for, one per line, and this frame's.
     last_key: String,
+    key: String,
     sent_at: f64,
-    pending: Option<std::sync::Arc<CookedTexture>>,
-    dump: Option<String>,
+    painting: Option<wts_jobs::Handle<Arc<CookedTexture>>>,
+    pending: Option<Arc<CookedTexture>>,
 }
 
 /// Quantities from the simulation.
@@ -133,70 +141,82 @@ impl Dash {
                 }
             })
             .collect();
-        Some(Dash { ui: Ui::default(), widgets, templates, size, page, driven: 0.0, last_time: f64::NAN, last_key: String::new(), sent_at: f64::NEG_INFINITY, pending: None, dump: std::env::var("OTS_DASH_DUMP").ok() })
+        let painter = Painter { ui: Ui::default(), widgets, templates, size, page, dump: std::env::var("OTS_DASH_DUMP").ok() };
+        Some(Dash { painter: Arc::new(Mutex::new(painter)), driven: 0.0, last_time: f64::NAN, last_key: String::with_capacity(64), key: String::with_capacity(64), sent_at: f64::NEG_INFINITY, painting: None, pending: None })
     }
 
-    /// Called every frame from the play loop; paints and uploads only when a shown value changed.
-    pub fn frame(&mut self, vfs: &Vfs, r: &mut Renderer, st: &TruckState, v: &Values, now: f64) {
-        if self.last_time.is_finite() {
-            self.driven += f64::from(st.speed.abs()) * (now - self.last_time).clamp(0.0, 0.5);
+    /// Called every frame from the play loop. When a shown value changed, a job paints the
+    /// screen and a later frame uploads it; the frame thread only writes the values (no
+    /// allocation while they stand). The screen is kept current from the chase camera too, so
+    /// the first frame from the seat has it.
+    pub fn frame(&mut self, vfs: &Arc<Vfs>, jobs: &wts_jobs::Jobs, r: &mut Renderer, st: &TruckState, v: &Values, now: f64, seated: bool) {
+        if seated {
+            if self.last_time.is_finite() {
+                self.driven += f64::from(st.speed.abs()) * (now - self.last_time).clamp(0.0, 0.5);
+            }
+            self.last_time = now;
         }
-        self.last_time = now;
+        if let Some(done) = self.painting.take_if(|p| p.is_done()) {
+            self.pending = Some(done.join());
+        }
         if let Some(t) = &self.pending {
+            crate::part!("dash upload");
             if r.replace_texture(key(), t) {
                 self.pending = None;
                 self.sent_at = now;
             }
             return;
         }
-        if now - self.sent_at < EVERY {
+        if self.painting.is_some() || now - self.sent_at < EVERY {
             return;
         }
-        let values = self.values(st, v);
-        let k = values.join("|");
-        if k == self.last_key {
+        self.values(st, v);
+        if self.key == self.last_key {
             return;
         }
-        self.last_key = k;
-        let mut rgba = self.paint(vfs, &values);
-        if let Some(dir) = &self.dump {
-            dump_png(dir, "dash.png", self.size, &rgba);
-        }
-        flip_rows(&mut rgba, self.size.0);
-        self.pending = Some(std::sync::Arc::new(cpu_ui::texture(self.size.0, self.size.1, rgba, LEVELS)));
+        self.last_key.clone_from(&self.key);
+        let (painter, vfs, live) = (self.painter.clone(), vfs.clone(), self.key.clone());
+        self.painting = Some(jobs.spawn_in(wts_jobs::Priority::Streaming, move || {
+            wts_trace::zone!("dash paint");
+            let mut p = painter.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rgba = p.paint(&vfs, &live);
+            if let Some(dir) = &p.dump {
+                dump_png(dir, "dash.png", p.size, &rgba);
+            }
+            flip_rows(&mut rgba, p.size.0);
+            Arc::new(cpu_ui::texture(p.size.0, p.size.1, rgba, LEVELS))
+        }));
     }
 
-    /// The text of each live widget, in a fixed order: outside temperature, odometer, gear, trip
-    /// meter, engine hours, compass, clock.
-    fn values(&self, st: &TruckState, v: &Values) -> Vec<String> {
-        let miles = self.driven / 1609.344;
+    /// Writes the text of each live widget to `self.key`, one per line in a fixed order:
+    /// outside temperature, odometer, gear, trip meter, engine hours, compass, clock.
+    fn values(&mut self, st: &TruckState, v: &Values) {
+        use std::fmt::Write;
+        let miles = (self.driven / 1609.344) as u64;
         let q = glam::Quat::from_array(st.orientation);
         let fwd = q * glam::Vec3::NEG_Z;
         let heading = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
         let compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((heading + 22.5) / 45.0) as usize % 8];
-        let gear = match st.gear {
-            0 => "N".to_string(),
-            g if g < 0 => "R".to_string(),
-            g => format!("A{g}"),
+        let k = &mut self.key;
+        k.clear();
+        let _ = write!(k, "70|F\n{miles}\n");
+        let _ = match st.gear {
+            0 => k.write_str("N"),
+            g if g < 0 => k.write_str("R"),
+            g => write!(k, "A{g}"),
         };
         // Without a running clock the world stands at 1 pm, as the route advisor shows it.
-        let clock = Some(v.hours.unwrap_or(13.0)).map_or(String::new(), |h| {
-            let m = (h.rem_euclid(24.0) * 60.0).round() as u32 % 1440;
-            let (hh, mm) = (m / 60, m % 60);
-            format!("{}:{:02}", if hh % 12 == 0 { 12 } else { hh % 12 }, mm)
-        });
-        vec![
-            "70|F".to_string(),
-            format!("{}", miles as u64),
-            gear,
-            format!("{}|mi", miles as u64),
-            "0|hrs".to_string(),
-            compass.to_string(),
-            clock,
-        ]
+        let m = (v.hours.unwrap_or(13.0).rem_euclid(24.0) * 60.0).round() as u32 % 1440;
+        let (hh, mm) = (m / 60, m % 60);
+        let _ = write!(k, "\n{miles}|mi\n0|hrs\n{compass}\n{}:{mm:02}", if hh % 12 == 0 { 12 } else { hh % 12 });
     }
+}
 
-    fn paint(&mut self, vfs: &Vfs, live: &[String]) -> Vec<u8> {
+impl Painter {
+    /// `live` is [`Dash::values`]' text.
+    fn paint(&mut self, vfs: &Vfs, live: &str) -> Vec<u8> {
+        let mut lines = live.split('\n');
+        let live: [Option<&str>; 7] = std::array::from_fn(|_| lines.next());
         let mut canvas = Canvas::new((DESIGN[0] * SUPER) as usize, (DESIGN[1] * SUPER) as usize);
         canvas.clear([0, 0, 0, 255]);
         let page = format!("display{}", self.page);
@@ -211,16 +231,16 @@ impl Dash {
         for i in order {
             let w = &self.widgets[i];
             let live_text = match w.name.as_str() {
-                "outtemp" => live.first(),
-                "odometer" => live.get(1),
-                "gear" => live.get(2),
-                "tripmeter" => live.get(3),
-                "runhours" => live.get(4),
-                "compass" => live.get(5),
-                "clock" => live.get(6),
+                "outtemp" => live[0],
+                "odometer" => live[1],
+                "gear" => live[2],
+                "tripmeter" => live[3],
+                "runhours" => live[4],
+                "compass" => live[5],
+                "clock" => live[6],
                 _ => None,
             };
-            let src = match (&w.template, live_text.or(w.value.as_ref())) {
+            let src = match (&w.template, live_text.or(w.value.as_deref())) {
                 (Some(t), Some(value)) => {
                     let mut parts = value.split('|');
                     let (a, b) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -250,7 +270,7 @@ pub(crate) fn dump_png(dir: &str, name: &str, size: (usize, usize), rgba: &[u8])
 
 /// Reverses the rows. The screen mesh's texture coordinates run bottom up, the way the game's
 /// own render target for the screen is laid out, so the picture goes to the texture upside down.
-fn flip_rows(rgba: &mut [u8], w: usize) {
+pub(crate) fn flip_rows(rgba: &mut [u8], w: usize) {
     let row = w * 4;
     let rows = rgba.len() / row;
     for y in 0..rows / 2 {

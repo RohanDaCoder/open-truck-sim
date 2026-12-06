@@ -94,20 +94,35 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>) -> Result<Vec<u8>> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool) -> Result<Vec<u8>> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
-    if let Some(h) = hours {
-        let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
-        let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
-        let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
-        let s = climate.sky_at(h, dl.exposure);
-        let mut sky_cache = wts_render::sky::SkyCache::new(2048);
-        let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
-        r.set_daylight(Some(dl));
-        r.set_sky(sky);
+    let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
+    let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
+    let mut sky_cache = wts_render::sky::SkyCache::new(2048);
+    match hours {
+        Some(h) => {
+            let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
+            let s = climate.sky_at(h, dl.exposure);
+            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+            r.set_daylight(Some(dl));
+            r.set_sky(sky);
+        }
+        // As `ots play` without a clock (daynight.rs): the fixed 1:00 pm light under the game's
+        // sky, with the exposure bounds and saturation the climate file gives for that hour.
+        None if !climate.is_empty() => {
+            let s = climate.sky_at(13.0, 0.165);
+            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+            r.set_sky(sky);
+            r.set_fixed_grade(Some(wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade));
+        }
+        None => {}
     }
+    let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
+    let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
+    weather.init_gpu(&world.vfs, &mut r);
+    weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
     r.set_scene(&flat)?;
     // The first frame warms the pipelines and drains pending skybox uploads.
     for _ in 0..4 {
@@ -116,7 +131,13 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
             break;
         }
     }
-    r.render(cam)?;
+    // A still: the exposure settles on the picture at once (each frame metered from the one before).
+    r.set_meter_snap(true);
+    for _ in 0..4 {
+        r.render(cam)?;
+    }
+    let (level, exposure) = r.metered();
+    println!("  meter: level {level:.3}, exposure {exposure:.4}");
     r.read_rgba()
 }
 
@@ -393,6 +414,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
     let score_only = flag(&mut args, "--score-only");
     let ours_only = flag(&mut args, "--ours-only") || score_only;
+    let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
@@ -442,7 +464,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let cam = camera(&file, spot, &pose)?;
             if let Some(world) = &world {
                 let t = Instant::now();
-                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours)?;
+                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain)?;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
             }

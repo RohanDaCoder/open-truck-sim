@@ -175,6 +175,11 @@ pub(super) struct Args {
 }
 
 impl Args {
+    /// Builds job selection from a loaded save file (`save` hook).
+    pub fn from_save(city: String, seed: u64, offer: usize) -> Self {
+        Self { n: offer, city: city_token(&city), seed }
+    }
+
     /// Takes `--job N` and `--seed S`. With a job, `--city` names whose
     /// offers `N` counts in (Barstow without it) and no longer where the truck starts.
     pub fn take(args: &mut Vec<String>, city: Option<String>) -> Result<(Option<Args>, Option<String>)> {
@@ -210,11 +215,16 @@ struct TrailerFiles {
 
 pub(super) struct Job {
     graph: Arc<Graph>,
+    city: String,
+    seed: u64,
+    offer: usize,
     pub cargo_kg: f32,
     /// Where the truck starts so the trailer stands in the pick-up place, and its direction.
     pub start: ([f64; 3], [f64; 2]),
     summary: String,
     dest_name: String,
+    dest_city: String,
+    dest_company: String,
     pay: f64,
     planned_m: f64,
     /// The destination's unloading places, and the one the route leads to.
@@ -322,10 +332,15 @@ impl Job {
         );
         let mut job = Job {
             graph: graph.clone(),
+            city: a.city,
+            seed: a.seed,
+            offer: a.n,
             cargo_kg,
             start,
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),
+            dest_city: dest.city.clone(),
+            dest_company: dest.company.clone(),
             pay: o.pay,
             planned_m: o.road_m,
             dest_at: aim.map_or(dest.position, |s| s.position),
@@ -387,6 +402,58 @@ impl Job {
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
     pub fn take_hitch(&mut self) -> bool {
         std::mem::take(&mut self.hitch)
+    }
+
+    /// Snapshots active job & destination metadata for saving (`save` hook).
+    pub fn save_info(&self) -> (crate::save::JobSave, crate::save::DestinationSave) {
+        let stage = match self.stage {
+            Stage::Driving => "driving",
+            Stage::Arrived => "arrived",
+            Stage::Parked => "parked",
+            Stage::Delivered => "delivered",
+        };
+        (
+            crate::save::JobSave {
+                city: self.city.clone(),
+                seed: self.seed,
+                offer: self.offer,
+                stage: stage.into(),
+                driven_m: self.driven_m,
+            },
+            crate::save::DestinationSave {
+                name: self.dest_name.clone(),
+                city: Some(self.dest_city.clone()),
+                company: Some(self.dest_company.clone()),
+                position: self.dest_at,
+            },
+        )
+    }
+
+    /// Restores job progress & re-routes from a loaded save's truck position (`save` hook).
+    pub fn restore_from_save(&mut self, jobs: &Jobs, truck_pos: [f64; 3], saved: &crate::save::JobSave) {
+        self.stage = match saved.stage.as_str() {
+            "arrived" => Stage::Arrived,
+            "parked" => Stage::Parked,
+            "delivered" => Stage::Delivered,
+            _ => Stage::Driving,
+        };
+        self.driven_m = saved.driven_m;
+        self.last_at = Some(truck_pos);
+        if self.stage == Stage::Driving {
+            if self.script {
+                self.leg = Leg::Road;
+            }
+            self.search(jobs, None, truck_pos);
+        } else {
+            self.pending = None;
+            self.line = None;
+            shown::hide_line();
+            if self.stage == Stage::Arrived {
+                crate::hud::notice_fmt(format_args!("{}: park the trailer in the unloading place", self.dest_name));
+            } else if self.stage == Stage::Parked {
+                crate::hud::notice("Parked: uncouple the trailer (H)");
+            }
+        }
     }
 
     /// The scripted run's controls for this frame.

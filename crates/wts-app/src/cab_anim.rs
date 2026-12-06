@@ -48,6 +48,10 @@ enum Source {
     Parking,
     /// Light switch (key L: parking lights and low beam).
     Lights,
+    /// Windshield wiper sweep phase (0 parked .. 0.5 outer .. 1 parked).
+    Wiper,
+    /// Wiper stalk position (0 off .. 1 fast).
+    WiperStick,
     /// A fixed value in the gauge's own unit: the sim has no such quantity yet.
     Fixed(f32),
 }
@@ -62,6 +66,8 @@ const DRIVEN: &[(&str, Source)] = &[
     ("button_parking_brake", Source::Parking),
     ("parking_stick_anim", Source::Parking),
     ("lights_anim", Source::Lights),
+    ("wiper_anim", Source::Wiper),
+    ("wiper_stick_anim", Source::WiperStick),
     // Placeholders, stated in docs/truck-model.md: a full tank, 8.3 bar (120 psi) of air,
     // a warm engine (85 C water, 95 C oil, 3.1 bar oil), 14 V, a 60 C differential.
     ("fuel_anim", Source::Fixed(1.0)),
@@ -92,6 +98,7 @@ struct Track {
 pub(crate) struct Cab {
     /// The interior model's frame in the truck's.
     place: (Vec3, Mat3),
+    bone_names: Vec<String>,
     parent: Vec<Option<usize>>,
     /// Each bone's bind pose relative to its parent, and the inverse of its bind pose in the model.
     bind_local: Vec<Affine3A>,
@@ -120,6 +127,8 @@ pub(crate) struct Cab {
     parking: bool,
     /// `steer=0.5`: the wheel is drawn at that input (-1 to 1, 1 = full right) whatever the driver does.
     forced_steer: Option<f32>,
+    wiper_phase: f32,
+    wiper_stick: f32,
 }
 
 fn text(u: &Unit, key: &str) -> Option<String> {
@@ -131,25 +140,25 @@ fn number(u: &Unit, key: &str) -> Option<f32> {
 }
 
 /// A stored bone matrix (row by row, translation in the last column) as a transform.
-fn affine(m: &[f32; 16]) -> Affine3A {
+pub(super) fn affine(m: &[f32; 16]) -> Affine3A {
     Affine3A::from_mat4(Mat4::from_cols_array(m).transpose())
 }
 
 /// The geometry of one bone: pieces of the model cut down to the triangles that ride it.
 #[derive(Default)]
-struct Cut {
-    material: u32,
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    colors: Vec<[u8; 4]>,
-    uv1: Vec<[f32; 2]>,
-    uv2: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+pub(super) struct Cut {
+    pub(super) material: u32,
+    pub(super) positions: Vec<[f32; 3]>,
+    pub(super) normals: Vec<[f32; 3]>,
+    pub(super) uvs: Vec<[f32; 2]>,
+    pub(super) colors: Vec<[u8; 4]>,
+    pub(super) uv1: Vec<[f32; 2]>,
+    pub(super) uv2: Vec<[f32; 2]>,
+    pub(super) indices: Vec<u32>,
 }
 
 /// Cuts the model by bone. Returns bone -> pieces, and how many triangles had vertices on more than one bone.
-fn cut(model: &Model) -> (BTreeMap<usize, Vec<Cut>>, usize) {
+pub(super) fn cut(model: &Model) -> (BTreeMap<usize, Vec<Cut>>, usize) {
     let mut out: BTreeMap<usize, Vec<Cut>> = BTreeMap::new();
     let mut shared = 0;
     for p in &model.pieces {
@@ -324,6 +333,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
     }
     Ok(Cab {
         place: (pos, basis),
+        bone_names: model.bones.iter().map(|b| b.name.clone()).collect(),
         parent: model.bones.iter().map(|b| b.parent).collect(),
         bind_inverse: model.bones.iter().map(|b| affine(&b.matrix_inverse)).collect(),
         local: bind_local.clone(),
@@ -340,10 +350,26 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
         camera,
         parking,
         forced_steer,
+        wiper_phase: 0.0,
+        wiper_stick: 0.0,
     })
 }
 
 impl Cab {
+    pub(super) fn set_wipers(&mut self, phase: f32, stick: f32) {
+        self.wiper_phase = phase;
+        self.wiper_stick = stick;
+    }
+
+    pub(super) fn bone_index(&self, name: &str) -> Option<usize> {
+        self.bone_names.iter().position(|n| n == name)
+    }
+
+    pub(super) fn bone_truck_pose(&self, bone: usize) -> (Vec3, Mat3) {
+        let w = self.world[bone];
+        (self.place.0 + self.place.1 * Vec3::from(w.translation), self.place.1 * Mat3::from(w.matrix3))
+    }
+
     /// The test camera, if `OTS_CAB_TEST` names one: the eye in the truck's frame, the vertical angle and the pitch down.
     pub(super) fn test_camera(&self, eye: &mut Vec3, fov: &mut f32, pitch_down: &mut f32) {
         if let Some([x, y, z, f, p]) = self.camera {
@@ -360,6 +386,8 @@ impl Cab {
             Some(Source::BrakePedal) => t.range.0 + state.brake.clamp(0.0, 1.0) * (t.range.1 - t.range.0),
             Some(Source::Parking) => return f32::from(u8::from(self.parking || state.flags & 2 != 0)),
             Some(Source::Lights) => return f32::from(u8::from(lights)),
+            Some(Source::Wiper) => return self.wiper_phase.clamp(0.0, 1.0),
+            Some(Source::WiperStick) => return self.wiper_stick.clamp(0.0, 1.0),
             Some(Source::Fixed(v)) => v,
         };
         ((value - t.range.0) / (t.range.1 - t.range.0).max(1e-6)).clamp(0.0, 1.0)
@@ -405,6 +433,7 @@ impl Cab {
     /// test switch wants a picture of this frame.
     pub(super) fn frame(&mut self, r: &mut Renderer, state: &TruckState, lights: bool, seated: bool, time_s: f64) -> bool {
         wts_trace::span!("cab instruments");
+        let _part = crate::spikes::Part::new("cab instruments");
         let t0 = self.log.map(|_| std::time::Instant::now());
         if seated {
             self.pose(state, lights);

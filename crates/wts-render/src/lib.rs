@@ -34,7 +34,9 @@ pub mod mirrors;
 pub mod movers;
 pub mod present;
 pub mod ctx;
+pub mod glass_drops;
 pub mod gpu_types;
+pub mod meter;
 pub mod occlusion;
 pub mod overlay;
 pub mod scene;
@@ -44,6 +46,7 @@ pub mod sparse;
 pub mod timing;
 pub mod view;
 pub mod vram;
+pub mod weather;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -233,6 +236,10 @@ struct Pipes {
     sky: vk::Pipeline,
     /// Lamp flares: additive quads, depth tested, after everything else.
     flare: vk::Pipeline,
+    /// Falling rain streaks: alpha-blended quads, depth tested, before flares.
+    rain: vk::Pipeline,
+    /// Windshield raindrops: alpha-blended quads on glass panes, before flares.
+    glass_drops: vk::Pipeline,
     shadow: vk::Pipeline,
     /// Depth only, for cut-out materials in the camera view.
     prepass: vk::Pipeline,
@@ -345,6 +352,8 @@ pub struct Renderer {
     sun: Vec3,
     /// Light of the time of day; `None` is the fixed 1:00 pm frame.
     daylight: Option<daylight::Daylight>,
+    /// Weather state (wetness, rain streaks, overcast shadow scale).
+    weather: weather::WeatherState,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
@@ -355,9 +364,17 @@ pub struct Renderer {
     vehicle_light_n: u32,
     /// Flare quads of the coming frames; see `set_flares`.
     flares: Vec<daylight::Flare>,
+    /// Windshield raindrops (`glass_drops.rs`): count in `glass_drop_buf`.
+    glass_drop_n: u32,
+    glass_drop_buf: Buf,
     /// See `set_lamps`.
     lamps: [f32; 4],
     readback: Buf,
+    /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
+    meter: meter::Meter,
+    exposure_used: f32,
+    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame, when given.
+    fixed_grade: Option<daylight::Grade>,
     frame_ubo: Buf,
     queries: vk::QueryPool,
     cb: vk::CommandBuffer,
@@ -630,6 +647,7 @@ impl Renderer {
             )?
         };
         let readback = ctx.buffer(u64::from(w * h * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "readback")?;
+        let meter = meter::Meter::new(ctx.buffer(u64::from(meter::GRID.0 * meter::GRID.1 * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "meter")?, w, h);
         let frame_ubo = ctx.buffer(size_of::<Frame>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "frame")?;
         let queries = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(STAMPS), None)? };
         let cb = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0] };
@@ -662,12 +680,14 @@ impl Renderer {
         stats_buf.mapped()[..mirrors::COUNTS_BYTES as usize].fill(0);
         let mut chunk_buf = ctx.buffer(u64::from(MAX_CHUNKS) * 16, storage, MemoryLocation::CpuToGpu, "chunk offsets")?;
         chunk_buf.mapped()[..(MAX_CHUNKS * 16) as usize].fill(0);
+        let mut glass_drop_buf = ctx.buffer((glass_drops::MAX_GLASS_DROPS * std::mem::size_of::<glass_drops::GlassDrop>()) as u64, storage, MemoryLocation::CpuToGpu, "glass drops")?;
+        glass_drop_buf.mapped().fill(0);
         let staging = ctx.buffer(STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "staging")?;
 
         let tex_slots = ctx.max_textures.min(TEX_SLOTS_MAX);
         let sizes = [
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 10 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 11 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots },
@@ -693,14 +713,20 @@ impl Renderer {
             shadow_ready: false,
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
+            weather: weather::WeatherState::default(),
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
             vehicle_lights: [daylight::MapLight::default(); gpu_types::MAX_VEHICLE_LIGHTS],
             vehicle_light_n: 0,
             flares: Vec::with_capacity(gpu_types::MAX_FLARES),
+            glass_drop_n: 0,
+            glass_drop_buf,
             lamps: [0.0; 4],
             readback,
+            meter,
+            exposure_used: EXPOSURE,
+            fixed_grade: None,
             frame_ubo,
             queries,
             cb,
@@ -891,7 +917,7 @@ impl Renderer {
     fn write_buffer_descriptors(&self) {
         let info = |b: vk::Buffer| [vk::DescriptorBufferInfo::default().buffer(b).range(vk::WHOLE_SIZE)];
         let ubo = info(self.frame_ubo.buf);
-        let mut ssbos: [(u32, [vk::DescriptorBufferInfo; 1]); 10] = [(0, info(vk::Buffer::null())); 10];
+        let mut ssbos: [(u32, [vk::DescriptorBufferInfo; 1]); 11] = [(0, info(vk::Buffer::null())); 11];
         let mut n = 0;
         for a in 0..8 {
             if let Some(binding) = ARENA_BINDING[a] {
@@ -902,15 +928,16 @@ impl Renderer {
         ssbos[7] = (8, info(self.cmds.buf));
         ssbos[8] = (9, info(self.counts.buf));
         ssbos[9] = (12, info(self.chunk_buf.buf));
+        ssbos[10] = (13, info(self.glass_drop_buf.buf));
         let samp = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
         let shadow_info = [vk::DescriptorImageInfo::default().sampler(self.shadow_sampler).image_view(self.shadow.view).image_layout(vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL)];
-        let mut writes = [vk::WriteDescriptorSet::default(); 13];
+        let mut writes = [vk::WriteDescriptorSet::default(); 14];
         writes[0] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo);
         for (i, (binding, info)) in ssbos.iter().enumerate() {
             writes[1 + i] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(*binding).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(info);
         }
-        writes[11] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(10).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&samp);
-        writes[12] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(11).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&shadow_info);
+        writes[12] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(10).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&samp);
+        writes[13] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(11).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&shadow_info);
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
     }
 
@@ -923,8 +950,9 @@ impl Renderer {
         bindings.push(n(10, vk::DescriptorType::SAMPLER, vk::ShaderStageFlags::FRAGMENT));
         bindings.push(n(11, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, vk::ShaderStageFlags::FRAGMENT));
         bindings.push(n(12, ssbo, all));
-        bindings.push(n(13, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
-        let mut flags = vec![vk::DescriptorBindingFlags::empty(); 13];
+        bindings.push(n(13, ssbo, all));
+        bindings.push(n(14, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
+        let mut flags = vec![vk::DescriptorBindingFlags::empty(); 14];
         let uab_flag = if uab { vk::DescriptorBindingFlags::UPDATE_AFTER_BIND } else { vk::DescriptorBindingFlags::empty() };
         flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT | uab_flag);
         let layout_flags = if uab { vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL } else { vk::DescriptorSetLayoutCreateFlags::empty() };
@@ -950,13 +978,19 @@ impl Renderer {
         let task = shader(d, spv!("draw.task"))?;
         let meshm = shader(d, spv!("draw.mesh"))?;
         let frag = shader(d, spv!("draw.frag"))?;
+        // Opaque variant: the same shader with early depth tests declared. Measuring: WTS_AB 16 puts
+        // the shader as it was before the opaque pass lost its discards on every pass.
+        let frag_early = shader(d, spv!("draw_early.frag"))?;
+        let frag_old = shader(d, spv!("draw_old.frag"))?;
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
         // Set for the flare pipeline alone: the blend adds, and nothing is pulled in depth.
         let additive = std::cell::Cell::new(false);
+        let no_bias = std::cell::Cell::new(false);
         let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool, shadow: bool, compare: vk::CompareOp, color_write: bool| -> Result<vk::Pipeline> {
             let additive = additive.get();
+            let pull_bias = blend && !additive && !no_bias.get();
             let formats = [COLOR];
             let mut rendering = vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH);
             if !shadow {
@@ -964,7 +998,7 @@ impl Renderer {
             }
             // Reverse-Z: a positive bias means closer. Decals come toward the camera;
             // shadow casters go away from the sun.
-            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (DECAL_BIAS, DECAL_SLOPE) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
+            let (bias, slope) = if pull_bias { (DECAL_BIAS, DECAL_SLOPE) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
@@ -973,7 +1007,7 @@ impl Renderer {
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0)
-                .depth_bias_enable(blend || shadow)
+                .depth_bias_enable(pull_bias || shadow)
                 .depth_bias_constant_factor(bias)
                 .depth_bias_slope_factor(slope);
             let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -1036,6 +1070,34 @@ impl Renderer {
             true,
         )?;
         additive.set(false);
+        let (rain_v, rain_f) = (shader(d, spv!("rain.vert"))?, shader(d, spv!("rain.frag"))?);
+        let rain = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(rain_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(rain_f).name(c"main"),
+            ],
+            false,
+            true,
+            true,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
+        let (gd_v, gd_f) = (shader(d, spv!("glass_drops.vert"))?, shader(d, spv!("glass_drops.frag"))?);
+        no_bias.set(true);
+        let glass_drops = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(gd_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(gd_f).name(c"main"),
+            ],
+            false,
+            true,
+            true,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
+        no_bias.set(false);
         let shadow_f = shader(d, spv!("shadow.frag"))?;
         let (shadow, prepass) = {
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
@@ -1056,7 +1118,7 @@ impl Renderer {
             let value = (pass as u32).to_le_bytes();
             let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
             let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
-            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main").specialization_info(&spec);
+            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(if ab() & 16 != 0 { frag_old } else if pass == 0 { frag_early } else { frag }).name(c"main").specialization_info(&spec);
             let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
                 vec![
                     vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::TASK_EXT).module(task).name(c"main"),
@@ -1070,11 +1132,11 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f] {
+            for m in [cull_m, vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, flare, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, cull, sky, flare, rain, glass_drops, shadow, prepass, draw })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1187,7 +1249,7 @@ impl Renderer {
 
     fn tex_write_descriptor(&self, slot: u32, view: vk::ImageView) {
         let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(13).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
+        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(14).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
         unsafe { self.ctx.device.update_descriptor_sets(&write, &[]) };
     }
 
@@ -2098,6 +2160,20 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
+            if self.weather.rain_intensity > 0.01 && self.weather.rain_tex != NO_TEXTURE {
+                // Rain streaks before additive flares, depth tested against the scene.
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.rain);
+                d.cmd_draw(cb, 6, 2048, 0, 0);
+                binds.pipelines += 1;
+                binds.direct_draws += 1;
+            }
+            if self.glass_drop_n > 0 {
+                // Windshield raindrops: depth tested against wipers and A-pillars, zero depth write.
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.glass_drops);
+                d.cmd_draw(cb, 6, self.glass_drop_n, 0, 0);
+                binds.pipelines += 1;
+                binds.direct_draws += 1;
+            }
             if !self.flares.is_empty() {
                 // Lamp flares last: they add to whatever is behind them.
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.flare);
@@ -2118,6 +2194,8 @@ impl Renderer {
                 (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
                 (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
             );
+            // The light meter's grid of this frame (meter.rs).
+            d.cmd_copy_image_to_buffer(cb, self.color.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.meter.buf.buf, &self.meter.regions);
             // Draw and triangle counts of this frame, for `frame_stats`.
             d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(mirrors::COUNTS_BYTES)]);
             d.end_command_buffer(cb)?;
@@ -2181,6 +2259,19 @@ impl Renderer {
             flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
             flare_uv: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.uv)),
             flare_col: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [f.color[0], f.color[1], f.color[2], f.pull])),
+            weather: [self.weather.wetness, self.weather.rain_intensity, self.weather.specular_strength, self.weather.env_strength],
+            weather2: [
+                self.weather.time_s,
+                self.weather.shadow_strength,
+                f32::from_bits(
+                    if self.tex.get(self.weather.rain_tex as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq) {
+                        self.weather.rain_tex
+                    } else {
+                        NO_TEXTURE
+                    },
+                ),
+                self.weather.rain_alpha,
+            ],
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_hi: [hx, hy, hz, 0.0],
@@ -2191,11 +2282,11 @@ impl Renderer {
             horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
             zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
-            flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
+            flags: [u32::from(self.mesh), debug_view() | (ab() & 1) << 16, self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
-            sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
-            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
+            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
@@ -2235,6 +2326,65 @@ impl Renderer {
             self.casc_valid = 0;
         }
         self.daylight = d;
+    }
+
+    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame (no clock).
+    pub fn set_fixed_grade(&mut self, g: Option<daylight::Grade>) {
+        self.fixed_grade = g;
+    }
+
+    /// Stills: the exposure jumps to each frame's level instead of following it over time.
+    pub fn set_meter_snap(&mut self, on: bool) {
+        self.meter.snap = on;
+    }
+
+    /// The scene-linear level the meter read in the last frame, and the exposure that frame used.
+    pub fn metered(&self) -> (f32, f32) {
+        (self.meter.seen(), self.exposure_used)
+    }
+
+    fn grade(&self) -> daylight::Grade {
+        match &self.daylight {
+            Some(d) => d.grade,
+            None => self.fixed_grade.unwrap_or_default(),
+        }
+    }
+
+    /// The exposure of the coming frame: the hour's own value, moved towards what the meter asks
+    /// for inside the game file's bounds by day (meter.rs). Env `WTS_EXPOSURE` overrides it.
+    fn exposure_now(&self) -> f32 {
+        if let Some(e) = exposure_override() {
+            return e;
+        }
+        let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
+        let g = self.grade();
+        match self.meter.exposure(g.bounds[0], g.bounds[1]) {
+            Some(m) if g.weight > 0.0 && g.bounds[1] > g.bounds[0] && meter_on() => (base.ln() + (m.ln() - base.ln()) * g.weight).exp(),
+            _ => base,
+        }
+    }
+
+    /// Sets weather parameters (clear weather by default).
+    pub fn set_weather(&mut self, w: weather::WeatherState) {
+        self.weather = w;
+    }
+
+    /// Uploads windshield raindrops for the coming frame (zero allocation; empty hides them).
+    pub fn set_glass_drops(&mut self, tex_slot: u32, drops: &[glass_drops::GlassDrop]) {
+        let ready = self.tex.get(tex_slot as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq);
+        if !ready || drops.is_empty() {
+            self.glass_drop_n = 0;
+            return;
+        }
+        let n = drops.len().min(glass_drops::MAX_GLASS_DROPS);
+        let dst = self.glass_drop_buf.mapped();
+        let elem = std::mem::size_of::<glass_drops::GlassDrop>();
+        for (i, drop) in drops[..n].iter().enumerate() {
+            let mut d = *drop;
+            d.meta[1] = tex_slot;
+            dst[i * elem..(i + 1) * elem].copy_from_slice(bytemuck::bytes_of(&d));
+        }
+        self.glass_drop_n = n as u32;
     }
 
     /// Sets the headlights (at most two; a range of 0 is off).
@@ -2411,6 +2561,7 @@ impl Renderer {
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
         self.write_movers_offset(cam);
+        self.exposure_used = self.exposure_now();
         let mut frame = self.frame_data(cam, mask);
         self.mirror_frame(cam, &mut frame);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
@@ -2434,6 +2585,8 @@ impl Renderer {
         if self.frame_no % TRIM_FRAMES == 0 {
             self.trim_arenas()?;
         }
+        let adapt = self.grade().adapt;
+        self.meter.read(self.exposure_used, adapt);
         self.frame_no += 1;
         let mut stamps = [0u64; STAMPS as usize];
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
@@ -2567,6 +2720,8 @@ impl Drop for Renderer {
             d.destroy_pipeline(self.pipes.cull, None);
             d.destroy_pipeline(self.pipes.sky, None);
             d.destroy_pipeline(self.pipes.flare, None);
+            d.destroy_pipeline(self.pipes.rain, None);
+            d.destroy_pipeline(self.pipes.glass_drops, None);
             d.destroy_pipeline_layout(self.pipes.layout, None);
             d.destroy_descriptor_set_layout(self.pipes.set_layout, None);
         }
@@ -2591,11 +2746,20 @@ impl Drop for Renderer {
         if let Some(big) = self.flush_staging.take() {
             self.ctx.free_buffer(big);
         }
-        for buf in [&mut self.readback, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.staging] {
+        for buf in [&mut self.readback, &mut self.meter.buf, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.glass_drop_buf, &mut self.staging] {
             let b = std::mem::replace(buf, no_buf());
             self.ctx.free_buffer(b);
         }
     }
+}
+
+/// Measuring switches from env `WTS_AB`, read once (a sum), so one build times old against new:
+/// 1 = night-light quads are sent to the blended pass by day too (as before 2026-12-06),
+/// 16 = the fragment shader as it was before (discards in the opaque pass, no early depth).
+/// To be removed once Barstow and the night frame are timed (docs/bench-gpu.md).
+fn ab() -> u32 {
+    static AB: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *AB.get_or_init(|| std::env::var("WTS_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
 /// Debug view from env `WTS_DEBUG`, read once (1 = UV, 2 = unlit texture, 3 = material id).
@@ -2625,6 +2789,26 @@ fn exposure_override() -> Option<f32> {
     *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()))
 }
 
+/// Env `WTS_SATURATION` (testing): a number is used as it is; `file` takes the climate file's
+/// `color_saturation` (1.09 at 1:00 pm). The file's value is not applied by default: with it
+/// all twelve parity spots scored worse (mean 21.0 against 20.5), our picture being more
+/// yellow than stock already (docs/parity-set.md, "Exposure pass").
+/// `WTS_METER=0`: the hour's fixed exposure, as before the meter.
+fn saturation_override() -> Option<f32> {
+    static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("WTS_SATURATION").ok().and_then(|v| v.parse().ok()))
+}
+
+fn saturation_from_file() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
+}
+
+fn meter_on() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_METER").map_or(true, |v| v.trim() != "0"))
+}
+
 /// The fixed 1:00 pm frame as a [`daylight::Daylight`]: what is drawn when no clock is set.
 fn fixed_day(sun: Vec3) -> daylight::Daylight {
     daylight::Daylight {
@@ -2642,6 +2826,7 @@ fn fixed_day(sun: Vec3) -> daylight::Daylight {
         sky_top: [0.0; 3],
         stars: 0.0,
         lamp_fill: [0.0; 3],
+        grade: daylight::Grade::default(),
     }
 }
 

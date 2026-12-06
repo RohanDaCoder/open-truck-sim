@@ -138,3 +138,21 @@ Before calling any render or screenshot good:
   what was not checked, picture paths. No progress messages.
 - Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`); open the full frame only for a crop you need (coordinator 2026-12-05, token cost).
 - No Slack. No real names, emails or user-profile paths in files or commits.
+- Timing runs belong to the coordinator (coordinator 2026-12-06): workers never pass `--exclusive-gpu`. An exclusive
+  job runs alone and holds every job behind it for up to 10 minutes; four of them in one afternoon made a 30-job
+  queue. A worker that needs a timing names the two builds and the command in its report, and the coordinator
+  runs all pairs in one quiet window.
+- At most two GPU jobs queued per worker at a time, each answering as many questions as it can (one run with
+  `--shots`, `--thread-report` and the check together, not three runs). Compile and unit tests come first.
+- Done signal (coordinator 2026-12-06: six finished branches sat unlanded for up to an hour because the app's
+  automatic finish notes did not arrive). When you are done or blocked, do both, in this order:
+  1. Write your report to `A:/dev/world-truck-sim/run/done/<branch-name>.md` (slashes in the branch name become
+     dashes; the folder is not in git). First line: `DONE` or `BLOCKED`, the commit hash, and one sentence.
+  2. Send the session that started you one direct message with the same first line. A direct message wakes the
+     coordinator; the automatic note may not.
+- Coordinator: run `just inbox` at the start of every turn, whatever woke you. It lists every branch with work not
+  on main, how long it has waited, whether it merges cleanly, and the done notes. Land or answer anything that has
+  waited over 20 minutes before other work. Delete a done note when its branch is landed.
+- Two workers must not edit the same file in the same round. The coordinator names each worker's files in the
+  brief; `crates/wts-render/src/lib.rs` and the shaders have one owner per round, and other renderer work waits or
+  goes through that owner (2026-12-06: two finished renderer branches conflicted with two others).
