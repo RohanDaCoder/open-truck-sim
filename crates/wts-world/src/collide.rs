@@ -650,6 +650,15 @@ pub fn cache_path(builder: &SectorBuilder, id: SectorId) -> PathBuf {
     builder.cache_dir().join("collide").join(format!("sec{:+05}{:+05}.wcol", id.x, id.z))
 }
 
+/// A sector's obstacles from the disk cache alone: None when they are not
+/// there or were made from other inputs. Blocks on the read.
+pub fn load_cached(builder: &SectorBuilder, id: SectorId) -> Option<SectorCollide> {
+    let started = Instant::now();
+    let mut c = SectorCollide::from_bytes(&std::fs::read(cache_path(builder, id)).ok()?, builder.key(id))?;
+    c.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
+    Some(c)
+}
+
 /// The obstacles of a package: read from the disk cache when the sector's key
 /// matches, else built and written there. Blocks; call it from a job.
 pub fn load_or_build(builder: &SectorBuilder, pkg: &SectorPackage, vfs: &Vfs, store: &Store) -> SectorCollide {

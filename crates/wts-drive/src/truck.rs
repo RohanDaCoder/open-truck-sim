@@ -30,6 +30,8 @@ use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
 use crate::trailer::{self, Body, Trailer};
 use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+
+pub mod contact; // collision hook: the truck against world obstacles (truck/contact.rs)
 pub use crate::wheels::{STEP_US, SUBSTEPS};
 
 /// Simulation steps per second (2.1).
