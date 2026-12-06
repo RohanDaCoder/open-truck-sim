@@ -294,7 +294,7 @@ struct City {
     z: f64,
 }
 
-    token: String,
+struct Country {
     name: String,
 }
 
