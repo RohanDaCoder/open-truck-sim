@@ -41,6 +41,7 @@ const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
 const uint MAT_CABGLOW = 128u; // glow that follows the vehicle light switch (dashboard backlight)
 const uint MAT_LAMP = 64u;
+const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
@@ -84,6 +85,17 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 lamp_col[64];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
     vec4 lamp_dir[64];  // xyz direction of the cone; w cosine of the half inner angle
     vec4 lamp_amb[64];  // rgb colour sent all round; w cut range: full strength out to it (m)
+    // Mirror views (src/mirrors.rs): up to four, each with three command buckets after the cascades.
+    uvec4 mirror_n;         // x: views, y: texture slot of the mirror picture sheet, z: commands per mirror bucket,
+                            // w: bit v set = view v is drawn this frame
+    vec4 mirror_view;       // x: draw distance (m), y: smallest radius drawn (px)
+    mat4 mirror_vp[4];      // relative to the main camera, to the view's clip space
+    mat4 mirror_inv_vp[4];
+    vec4 mirror_planes[20]; // five per view, as `planes`
+    vec4 mirror_eye[4];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
+    vec4 mirror_face[4];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
+    vec4 mirror_uv[4];      // mesh UV to the picture sheet: xy scale, zw offset
+    vec4 mirror_rect[4];    // the view's part of the sheet, half a texel in: min xy, max zw
     uvec4 flare_n;      // x: flares drawn this frame
     vec4 flare_pos[256];  // lamp flares: xyz centre relative to the camera; w texture slot
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
@@ -143,13 +155,57 @@ bool shadow_visible(uint k, vec3 c, float r) {
     return all(lessThanEqual(abs(p.xy), vec2(1.0 + s)));
 }
 
+// Buckets 7.. are the mirror views: opaque, cut-out and blended for each.
+const uint MIRROR_BUCKET = 7u;
+const uint MIRROR_PASSES = 3u;
+uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
+
+// First command of a bucket. The mirror buckets are short (F.mirror_n.z commands each).
+uint cmd_base(uint bucket) {
+    return bucket < MIRROR_BUCKET ? bucket * uint(F.params.w) : MIRROR_BUCKET * uint(F.params.w) + (bucket - MIRROR_BUCKET) * F.mirror_n.z;
+}
+
+bool mirror_visible(uint v, vec3 c, float r) {
+    for (uint p = 0u; p < 5u; ++p) {
+        vec4 pl = F.mirror_planes[v * 5u + p];
+        if (dot(pl.xyz, c) + pl.w < -r) return false;
+    }
+    return true;
+}
+
+// The eye of the view being drawn, relative to the main camera.
+vec3 view_eye() { return pc.bucket < MIRROR_BUCKET ? vec3(0.0) : F.mirror_eye[mirror_of(pc.bucket)].xyz; }
+
 bool view_visible(vec3 c, float r) {
+    if (pc.bucket >= MIRROR_BUCKET) return mirror_visible(mirror_of(pc.bucket), c, r);
     return pc.bucket < SHADOW_BUCKET ? sphere_visible(c, r) : shadow_visible(pc.bucket - SHADOW_BUCKET, c, r);
 }
 
 vec4 view_clip(vec3 rel) {
+    if (pc.bucket >= MIRROR_BUCKET) return F.mirror_vp[mirror_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
+}
+
+// What a piece of mirror glass shows: the picture of the nearest mirror view of its kind
+// (0 far side, 1 driver's side), looked up through the mesh UV. `rel` is relative to the main
+// camera. Dark glass when there is no such view, and inside a mirror's own picture.
+vec3 mirror_color(uint kind, vec2 uv, vec3 rel) {
+    int best = -1;
+    float nearest = 1e30;
+    if (pc.bucket < MIRROR_BUCKET) {
+        for (uint v = 0u; v < F.mirror_n.x; ++v) {
+            vec3 to = F.mirror_face[v].xyz - rel;
+            float d2 = dot(to, to);
+            if (uint(F.mirror_face[v].w) == kind && d2 < nearest) {
+                nearest = d2;
+                best = int(v);
+            }
+        }
+    }
+    if (best < 0) return vec3(0.02);
+    vec2 at = clamp(uv * F.mirror_uv[best].xy + F.mirror_uv[best].zw, F.mirror_rect[best].xy, F.mirror_rect[best].zw);
+    return textureLod(sampler2D(textures[nonuniformEXT(F.mirror_n.y)], samp), at, 0.0).rgb;
 }
 
 // Distance fog of the stock game's clear day (behaviour spec of the stock frame): none for

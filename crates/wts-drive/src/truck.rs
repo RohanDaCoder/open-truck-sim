@@ -173,6 +173,13 @@ pub struct Tuning {
     pub anti_slip: bool,
     /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin is not a body of its own here, so it changes nothing yet.
     pub cabin_suspension_stiffness: f32,
+    /// Where the centre of mass sits along the chassis: 0 at the model origin (6.7), 1 at the point
+    /// where the axles carry their `kerb_weight[]` at rest. 0 is the spec's. Stock's spring travel
+    /// says 1 (every wheel of the parked W900 sits 3 to 5 mm into its spring; at 0 the front would
+    /// sit 10 mm out and the rear 35 mm in), but 1 alone leaves 107 rows of 336 outside tolerance
+    /// where 0 leaves 70, because the tire constants were fitted with 0. For the tire rework: `docs/bench-drive.md`,
+    /// "Pass 3".
+    pub kerb_balance: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
 }
@@ -217,6 +224,7 @@ impl Default for Tuning {
             anti_slip: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
+            kerb_balance: 0.0,
         }
     }
 }
@@ -460,7 +468,7 @@ impl Truck {
         let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let c = Consts {
             mass,
-            com: Vec3::new(0.0, cog, 0.0),
+            com: Vec3::new(0.0, cog, tuning.kerb_balance * spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0)),
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
             drag: spec.air_resistance.unwrap_or(ph.air_resistance),
             t_max: e.torque_nm,

@@ -18,7 +18,7 @@ Open Truck Sim is a free, open-source truck simulator engine written in Rust. It
 | From the seat | Traffic at a red light |
 |---|---|
 | ![View through the windshield of the Kenworth W900 cab in Open Truck Sim, with dashboard, steering wheel and mini-map](docs/media/play-day-interior.jpg) | ![Three traffic cars waiting at a red light at a Barstow junction in Open Truck Sim](docs/media/play-traffic-red.jpg) |
-| Known defects: the left mirror is black, the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
+| Known defects: this picture predates the working mirrors; the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
 
 Every screenshot and map on this page is unedited output of the engine. Each caption lists what is wrong in it.
 
@@ -63,7 +63,7 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 | | Chase and cab cameras | Works |
 | | Collisions with the world | Works |
 | | Wheels, pedals, shifters and force feedback | Partly: tested with a simulated wheel only |
-| | Truck behavior matched to the stock game | Partly: 265 of 336 measured rows are within 2.5% of stock |
+| | Truck behavior matched to the stock game | Partly: 266 of 336 measured rows are within 2.5% of stock |
 | **M3** | Day and night clock, headlights | Partly: night is too dark and street lamps cast no light |
 | | Sky and clouds | Partly |
 | | Lit lamps on vehicles, signals and signs | Partly |
@@ -92,7 +92,7 @@ A milestone counts as done only when its outside check passes, for example a sid
 |---|---|---|
 | Scripted 60 s drive at Barstow, day | 506 fps mean, 99th percentile frame 5.25 ms | 1920x1080, development PC, other work running on the same GPU |
 | Same drive at night with trailer and headlights | 295 fps mean, 99th percentile frame 5.69 ms | Same conditions |
-| Truck behavior rows within 2.5% of stock | 265 of 336 | Speed, braking and turning traces recorded in the real game |
+| Truck behavior rows within 2.5% of stock | 266 of 336 | Speed, braking and turning traces recorded in the real game |
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 23.1 | Lower is closer. A perfect match is 0 |
 | Automated tests | 203 | |
 
