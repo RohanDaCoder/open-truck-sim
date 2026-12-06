@@ -536,7 +536,7 @@ impl Assets {
                 // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
                 let layers = [shared(n + i), shared(2 * n + i)];
                 let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
-                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: [0; 3] };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()
