@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, bail};
 use ash::vk;
 
+use crate::overlay::Overlay;
 use crate::{Renderer, image_barrier};
 
 pub struct Presenter {
@@ -20,6 +21,8 @@ pub struct Presenter {
     surface: vk::SurfaceKHR,
     swapchain: vk::SwapchainKHR,
     images: Vec<vk::Image>,
+    /// One view per swapchain image, for the overlay pass.
+    views: Vec<vk::ImageView>,
     format: vk::SurfaceFormatKHR,
     mode: vk::PresentModeKHR,
     extent: vk::Extent2D,
@@ -79,6 +82,7 @@ impl Presenter {
             surface,
             swapchain: vk::SwapchainKHR::null(),
             images: Vec::new(),
+            views: Vec::new(),
             format,
             mode,
             extent: vk::Extent2D::default(),
@@ -124,6 +128,9 @@ impl Presenter {
             vk::Extent2D { width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width), height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height) }
         };
         let old = self.swapchain;
+        for view in self.views.drain(..) {
+            unsafe { ctx.device.destroy_image_view(view, None) };
+        }
         if extent.width == 0 || extent.height == 0 {
             if old != vk::SwapchainKHR::null() {
                 unsafe { self.swapchains.destroy_swapchain(old, None) };
@@ -152,14 +159,33 @@ impl Presenter {
             unsafe { self.swapchains.destroy_swapchain(old, None) };
         }
         self.images = unsafe { self.swapchains.get_swapchain_images(self.swapchain)? };
+        for &image in &self.images {
+            let info = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(self.format.format)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1));
+            self.views.push(unsafe { ctx.device.create_image_view(&info, None)? });
+        }
         self.extent = extent;
         Ok(())
+    }
+
+    /// Size of the swapchain images, pixels (0 x 0 while the window has no area).
+    pub fn extent(&self) -> (u32, u32) {
+        if self.swapchain == vk::SwapchainKHR::null() { (0, 0) } else { (self.extent.width, self.extent.height) }
     }
 
     /// Copies the frame [`Renderer::render`] just finished to the window.
     /// Returns false when the swapchain no longer fits the window: call
     /// [`Presenter::resize`] with the window's size. Does not wait for the display.
     pub fn present(&mut self, r: &Renderer) -> Result<bool> {
+        self.present_with(r, None)
+    }
+
+    /// [`Presenter::present`], with the overlay's quads of this frame drawn
+    /// over the copied frame at the window's own resolution.
+    pub fn present_with(&mut self, r: &Renderer, mut overlay: Option<&mut Overlay>) -> Result<bool> {
         wts_trace::zone!("present");
         if self.swapchain == vk::SwapchainKHR::null() {
             self.skipped += 1;
@@ -167,6 +193,11 @@ impl Presenter {
         }
         self.settle(r)?;
         let d = &r.ctx.device;
+        if let Some(o) = overlay.as_deref_mut() {
+            // The last frame's command buffer is done: its time can be read.
+            o.collect(d, r.ctx.props.limits.timestamp_period);
+            o.prepare(d, self.format.format)?;
+        }
         let index = match unsafe { self.swapchains.acquire_next_image(self.swapchain, 0, self.acquired, vk::Fence::null()) } {
             Ok((index, _suboptimal)) => index,
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
@@ -206,7 +237,16 @@ impl Presenter {
                     .regions(&region)
                     .filter(vk::Filter::LINEAR),
             );
-            image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, write, none);
+            if let Some(o) = overlay {
+                // Nothing is running on the GPU that reads the overlay's vertices (settled above).
+                o.upload();
+                let draw = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
+                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, write, draw);
+                o.record(d, cb, self.views[index as usize], self.extent, self.format.format, true);
+                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, draw, none);
+            } else {
+                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, write, none);
+            }
             d.end_command_buffer(cb)?;
             d.reset_fences(&[self.fence])?;
             let wait = [vk::SemaphoreSubmitInfo::default().semaphore(self.acquired).stage_mask(vk::PipelineStageFlags2::BLIT)];
@@ -236,6 +276,9 @@ impl Presenter {
             d.destroy_semaphore(self.acquired, None);
             d.destroy_semaphore(self.drawn, None);
             d.free_command_buffers(r.ctx.pool, &[self.cb]);
+            for view in self.views.drain(..) {
+                d.destroy_image_view(view, None);
+            }
             if self.swapchain != vk::SwapchainKHR::null() {
                 self.swapchains.destroy_swapchain(self.swapchain, None);
             }

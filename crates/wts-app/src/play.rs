@@ -440,6 +440,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
                 }
@@ -761,6 +762,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let (hwnd, hinstance) = window_handles(app.window.as_ref().context("the window did not open")?)?;
     let mut presenter = Presenter::new(&f.renderer, hwnd, hinstance, size.0, size.1, vsync)?;
+    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game); // HUD hook (hud.rs): the dashboard overlay
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
         Err(e) => {
@@ -1016,7 +1018,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
-        if app.resized || !presenter.present(&f.renderer)? {
+        hud.frame(&mut f.renderer, presenter.extent(), &cur, dt, times.total_ms)?; // HUD hook (hud.rs)
+        if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
             presenter.resize(&f.renderer, s.width, s.height)?;
@@ -1063,6 +1066,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65));
         if scripted_shot || std::mem::take(&mut app.shot) {
             let name = if script { ["chase.png", "interior.png"][shots_taken.min(1) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
+            hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
             shots_taken += 1;
             skip_frame = true;
@@ -1128,6 +1132,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(if shots_taken > 0 { 1500 } else { 0 }));
     let Flight { mut renderer, jobs, .. } = f;
     renderer.remove_dynamic();
+    hud.finish(&mut renderer); // HUD hook (hud.rs)
     presenter.destroy(&renderer);
     drop(renderer);
     drop(app);
