@@ -1,10 +1,15 @@
 //! `ots play`: the streamed world of `ots fly` in a window, with a truck to drive.
 //!
 //! ```text
-//! ots play [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-//!          [--script] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
-//!          [--cook DIR] [--sector-cache DIR]
+//! ots play [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
+//!          [--script [--route-follow [--to CITY] [--cruise MPH]]] [--seconds N] [--shots DIR] [--hidden]
+//!          [--deadline S] [--cook DIR] [--sector-cache DIR]
 //! ```
+//!
+//! Where it starts (`start.rs`, `docs/play.md`): `--city` puts the truck on a
+//! road lane in that city; with no start argument a picker in the terminal
+//! asks for the city before the window opens and the choice is remembered.
+//! F2 in the window goes to the next city of the list.
 //!
 //! How it is put together:
 //! - The world streams exactly as in `ots fly` (this module is a child of
@@ -29,6 +34,12 @@
 //! lane ahead at up to 35 mph, brakes to a stop for the last 10 s, saves a
 //! chase and an interior picture, and prints the checks (upright, on the
 //! road, needed sectors not drawn, frame times). Exit code 0 when they pass.
+//!
+//! `--script --route-follow` is the long drive: it plans a route over the
+//! lane graph to another city (`--to`, else the nearest one at least 12 km
+//! of road away), follows it at `--cruise` (default 65 mph, slower where the
+//! lane bends) for `--seconds` (default 300), checks every frame that the
+//! needed sectors are drawn and logs memory every 5 s.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU32;
@@ -64,6 +75,8 @@ use wts_world::{SectorBuilder, WorldLoader};
 use super::{Assets, FOV, Flight, HEIGHT, Handoff, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
 
+#[path = "start.rs"]
+mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
 #[path = "traffic.rs"]
@@ -109,10 +122,18 @@ keyboard.pedal_rate = 3.0
 ";
 
 const HELP: &str = "\
-ots play [--game DIR] [--spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--cook DIR] [--sector-cache DIR] [--boxes] [--orbit DEG]
+ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
+         [--cook DIR] [--sector-cache DIR] [--boxes] [--orbit DEG]
 
-Opens a window on the streamed world with a truck on the nearest lane of the spot.
+Opens a window on the streamed world with a truck to drive.
+
+Where it starts
+  --city NAME   on a road lane in that city. Case does not matter and the first letters are
+                enough when only one city starts with them (--city las_v).
+  --at x,y,z    on the lane nearest that position.   --spot barstow   the Barstow compare spot.
+  nothing       the city list is printed and you are asked: type part of a name, Enter.
+                Enter alone takes the city of the last start.
 
 Keyboard                         Gamepad
   W / Up        throttle           right trigger   throttle
@@ -124,6 +145,7 @@ Keyboard                         Gamepad
   C             camera             A / cross       parking brake
   P             parking brake
   R             reset: back on the nearest lane
+  F2            go to the next city of the list
   F12           save a picture to the shots folder
   L             lights: parking lights and low beam
   Esc           quit
@@ -131,6 +153,8 @@ Keyboard                         Gamepad
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
 --traffic  AI cars and trucks on the lanes near the truck, and lit traffic lights (docs/traffic.md).
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
+--route-follow   with --script: plans a route to another city (--to CITY, else the nearest one at least
+           12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
@@ -415,6 +439,8 @@ struct App {
     active: bool,
     quit: bool,
     reset: bool,
+    /// F2: go to the next city of the list.
+    next_city: bool,
     shot: bool,
     /// Parking lights and low beam (key L).
     lights: bool,
@@ -445,6 +471,7 @@ impl ApplicationHandler for App {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
+                        PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
                         PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
                         PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
@@ -477,15 +504,30 @@ fn window_handles(_: &Window) -> Result<(isize, isize)> {
 
 // ---- driving by itself --------------------------------------------------------
 
+/// Lane points the autopilot looks ahead over.
+const SIGHT: usize = 256;
+
 /// Follows the lane ahead (pure pursuit on the lane centre line).
 struct Autopilot {
-    points: [LanePoint; 48],
+    points: [LanePoint; SIGHT],
     wheelbase: f32,
     max_steer: f32,
     /// Distance from the lane centre at the last call, metres.
     off: f32,
     /// The lane being followed (`wts_nav::NONE` before the first call).
     edge: u32,
+    /// The planned route, lanes in driving order. Empty: each lane's first continuation is followed.
+    route: Vec<u32>,
+    /// Where `edge` is in `route`, or where it was last on it.
+    at: usize,
+    /// Top speed, m/s.
+    cruise: f32,
+    /// The long drive: speed comes from how tightly the lane ahead bends
+    /// (sideways acceleration held under `LATERAL`), not from the fixed
+    /// steps of the short script, so a highway is driven at highway speed.
+    by_curve: bool,
+    /// Times the truck was more than 10 m from its lane and took the nearest one instead.
+    relocated: u32,
 }
 
 /// Distance along `edge` of the point of its centre line nearest to `p`, and how far `p` is from it.
@@ -506,35 +548,81 @@ fn project(graph: &Graph, edge: u32, p: [f64; 3]) -> (f32, f32) {
     best
 }
 
+/// True when lane `b` is driven straight on from the end of lane `a` (not reached by a lane change).
+fn continues(graph: &Graph, a: u32, b: u32) -> bool {
+    graph.successors(a).iter().any(|&v| wts_nav::link::edge(v) == b && wts_nav::link::kind(v) == wts_nav::link::CONTINUE)
+}
+
+/// The lane driven after `edge`: the route's next one when `edge` is on the
+/// route at or shortly after `cursor` (which moves along), else the lane's
+/// first continuation. A lane change of the route is passed over: the lane
+/// returned then continues the lane beside `edge`. None where the route or
+/// the lane ends.
+fn following(graph: &Graph, route: &[u32], cursor: &mut usize, edge: u32) -> Option<u32> {
+    if let Some(i) = (*cursor..route.len().min(*cursor + 8)).find(|&i| route[i] == edge) {
+        for j in i..route.len() - 1 {
+            if continues(graph, route[j], route[j + 1]) {
+                *cursor = j + 1;
+                return Some(route[j + 1]);
+            }
+        }
+        return None;
+    }
+    graph.first_continuation(edge)
+}
+
 impl Autopilot {
     /// Controls for this frame; `stop` brakes to a standstill.
     fn drive(&mut self, graph: &Graph, s: &TruckState, stop: bool) -> Controls {
-        const CRUISE: f32 = 35.0 / MPH as f32;
+        /// Braking the speed plan counts on, m/s2.
+        const BRAKE: f32 = 1.6;
+        /// Sideways acceleration the speed plan allows in a bend, m/s2.
+        const LATERAL: f32 = 1.8;
         let rot = Quat::from_array(s.orientation);
         let (fwd, right) = (rot * Vec3::NEG_Z, rot * Vec3::X);
         let speed = s.speed.max(0.0);
         let mut c = Controls::default();
-        // The lane being followed: stay on it and its continuation; look for
+        // The lane being followed: stay on it and what follows it; look for
         // the nearest lane only at the start or when far from it.
-        let mut at = (self.edge != wts_nav::NONE).then(|| project(graph, self.edge, s.position));
-        if let (Some(here), Some(next)) = (at, (self.edge != wts_nav::NONE).then(|| graph.first_continuation(self.edge)).flatten()) {
-            let there = project(graph, next, s.position);
-            if there.1 < here.1 || (there.0 > 0.0 && there.1 <= here.1 + 0.05) {
-                (self.edge, at) = (next, Some(there));
+        let mut at = None;
+        if self.edge != wts_nav::NONE {
+            // A lane change of the route is made as soon as the truck is on the lane it starts from.
+            while self.route.get(self.at) == Some(&self.edge) && self.at + 1 < self.route.len() && !continues(graph, self.edge, self.route[self.at + 1]) {
+                self.at += 1;
+                self.edge = self.route[self.at];
+            }
+            let here = project(graph, self.edge, s.position);
+            at = Some(here);
+            let mut cursor = self.at;
+            if let Some(next) = following(graph, &self.route, &mut cursor, self.edge) {
+                let there = project(graph, next, s.position);
+                if there.1 < here.1 || (there.0 > 0.0 && there.1 <= here.1 + 0.05) {
+                    (self.edge, self.at, at) = (next, cursor, Some(there));
+                }
             }
         }
         if at.is_none_or(|a| a.1 > 10.0) {
-            at = graph.nearest_with(s.position, 1.0, wts_nav::eflag::MAIN).map(|h| {
-                self.edge = h.edge;
-                (h.s, h.distance)
-            });
+            self.relocated += u32::from(at.is_some());
+            // First the route's own lanes around where the truck was on it, then any lane of the network.
+            let near = (self.at..self.route.len().min(self.at + 8)).map(|i| (i, project(graph, self.route[i], s.position))).filter(|(_, p)| p.1 <= 10.0).min_by(|a, b| a.1.1.total_cmp(&b.1.1));
+            at = match near {
+                Some((i, p)) => {
+                    (self.edge, self.at) = (self.route[i], i);
+                    Some(p)
+                }
+                None => graph.nearest_with(s.position, 1.0, wts_nav::eflag::MAIN).map(|h| {
+                    self.edge = h.edge;
+                    (h.s, h.distance)
+                }),
+            };
         }
         let mut target_speed = 0.0;
         if let Some((along, off)) = at {
             self.off = off;
-            let look = (speed * 1.0).clamp(6.0, 30.0);
-            let reach = (15.0 + speed * 3.5).max(look + 1.0);
-            let n = graph.ahead(self.edge, along, reach, &mut |g, e| g.first_continuation(e), &mut self.points);
+            let look = if self.by_curve { (speed * 1.5).clamp(6.0, 45.0) } else { (speed * 1.0).clamp(6.0, 30.0) };
+            let reach = if self.by_curve { speed * speed / (2.0 * BRAKE) + 40.0 } else { 15.0 + speed * 3.5 }.max(look + 1.0);
+            let (route, mut cursor) = (&self.route, self.at);
+            let n = graph.ahead(self.edge, along, reach, &mut |g, e| following(g, route, &mut cursor, e), &mut self.points);
             if n >= 2 {
                 let pts = &self.points[..n];
                 // Steering: pure pursuit of the point `look` metres ahead on the lane.
@@ -549,24 +637,65 @@ impl Autopilot {
                 let to = (aim - DVec3::from(s.position)).as_vec3();
                 let (x, z) = (to.dot(right), to.dot(fwd));
                 let d2 = (x * x + z * z).max(1.0);
-                c.steer = ((self.wheelbase * 2.0 * x / d2).atan() / self.max_steer).clamp(-1.0, 1.0);
-                // Speed: slow before the lane turns, and to a stop where it ends.
-                let heading = |w: &[LanePoint]| {
-                    let d = DVec3::from(w[1].position) - DVec3::from(w[0].position);
-                    DVec3::new(d.x, 0.0, d.z).try_normalize()
-                };
-                let mut turn = 0.0f64;
-                if let Some(first) = pts.windows(2).find_map(heading) {
-                    for d in pts.windows(2).filter_map(heading) {
-                        turn = turn.max(first.dot(d).clamp(-1.0, 1.0).acos());
-                    }
+                let mut angle = (self.wheelbase * 2.0 * x / d2).atan();
+                if self.by_curve {
+                    // No harder than 2.5 m/s2 sideways: a lane change at speed is eased into.
+                    let most = (self.wheelbase * 2.5 / (speed * speed).max(1.0)).atan();
+                    angle = angle.clamp(-most, most);
                 }
-                target_speed = match turn {
-                    t if t > 0.6 => 3.2,
-                    t if t > 0.3 => 5.5,
-                    t if t > 0.12 => 9.0,
-                    _ => CRUISE,
-                };
+                c.steer = (angle / self.max_steer).clamp(-1.0, 1.0);
+                if self.by_curve {
+                    // Speed: under the sideways limit in every bend ahead, reached by braking at BRAKE.
+                    // A bend is the turn of the lane's direction over 12 m of it.
+                    let mut dirs = [(0.0f32, 0.0f32, 0.0f32); SIGHT];
+                    let mut m = 0;
+                    for w in pts.windows(2) {
+                        // The step sideways of a lane change is not a bend.
+                        if w[0].edge != w[1].edge && !continues(graph, w[0].edge, w[1].edge) {
+                            continue;
+                        }
+                        let (dx, dz) = ((w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32);
+                        let len = dx.hypot(dz);
+                        if len > 0.05 {
+                            dirs[m] = (dx / len, dz / len, w[0].distance);
+                            m += 1;
+                        }
+                    }
+                    target_speed = self.cruise;
+                    let mut j = 0;
+                    for i in 0..m {
+                        while j + 1 < m && dirs[j].2 - dirs[i].2 < 12.0 {
+                            j += 1;
+                        }
+                        if j <= i {
+                            continue;
+                        }
+                        let turn = (dirs[i].0 * dirs[j].0 + dirs[i].1 * dirs[j].1).clamp(-1.0, 1.0).acos();
+                        let bend = turn / (dirs[j].2 - dirs[i].2).max(12.0);
+                        if bend > 1e-4 {
+                            let v = (LATERAL / bend).sqrt().max(3.2);
+                            target_speed = target_speed.min((v * v + 2.0 * BRAKE * (dirs[i].2 - 6.0).max(0.0)).sqrt());
+                        }
+                    }
+                } else {
+                    // Speed: slow before the lane turns, and to a stop where it ends.
+                    let heading = |w: &[LanePoint]| {
+                        let d = DVec3::from(w[1].position) - DVec3::from(w[0].position);
+                        DVec3::new(d.x, 0.0, d.z).try_normalize()
+                    };
+                    let mut turn = 0.0f64;
+                    if let Some(first) = pts.windows(2).find_map(heading) {
+                        for d in pts.windows(2).filter_map(heading) {
+                            turn = turn.max(first.dot(d).clamp(-1.0, 1.0).acos());
+                        }
+                    }
+                    target_speed = match turn {
+                        t if t > 0.6 => 3.2,
+                        t if t > 0.3 => 5.5,
+                        t if t > 0.12 => 9.0,
+                        _ => self.cruise,
+                    };
+                }
                 let left = pts[n - 1].distance;
                 if n < self.points.len() && left < reach - 0.5 {
                     target_speed = target_speed.min((2.0 * 1.2 * (left - 8.0).max(0.0)).sqrt());
@@ -596,6 +725,34 @@ fn wrap(a: f64) -> f64 {
     (a + 180.0).rem_euclid(360.0) - 180.0
 }
 
+/// The height of the ground at `p`, from the collision the truck feels. The
+/// ray starts 2.5 m above `p` so a bridge over the road is not taken for the
+/// road; where that finds nothing (the lane lies under the ground it was
+/// drawn for), from 30 m above.
+fn ground_height(view: &CollisionView, p: [f64; 3]) -> Option<f64> {
+    [2.5, 30.0].into_iter().find_map(|up| view.cast([p[0], p[1] + up, p[2]], [0.0, -1.0, 0.0], up as f32 + 50.0).map(|hit| p[1] + up - f64::from(hit.distance)))
+}
+
+/// The height a truck set down level at `p`, facing `heading`, clears the
+/// ground at: the highest ground along its length. On a slope the low end
+/// then drops a little onto the road instead of the high end starting inside it.
+fn standing_height(view: &CollisionView, p: [f64; 3], heading: [f64; 2]) -> Option<f64> {
+    let here = ground_height(view, p)?;
+    Some([-7.0, -3.5, 3.5, 7.0].into_iter().filter_map(|d| ground_height(view, [p[0] + heading[0] * d, here, p[2] + heading[1] * d])).fold(here, f64::max))
+}
+
+/// The first of a city's start places (`start::city_pose`) with ground under
+/// it and nothing over it within 30 m: not under a bridge, in a tunnel or
+/// under the terrain. None when the collision around shows no such place.
+fn open_pose(graph: &Graph, view: &CollisionView, center: [f64; 3]) -> Option<([f64; 3], [f64; 2])> {
+    (0..8).find_map(|nth| {
+        let (p, h, _) = start::city_pose(graph, center, nth)?;
+        let ground = ground_height(view, p)?;
+        let top = view.cast([p[0], p[1] + 30.0, p[2]], [0.0, -1.0, 0.0], 80.0).map(|hit| p[1] + 30.0 - f64::from(hit.distance))?;
+        (top < ground + 1.0).then_some((p, h))
+    })
+}
+
 /// The nearest lane to `p`: a point on it, the driving direction there (x, z) and the distance to it.
 fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2], f32)> {
     let hit = graph.nearest_with(p, 1.0, need)?;
@@ -623,13 +780,25 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     os::raise_frame_thread();
+    // What ran before this function: the operating system loading the program.
+    let launch_s = os::seconds_since_process_start();
+    let mut phases = start::Phases::new();
     let script = flag(&mut args, "--script");
+    let route_follow = flag(&mut args, "--route-follow");
+    let city_arg = take(&mut args, "--city");
+    let to_arg = take(&mut args, "--to");
+    let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
+    // For tests: what F2 does, every so many seconds of a scripted run.
+    let teleport_every: Option<f64> = take(&mut args, "--teleport-every").map(|s| s.parse()).transpose().context("--teleport-every")?;
+    if route_follow && !script {
+        bail!("--route-follow goes with --script");
+    }
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
-    let spot = take(&mut args, "--spot").unwrap_or_else(|| "barstow".into());
+    let spot = take(&mut args, "--spot");
     let at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map(|v| [v[0], v[1], v[2]]);
     let view_step: u32 = take(&mut args, "--view").map(|s| s.parse()).transpose().context("--view")?.unwrap_or(2);
     if view_step > 4 {
@@ -638,19 +807,59 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
-    let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if script { 60.0 } else { f64::INFINITY });
+    let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
+        300.0
+    } else if script {
+        60.0
+    } else {
+        f64::INFINITY
+    });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
-    let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(300));
+    let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(if route_follow { 580 } else { 300 }));
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
-    let spot_pos = match (at, spot.as_str()) {
-        (Some(p), _) => p,
-        (None, "barstow") => SPOT_BARSTOW,
-        (None, other) => bail!("unknown spot {other}: barstow, or --at x,y,z"),
+    if let Some(other) = spot.as_deref().filter(|s| *s != "barstow") {
+        bail!("unknown spot {other}: barstow, or --city NAME, or --at x,y,z");
+    }
+
+    // ---- where to start: the city list, and the picker when nothing was asked for
+    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    let last_key = format!("last_city.{}", c.map);
+    let mut opened: Option<(Arc<Vfs>, Jobs)> = None;
+    let cities = match start::cached_cities(&nav_path, &c.map) {
+        Some(list) => list,
+        None => {
+            println!("ots play: reading the map's cities (once per game version) ...");
+            let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
+            let jobs = Jobs::new(c.jobs);
+            let list = start::read_cities(&vfs, &jobs, &c.map, &nav_path)?;
+            opened = Some((vfs, jobs));
+            list
+        }
     };
+    phases.mark("city list");
+    // The city to start in (index into `cities`), unless a position was given.
+    let mut city: Option<usize> = match &city_arg {
+        Some(name) => Some(start::find(&cities, name)?),
+        None => None,
+    };
+    let mut picker_s = 0.0;
+    if city.is_none() && at.is_none() && spot.is_none() && !script && !cities.is_empty() {
+        let fallback = start::setting(&last_key).and_then(|name| cities.iter().position(|c| c.name == name)).or_else(|| cities.iter().position(|c| c.name == "barstow")).unwrap_or(0);
+        let t = Instant::now();
+        city = Some(start::pick(&cities, fallback));
+        picker_s = t.elapsed().as_secs_f64();
+        phases = start::Phases::new();
+    }
+    if let Some(i) = city
+        && let Err(e) = start::set_setting(&last_key, &cities[i].name)
+    {
+        eprintln!("ots play: the start city was not remembered: {e:#}");
+    }
+    let to_city = to_arg.as_deref().map(|name| start::find(&cities, name)).transpose()?;
     if let Some(deadline) = deadline {
         // The hard deadline: nothing below can keep the process alive past it.
         std::thread::spawn(move || {
@@ -662,9 +871,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the world, as `ots fly` sets it up
     let t_setup = Instant::now();
-    let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
+    let (vfs, jobs) = match opened {
+        Some(pair) => pair,
+        None => (Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?), Jobs::new(c.jobs)),
+    };
+    phases.mark("game archives");
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let jobs = Jobs::new(c.jobs);
+    phases.mark("definitions");
     let io = Io::new(&jobs, 0);
     let store_index = cook.join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), &store_index, &jobs, &c.map, &sector_cache)?;
@@ -687,13 +900,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         generated: Default::default(),
     });
 
+    phases.mark("sector index, stores");
+
     // ---- the truck's data and the lanes
     let wanted = TruckChoice { truck: &truck_name, chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") };
     let (spec, chassis) = match TruckSpec::load(&vfs, &wanted) {
         Ok(s) => (s, wanted.chassis),
         Err(_) => (TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None }).with_context(|| format!("truck {truck_name}"))?, None),
     };
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    phases.mark("truck data");
     let graph = match wts_nav::cache::load(&nav_path) {
         Ok(g) => g,
         Err(_) => {
@@ -705,8 +920,91 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             g
         }
     };
-    let graph = Arc::new(graph);
-    let (lane, heading, lane_distance) = lane_pose(&graph, spot_pos, wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?;
+    let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
+    phases.mark("lane graph");
+    let (mut lane, mut heading, lane_distance) = match (city, at) {
+        (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
+        (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
+    };
+    // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
+    let mut route: Vec<u32> = Vec::new();
+    let mut route_note = String::new();
+    if route_follow {
+        // The start may be any lane of the road the truck was put on: the one the route is shortest from
+        // (the lane it stands on may lead away from the destination, with kilometres to the first place to turn).
+        let mut starts: Vec<([f64; 3], [f64; 2], wts_nav::query::Hit)> = Vec::new();
+        for side in [0.0, -6.0, 6.0, -12.0, 12.0, -20.0, 20.0, -30.0, 30.0] {
+            let p = [lane[0] - heading[1] * side, lane[1], lane[2] + heading[0] * side];
+            if let Some((q, h, _)) = lane_pose(&graph, p, wts_nav::eflag::MAIN)
+                && let Some(hit) = graph.nearest_with(q, 1.0, wts_nav::eflag::MAIN)
+                && graph.edges[hit.edge as usize].kind == wts_nav::kind::ROAD
+                && starts.iter().all(|s| s.2.edge != hit.edge)
+            {
+                starts.push((q, h, hit));
+            }
+        }
+        if starts.is_empty() {
+            let hit = graph.nearest_with(lane, 1.0, wts_nav::eflag::MAIN).context("no lane at the start")?;
+            starts.push((lane, heading, hit));
+        }
+        let mut scratch = wts_nav::query::RouteScratch::default();
+        let mut order: Vec<usize> = match to_city {
+            Some(i) => vec![i],
+            None => (0..cities.len()).collect(),
+        };
+        let origin = lane;
+        let away = |i: usize| (cities[i].position[0] - origin[0]).hypot(cities[i].position[2] - origin[2]);
+        order.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
+        let need = cruise_mph / MPH * seconds;
+        let mut path = Vec::new();
+        // Of the first ten cities with a route, the one whose route leads farthest away.
+        let (mut tried, mut farthest) = (0, -1.0f64);
+        for i in order {
+            if to_city.is_none() && away(i) < 8000.0 {
+                continue;
+            }
+            let Some((p, _, _)) = start::city_pose(&graph, cities[i].position, 0) else { continue };
+            let Some(to) = graph.nearest_with(p, 1.0, wts_nav::eflag::MAIN) else { continue };
+            let mut best: Option<(usize, wts_nav::query::RouteInfo)> = None;
+            for (k, s) in starts.iter().enumerate() {
+                if let Some(info) = graph.route(s.2, to, &mut scratch, &mut path)
+                    && best.is_none_or(|b| info.length < b.1.length)
+                {
+                    best = Some((k, info));
+                }
+            }
+            let Some((k, _)) = best else { continue };
+            let Some(info) = graph.route(starts[k].2, to, &mut scratch, &mut path) else { continue };
+            let ferry = path.iter().any(|&e| graph.edges[e as usize].kind >= wts_nav::kind::FERRY);
+            if to_city.is_some() || (info.length >= 12000.0 && !ferry) {
+                // How far from the start the truck is after two thirds of the run at cruise speed: a route
+                // that leaves the start area tests streaming, one that goes round the block does not.
+                let (mut along, mut out) = (0.0, 0.0f64);
+                for &e in &path {
+                    along += f64::from(graph.edges[e as usize].length);
+                    let p = graph.point(e, 0);
+                    out = (p[0] - starts[k].0[0]).hypot(p[2] - starts[k].0[2]);
+                    if along >= need * 0.66 {
+                        break;
+                    }
+                }
+                tried += 1;
+                if out > farthest {
+                    farthest = out;
+                    route_note = format!("route to {}: {:.1} km over {} lanes{}", cities[i].name, info.length / 1000.0, path.len(), if info.length < need { " (shorter than the run at cruise speed: the truck stops at its end)" } else { "" });
+                    route = path.clone();
+                    (lane, heading) = (starts[k].0, starts[k].1);
+                }
+                if tried >= 10 {
+                    break;
+                }
+            }
+        }
+        if route.is_empty() {
+            bail!("no route from the start to {}", to_city.map_or("another city".into(), |i| cities[i].name.clone()));
+        }
+    }
+    phases.mark("start lane, route");
 
     // ---- sound hook 3 of 4: the device (the game goes on without one), the truck's sound, the sample loader thread.
     // Every stock truck engine is a six; the cylinder count is not in the game's data.
@@ -723,6 +1021,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let config = RenderConfig { view, upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
     let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
 
+    phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
     {
         let trash = trash.clone();
@@ -762,7 +1061,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -772,6 +1071,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (hwnd, hinstance) = window_handles(app.window.as_ref().context("the window did not open")?)?;
     let mut presenter = Presenter::new(&f.renderer, hwnd, hinstance, size.0, size.1, vsync)?;
     let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game); // HUD hook (hud.rs): the dashboard overlay
+    phases.mark("window");
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
         Err(e) => {
@@ -781,6 +1081,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     // Steering wheel hook (see `WheelHook` at the end of this file).
     let mut wheel = WheelHook::start(&mut app.mapper);
+    phases.mark("input devices");
+    if let Some(i) = city {
+        println!("ots play: starting in {} ({:.0} m from the city's map position)", cities[i].name, lane_distance);
+    }
+    if !route_note.is_empty() {
+        println!("ots play: {route_note}");
+    }
     println!(
         "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
         spec.truck,
@@ -817,6 +1124,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             truck_shape(&spec, &rest)
         })
     };
+    phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script)?) } else { None }; // traffic hook 3 of 7
     let TruckDraw { wheels, outside, inside, steering_wheel, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
@@ -837,13 +1145,24 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    // A city start that is under a bridge or under the ground moves to the city's next lane in the open.
+    if let (Some(i), Some(v)) = (city, start_view.as_ref())
+        && let Some((p, h)) = open_pose(&graph, v, cities[i].position)
+        && (p[0] - lane[0]).hypot(p[2] - lane[2]) > 1.0
+        && !route_follow
+    {
+        println!("ots play: the first lane of {} is under cover; starting {:.0} m from it", cities[i].name, (p[0] - lane[0]).hypot(p[2] - lane[2]));
+        (lane, heading) = (p, h);
+    }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
-    if let Some(hit) = start_view.as_ref().and_then(|v| v.cast([lane[0], lane[1] + 30.0, lane[2]], [0.0, -1.0, 0.0], 80.0)) {
-        spawn[1] = lane[1] + 30.0 - f64::from(hit.distance) + 0.02;
+    if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
+        spawn[1] = y + 0.02;
     }
+    phases.mark("world around the start");
     let setup_s = t_setup.elapsed().as_secs_f64();
     println!("start-up: {setup_s:.2} s to everything around the start drawn ({} sectors) and solid; ground at the start {:.2} m (lane {:.2} m)", f.need.len(), spawn[1], lane[1]);
+    println!("start-up parts: program load {launch_s:.2} s, {}", phases.line());
 
     let sim = Arc::new(Sim {
         state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: standing(spawn, heading), cur: standing(spawn, heading), done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0 }),
@@ -855,7 +1174,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode))?
     };
     sim.wake.notify_one();
-    let mut autopilot = Autopilot { points: [LanePoint::default(); 48], wheelbase: spec.wheelbase(), max_steer: spec.max_steering_angle.to_radians().max(0.1), off: 0.0, edge: wts_nav::NONE };
+    let mut autopilot = Autopilot {
+        points: [LanePoint::default(); SIGHT],
+        wheelbase: spec.wheelbase(),
+        max_steer: spec.max_steering_angle.to_radians().max(0.1),
+        off: 0.0,
+        edge: wts_nav::NONE,
+        route,
+        at: 0,
+        cruise: (if route_follow { cruise_mph } else { 35.0 } / MPH) as f32,
+        by_curve: route_follow,
+        relocated: 0,
+    };
 
     // ---- the frame loop
     let capacity = 1 << 21;
@@ -873,6 +1203,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut next_title, mut shots_taken) = (0.0f64, 0u32);
     let mut latched = (false, false);
     let mut touched = false;
+    // A move to another place (F2): where, which way, whether the truck was sent there yet, and when it was asked.
+    let mut settle: Option<([f64; 3], [f64; 2], bool, Instant)> = None;
+    let (mut next_teleport, mut teleports) = (teleport_every.unwrap_or(f64::INFINITY), 0u32);
+    let started_city = city;
+    // Seconds from launch to the first frame the truck could be driven in (the time in the picker left out).
+    let mut drivable_s: Option<f64> = None;
+    let mut drivable_told = false;
+    // Private bytes, MiB: after the first minute, the highest and the latest of the 5 s samples.
+    let (mut ram_minute, mut ram_high, mut ram_now) = (0.0f64, 0.0f64, 0.0f64);
     let mut skip_frame = false;
     // Wall time per frame of each part: sum and worst, ms.
     const PARTS: [&str; 6] = ["events + input", "truck: ground, exchange, pose", "stream", "render (CPU + wait for the GPU)", "GPU", "present"];
@@ -914,17 +1253,51 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         lap(0, &mut part_sum, &mut part_max);
         // ---- the simulation: steps due, controls and ground in; the two latest states out
-        let ground_view = ground.view(&f, last.position);
-        let reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten();
+        // ---- F2: to the next city of the list that has a lane to stand on
+        if (std::mem::take(&mut app.next_city) || time_s >= next_teleport) && !cities.is_empty() {
+            next_teleport += teleport_every.unwrap_or(f64::INFINITY);
+            let from = city.or_else(|| start::nearest_city(&cities, last.position)).unwrap_or(0);
+            for k in 1..=cities.len() {
+                let i = (from + k) % cities.len();
+                if let Some((p, h, _)) = start::city_pose(&graph, cities[i].position, 0) {
+                    city = Some(i);
+                    settle = Some((p, h, false, Instant::now()));
+                    teleports += 1;
+                    break;
+                }
+            }
+        }
+        let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        // Half a metre up: the truck settles onto the road.
+        let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
+        if let Some((p, h, sent, asked)) = settle {
+            if !sent {
+                // The truck (and the camera with it) goes there at once and waits; the world streams in around it.
+                reset = Some(([p[0], p[1] + 0.5, p[2]], h));
+                settle = Some((p, h, true, asked));
+                chase_yaw = h[0].atan2(-h[1]).to_degrees();
+            } else if let Some(v) = ground_view.as_ref()
+                && f.not_drawn(WorldPos::new(p[0], p[1] + 4.0, p[2])) == 0
+            {
+                // Everything around is drawn and solid: onto the ground it stands on, in the open.
+                let (p, h) = city.and_then(|i| open_pose(&graph, v, cities[i].position)).unwrap_or((p, h));
+                reset = Some(([p[0], standing_height(v, p, h).unwrap_or(p[1]) + 0.02, p[2]], h));
+                settle = None;
+                println!("ots play: now in {} ({:.2} s after the key)", city.map_or("?", |i| cities[i].name.as_str()), asked.elapsed().as_secs_f64());
+                skip_frame = true;
+            }
+        }
         let (prev, cur, done) = {
             wts_trace::span!("play sim exchange");
             let mut b = sim.state.lock().unwrap();
-            if let Some((p, h, _)) = reset {
-                // Half a metre up: the truck settles onto the road.
-                b.reset = Some(([p[0], p[1] + 0.5, p[2]], h));
+            if let Some(to) = reset {
+                b.reset = Some(to);
                 b.steps = 0;
                 (acc_us, issued) = (0, 0);
-            } else if b.reset.is_none() && ground_view.is_some() {
+            } else if b.reset.is_none() && ground_view.is_some() && settle.is_none() {
+                if drivable_s.is_none() {
+                    drivable_s = Some(os::seconds_since_process_start() - picker_s);
+                }
                 acc_us += ((dt * 1e6) as i64).min(MAX_FRAME_US);
                 let mut steps = 0u32;
                 while acc_us > 0 {
@@ -942,7 +1315,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             } else {
                 // No ground under the truck yet: it waits.
                 acc_us = 0;
-                waits += u64::from(b.reset.is_none());
+                waits += u64::from(b.reset.is_none() && settle.is_none());
             }
             (b.prev, b.cur, b.done)
         };
@@ -951,7 +1324,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
         }
-        odometer += (DVec3::from(cur.position) - DVec3::from(last_drawn)).length();
+        // A move to another place is not driving.
+        let step = (DVec3::from(cur.position) - DVec3::from(last_drawn)).length();
+        odometer += if step < 50.0 { step } else { 0.0 };
         last_drawn = cur.position;
         if script {
             worst_off = worst_off.max(autopilot.off);
@@ -1041,7 +1416,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         lap(5, &mut part_sum, &mut part_max);
         f.empty_garbage();
-        if n % 16 == 0 {
+        // The long drive checks every frame; a move to another city is not a late frame.
+        if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
             late_frames += u64::from(f.not_drawn(cam_pos) > 0);
         }
@@ -1069,11 +1445,33 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 _ => 'D',
             };
             let _ = write!(title, "Open Truck Sim | {:.0} mph | {gear}{} | {:.0} rpm | {} | {:.0} fps", f64::from(cur.speed) * MPH, cur.gear.max(0), cur.rpm, if view_mode == View::Chase { "chase" } else { "interior" }, 1.0 / dt);
+            if let Some(i) = city {
+                let _ = write!(title, " | {}{}", cities[i].name, if settle.is_some() { " (loading)" } else { "" });
+            }
             if let Some(w) = app.window.as_ref() {
                 w.set_title(&title);
             }
         }
+        // The long drive ends early when the truck is on its side or roof: the rest would measure nothing.
+        if route_follow && (Quat::from_array(cur.orientation) * Vec3::Y).y < 0.3 {
+            println!("the truck rolled over at {time_s:.1} s, at {:.1}, {:.1}, {:.1}: the run ends here", cur.position[0], cur.position[1], cur.position[2]);
+            break;
+        }
+        if !drivable_told && let Some(s) = drivable_s {
+            drivable_told = true;
+            println!("first drivable frame {s:.2} s after launch{}", if picker_s > 0.0 { " (the time in the picker not counted)" } else { "" });
+            skip_frame = true;
+        }
         if script && time_s >= next_log {
+            let (working, private) = start::memory_bytes();
+            ram_now = mib(private);
+            ram_high = ram_high.max(ram_now);
+            if ram_minute == 0.0 && time_s >= 60.0 {
+                ram_minute = ram_now;
+            }
+            if route_follow {
+                println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  sectors needed {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), f.need.len(), autopilot.at + 1, autopilot.route.len());
+            }
             next_log += 5.0;
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
             skip_frame = true;
@@ -1121,6 +1519,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
+    if route_follow {
+        println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
+    }
+    if teleports > 0 {
+        println!("moves to another city: {teleports}");
+    }
+    if city != started_city
+        && let Some(i) = city
+        && let Err(e) = start::set_setting(&last_key, &cities[i].name)
+    {
+        eprintln!("ots play: the city was not remembered: {e:#}");
+    }
     let mut failures: Vec<String> = Vec::new();
     if let Some(t) = traffic.as_mut() {
         t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
@@ -1129,7 +1539,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if up.y < 0.95 {
             failures.push(format!("the truck is not upright (up.y {:.3})", up.y));
         }
-        if worst_off > 3.0 {
+        if worst_off > if route_follow { 5.0 } else { 3.0 } {
             failures.push(format!("the truck got {worst_off:.1} m from the lane centre during the run"));
         }
         if off_lane > 3.0 {
@@ -1137,6 +1547,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if moved < 100.0 {
             failures.push(format!("the truck moved only {moved:.0} m"));
+        }
+        if route_follow {
+            if odometer < 0.5 * f64::from(autopilot.cruise) * seconds {
+                failures.push(format!("the truck drove only {odometer:.0} m: under half of the run at cruise speed"));
+            }
+            if waits > 0 {
+                failures.push(format!("{waits} frames waited for the ground under the truck"));
+            }
+            if ram_minute > 0.0 && ram_now > 1.25 * ram_minute {
+                failures.push(format!("private memory grew from {ram_minute:.0} MiB after the first minute to {ram_now:.0} MiB"));
+            }
+            if f.streamer.stats().failed > 0 {
+                failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
+            }
         }
         if late_frames > 0 {
             failures.push(format!("{late_frames} checked frames had needed sectors not drawn"));

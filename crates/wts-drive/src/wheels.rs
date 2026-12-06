@@ -153,6 +153,8 @@ pub(crate) struct WheelConsts {
     pub viscous: [f32; 2],
     pub mu_k: [f32; 2],
     pub mu_s: [f32; 2],
+    /// Longitudinal static friction of a steered wheel.
+    pub mu_s_steered: f32,
     pub rolling: f32,
     pub crr_ratio: f32,
     pub wheel_viscous: f32,
@@ -286,7 +288,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let [k_x, k_y] = c.stiffness;
     let [d_x, d_y] = c.damping;
     let [c_x, c_y] = c.viscous;
-    let ([mkx, mky], [msx, msy]) = (c.mu_k, c.mu_s);
+    let ([mkx, mky], [msx_fixed, msy]) = (c.mu_k, c.mu_s);
     let mut zy_new = [0.0f32; MAX_WHEELS];
     let mut slip_y = [0.0f32; MAX_WHEELS];
     let mut speed_x = [0.0f32; MAX_WHEELS];
@@ -294,6 +296,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let mut passed = 0.0f32;
     for i in 0..n {
         let w = &mut wheels[i];
+        let msx = if w.steered { c.mu_s_steered } else { msx_fixed };
         let r = w.radius;
         let curve = 1.0 + (c.curve_peak - 1.0) / (1.0 + w.omega.abs() * RPM / c.curve_rpm);
         let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
