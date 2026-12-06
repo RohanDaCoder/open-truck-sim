@@ -17,9 +17,6 @@ layout(local_size_x = 64) in;
 layout(set = 1, binding = 1, std430) readonly buffer Mask { uint hidden_bits[]; };
 #endif
 
-// Test (WTS_AB 2): far opaque draws go to the second half of their bucket, drawn after the near ones.
-bool g_far = false;
-
 void emit(uint bucket, uint i, uint lod, DrawItem d) {
     uvec4 L = d.lods[lod];
 #ifdef WTS_ORDERED
@@ -27,7 +24,7 @@ void emit(uint bucket, uint i, uint lod, DrawItem d) {
 #else
     // Counts: 0..6 the camera and cascade buckets, 7..13 their triangles, 14..25 the mirror
     // buckets, 26..29 the triangles of each mirror view.
-    uint slot = g_far ? uint(F.params.w) / 2u + atomicAdd(counts[30], 1u) : atomicAdd(counts[bucket < MIRROR_BUCKET ? bucket : bucket + MIRROR_BUCKET], 1u);
+    uint slot = atomicAdd(counts[bucket < MIRROR_BUCKET ? bucket : bucket + MIRROR_BUCKET], 1u);
 #endif
     // A mirror bucket is short; a draw past its end is left out.
     if (bucket >= MIRROR_BUCKET && slot >= F.mirror_n.z) return;
@@ -100,9 +97,7 @@ void main() {
 #ifdef WTS_MASK
     if (((hidden_bits[i >> 5u] >> (i & 31u)) & 1u) != 0u) shown = false;
 #endif
-    g_far = bucket == 0u && (F.flags.y & 0x20000u) != 0u && dist > F.band.w;
     if (shown) emit(bucket, i, lod, d);
-    g_far = false;
     // Mirror views drawn this frame: their own eye, a shorter draw distance, their own LOD.
     for (uint v = 0u; v < F.mirror_n.x; ++v) {
         if (((F.mirror_n.w >> v) & 1u) == 0u || seen == 1u) continue;
