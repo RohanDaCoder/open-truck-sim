@@ -4,8 +4,9 @@
 //! owns one queue per class (a ring buffer behind a lock): jobs it spawns go to its own queue
 //! (LIFO, cache warm). Jobs from other threads go to one global FIFO queue per
 //! class. An idle worker takes from its own deque, then the global queue, then
-//! steals from the other workers. The main thread never runs jobs: it spawns
-//! them and waits on a [`Counter`] or a [`Handle`]. A worker that waits
+//! steals from the other workers. The main thread never runs queued jobs: it spawns
+//! them and waits on a [`Counter`] or a [`Handle`] (in a `par_for` it does take
+//! chunks of its own loop, like every caller). A worker that waits
 //! instead runs other jobs until the wait is over, so nested waits never
 //! deadlock.
 //!
@@ -90,6 +91,10 @@ const MAX_SEARCHERS: usize = 1;
 /// How long the searching worker stays awake past its normal spin while
 /// async reads are in flight (see `io_pending`).
 const IO_SPIN: Duration = Duration::from_micros(400);
+/// How often a sleeping worker looks at the queues unasked. A push always wakes a
+/// sleeper, so this is only a safety net; at 20 ms it cost 31 idle workers about
+/// 7% of a core in wake-ups (`frame_bench`, docs/threads.md).
+const IDLE_CHECK: Duration = Duration::from_millis(500);
 /// Starting capacity of each global queue (it grows past this if needed).
 const GLOBAL_CAPACITY: usize = 16 * 1024;
 
@@ -289,9 +294,16 @@ impl Jobs {
 
     /// Runs `f` on a worker. The handle gives its result.
     pub fn spawn<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Handle<T> {
+        self.spawn_in(Self::current_priority(), f)
+    }
+
+    /// [`Jobs::spawn`] in a given class. A thread that is not a worker (the frame thread, a loader
+    /// thread) has no class of its own, so `spawn` there means frame-critical: long work started
+    /// from such a thread names its class with this.
+    pub fn spawn_in<T: Send + 'static>(&self, class: Priority, f: impl FnOnce() -> T + Send + 'static) -> Handle<T> {
         let slot = Arc::new(Slot { value: Mutex::new(None), done: Counter::new(1) });
         let s = slot.clone();
-        self.spawn_at(Self::current_priority(), "job", move || {
+        self.spawn_at(class, "job", move || {
             let r = catch_unwind(AssertUnwindSafe(f));
             *s.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             s.done.decrement();
@@ -365,8 +377,10 @@ impl Jobs {
         let chunk = chunk.max(1);
         let chunks = (range.end - range.start).div_ceil(chunk);
         let on_worker = self.on_worker();
-        // A worker pulls chunks itself, so it needs one helper less.
-        let helpers = if on_worker { (chunks - 1).min(self.worker_count() - 1) } else { chunks.min(self.worker_count()) };
+        // The caller pulls chunks itself, so it needs one helper less. A caller that is not a worker
+        // (the frame thread, a loader thread) used to sleep through its own loop; with the pool asleep
+        // between frames it now starts on the work at once while the helpers wake up.
+        let helpers = (chunks - 1).min(if on_worker { self.worker_count() - 1 } else { self.worker_count() });
         let state = ParState {
             f,
             next: AtomicUsize::new(range.start),
@@ -403,6 +417,9 @@ impl Jobs {
             // sure that helper is out before `state` goes away.
             drop(state.lock.lock().unwrap_or_else(|e| e.into_inner()));
         } else {
+            let prev = CLASS.replace(class as u8);
+            state.pull();
+            CLASS.set(prev);
             let mut g = state.lock.lock().unwrap_or_else(|e| e.into_inner());
             while state.left.load(Ordering::SeqCst) != 0 {
                 g = state.cv.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -628,6 +645,7 @@ impl Shared {
         let prev = CLASS.replace(class);
         let result = {
             let _span = job_span(name);
+            let _thread = wts_trace::threads::Scope::new(name);
             // SAFETY: `call` consumes the payload once.
             catch_unwind(AssertUnwindSafe(|| unsafe { call(node) }))
         };
@@ -820,7 +838,7 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
         let mut g = shared.lock.lock().unwrap_or_else(|e| e.into_inner());
         shared.sleepers.0.fetch_add(1, Ordering::SeqCst);
         if shared.queued_total() == 0 && !shared.stop.load(Ordering::SeqCst) {
-            g = match shared.wake.wait_timeout(g, Duration::from_millis(20)) {
+            g = match shared.wake.wait_timeout(g, IDLE_CHECK) {
                 Ok((g, _)) => g,
                 Err(e) => e.into_inner().0,
             };

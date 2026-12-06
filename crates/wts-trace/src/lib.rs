@@ -18,6 +18,7 @@ use std::time::Instant;
 pub use tracy_client;
 
 pub mod load;
+pub mod threads;
 
 struct Recorder {
     /// Zone name: (time this frame in ns, calls this frame, per-frame ms).
@@ -163,6 +164,7 @@ impl Drop for ZoneTimer {
 macro_rules! zone {
     ($name:literal) => {
         let _wts_tracy = $crate::tracy_client::span!($name);
+        let _wts_thread = $crate::threads::Scope::new($name);
         let _wts_timer = $crate::ZoneTimer::new($name);
     };
 }
@@ -173,5 +175,6 @@ macro_rules! zone {
 macro_rules! span {
     ($name:literal) => {
         let _wts_tracy = $crate::tracy_client::span!($name);
+        let _wts_thread = $crate::threads::Scope::new($name);
     };
 }
