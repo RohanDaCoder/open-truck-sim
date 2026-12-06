@@ -145,7 +145,9 @@ Keyboard                         Gamepad
   R             reset: back on the nearest lane
   F2            go to the next city of the list
   F12           save a picture to the shots folder
-  L             lights: parking lights and low beam
+  T / G         clock forward / back 30 minutes     Y  clock runs / stops
+                (--time HH:MM starts at that hour, --headlights with the beams on; docs/day-night.md)
+  L             lights: parking lights and low beam (lens and the two beams on the road)
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
@@ -442,6 +444,8 @@ struct App {
     /// Parking lights and low beam (key L).
     lights: bool,
     resized: bool,
+    /// Keys for the clock and the headlights (daynight.rs).
+    day_keys: Vec<KeyCode>,
 }
 
 impl ApplicationHandler for App {
@@ -470,6 +474,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(k @ (KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY)) => self.day_keys.push(k),
                         PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
                         PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
@@ -803,6 +808,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
+    day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
@@ -1056,7 +1063,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
+    let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new() };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1353,8 +1361,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let pos = p0 + (p1 - p0) * t;
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
+        app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        day.headlights = app.lights;
+        day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);

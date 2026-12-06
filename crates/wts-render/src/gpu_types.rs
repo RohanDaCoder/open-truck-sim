@@ -99,6 +99,10 @@ pub const MAT_BLEND: u32 = 2;
 pub const MAT_WATER: u32 = 4;
 /// Trees, bushes and grass: own draw distance, LOD scale and shadow range.
 pub const MAT_VEG: u32 = 8;
+/// Shines by itself at night where the base alpha says so (`dif.lum`, `building.*`).
+pub const MAT_GLOW: u32 = 16;
+/// A quad that only adds light, at night (`light.tex`, `lightmap.night`).
+pub const MAT_LIGHT: u32 = 32;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
@@ -129,6 +133,24 @@ pub struct Frame {
     pub veg: [f32; 4],
     /// Measuring filter for culling: min distance, max distance (0 = off), class.
     pub band: [f32; 4],
+    /// xyz towards the sun itself (the disc), w star brightness
+    pub sun_disc: [f32; 4],
+    /// rgb sun disc radiance
+    pub disc_color: [f32; 4],
+    /// rgb specular light colour of the directional light
+    pub sun_spec: [f32; 4],
+    /// rgb sky colour added towards the zenith
+    pub sky_top: [f32; 4],
+    /// Spot lights (headlights): xyz position relative to the camera, w range in metres (0 = off)
+    pub spot_pos: [[f32; 4]; 2],
+    /// xyz forward, w tangent of the half angle across
+    pub spot_dir: [[f32; 4]; 2],
+    /// xyz right, w tangent of the half angle up and down
+    pub spot_right: [[f32; 4]; 2],
+    /// rgb diffuse colour, w specular colour over diffuse colour
+    pub spot_col: [[f32; 4]; 2],
+    /// rgb added to the ambient light on surfaces at night.
+    pub lamp_fill: [f32; 4],
 }
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.

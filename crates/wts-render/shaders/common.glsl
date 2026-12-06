@@ -37,6 +37,8 @@ const uint MAT_CUTOUT = 1u;
 const uint MAT_BLEND = 2u;
 const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
+const uint MAT_GLOW = 16u;
+const uint MAT_LIGHT = 32u;
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
@@ -51,7 +53,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cam_hi;
     vec4 cam_lo;
     vec4 planes[5];     // camera-relative, inside when dot(n, p) + d >= 0
-    vec4 sun;           // xyz towards the sun; w ambient
+    vec4 sun;           // xyz towards the directional light (sun, or moon stand-in); w 1 when lamps are on (night)
     vec4 fog;           // rgb fog colour away from the sun; w clear distance (m)
     vec4 horizon;       // rgb fog colour towards the sun; w halvings per metre
     vec4 zenith;        // x fog height offset (m), y halvings of fog density per metre up
@@ -66,6 +68,15 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants
+    vec4 sun_disc;      // xyz towards the sun itself (the disc); w star brightness
+    vec4 disc_color;    // rgb sun disc radiance
+    vec4 sun_spec;      // rgb specular colour of the directional light
+    vec4 sky_top;       // rgb sky colour added towards the zenith
+    vec4 spot_pos[2];   // spot lights: xyz relative to the camera; w range (m), 0 = off
+    vec4 spot_dir[2];   // xyz forward; w tangent of the half angle across
+    vec4 spot_right[2]; // xyz right; w tangent of the half angle up and down
+    vec4 spot_col[2];   // rgb diffuse colour; w specular over diffuse
+    vec4 lamp_fill;     // rgb added to the ambient light on surfaces at night (stands in for street lamp pools)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -172,8 +183,17 @@ float sky_fbm(vec2 p) {
 // Clouds and the sun disc are ours. Used by the sky pass and by reflections.
 vec3 sky_radiance(vec3 dir, float disc) {
     vec3 sky = fog_color(dir);
-    float sd = max(dot(dir, F.sun.xyz), 0.0);
-    sky += F.sun_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06);
+    // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
+    // for the game's sky and star textures (docs/day-night.md).
+    sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
+    if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
+        vec3 g = dir * 190.0, cell = floor(g);
+        float h = sky_hash(cell.xy + cell.z * 37.0);
+        float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
+        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
+    }
+    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
+    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06);
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
         vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
