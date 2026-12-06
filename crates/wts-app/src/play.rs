@@ -135,7 +135,7 @@ keyboard.pedal_rate = 3.0
 
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report]
          [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
@@ -852,6 +852,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
+    let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
     if thread_report {
         wts_trace::threads::begin();
@@ -1696,6 +1697,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
+    if vram_report {
+        print!("{}", f.renderer.vram_report());
+    }
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }

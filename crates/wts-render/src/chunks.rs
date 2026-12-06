@@ -78,6 +78,12 @@ impl Ranges {
         }
     }
 
+    /// True when elements `start..start + n` are all free.
+    pub fn is_free(&self, start: u32, n: u32) -> bool {
+        let i = self.free.partition_point(|&(s, _)| s <= start);
+        i > 0 && u64::from(self.free[i - 1].0) + u64::from(self.free[i - 1].1) >= u64::from(start) + u64::from(n)
+    }
+
     pub fn used(&self) -> u32 {
         self.cap - self.free.iter().map(|f| f.1).sum::<u32>()
     }
