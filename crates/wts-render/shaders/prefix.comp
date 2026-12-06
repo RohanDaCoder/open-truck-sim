@@ -36,7 +36,7 @@ void main() {
     total[c] = sum;
     barrier();
     if (c >= COLS) return;
-    uint maxd = uint(F.params.w);
+    uint maxd = floatBitsToUint(F.params.w);
     if (c < COL_BLEND) {
         col_base[c] = c * maxd;
         counts[c] = sum;

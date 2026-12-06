@@ -119,6 +119,12 @@ const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
 const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
+/// Vertices in one page of the vertex array: the most one storage buffer binding spans, held
+/// to whole 64 KiB (4 GiB - 64 KiB at 24 bytes each). `VERT_PAGE` in `shaders/common.glsl`
+/// is the same number.
+const VERT_PAGE: u32 = 178_954_240;
+/// Pages of the vertex array (binding 4 is an array of this many).
+const VERT_PAGES: u32 = 2;
 const ARENA_NAME: [&str; 8] = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
 /// Descriptor binding of each array (the index array is bound as an index buffer only).
 const ARENA_BINDING: [Option<u32>; 8] = [Some(4), None, Some(5), Some(6), Some(7), Some(1), Some(2), Some(3)];
@@ -418,6 +424,12 @@ pub struct Renderer {
     mat_ids: HashMap<u64, u32>,
     /// Shared chunks whose meshes and materials are still being taken in.
     incoming: VecDeque<Incoming>,
+    /// Shared chunks that did not fit a scene array: tried again when space is given back.
+    parked: Vec<Incoming>,
+    /// Space was given back since the parked chunks were last tried.
+    space_freed: bool,
+    /// Test switch `WTS_VERTEX_CAP`: the vertex array counts as full at this many elements.
+    vert_cap: u64,
     /// Removed shared chunks whose references are still being given back.
     outgoing: VecDeque<Outgoing>,
     garbage: Vec<Garbage>,
@@ -690,7 +702,7 @@ impl Renderer {
         let tex_slots = ctx.max_textures.min(TEX_SLOTS_MAX);
         let sizes = [
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 11 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 11 + VERT_PAGES - 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots },
@@ -762,6 +774,9 @@ impl Renderer {
             mat_free: Vec::with_capacity(1 << 15),
             mat_ids: HashMap::with_capacity(1 << 15),
             incoming: VecDeque::with_capacity(64),
+            parked: Vec::with_capacity(16),
+            space_freed: false,
+            vert_cap: std::env::var("WTS_VERTEX_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX),
             outgoing: VecDeque::with_capacity(64),
             garbage: Vec::with_capacity(1 << 14),
             cam_pos: DVec3::ZERO,
@@ -921,18 +936,28 @@ impl Renderer {
     fn write_buffer_descriptors(&self) {
         let info = |b: vk::Buffer| [vk::DescriptorBufferInfo::default().buffer(b).range(vk::WHOLE_SIZE)];
         let ubo = info(self.frame_ubo.buf);
-        let mut ssbos: [(u32, [vk::DescriptorBufferInfo; 1]); 11] = [(0, info(vk::Buffer::null())); 11];
+        // The vertex array is bound as `VERT_PAGES` pages of one buffer, each within the range
+        // one storage buffer binding can span. A page past the end of a small (not sparse)
+        // buffer is bound over its start; no vertex index reaches it.
+        let vsize = self.arenas[A_VERT].buf.size;
+        let vpage = u64::from(VERT_PAGE) * ELEM[A_VERT];
+        let verts: [vk::DescriptorBufferInfo; VERT_PAGES as usize] = std::array::from_fn(|p| {
+            let at = p as u64 * vpage;
+            let at = if at < vsize { at } else { 0 };
+            vk::DescriptorBufferInfo::default().buffer(self.arenas[A_VERT].buf.buf).offset(at).range((vsize - at).min(vpage))
+        });
+        let mut ssbos: [(u32, [vk::DescriptorBufferInfo; 1]); 10] = [(0, info(vk::Buffer::null())); 10];
         let mut n = 0;
         for a in 0..8 {
-            if let Some(binding) = ARENA_BINDING[a] {
+            if let Some(binding) = ARENA_BINDING[a].filter(|_| a != A_VERT) {
                 ssbos[n] = (binding, info(self.arenas[a].buf.buf));
                 n += 1;
             }
         }
-        ssbos[7] = (8, info(self.cmds.buf));
-        ssbos[8] = (9, info(self.counts.buf));
-        ssbos[9] = (12, info(self.chunk_buf.buf));
-        ssbos[10] = (13, info(self.glass_drop_buf.buf));
+        ssbos[6] = (8, info(self.cmds.buf));
+        ssbos[7] = (9, info(self.counts.buf));
+        ssbos[8] = (12, info(self.chunk_buf.buf));
+        ssbos[9] = (13, info(self.glass_drop_buf.buf));
         let samp = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
         let shadow_info = [vk::DescriptorImageInfo::default().sampler(self.shadow_sampler).image_view(self.shadow.view).image_layout(vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL)];
         let mut writes = [vk::WriteDescriptorSet::default(); 14];
@@ -940,6 +965,7 @@ impl Renderer {
         for (i, (binding, info)) in ssbos.iter().enumerate() {
             writes[1 + i] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(*binding).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(info);
         }
+        writes[11] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(4).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&verts);
         writes[12] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(10).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&samp);
         writes[13] = vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(11).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&shadow_info);
         unsafe { self.ctx.device.update_descriptor_sets(&writes, &[]) };
@@ -950,7 +976,7 @@ impl Renderer {
         let all = vk::ShaderStageFlags::ALL;
         let ssbo = vk::DescriptorType::STORAGE_BUFFER;
         let mut bindings = vec![n(0, vk::DescriptorType::UNIFORM_BUFFER, all)];
-        bindings.extend((1..=9).map(|b| n(b, ssbo, all)));
+        bindings.extend((1..=9).map(|b| n(b, ssbo, all).descriptor_count(if b == 4 { VERT_PAGES } else { 1 })));
         bindings.push(n(10, vk::DescriptorType::SAMPLER, vk::ShaderStageFlags::FRAGMENT));
         bindings.push(n(11, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, vk::ShaderStageFlags::FRAGMENT));
         bindings.push(n(12, ssbo, all));
@@ -1136,14 +1162,24 @@ impl Renderer {
 
     /// The most elements array `a` can hold: a storage buffer binding reaches
     /// 4 GiB - 1 bytes at most (`maxStorageBufferRange` on current drivers), and a
-    /// larger array would read as garbage past that.
+    /// larger array would read as garbage past that. The vertex array is bound as
+    /// `VERT_PAGES` such bindings. The draw array is also held to what the indirect
+    /// commands (`BUCKETS` slots of 24 bytes per draw, one binding) can follow.
     pub fn arena_limit(a: usize) -> u32 {
-        (u64::from(u32::MAX) / ELEM[a]) as u32
+        let one = u64::from(u32::MAX) / ELEM[a];
+        (match a {
+            A_VERT => u64::from(VERT_PAGE) * u64::from(VERT_PAGES),
+            A_DRAW => one.min((u64::from(u32::MAX) / 24 - mirrors::EXTRA_CMDS) / BUCKETS),
+            _ => one,
+        }) as u32
     }
 
     /// Elements of a sparse array: [`Self::arena_limit`] held to whole 64 KiB, so the
     /// size the driver rounds up to still fits one binding.
     fn sparse_cap(a: usize) -> u32 {
+        if a == A_VERT {
+            return VERT_PAGE * VERT_PAGES;
+        }
         ((u64::from(u32::MAX) & !0xffff) / ELEM[a]) as u32
     }
 
@@ -1199,8 +1235,9 @@ impl Renderer {
             let need = u64::from(r.high_water()) + u64::from(n);
             let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
             let limit = u64::from(if sparse { Self::sparse_cap(a) } else { Self::arena_limit(a) });
+            let limit = if a == A_VERT { limit.min(self.vert_cap) } else { limit };
             if need > limit {
-                bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
+                bail!("scene array {} is full: {need} elements needed, {limit} fit in what its storage buffer bindings can span", ARENA_NAME[a]);
             }
             let cap = cap.min(limit);
             if sparse {
@@ -1488,6 +1525,10 @@ impl Renderer {
                 let inc = self.incoming.remove(i).unwrap();
                 self.trash(Garbage::Spent(inc.payload));
             }
+            if let Some(i) = self.parked.iter().position(|i| i.slot == slot) {
+                let inc = self.parked.swap_remove(i);
+                self.trash(Garbage::Spent(inc.payload));
+            }
         }
         let (first, n) = chunk.ranges[A_DRAW];
         if n > 0 {
@@ -1503,6 +1544,7 @@ impl Renderer {
         if !chunk.meshes.is_empty() || !chunk.mats.is_empty() {
             self.outgoing.push_back(Outgoing { meshes: std::mem::take(&mut chunk.meshes), mats: std::mem::take(&mut chunk.mats) });
         }
+        self.space_freed = true;
         self.trash(Garbage::Tables(std::mem::take(&mut chunk.bases), std::mem::take(&mut chunk.mat_index)));
         self.sync_done();
     }
@@ -2278,7 +2320,7 @@ impl Renderer {
             fog: [day.fog[0], day.fog[1], day.fog[2], day.fog_curve[0]],
             horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
             zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
-            params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
+            params: [proj_scale, self.opts.lod_pixels * ss, f32::from_bits(self.arenas[A_DRAW].ranges.high_water()), f32::from_bits(self.arenas[A_DRAW].ranges.cap().max(1))],
             flags: [u32::from(self.mesh), debug_view() | (ab() & 1) << 16, self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
