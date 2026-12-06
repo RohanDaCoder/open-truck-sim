@@ -103,6 +103,8 @@ pub const MAT_VEG: u32 = 8;
 pub const MAT_GLOW: u32 = 16;
 /// A quad that only adds light, at night (`light.tex`, `lightmap.night`).
 pub const MAT_LIGHT: u32 = 32;
+/// A lit signal lamp: drawn in its tint colour as it is, no sun, shadow, fog or tone curve.
+pub const MAT_LAMP: u32 = 64;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
