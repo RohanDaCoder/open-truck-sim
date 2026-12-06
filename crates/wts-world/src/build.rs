@@ -198,10 +198,10 @@ pub(crate) fn dpos(n: &Node) -> DVec3 {
     DVec3::from(node_position(n))
 }
 
-/// A node rotation (scalar first) as a unit quaternion. Stock ETS2 has nodes
-/// with an all-zero rotation (a plane tree in Berlin): those count as not
-/// turned. Normalizing them gave NaN, and the NaN model was an obstacle the
-/// truck stopped against with nothing to see.
+/// A node rotation (scalar first) as a unit quaternion. A rotation that is all
+/// zero or not a number counts as not turned: normalizing it gives NaN, and a
+/// NaN model is an obstacle the truck stops against with nothing to see
+/// (stock ETS2: a plane tree in Berlin, and one more thing on a Roma ramp).
 pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
     let q = DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0]));
     if q.is_finite() && q.length_squared() > 1e-12 {
@@ -212,7 +212,9 @@ pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
 }
 
 pub(crate) fn basis(rot: Quat, scale: Vec3) -> [[f32; 3]; 3] {
-    let m = glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
+    // A scale or turn that is not a number (stock ETS2 has such model items) counts as none.
+    let (rot, scale) = (if rot.is_finite() { rot } else { Quat::IDENTITY }, if scale.is_finite() { scale } else { Vec3::ONE });
+    let m =glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
     [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]
 }
 
