@@ -491,3 +491,52 @@ pub(crate) fn body_contacts(points: &[Vec3; 8], ground: &[Option<(Vec3, Vec3)>; 
     }
     touched
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::collision::SectorCollision;
+
+    /// Ground at y 0 and a slab at y 5, both 100 m square around the frame origin.
+    fn view() -> (CollisionView, [f64; 3]) {
+        let quad = |y: f32| [[-50.0, y, -50.0], [-50.0, y, 50.0], [50.0, y, 50.0], [50.0, y, -50.0]];
+        let vertices: Vec<[f32; 3]> = quad(0.0).into_iter().chain(quad(5.0)).collect();
+        let origin = [2000.0, 0.0, 2000.0];
+        let s = SectorCollision::from_triangles(wts_stream::SectorId::new(0, 0), origin, &vertices, &[[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]);
+        (CollisionView::of(&[Arc::new(s)]), origin)
+    }
+
+    fn corners() -> [Vec3; 8] {
+        let mut p = [Vec3::ZERO; 8];
+        for (k, q) in p.iter_mut().enumerate() {
+            *q = Vec3::new(if k & 1 == 0 { -1.25 } else { 1.25 }, if k < 4 { 0.45 } else { 4.0 }, if k & 2 == 0 { -3.0 } else { 3.0 });
+        }
+        p
+    }
+
+    /// An upright body under a slab 1 m over its roof: the upper corners are not sunk in the slab.
+    #[test]
+    fn upright_roof_ignores_a_slab_overhead() {
+        let (view, origin) = view();
+        let ground = body_ground(&corners(), &origin, Vec3::ZERO, Quat::IDENTITY, &view);
+        assert!(ground[..4].iter().all(|g| g.is_some_and(|(p, _)| p.y.abs() < 1e-3)));
+        assert!(ground[4..].iter().all(Option::is_none), "{:?}", &ground[4..]);
+    }
+
+    /// A body on its side with its roof corners 1 m under the ground still finds the ground for them.
+    #[test]
+    fn rolled_roof_finds_ground_a_metre_above_it() {
+        let (view, origin) = view();
+        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        // On its side the roof corners are 4 m to one side of the origin and 1.25 m above or below it.
+        let ground = body_ground(&corners(), &origin, Vec3::new(0.0, 0.25, 0.0), rot, &view);
+        let low: Vec<_> = (4..8).filter(|&i| (Vec3::new(0.0, 0.25, 0.0) + rot * corners()[i]).y < -0.9).collect();
+        assert_eq!(low.len(), 2);
+        for i in low {
+            let (p, n) = ground[i].expect("roof corner under the ground has no ground");
+            assert!(p.y.abs() < 1e-3 && n.y > 0.9, "{p:?} {n:?}");
+        }
+    }
+}
