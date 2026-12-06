@@ -331,3 +331,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: an ETS2 truck drew as boxes because its `data.sii` has required slots with no defaults. Fix: load the showroom preset (`def/vehicle/truck_desktop/<name>.sii`) with `--truck-preset`.
 - 2026-12-05: landmark hunting by flying around was slow. Fix: `ots probe find WORD...` lists placed models by path with a position; `--stand x,z,lane` then snaps to the nearest lane.
 - 2026-12-05: a pale base paint washed out to white or pink in sun. A dark base color (0.20 red, 0.45 blue) reads as the intended color; pale showroom colors do not yet.
+- 2026-12-06 coordinator: three workers ended their turn with a run still queued ("continuing when it reports") and sat idle until nudged. Fix: AGENTS rule, queue jobs run in the foreground.
