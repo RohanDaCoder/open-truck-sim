@@ -81,6 +81,11 @@ pub const ENV_NOFRESNEL: u32 = 2 << 24;
 pub const ENV_SCHLICK: u32 = 4 << 24;
 /// The reflection is multiplied by the vertex colour times 2 (`weight` effects, truckpaint).
 pub const ENV_WEIGHT: u32 = 8 << 24;
+/// A vehicle part: it reflects the vehicle environment (`env_vehicle` in `common.glsl`), and its glass is
+/// one-sided with a multiplying tint.
+pub const ENV_VEHICLE: u32 = 16 << 24;
+/// The material names a blurred reflection map (`fuzzy`, `soft`, `brushed`): no cloud shapes, a wide horizon.
+pub const ENV_SOFT: u32 = 32 << 24;
 
 /// `Material::k[1..4]` of a material that reflects the environment or is glass:
 /// `[env_factor as 3 bytes of 0..2 | flags, Fresnel bias and scale as 16 bits of 0..4 each,

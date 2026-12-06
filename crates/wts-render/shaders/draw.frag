@@ -127,6 +127,9 @@ void main() {
         }
     }
     // Glass keeps every pixel: its base alpha is a specular map, not coverage.
+    // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
+    // on): a pane has an outer and an inner sheet, and each is seen from its own side only.
+    if (M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
     if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
@@ -265,7 +268,9 @@ void main() {
             : (ek & ENV_SCHLICK) != 0u ? clamp(pow(1.0 - nv, 5.0) * (1.0 - fr.x) + fr.x, 0.0, 1.0)
             : clamp((1.0 - nv) * fr.y + fr.x, 0.0, 1.0);
         vec3 w = (ek & ENV_WEIGHT) != 0u ? vc2 : vec3(1.0);
-        shine += env_radiance(reflect(-V, n)) * ef * M.spec.rgb * base_a * w * fk * env_strength;
+        vec3 rd = reflect(-V, n);
+        vec3 env = (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
+        shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
     }
     // Lamps (docs/materials.md section 4.7, from SCS Blender Tools eut2/lamp/__init__.py,
     // eut2/std_node_groups/lampmask_mixer_ng.py and the wiki's lamp system page): the mask
@@ -292,8 +297,18 @@ void main() {
         float va2 = extras ? 2.0 * i_col.a : 1.0;
         float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
         vec3 refl = tonemap(shine);
+        float own = tint_a;
+        if ((M.k.y & ENV_VEHICLE) != 0u) {
+            // Vehicle glass: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
+            // 60% through and adds nothing of its own); `tint_opacity` is how much of the pane is
+            // the lit tint colour instead. BT's preview rule above paints the pane with its lit
+            // tint, which turned pale-tinted windshields white. The game's own blend is not
+            // public; this one is ours.
+            own = clamp(tint.a * va2, 0.0, 1.0);
+            tint_a = 1.0 - dot(tint.rgb, vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
+        }
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
-        col = min((refl + tint_a * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
+        col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
     }
     if ((M.m.y & MAT_LAMP) != 0u) col = M.tint.rgb;
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
@@ -314,5 +329,8 @@ void main() {
         vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
         col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
     }
+    // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
+    if (F.flags.y == 13u) col = tonemap(body);
+    if (F.flags.y == 14u) col = tonemap(shine);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
