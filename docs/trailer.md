@@ -1,13 +1,29 @@
 # The trailer in `ots play`
 
-`ots play --trailer` starts the truck coupled to the game's 53 ft dry van (`scs.box`, chassis
-`ch_53`, body `box_53` variant `dry_van`). `--cargo-kg N` adds a load. Without `--trailer`
+`ots play --trailer` starts the truck coupled to the install's stock dry van: on ATS the 53 ft
+one (`scs.box.single_53.dryvan`, chassis `ch_53`, body `box_53` variant `dry_van`), on ETS2 the
+three-axle box semi-trailer (`scs.box.single_3.dryvan`, chassis `ch_3`, body `dry_van_136`). See
+"Which trailer" below. `--cargo-kg N` adds a load. Without `--trailer`
 nothing here runs and `ots play` is as before.
 
 Code: `crates/wts-app/src/trailer_model.rs` (model, coupling, scripted checks), a small hook in
 `play.rs`, `SharedChunk::append` in `wts-render`, `Truck::attach_trailer_turned` in `wts-drive`.
 Every file is read from the player's install at run time. Formats: SCS modding wiki (units,
 accessory definitions) and ConverterPIX (model files), cited in the source.
+
+## Which trailer (2026-12-06)
+
+- The stock trailer is the first of `wts_freight::assets::STOCK` whose definition file and files
+  the install has: `scs.box.single_53.dryvan`, then `scs.box.single_3.dryvan`. Chassis and body
+  come from the resolver in `wts-freight/src/assets.rs` (body set file, then the frame whose mass
+  and axle count match).
+- Wheel parts (`wts_drive::trailer_wheel_part`): the trailer family's `data.sii` names them in
+  `fallback[]: "<slot>|<file>"` lines (ETS2 box: `r_tire|385_55_r22_t.sii`, `r_disc`, `r_hub`,
+  `r_nuts`; ATS dropdeck: `d_tire|1.sii` and so on). Where it names none (ATS box) the first file
+  of `/def/vehicle/trailer_wheel/<slot>/` by name is taken, which on ATS is the set used before.
+- Wheel positions are the chassis model's `wheel_r_<n>` locators or, on a drop deck, its
+  `wheel_d_<n>` locators; those trailers take the `d_*` wheel parts (smaller wheels).
+- `TrailerChoice::ATS_DRY_VAN` in `wts-drive` is only for the physics examples tied to ATS.
 
 ## What is read and drawn
 
@@ -109,6 +125,6 @@ None of the trailer's behavior has a stock comparison. The stock telemetry runs 
 | Landing gear animation, up and down sounds | skinned model and `.pma` not read |
 | Air and electric lines, license plate, lit lamps | not drawn |
 | Sliding axle position, lift axles, steered axles | axle group stays at the model's position |
-| Other trailers, bodies, paint jobs, cargo models | one default choice (`TrailerChoice::default()`) |
+| Cargo models, other bodies and paint jobs | not read; a job's flatbed or drop deck drives empty-looking |
 | Coupling by backing under a parked trailer in the scripted test | the script couples in place |
 | Saving the parked trailer between runs | not kept |
