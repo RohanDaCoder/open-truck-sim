@@ -82,7 +82,10 @@ void main() {
     }
     uint bucket = (flags & MAT_CUTOUT) != 0u ? 1u : ((flags & MAT_BLEND) != 0u ? 2u : 0u);
     bool near_enough = dist < (veg ? F.view.y : F.view.x) && r * F.params.x >= F.view.z * dist;
-    bool shown = near_enough && sphere_visible(c, r);
+    // A bent draw's sphere is measured from the 64-bit CPU bend; the vertex stage's 32-bit
+    // bend lands within 0.3 mm of it. The box tests get 1 mm more; LOD and size cut do not.
+    float rb = r + (bent_copies(d) != 0u ? 0.001 : 0.0);
+    bool shown = near_enough && sphere_visible(c, rb);
 #ifdef WTS_MASK
     if (((hidden_bits[i >> 5u] >> (i & 31u)) & 1u) != 0u) shown = false;
 #endif
@@ -92,7 +95,7 @@ void main() {
     if (veg && dist > (r < F.veg.z ? F.veg.y : F.veg.x)) return;
     for (uint k = 0u; k < F.flags.z; ++k) {
         if (((F.flags.w >> k) & 1u) == 0u) continue;
-        if (!shadow_visible(k, c, r)) continue;
+        if (!shadow_visible(k, c, rb)) continue;
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
         for (uint l = lod + 1u; l < lods; ++l) {

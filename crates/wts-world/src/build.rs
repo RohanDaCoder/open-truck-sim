@@ -940,7 +940,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
     {
         wts_trace::zone!("world vegetation");
-        for v in crate::vegetation::scatter_in(defs, map, region, plant_cap) {
+        let scattered = crate::vegetation::scatter_in(defs, map, region, plant_cap);
+        if std::env::var_os("WTS_VERBOSE").is_some() {
+            eprintln!("vegetation: {} plants placed, cap {plant_cap}", scattered.len());
+        }
+        for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
             wants.push(ModelWant {
                 pmd: v.model_pmd,
