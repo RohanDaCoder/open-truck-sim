@@ -247,7 +247,8 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
                 }
             }
         }
-        if !ours_has.iter().any(|l| l.starts_with(&format!("| {setting} |"))) {
+        // A label that names no setting (extra scripts at defaults) has no row here.
+        if setting.contains('=') && !ours_has.iter().any(|l| l.starts_with(&format!("| {setting} |"))) {
             ours_has.push(format!("| {setting} | no (not run) |"));
         }
     }

@@ -119,3 +119,18 @@ Before calling any render or screenshot good:
 
 `wts-render` compiles its shaders with `glslc` at build time. It is not on PATH here, so build with
 `GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe` set (or `VULKAN_SDK` pointing at that SDK).
+
+## Worker chats (coordinator 2026-12-05; briefs point here and do not repeat it)
+
+- Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
+  Delete that folder's test output before reporting.
+- GPU and `ots` runs: start with PowerShell `Start-Process`, set `PriorityClass` to BelowNormal, pass
+  `--hidden --mute`, 10 minutes max, one heavy job at a time. Never `cmd /c start` from Git Bash.
+- `crates/wts-app/src/play.rs` and `truck_model.rs` are shared: put a feature in its own file or crate and
+  keep the hook in the shared file to a few lines behind a flag.
+- Do not overwrite the shared cook caches under `A:/dev/cache`; cook into your own folder and name it.
+- Before reporting: merge main, `cargo check --workspace --all-targets`, `just drive-check` must print
+  PLAY PASS, update your ledger row and `docs/process.md`, commit. Never push.
+- Report once, at done or blocked: branch, what works, what does not (defects by position first),
+  what was not checked, picture paths. No progress messages.
+- No Slack. No real names, emails or user-profile paths in files or commits.

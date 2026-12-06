@@ -1,7 +1,7 @@
 //! The truck, following the M2 drivetrain behavior spec (a plain-language
 //! document kept outside the repo; section numbers below are its sections).
 //!
-//! Stepping (2.1 to 2.3): a fimap_or(0.5, |x| x.radius * tuning.rolling_radius);ed step of 16,666 microseconds (60 Hz), at most
+//! Stepping (2.1 to 2.3): a fixed step of 16,666 microseconds (60 Hz), at most
 //! seven steps a frame ([`FrameClock`]), and three explicit vehicle sub-steps
 //! a step. Each sub-step: steering, ground probes, suspension, powertrain
 //! (engine torque from the last sub-step's engine speed, brakes, wheel spin
@@ -85,9 +85,17 @@ pub struct Tuning {
     pub truck_stability: f32,
     /// `g_suspension_stiffness`. 6.2 `[code]`: default 1.
     pub suspension_stiffness: f32,
-    /// Ground friction, longitudinal and lateral: static, then kinetic. 5.2, section 9 row 10 `[inferred]`.
+    /// Ground friction, longitudinal and lateral: static, then kinetic. 5.2, section 9 row 10
+    /// `[inferred]` gives 0.9 and 0.75. The longitudinal pair is fitted: 0.8 kinetic is stock's
+    /// deceleration at the end of a stop with every wheel locked (`brake_full`, `abs-0`); 0.57 static
+    /// is where the rear wheels start to lock as they do in stock's cold stops (`brake_full` and
+    /// `brake_half`, `default-cold-a` and `default-cold-b`).
     pub mu_static: [f32; 2],
     pub mu_kinetic: [f32; 2],
+    /// Longitudinal static friction of the steered wheels. Fitted: in stock's full stop the front
+    /// wheels never slip more than 2 % while each rear wheel locks every 0.27 s (wheel speeds of
+    /// `brake_full`, recorded with `drive --wheels`); 1.1 keeps ours from locking the fronts.
+    pub mu_static_steered: f32,
     /// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
     pub crr_ratio: f32,
     /// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
@@ -112,21 +120,31 @@ pub struct Tuning {
     /// Share of the gap the throttle the engine sees closes each step toward the pedal.
     /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
     pub throttle_follow: f32,
+    /// Engine speed the automatic clutch holds while pulling away from rest, rev/min. Fitted to
+    /// `accel`: stock lets the engine rev free to about 1200 and keeps it near 1150 until the
+    /// gearbox side catches up; the anti-stall rule of 4.8 around idle alone bogs ours to 480.
+    pub launch_rpm: f32,
     /// Rolling radius of a tire over the radius of its model's box. Fitted by `coast_gear`:
     /// stock's road speed over engine speed in 17th gives 0.5076 m for the W900's rear tires,
     /// whose box is 0.5136 m; the same ratio shows under power in 18th (`accel`).
     pub rolling_radius: f32,
-    /// Brake torque over the spec's (5.7: 21000 N m times the balance factor, a wheel). Fitted:
-    /// 0.82 puts the cold full and half stops of `brake_full` and `brake_half` on stock's distances,
-    /// with ABS and without (`docs/bench-drive.md`, "Brakes").
+    /// Brake torque over the spec's (5.7: 21000 N m times the balance factor, a wheel). 1: with no
+    /// lag of our own the first 0.25 s of stock's `brake_full` and `brake_half` rise as ours does
+    /// (about 1.2 m/s2 a frame at full pedal), at every brake intensity setting.
     pub brake_torque: f32,
-    /// Time constant of each wheel's brake following its input upward, s; 0 for none. A release
-    /// is immediate, so a wheel the ABS lets go builds its brake up again from nothing. Fitted by
-    /// the same two scripts: 0.1 s gives stock's stopping distances; stock's first 0.5 g comes sooner.
+    /// Time constant of each wheel's brake following its input upward, s; 0 for none. 0: stock's
+    /// onset in `brake_full` needs no lag beyond what the tire model gives by itself.
     pub brake_rise: f32,
-    /// Share of the brake torque lost at the top brake temperature. The spec has 0.5 (5.6); 0.42
-    /// is fitted to the half stop made right after a full one (`brake_half`, stock run `default-cold-a`).
+    /// Share of the brake torque lost at the top brake temperature. The spec's 0.5 (5.6): the stops
+    /// made on hot brakes (`brake_half` of `default-r2` and `brake-intensity-0.5`) match with it.
     pub brake_fade: f32,
+    /// Brake warming over the data file's rate (5.6: road speed times the pedal). Fitted: 1.3 puts the
+    /// half stop made right after a cold full stop on stock's curve (`brake_half`, `default-cold-a`),
+    /// with ABS and without (`abs-0`).
+    pub brake_heat: f32,
+    /// Longitudinal slip-speed friction over the spec's 0.1 (5.3). Fitted: 0.6 gives the slope of
+    /// stock's deceleration against speed with every wheel locked (`brake_full`, `abs-0`).
+    pub tire_viscous: f32,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -135,7 +153,8 @@ pub struct Tuning {
     pub engine_torque_scale: f32,
     /// Engine plus transmission wear `d`. 3.6 `[inferred]`: 0 for M2.
     pub wear: f32,
-    /// Steering sensitivity option `S`. 7.3, section 9 row 16 `[inferred]`: 1.
+    /// Steering sensitivity option `S` (7.3): the game's `c_rsteersens`, 0.4 in a fresh profile.
+    /// Checked by the `turn` and `steer_*` scripts: the steering value rises as the stock curve does.
     pub steer_sensitivity: f32,
     /// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
     pub autocenter: bool,
@@ -162,8 +181,9 @@ impl Default for Tuning {
             fuel_fraction: 0.5,
             truck_stability: 0.5,
             suspension_stiffness: 1.0,
-            mu_static: [0.9, 0.9],
-            mu_kinetic: [0.75, 0.75],
+            mu_static: [0.57, 0.9],
+            mu_kinetic: [0.8, 0.75],
+            mu_static_steered: 1.1,
             crr_ratio: 1.0,
             wetness: 0.0,
             ambient_c: 20.0,
@@ -174,15 +194,18 @@ impl Default for Tuning {
             clutch_range: 1.0,
             start_accel: 8.7,
             throttle_follow: 0.5,
+            launch_rpm: 900.0,
             rolling_radius: 0.988,
-            brake_torque: 0.82,
-            brake_rise: 0.1,
-            brake_fade: 0.42,
+            brake_torque: 1.0,
+            brake_rise: 0.0,
+            brake_fade: 0.5,
+            brake_heat: 1.3,
+            tire_viscous: 0.6,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
             wear: 0.0,
-            steer_sensitivity: 1.0,
+            steer_sensitivity: 0.4,
             autocenter: true,
             wheel_rate: f32::INFINITY,
             contact_hold: 3,
@@ -195,6 +218,9 @@ impl Default for Tuning {
         }
     }
 }
+
+/// Seconds from the pedal to the pull-away gear (see `Phase::Opening`).
+const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +302,9 @@ pub struct Truck {
     shifting: bool,
     limiter_cut: bool,
     stalled: bool,
+    /// Pulling away from rest: set when the gearbox leaves neutral at a standstill, cleared when
+    /// the clutch has closed.
+    launching: bool,
     /// Clutch output-side speed and its filtered copy (3.7).
     w_c: f32,
     w_cf: f32,
@@ -295,6 +324,11 @@ pub struct Truck {
     ctl_throttle: f32,
     ctl_hold: f32,
     kick_armed: bool,
+    /// A kickdown waiting for its search: 1 made on the move, 2 made while pulling away from rest.
+    kick_pending: u8,
+    /// The brake pedal of the last two ticks, newest first: the brakes get the oldest.
+    brake_line: [f32; 2],
+    brake_now: f32,
     prev_speed: f32,
     accel: f32,
     // Brakes and steering.
@@ -442,9 +476,10 @@ impl Truck {
             wheel: WheelConsts {
                 stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
                 damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
-                viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
+                viscous: [0.1 * ph.slip[0] * weather * tuning.tire_viscous, 0.1 * ph.slip[1] * weather],
                 mu_k: tuning.mu_kinetic.map(|m| m * grip),
                 mu_s: tuning.mu_static.map(|m| m * grip),
+                mu_s_steered: tuning.mu_static_steered * grip,
                 rolling,
                 crr_ratio: tuning.crr_ratio,
                 wheel_viscous,
@@ -566,6 +601,7 @@ impl Truck {
             shifting: false,
             limiter_cut: false,
             stalled: false,
+            launching: false,
             w_c: 0.0,
             w_cf: 0.0,
             drive_torque: 0.0,
@@ -581,6 +617,9 @@ impl Truck {
             ctl_throttle: 0.0,
             ctl_hold: 0.0,
             kick_armed: false,
+            kick_pending: 0,
+            brake_line: [0.0; 2],
+            brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
             brake_temp: ambient,
@@ -702,6 +741,11 @@ impl Truck {
     /// Chassis mass with fuel and cabin, kg.
     pub fn mass(&self) -> f32 {
         self.c.mass
+    }
+
+    /// The steering value in use, -1 left to 1 right (section 7): what the mode made of the command.
+    pub fn steering(&self) -> f32 {
+        self.steer
     }
 
     /// Keyboard and gamepad (the default) or steering wheel.
@@ -875,7 +919,9 @@ impl Truck {
 
         // Controller throttle and kickdown (4.6).
         let q = self.tuning.adaptive_shift;
-        let mut kick = false;
+        // A kickdown waits until the gearbox can search: stock, launched at full throttle with
+        // adaptive shifting on, makes its kickdown search as the launch ends (5th to 6th in
+        // `accel` of `adaptive-shift-1`), not on the tick the pedal goes down.
         if q > 0.0 {
             if input.throttle >= self.ctl_throttle {
                 self.ctl_throttle = input.throttle;
@@ -890,7 +936,7 @@ impl Truck {
                 self.kick_armed = true;
             } else if self.ctl_throttle > 0.99 && self.kick_armed {
                 self.kick_armed = false;
-                kick = true;
+                self.kick_pending = if slow { 2 } else { 1 };
             }
         } else {
             self.ctl_throttle = input.throttle;
@@ -928,6 +974,7 @@ impl Truck {
                     g
                 };
                 self.begin_shift(g);
+                self.launching = slow;
             }
             return;
         }
@@ -952,8 +999,18 @@ impl Truck {
         let n = self.gear;
         let (down, up) = self.window(n, f, grade.1);
         let mut target = n;
-        if kick {
-            target = self.search(1, n_max, 0.7, f, grade, speed);
+        if self.kick_pending != 0 && self.clutch <= 0.0 {
+            // From rest the search looks upward only and waits until it finds a gear: stock holds
+            // its pull-away gear until 6th fits better than 5th, then shifts (fitted to `accel` of
+            // `adaptive-shift-1`, first change 5>6 at 2.30 s).
+            let lo = if self.kick_pending == 2 { n } else { 1 };
+            target = self.search(lo, n_max, 0.7, f, grade, speed);
+            if target != n || self.kick_pending == 1 {
+                self.kick_pending = 0;
+            }
+        }
+        if target != n {
+            // The kickdown chose.
         } else if rpm > up && n < n_max {
             // "Can still accelerate on this grade in this gear": full-throttle
             // drive force against grade, rolling loss and drag (terms `[inferred]`).
@@ -962,7 +1019,8 @@ impl Truck {
             if force > (self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
                 target = self.search(n, n_max, 0.3, f, grade, speed);
             }
-        } else if rpm < down && n >= 2 && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
+        } else if rpm < down && n >= 2 && !self.launching && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
+            // Not while pulling away: the clutch holds the engine under the window on purpose.
             target = self.search(1, n, 0.8, f, grade, speed);
         }
         if target != n {
@@ -982,7 +1040,7 @@ impl Truck {
         if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
             self.shifting = false;
         }
-        let asked = if self.shifting { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
+        let asked = if self.shifting || (self.gear == 0 && self.target_gear != 0) { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
         self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
@@ -1011,6 +1069,10 @@ impl Truck {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
         }
+        // Stock's brakes answer two ticks after the pedal: in `brake_full` its speed first bends on
+        // the third frame after the bridge sets the brake, ours did on the first.
+        self.brake_now = self.brake_line[1];
+        self.brake_line = [input.brake, self.brake_line[0]];
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);
@@ -1153,7 +1215,7 @@ impl Truck {
         self.drive_torque = engage * t_drive;
 
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
-        let pedal = input.brake.clamp(0.0, 1.0);
+        let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
         let fade = 1.0 - self.tuning.brake_fade * self.brake_temp / self.spec.physics.max_brake_temperature;
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
@@ -1229,9 +1291,10 @@ impl Truck {
                 self.clutch = (self.clutch + rate * H).min(1.0);
                 if self.clutch >= 1.0 {
                     self.phase = Phase::Waiting;
-                    // Out of neutral the gear engages at once: stock shows the pull-away gear on the tick
-                    // the pedal goes down (`accel`); the spec's wait is for a change between gears.
-                    self.wait = if self.target_gear == 0 || self.gear == 0 { 0.0 } else { 0.5 * shift_time };
+                    // Out of neutral stock takes 14 frames from the pedal to the gear, the same in every
+                    // `accel` recording, and keeps the throttle at 0 until then; the spec's half shift
+                    // time (4.8) would be 30 frames with this gearbox.
+                    self.wait = if self.target_gear == 0 { 0.0 } else if self.gear == 0 { PULL_AWAY_WAIT } else { 0.5 * shift_time };
                 }
             }
             Phase::Waiting => {
@@ -1247,10 +1310,14 @@ impl Truck {
                 } else {
                     let rpm = self.engine_omega * RPM;
                     let mut rate = 3.0 / shift_time;
-                    if rpm < e.rpm_idle + 150.0 {
-                        rate *= ((rpm - (e.rpm_idle - 200.0)) / 350.0).clamp(0.0, 1.0);
+                    let hold = if self.launching { self.tuning.launch_rpm.max(e.rpm_idle) } else { e.rpm_idle };
+                    if rpm < hold + 150.0 {
+                        rate *= ((rpm - (hold - 200.0)) / 350.0).clamp(0.0, 1.0);
                     }
                     self.clutch = (self.clutch - rate * H).max(0.0);
+                    if self.clutch <= 0.0 {
+                        self.launching = false;
+                    }
                 }
             }
         }
@@ -1258,15 +1325,8 @@ impl Truck {
         // Brake temperature (5.6).
         let ph = &self.spec.physics;
         let ambient = self.tuning.ambient_c;
-        // What warms the brakes is the pedal times how fast each braked wheel turns: a wheel
-        // that is locked, or that the ABS has let go, adds nothing. The spec has road speed
-        // times the pedal for all of them; stock's stops after a stop say otherwise (see
-        // "Brake heat" in docs/bench-drive.md).
-        let mut rubbing = 0.0;
-        for w in &self.wheels[..n] {
-            rubbing += w.pressure * w.omega.abs() * w.radius;
-        }
-        rubbing /= n as f32;
+        // 5.6: road speed times the pedal, for all wheels alike; `brake_heat` is the fitted rate.
+        let rubbing = self.tuning.brake_heat * pose.linvel.dot(pose.fwd).abs() * pedal;
         self.brake_temp = (self.brake_temp + H * (rubbing * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
             .clamp(ambient, ph.max_brake_temperature.max(ambient));
 
