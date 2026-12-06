@@ -481,7 +481,7 @@ struct App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
-            let attributes = Window::default_attributes().with_title("Open Truck Sim").with_inner_size(PhysicalSize::new(self.size.0, self.size.1)).with_visible(self.visible).with_active(self.active);
+            let attributes = crate::logo::with_icon(Window::default_attributes().with_title("Open Truck Sim")).with_inner_size(PhysicalSize::new(self.size.0, self.size.1)).with_visible(self.visible).with_active(self.active);
             match event_loop.create_window(attributes) {
                 Ok(w) => self.window = Some(w),
                 Err(e) => {

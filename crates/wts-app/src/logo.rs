@@ -50,22 +50,46 @@ fn road_half(y: f32) -> f32 {
     ROAD_HALF[0] + (ROAD_HALF[1] - ROAD_HALF[0]) * t
 }
 
-/// The color of the mark at a point of the unit square, if any. `tile` puts
+/// One drawing of the pin. `BIG` is the mark; `SMALL` is redrawn for 48 px and
+/// under, where the fine road and its dashes would blur away: a larger pin, a
+/// wider road and a heavier center line.
+struct Shape {
+    head: [f32; 2],
+    head_r: f32,
+    tip_y: f32,
+    hole_r: f32,
+    road_y: [f32; 2],
+    road_half: [f32; 2],
+    dash_w: f32,
+    dashes: &'static [[f32; 2]],
+}
+
+const BIG: Shape = Shape { head: HEAD, head_r: HEAD_R, tip_y: TIP[1], hole_r: HOLE_R, road_y: ROAD_Y, road_half: ROAD_HALF, dash_w: 0.15, dashes: &DASHES };
+const SMALL: Shape =
+    Shape { head: [0.5, 0.405], head_r: 0.335, tip_y: 0.965, hole_r: 0.235, road_y: [0.405 + 0.235, 0.405 - 0.08], road_half: [0.2, 0.05], dash_w: 0.2, dashes: &[[0.0, 0.34], [0.6, 1.0]] };
+
+/// The color of a drawing at a point of the unit square, if any. `tile` puts
 /// the pin on a rounded dark square (the icon).
-fn at(x: f32, y: f32, tile: bool) -> Option<[u8; 3]> {
-    let (dx, dy) = (x - HEAD[0], y - HEAD[1]);
+fn at(s: &Shape, x: f32, y: f32, tile: bool) -> Option<[u8; 3]> {
+    let (dx, dy) = (x - s.head[0], y - s.head[1]);
     let r = dx.hypot(dy);
-    let [left, right] = tangents();
-    let in_cone = y >= left[1] && y <= TIP[1] && (x - TIP[0]).abs() <= (right[0] - TIP[0]) * (TIP[1] - y) / (TIP[1] - left[1]);
-    if r <= HOLE_R {
-        if y <= ROAD_Y[0] && y >= ROAD_Y[1] && dx.abs() <= road_half(y) {
-            let t = (ROAD_Y[0] - y) / (ROAD_Y[0] - ROAD_Y[1]);
-            let dash = DASHES.iter().any(|d| t >= d[0] && t <= d[1]) && dx.abs() <= road_half(y) * 0.15;
-            return Some(if dash { NIGHT } else { CHALK });
+    // Where the pin's straight sides leave the head.
+    let d = s.tip_y - s.head[1];
+    let (c, sn) = (s.head_r / d, (1.0 - (s.head_r / d).powi(2)).sqrt());
+    let (side_x, side_y) = (s.head_r * sn, s.head[1] + s.head_r * c);
+    let in_cone = y >= side_y && y <= s.tip_y && dx.abs() <= side_x * (s.tip_y - y) / (s.tip_y - side_y);
+    if r <= s.hole_r {
+        if y <= s.road_y[0] && y >= s.road_y[1] {
+            let t = (s.road_y[0] - y) / (s.road_y[0] - s.road_y[1]);
+            let half = s.road_half[0] + (s.road_half[1] - s.road_half[0]) * t;
+            if dx.abs() <= half {
+                let dash = s.dashes.iter().any(|d| t >= d[0] && t <= d[1]) && dx.abs() <= half * s.dash_w;
+                return Some(if dash { NIGHT } else { CHALK });
+            }
         }
         return Some(NIGHT);
     }
-    if r <= HEAD_R || in_cone {
+    if r <= s.head_r || in_cone {
         return Some(AMBER);
     }
     if tile {
@@ -79,8 +103,10 @@ fn at(x: f32, y: f32, tile: bool) -> Option<[u8; 3]> {
     None
 }
 
-/// The mark as straight-alpha RGBA, `size` pixels square.
+/// The mark as straight-alpha RGBA, `size` pixels square. Sizes of 48 px and
+/// under with a tile get the small drawing.
 pub fn mark(size: usize, tile: bool) -> Vec<u8> {
+    let shape = if tile && size <= 48 { &SMALL } else { &BIG };
     let mut out = vec![0u8; size * size * 4];
     const N: usize = 4;
     for py in 0..size {
@@ -90,7 +116,7 @@ pub fn mark(size: usize, tile: bool) -> Vec<u8> {
                 for sx in 0..N {
                     let x = (px as f32 + (sx as f32 + 0.5) / N as f32) / size as f32;
                     let y = (py as f32 + (sy as f32 + 0.5) / N as f32) / size as f32;
-                    if let Some(c) = at(x, y, tile) {
+                    if let Some(c) = at(shape, x, y, tile) {
                         for k in 0..3 {
                             sum[k] += u32::from(c[k]);
                         }
@@ -292,6 +318,57 @@ fn lockup(path: &Path, back: [u8; 3], ink: [u8; 3]) -> Result<()> {
     write_png(path, w, h, png::ColorType::Rgb, &rgb)
 }
 
+/// A Windows .ico holding the icon at 16, 24, 32, 48, 64 and 256 px, each as
+/// a PNG (read by Windows Vista and later, and by resource compilers).
+fn ico() -> Result<Vec<u8>> {
+    let sizes = [16usize, 24, 32, 48, 64, 256];
+    let mut pngs = Vec::new();
+    for size in sizes {
+        let mut data = Vec::new();
+        let mut enc = png::Encoder::new(&mut data, size as u32, size as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&mark(size, true))?;
+        pngs.push(data);
+    }
+    let mut out = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+    let mut offset = 6 + 16 * sizes.len();
+    for (size, data) in sizes.iter().zip(&pngs) {
+        out.extend([(*size % 256) as u8, (*size % 256) as u8, 0, 0, 1, 0, 32, 0]);
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((offset as u32).to_le_bytes());
+        offset += data.len();
+    }
+    for data in pngs {
+        out.extend(data);
+    }
+    Ok(out)
+}
+
+/// The picture for link previews: mark, name and claim on the dark ground, 1280 x 640.
+fn social(path: &Path) -> Result<()> {
+    let (w, h) = (1280usize, 640usize);
+    let mut rgb: Vec<u8> = std::iter::repeat_n(NIGHT, w * h).flatten().collect();
+    let (bold, semi, text) = (Face::bold(), Face::semi(), Face::text());
+    draw_mark(&mut rgb, w, h, 40.0, 165.0, 310, false);
+    // The name fills the width left of the margin.
+    let px = 190.0 * (w as f32 - 350.0 - 60.0) / bold.width(190.0, 5.0, "OPEN TRUCK SIM");
+    bold.draw(&mut rgb, w, h, 350.0, 300.0, px, 5.0 * px / 190.0, CHALK, 1.0, "OPEN TRUCK SIM");
+    semi.draw(&mut rgb, w, h, 353.0, 382.0, 61.0, 1.0, AMBER, 1.0, "ETS2 and ATS together in one world,");
+    semi.draw(&mut rgb, w, h, 353.0, 448.0, 61.0, 1.0, AMBER, 1.0, "on a new engine");
+    text.draw(&mut rgb, w, h, 354.0, 512.0, 34.0, 0.5, CHALK, 0.8, "Open-source. Bring your own copy of the games.");
+    write_png(path, w, h, png::ColorType::Rgb, &rgb)
+}
+
+/// Gives a window the icon (title bar and taskbar).
+pub fn with_icon(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    let icon = |size: usize| winit::window::Icon::from_rgba(mark(size, true), size as u32, size as u32).ok();
+    let attributes = attributes.with_window_icon(icon(32));
+    #[cfg(windows)]
+    let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(64));
+    attributes
+}
+
 pub fn logo(mut args: Vec<String>) -> Result<()> {
     let i = args.iter().position(|a| a == "--out").context("logo --out DIR")?;
     args.remove(i);
@@ -299,7 +376,7 @@ pub fn logo(mut args: Vec<String>) -> Result<()> {
     let dir = PathBuf::from(args.remove(i));
     ensure!(args.is_empty(), "logo: unknown arguments {args:?}");
     std::fs::create_dir_all(&dir)?;
-    for size in [1024usize, 256, 64, 32] {
+    for size in [1024usize, 256, 64, 48, 32, 16] {
         write_png(&dir.join(format!("ots_icon_{size}.png")), size, size, png::ColorType::Rgba, &mark(size, true))?;
     }
     write_png(&dir.join("ots_mark_1024.png"), 1024, 1024, png::ColorType::Rgba, &mark(1024, false))?;
@@ -307,6 +384,8 @@ pub fn logo(mut args: Vec<String>) -> Result<()> {
     std::fs::write(dir.join("ots_mark.svg"), svg(false))?;
     lockup(&dir.join("ots_logo_dark.png"), NIGHT, CHALK)?;
     lockup(&dir.join("ots_logo_light.png"), CHALK, NIGHT)?;
-    println!("logo: icon 1024/256/64/32, mark, two SVGs and two lockups in {}", dir.display());
+    std::fs::write(dir.join("ots.ico"), ico()?)?;
+    social(&dir.join("ots_social_1280x640.png"))?;
+    println!("logo: icon PNGs and ots.ico, mark, two SVGs, two lockups and the link-preview picture in {}", dir.display());
     Ok(())
 }
