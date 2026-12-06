@@ -270,7 +270,7 @@ pub(crate) fn dump_png(dir: &str, name: &str, size: (usize, usize), rgba: &[u8])
 
 /// Reverses the rows. The screen mesh's texture coordinates run bottom up, the way the game's
 /// own render target for the screen is laid out, so the picture goes to the texture upside down.
-fn flip_rows(rgba: &mut [u8], w: usize) {
+pub(crate) fn flip_rows(rgba: &mut [u8], w: usize) {
     let row = w * 4;
     let rows = rgba.len() / row;
     for y in 0..rows / 2 {

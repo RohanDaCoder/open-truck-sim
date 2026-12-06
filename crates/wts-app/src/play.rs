@@ -101,6 +101,8 @@ mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a 
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
 mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
+#[path = "gps.rs"]
+mod gps; // GPS screen hook (gps.rs, docs/truck-model.md)
 #[path = "plates.rs"]
 mod plates; // license plate hook (plates.rs, docs/truck-model.md)
 #[path = "wipers.rs"]
@@ -1346,6 +1348,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
+    let mut gps_screen = gps::Gps::new(&vfs, c.game.join("bin/win_x64/eurotrucks2.exe").is_file()); // GPS screen hook
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, mut wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     // First-frame hook: the sky pictures, the lamps' flare pictures and the mirror sheet are made here, while the world loads, not in the first frame.
     day.prepare(&mut f.renderer, &f.jobs);
@@ -1679,6 +1682,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if let Some(d) = dash.as_mut() {
             d.frame(&vfs, &f.jobs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s, seated); // dash screen hook
+        }
+        if let Some(g) = gps_screen.as_mut() {
+            g.road(&graph, &cur, time_s);
+        }
+        if let Some(g) = gps_screen.as_mut().filter(|_| seated) {
+            g.frame(&vfs, &mut f.renderer, &graph, &cur, time_s); // GPS screen hook
         }
         // Wipers + cab instruments hook: update wiper sweep, windshield droplets, needles, lamps and sticks.
         if let Some(w) = &mut wipers {

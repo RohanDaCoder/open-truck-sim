@@ -224,6 +224,8 @@ impl DayNight {
                     return;
                 }
                 self.sky_init = true;
+                // The fixed frame's exposure bounds and saturation come from the file's 1:00 pm too (meter.rs).
+                r.set_fixed_grade(Some(Daylight::at(&self.climate, 13.0, self.lamps_on).grade));
                 self.climate.sky_at(13.0, 0.165)
             }
         };

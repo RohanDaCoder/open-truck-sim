@@ -36,6 +36,7 @@ pub mod present;
 pub mod ctx;
 pub mod glass_drops;
 pub mod gpu_types;
+pub mod meter;
 pub mod occlusion;
 pub mod overlay;
 pub mod scene;
@@ -369,6 +370,11 @@ pub struct Renderer {
     /// See `set_lamps`.
     lamps: [f32; 4],
     readback: Buf,
+    /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
+    meter: meter::Meter,
+    exposure_used: f32,
+    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame, when given.
+    fixed_grade: Option<daylight::Grade>,
     frame_ubo: Buf,
     queries: vk::QueryPool,
     cb: vk::CommandBuffer,
@@ -641,6 +647,7 @@ impl Renderer {
             )?
         };
         let readback = ctx.buffer(u64::from(w * h * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "readback")?;
+        let meter = meter::Meter::new(ctx.buffer(u64::from(meter::GRID.0 * meter::GRID.1 * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "meter")?, w, h);
         let frame_ubo = ctx.buffer(size_of::<Frame>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "frame")?;
         let queries = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(STAMPS), None)? };
         let cb = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0] };
@@ -717,6 +724,9 @@ impl Renderer {
             glass_drop_buf,
             lamps: [0.0; 4],
             readback,
+            meter,
+            exposure_used: EXPOSURE,
+            fixed_grade: None,
             frame_ubo,
             queries,
             cb,
@@ -2180,6 +2190,8 @@ impl Renderer {
                 (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
                 (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
             );
+            // The light meter's grid of this frame (meter.rs).
+            d.cmd_copy_image_to_buffer(cb, self.color.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.meter.buf.buf, &self.meter.regions);
             // Draw and triangle counts of this frame, for `frame_stats`.
             d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(mirrors::COUNTS_BYTES)]);
             d.end_command_buffer(cb)?;
@@ -2269,8 +2281,8 @@ impl Renderer {
             flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
-            sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
-            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
+            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
@@ -2310,6 +2322,42 @@ impl Renderer {
             self.casc_valid = 0;
         }
         self.daylight = d;
+    }
+
+    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame (no clock).
+    pub fn set_fixed_grade(&mut self, g: Option<daylight::Grade>) {
+        self.fixed_grade = g;
+    }
+
+    /// Stills: the exposure jumps to each frame's level instead of following it over time.
+    pub fn set_meter_snap(&mut self, on: bool) {
+        self.meter.snap = on;
+    }
+
+    /// The scene-linear level the meter read in the last frame, and the exposure that frame used.
+    pub fn metered(&self) -> (f32, f32) {
+        (self.meter.seen(), self.exposure_used)
+    }
+
+    fn grade(&self) -> daylight::Grade {
+        match &self.daylight {
+            Some(d) => d.grade,
+            None => self.fixed_grade.unwrap_or_default(),
+        }
+    }
+
+    /// The exposure of the coming frame: the hour's own value, moved towards what the meter asks
+    /// for inside the game file's bounds by day (meter.rs). Env `WTS_EXPOSURE` overrides it.
+    fn exposure_now(&self) -> f32 {
+        if let Some(e) = exposure_override() {
+            return e;
+        }
+        let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
+        let g = self.grade();
+        match self.meter.exposure(g.bounds[0], g.bounds[1]) {
+            Some(m) if g.weight > 0.0 && g.bounds[1] > g.bounds[0] && meter_on() => (base.ln() + (m.ln() - base.ln()) * g.weight).exp(),
+            _ => base,
+        }
     }
 
     /// Sets weather parameters (clear weather by default).
@@ -2509,6 +2557,7 @@ impl Renderer {
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
         self.write_movers_offset(cam);
+        self.exposure_used = self.exposure_now();
         let mut frame = self.frame_data(cam, mask);
         self.mirror_frame(cam, &mut frame);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
@@ -2532,6 +2581,8 @@ impl Renderer {
         if self.frame_no % TRIM_FRAMES == 0 {
             self.trim_arenas()?;
         }
+        let adapt = self.grade().adapt;
+        self.meter.read(self.exposure_used, adapt);
         self.frame_no += 1;
         let mut stamps = [0u64; STAMPS as usize];
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
@@ -2691,7 +2742,7 @@ impl Drop for Renderer {
         if let Some(big) = self.flush_staging.take() {
             self.ctx.free_buffer(big);
         }
-        for buf in [&mut self.readback, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.glass_drop_buf, &mut self.staging] {
+        for buf in [&mut self.readback, &mut self.meter.buf, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.glass_drop_buf, &mut self.staging] {
             let b = std::mem::replace(buf, no_buf());
             self.ctx.free_buffer(b);
         }
@@ -2725,6 +2776,26 @@ fn exposure_override() -> Option<f32> {
     *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()))
 }
 
+/// Env `WTS_SATURATION` (testing): a number is used as it is; `file` takes the climate file's
+/// `color_saturation` (1.09 at 1:00 pm). The file's value is not applied by default: with it
+/// all twelve parity spots scored worse (mean 21.0 against 20.5), our picture being more
+/// yellow than stock already (docs/parity-set.md, "Exposure pass").
+/// `WTS_METER=0`: the hour's fixed exposure, as before the meter.
+fn saturation_override() -> Option<f32> {
+    static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("WTS_SATURATION").ok().and_then(|v| v.parse().ok()))
+}
+
+fn saturation_from_file() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
+}
+
+fn meter_on() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_METER").map_or(true, |v| v.trim() != "0"))
+}
+
 /// The fixed 1:00 pm frame as a [`daylight::Daylight`]: what is drawn when no clock is set.
 fn fixed_day(sun: Vec3) -> daylight::Daylight {
     daylight::Daylight {
@@ -2742,6 +2813,7 @@ fn fixed_day(sun: Vec3) -> daylight::Daylight {
         sky_top: [0.0; 3],
         stars: 0.0,
         lamp_fill: [0.0; 3],
+        grade: daylight::Grade::default(),
     }
 }
 

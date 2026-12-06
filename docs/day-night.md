@@ -52,9 +52,10 @@ within 4% of the measured ones, and at 11:00 pm the ambient color matches.
 2. **Weather variant.** Each key holds 13 values, one per weather variant. We always take
    entry 5, the closest single fit to the measured 1:00 pm frame. The game blends variants
    over time.
-3. **Exposure.** The game adapts exposure to the picture with a histogram. We use a curve:
-   by day, the value a scene lit by that hour's sun and sky would settle at, inside the file's
-   bounds; once dark, one fitted value (1.0), set so the lamp-lit road at the Barstow junction measures
+3. **Exposure.** The game adapts exposure to the picture with a histogram. By day we start
+   from the value a scene lit by that hour's sun and sky would settle at and a light meter
+   moves it inside the file's bounds with the picture (2026-12-06, `meter.rs`; two fitted
+   numbers, see docs/parity-set.md "Exposure pass"); once dark, one fitted value (1.0), set so the lamp-lit road at the Barstow junction measures
    the same as the stock 11:00 pm picture.
    Dusk between the two is an interpolation with no stock picture behind it.
 4. **Night light direction.** The directional light comes from the point opposite the sun,
@@ -266,5 +267,6 @@ moved only 99 m"): the scripted drive needs a frame rate.
 - Lamp masks on world models (chevron boards) and `window.night`.
 - Model variants on map models, so lights and flares of hidden parts stay off (vehicle lamps
   already follow the variant).
-- Histogram exposure, which removes the fitted night value and the dusk interpolation.
+- Exposure by night and at dusk from the picture (the day meter is in; night keeps its fitted
+  value and dusk its interpolation).
 - Map lights and flares in `fly`.

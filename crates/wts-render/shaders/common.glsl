@@ -399,7 +399,9 @@ vec3 tonemap(vec3 c) {
     if (x < -10.404) y = pow(max(x + 17.288, 0.0), 1.704) * exp2(-2.420) - 17.288;
     else if (x <= -1.512) y = 1.2376 * (x + 10.404) - 12.288;
     else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
-    return clamp(c * (exp2(y) / lum), 0.0, 1.0);
+    // `color_saturation` of the climate file (F.sky_amb.w), round the shown luminance.
+    float shown = exp2(y);
+    return clamp(mix(vec3(shown), c * (shown / lum), F.sky_amb.w), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {
