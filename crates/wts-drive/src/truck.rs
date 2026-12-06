@@ -109,14 +109,17 @@ pub struct Tuning {
     pub crr_ratio: f32,
     /// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
     pub wetness: f32,
-    /// Ambient temperature for the brakes, degrees C. 5.6 `[inferred]`; the value is ours.
+    /// The weather's air temperature, degrees C: the brakes start at it and cool toward it
+    /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`). The one named value for it: the engine
+    /// reads the sun profiles' `temperature[]` but not the climate profile's offset or which
+    /// climate a place has, so nothing feeds this yet (`Truck::set_air_temperature` is the way in).
+    /// 37 is the spec's reading of the data files for a Barstow afternoon (16 to 31 through the
+    /// day plus 6 for the desert climate), `[inferred]`, not measured.
     pub ambient_c: f32,
     /// `g_brake_intensity`. 5.7 `[code]`: default 1.
     pub brake_intensity: f32,
     /// `g_abs`. 5.7, section 9 row 22 `[inferred]`: on.
     pub abs: bool,
-    /// Steering value past which the inner wheels get the 0.4 ABS threshold. 5.7 says "in a turn"; the value is ours.
-    pub abs_turn_steer: f32,
     /// Adaptive-shift setting `Q`. 4.6 `[inferred]` identity; 0 (off) is ours.
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
@@ -188,10 +191,9 @@ impl Default for Tuning {
             rolling_hold: 0.0,
             crr_ratio: 1.0,
             wetness: 0.0,
-            ambient_c: 20.0,
+            ambient_c: 37.0,
             brake_intensity: 1.0,
             abs: true,
-            abs_turn_steer: 0.05,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
             start_accel: 8.7,
@@ -249,6 +251,8 @@ struct Consts {
     mass: f32,
     /// The cabin's mass: moved by the chassis along and across it, not carried by the wheel springs.
     cabin: f32,
+    /// Where the cabin joint holds the chassis, chassis frame.
+    cabin_joint: Vec3,
     com: Vec3,
     inv_inertia: Vec3,
     drag: f32,
@@ -469,6 +473,7 @@ impl Truck {
         let c = Consts {
             mass,
             cabin: ph.cabin_mass.max(0.0),
+            cabin_joint: Vec3::from(spec.cabin_joint),
             com: Vec3::new(0.0, cog, z_cg),
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
             drag: spec.air_resistance.unwrap_or(ph.air_resistance),
@@ -527,6 +532,7 @@ impl Truck {
                 wheels[n] = Wheel {
                     mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
                     radius: axle.radius * tuning.rolling_radius,
+                    radius_data: axle.radius,
                     l_free,
                     travel: axle.residual_travel,
                     spring,
@@ -781,7 +787,20 @@ impl Truck {
 
     /// Sets the brake temperature, for a truck that takes over from one that has braked.
     pub fn set_brake_temperature(&mut self, t: f32) {
-        self.brake_temp = t.clamp(self.tuning.ambient_c, self.spec.physics.max_brake_temperature.max(self.tuning.ambient_c));
+        let ambient = self.ambient();
+        self.brake_temp = t.clamp(ambient, self.spec.physics.max_brake_temperature.max(ambient));
+    }
+
+    /// Sets the weather's air temperature, degrees C (`Tuning::ambient_c`), for a caller that has it.
+    pub fn set_air_temperature(&mut self, t: f32) {
+        self.tuning.ambient_c = t;
+    }
+
+    /// Ambient temperature of the brakes (`brake-torque` 3.1): the air temperature, less 6
+    /// degrees per 1000 m above 250 m of real height. The map's height unit is 1/19 of that.
+    fn ambient(&self) -> f32 {
+        let y = (self.frame_origin[1] + f64::from(self.pos.y)) as f32;
+        self.tuning.ambient_c - ((19.0 * y - 250.0) * 0.006).max(0.0)
     }
 
     /// The hash of every state produced so far.
@@ -1055,7 +1074,7 @@ impl Truck {
         self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
-        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs, self.steer, self.tuning.abs_turn_steer);
+        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs);
         let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
         if let Some(t) = self.trailer.as_mut() {
             t.begin_step(&self.frame_origin, view, self.tuning.abs);
@@ -1088,6 +1107,14 @@ impl Truck {
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);
         }
+
+        // Brake temperature (5.6; behavior spec `brake-torque` 3.1): one explicit step a frame,
+        // here a tick. Chassis speed times the brake level before the ABS gates, at the data
+        // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
+        let ph = &self.spec.physics;
+        let ambient = self.ambient();
+        let warming = self.linvel.length() * self.brake_now.clamp(0.0, 1.0) * ph.brake_friction_warming_rate;
+        self.brake_temp = (self.brake_temp + DT * (warming - (self.brake_temp - ambient) * ph.brake_cooling_rate)).clamp(ambient, ph.max_brake_temperature.max(ambient));
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
         let t = self.pos;
@@ -1333,15 +1360,6 @@ impl Truck {
             }
         }
 
-        // Brake temperature (5.6).
-        let ph = &self.spec.physics;
-        let ambient = self.tuning.ambient_c;
-        // 5.6 and `brake-torque` 3: road speed times the brake level before the ABS gates, for all
-        // wheels alike, at the data file's rate (4 degrees a metre at full pedal).
-        let rubbing = pose.linvel.dot(pose.fwd).abs() * pedal;
-        self.brake_temp = (self.brake_temp + H * (rubbing * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
-            .clamp(ambient, ph.max_brake_temperature.max(ambient));
-
         // 5. Drag at the centre of mass (8.1), 6. gravity.
         let v_len = linvel.length();
         if v_len > 1e-5 {
@@ -1357,14 +1375,19 @@ impl Truck {
         // 8. Velocity, then pose, explicitly (2.3). The cabin (`mass-and-centre` 5) is a second
         // body whose weight its own springs carry without pushing back on the chassis, so it
         // does not load the wheel springs, but the chassis has to move it along and across
-        // through the cabin joint. Ours, in place of the cabin body and joint: along its up axis
-        // the chassis moves its own mass, in the other two directions its mass plus the cabin's,
-        // with the cabin's weight down a slope added. The pull acts at the chassis centre of
-        // mass (the joint's place in the chassis was not read), so it adds no pitch or yaw torque.
+        // through the cabin joint. In place of the cabin body and joint (`mass-and-centre` 9.3,
+        // "without a cabin body"): along its up axis the chassis moves its own mass, in the other
+        // two directions its mass plus the cabin's, with the cabin's weight down a slope added.
+        // What the joint then puts on the chassis, the cabin's weight along the slope less its
+        // mass times that acceleration, acts at the joint point, so a stop tips the nose down by
+        // the joint's height over the centre of mass. The cabin's own turning is left out.
         let f_up = up * acc.force.dot(up);
         let cabin_g = Vec3::new(0.0, -c.cabin * G, 0.0);
-        let f_flat = acc.force - f_up + cabin_g - up * cabin_g.dot(up);
-        self.linvel = linvel + f_up * (H / c.mass) + f_flat * (H / (c.mass + c.cabin));
+        let cabin_g_flat = cabin_g - up * cabin_g.dot(up);
+        let f_flat = acc.force - f_up + cabin_g_flat;
+        let accel_flat = f_flat / (c.mass + c.cabin);
+        self.linvel = linvel + f_up * (H / c.mass) + accel_flat * H;
+        acc.torque += (pos + rot * c.cabin_joint - com_w).cross(cabin_g_flat - accel_flat * c.cabin);
         let local = rot.inverse() * acc.torque;
         self.angvel = angvel + rot * (local * c.inv_inertia) * H;
         // The trailer's own forces, then the fifth wheel on both bodies'

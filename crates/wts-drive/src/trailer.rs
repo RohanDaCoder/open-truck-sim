@@ -220,6 +220,7 @@ impl Trailer {
                 wheels[n] = Wheel {
                     mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
                     radius: axle.radius,
+                    radius_data: axle.radius,
                     l_free,
                     travel: axle.residual_travel,
                     spring,
@@ -288,7 +289,7 @@ impl Trailer {
     /// Once a step, before the sub-steps: ABS gates and the ground under the body.
     pub fn begin_step(&mut self, frame_origin: &[f64; 3], view: &CollisionView, abs: bool) {
         let pose = Pose::new(*frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.com);
-        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, abs, 0.0, 1.0);
+        wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, abs);
         self.ground = wheels::body_ground(&self.body_points, frame_origin, self.pos, self.rot, view);
         self.body_touched = false;
     }

@@ -63,6 +63,8 @@ pub(crate) struct Wheel {
     /// it is this point is our reading of 5.3 and 6.4).
     pub mount: Vec3,
     pub radius: f32,
+    /// Tire radius as the data gives it: the ABS gate's speed ratio uses this one (`brake-torque` 4.1).
+    pub radius_data: f32,
     /// Free length of the spring, metres (6.2).
     pub l_free: f32,
     pub travel: f32,
@@ -188,25 +190,23 @@ pub(crate) struct WheelInput {
     pub rise: f32,
 }
 
-/// ABS gates, one evaluation a step (5.7). `steer` is the steering value
-/// (positive right); `turn_steer` the size from which the inner side gets the
-/// lower threshold.
-pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool, steer: f32, turn_steer: f32) {
+/// ABS gates (5.7; behavior spec `brake-torque` 4.1, 4.2): one gate a wheel, evaluated once a
+/// step before the sub-steps from the state the last step left. An open gate closes when the
+/// wheel's speed ratio is under its threshold, a closed one opens above 0.95. The sign of the
+/// yaw rate picks the side each step, with no dead band: while the body yaws to the right the
+/// left wheels close under 0.4 and the right ones under 0.8, and the other way round (the side
+/// is `[measured]` in one stock recording). With ABS off no gate closes.
+pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
+    let yaws_right = p.angvel.dot(p.up) < 0.0;
     for w in wheels {
-        if !enabled {
-            w.abs_open = true;
-            continue;
-        }
         let at = p.pos + p.rot * w.mount - p.up * w.radius;
         let v = p.linvel + p.angvel.cross(at - p.com_w);
         let v_f = v.dot(p.fwd * w.angle.cos() + p.right * w.angle.sin());
-        let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
-        // The inner side of a turn gets the lower threshold (`[inferred]`).
-        let inner = steer.abs() > turn_steer && (steer > 0.0) == w.right;
-        if w.abs_open {
-            w.abs_open = rho >= if inner { 0.4 } else { 0.8 };
-        } else {
+        let rho = if v_f.abs() <= 0.5 { 1.0 } else { w.omega * w.radius_data / v_f };
+        if !w.abs_open {
             w.abs_open = rho > 0.95;
+        } else if enabled {
+            w.abs_open = rho >= if w.right == yaws_right { 0.8 } else { 0.4 };
         }
     }
 }
