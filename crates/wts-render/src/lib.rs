@@ -411,6 +411,8 @@ pub struct Renderer {
     parked: Vec<Incoming>,
     /// Space was given back since the parked chunks were last tried.
     space_freed: bool,
+    /// Test switch `WTS_VERTEX_CAP`: the vertex array counts as full at this many elements.
+    vert_cap: u64,
     /// Removed shared chunks whose references are still being given back.
     outgoing: VecDeque<Outgoing>,
     garbage: Vec<Garbage>,
@@ -745,6 +747,7 @@ impl Renderer {
             incoming: VecDeque::with_capacity(64),
             parked: Vec::with_capacity(16),
             space_freed: false,
+            vert_cap: std::env::var("WTS_VERTEX_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX),
             outgoing: VecDeque::with_capacity(64),
             garbage: Vec::with_capacity(1 << 14),
             cam_pos: DVec3::ZERO,
@@ -1177,6 +1180,7 @@ impl Renderer {
             let need = u64::from(r.high_water()) + u64::from(n);
             let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
             let limit = u64::from(if sparse { Self::sparse_cap(a) } else { Self::arena_limit(a) });
+            let limit = if a == A_VERT { limit.min(self.vert_cap) } else { limit };
             if need > limit {
                 bail!("scene array {} is full: {need} elements needed, {limit} fit in what its storage buffer bindings can span", ARENA_NAME[a]);
             }
