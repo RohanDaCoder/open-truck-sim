@@ -259,3 +259,40 @@ Defects in the night pictures:
 3. `traffic-red.png`, centre: the standing AI vehicles have no head or tail lamps and are close to
    invisible; the player's truck is a dark box too.
 4. `traffic-red.png`, upper left mast: the heads seen from behind are black on a black sky.
+
+## Third pass: free-lane clearance and curved-start trailer alignment (2026-12-06)
+
+Branch `gemini/traffic-lane`.
+
+### Cause of the car stopped in the free lane beside the Barstow trailer
+
+At the parked Barstow spot (`-95835.5, 22.2, 12294.6`), two issues combined to block vehicles in the adjacent free lane (`edge 227027 -> 227160`, `lane 1`):
+
+1. **Curved-start trailer encroachment**: `lane_pose` snaps the tractor onto curved ramp `edge 227159` (`lane 0`, forward chord `-0.862, -0.507`), while straight approach `edge 227026` (`lane 0`) behind it runs `-0.789, -0.614` (~7.5 deg angle). `Hitch::start` previously attached the 18.3 m trailer strictly inline behind the tractor, swinging its rear centerline to within `2.336 m` of `lane 1`'s centerline — leaving negative clearance against wide vehicles (`1.30` m trailer half-width + `1.03..1.08` m car mesh half-width / `1.40` m truck half-width).
+2. **Coarse swept test and wide `SIDE_ROOM`**: `crates/wts-traffic/src/sim.rs` used `SIDE_ROOM = 0.3` m on both `part.enters` and a `1.5 m` stepped `sweep` (`+0.2` m lateral margin) and took `enters.min(swept)`, so the coarser centerline `enters` check could also trigger even when the vehicle's oriented rectangle cleared on gentle curves.
+
+### Changes
+
+- `crates/wts-app/src/trailer_model.rs` (`lane_start_orientation`, `Hitch::with_initial_orientation`, hook in `play.rs`): road starts walk backward along the tractor's lane and predecessor `CONTINUE` edges (`fifth_wheel_z + 10.5 m`) and spawn the trailer aligned with its lane (`9.0 deg` articulation at `-95835.5, 22.2, 12294.6`, clamped at `25 deg`). Yard job starts keep `None`.
+- `crates/wts-app/src/traffic.rs`: compute `trailer_ends` relative to the fifth-wheel vector so articulated start poses track front/back accurately.
+- `crates/wts-traffic/src/sim.rs`: reduced `SIDE_ROOM` to `0.05` m, refined `SWEEP_STEP = 0.5` m up to `SWEEP = 35.0` m in `sweep_part`, and made `player_along` trust the oriented-box `sweep_part` check within `SWEEP` (keeping `enters` only for early braking beyond `SWEEP - 2.0` m). Added unit tests (`free_adjacent_lane_passes_beside_trailer`, `blocked_lane_stops_behind_trailer_without_overlap`, `encroaching_curve_stops_before_corner_clip`).
+- `crates/wts-traffic/src/main.rs`: added `--snap`, `--real`, and `--queued` diagnostic flags matching `ots play`'s model bounds and curved-start trailer alignment.
+
+### Measured (2026-12-06, GPU `SPIRA_GPU_SLOTS=1`, `--vsync`)
+
+Note: `spira-tool` terminates any single command at `600 s` wall time (`exceeded 600s` during a `--seconds 600 --route-follow` attempt that also struck the Barstow fence at `route lane 1`), so the continuous `--vsync` drives ran for `570 s` (`~570.8 s` wall time).
+
+| Run | Result | Traffic counts | Player interaction |
+|---|---|---|---|
+| Headless `-95835.5,22.2,12294.6 --snap --real` (`45 s`) | Clear | `spawned 44`, `stuck 0`, `min_gap 2.25 m` | `slot 19` (`hw=1.40` truck on free `lane 1`) passed at `8.74 m/s`; `lane 0` queued `2` |
+| Parked Barstow `--traffic --trailer --traffic-park 0` (`150 s`, `--vsync`) | `PLAY PASS` | `spawned 86`, `far 62`, `end 0`, `stuck 0`, `min_gap 2.25 m`, `0` missing assets | `most behind 2`, `smallest room 2.50 m`, `touches 0`, `drove_into_player 0` |
+| Barstow drive `--traffic --trailer` (`570 s`, `6,756 m`, `--vsync`) | `PLAY FAIL` (`kingpin 0.168 m` on `t 48.2 s` I-15 ramp kerb) | `spawned 372`, `far 343`, `end 5`, `stuck 0`, `min_gap 2.25 m`, `4` signal reloads | `most behind 3`, `smallest room 2.50 m`, `touches 1` (moving), `drove_into_player 0` |
+| Barstow drive `--traffic` (`570 s`, `6,769 m`, `--vsync`) | `PLAY PASS` (`0` models/textures missing, `2` materials in outer desert sectors) | `spawned 372`, `far 342`, `end 6`, `stuck 0`, `min_gap 0.26 m`, `4` signal reloads | `most behind 2`, `smallest room 2.50 m`, `touches 1` (moving), `drove_into_player 0` |
+
+### Visible defects (pictures under `A:/dev/wts-parity/gemini-traffic-lane/`)
+
+1. `parked-traffic-queue-1280.jpg`, left foreground: utility pole directly blocks the left ~25% of the queue camera view.
+2. `parked-traffic-queue-top-1280.jpg`, center & `run570s-chase-1280.jpg`, middle-left: `lane 0` queues behind the trailer (`2` vehicles) while the adjacent free `lane 1` is unobstructed and vehicles pass cleanly alongside on I-15; minor blue road-edge slivers remain on the desert shoulder (`parked-traffic-queue-top-1280.jpg` center-left, `run570s-chase-1280.jpg` center-right).
+3. `parked-traffic-queue-side-1280.jpg`, foreground left-center: heavy pixel-aliased dark desert shrub silhouette obscures the lower road edge.
+4. `run570s-chase-1280.jpg`, top-left: lines 2-4 of the help strip have low contrast over bright sky.
+5. `run10m-traffic-red-1280.jpg` / `run570s-traffic-red-1280.jpg`, center-upper: distant red signal lenses lack bloom; near overhead signal housings read black from behind.

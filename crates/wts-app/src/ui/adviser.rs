@@ -25,6 +25,7 @@ use wts_nav::Graph;
 use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf};
 
+use super::adviser_parity::{self, AdvisorClock, DialTickSpec, MEASURED_PANEL_ALPHA};
 use super::map::{MINI_STEPS, MapData, MapStyle, WorldMap};
 use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Img, Markup, Script, script_number};
 
@@ -75,6 +76,8 @@ pub struct Adviser {
     world: WorldMap,
     arrow: Option<Img>,
     tick: Option<Img>,
+    tick_spec: DialTickSpec,
+    dial_color: [u8; 4],
     font_normal: Option<usize>,
     font_small: Option<usize>,
     /// Where the dial's numbers sit: offset of the template number from the needle's pivot, design units.
@@ -85,9 +88,7 @@ pub struct Adviser {
     zoom_step: usize,
     /// The world clock's hour (`daynight.rs`); none while the light stands at the fixed frame's hour.
     hours: Option<f32>,
-    /// Days since Monday, counted from the clock passing midnight, and the hour last shown.
-    day: u32,
-    last_hours: f32,
+    clock: AdvisorClock,
     /// The truck's lights are on (the low beam lamp).
     lights: bool,
     /// `OTS_HUD=all`: the parking brake lamp is drawn whatever the brake does (pictures).
@@ -100,8 +101,8 @@ pub struct Adviser {
 /// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
 const FIXED_HOUR: f32 = 13.0;
 
-/// How opaque the panels are, 0 to 255: measured from a stock picture.
-const PANEL_ALPHA: u8 = 158;
+/// How opaque `FF1E1E1E` panels are, 0 to 255: measured on stock screenshots.
+const PANEL_ALPHA: u8 = MEASURED_PANEL_ALPHA;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
@@ -112,6 +113,7 @@ impl Adviser {
         let mut assets = Assets::new(vfs)?;
         let mut items = Vec::new();
         let mut dial_label = [-54.5, 22.0];
+        let mut tick_spec = DialTickSpec::default();
         // The indicator looks: `n_pml` is the lamp off, `p_pml` the lamp lit.
         let buttons: HashMap<String, (String, String)> = wts_formats::defs::units(vfs, "/ui/template/button.sii")
             .into_iter()
@@ -134,6 +136,9 @@ impl Adviser {
             if let (Some(p), Some(label)) = (pivot, script.by_id(2180)) {
                 dial_label = [(label.coords[0] + label.coords[1]) * 0.5 - p[0], p[1] - (label.coords[2] + label.coords[3]) * 0.5];
             }
+            if widget == Widget::Tachometer {
+                tick_spec = DialTickSpec::from_script(&script);
+            }
             for e in &script.elements {
                 let Some(group) = groups.iter().position(|g| script.under(e, g)) else { continue };
                 if HIDDEN.contains(&e.id) || electric.as_deref().is_some_and(|g| script.under(e, g)) || e.id == 2180 {
@@ -151,12 +156,9 @@ impl Adviser {
                             let Some(text) = assets.template(template).map(|t| t.replace("%0", &format!("{own}%0"))) else { continue };
                             Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if template == "txt.window.bcg_rect4" {
-                            {
-                                // The script's color is opaque; the game shows the panel see-through.
-                                // 62% is measured from a stock picture, not read from a file.
-                                let [r, g, b, _] = assets.color(&value[0]).unwrap_or([30, 30, 30, 255]);
-                                Kind::Panel([r, g, b, PANEL_ALPHA])
-                            }
+                            // Opaque script panels take `PANEL_ALPHA`; translucent boxes (e.g. `9A595959` speed box) keep their alpha.
+                            let rgba = assets.color(&value[0]).unwrap_or([30, 30, 30, 255]);
+                            Kind::Panel(adviser_parity::panel_color(rgba, PANEL_ALPHA))
                         } else if let Some(text) = assets.template(template).map(str::to_string) {
                             Kind::Text(assets.compile(vfs, o, r, &text), value)
                         } else {
@@ -202,12 +204,13 @@ impl Adviser {
         println!("ots play: route advisor from the game's UI files; map of {} road segments in {} sectors ({:.1} MiB on the GPU)", segments.len(), sectors.len(), std::mem::size_of_val(&segments[..]) as f64 / 1048576.0);
         let map = MapData { sectors, total: segments.len() as u32, style, cities };
         let arrow = assets.mat(vfs, o, r, "/material/ui/map/player.mat");
-        let tick = assets.mat(vfs, o, r, "/material/ui/adviser/tick_mark.mat");
+        let tick = assets.mat(vfs, o, r, &tick_spec.material);
+        let dial_color = assets.color("@@clr_txt@@").unwrap_or([236, 236, 236, 255]);
         let font_normal = assets.load_font(vfs, o, r, "/font/normal.font");
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
-        // The dial ends at the engine's limit, as the game's does.
-        let rpm_scale = rpm_limit.max(500.0);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: 0, hours: None, day: 0, last_hours: FIXED_HOUR, lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY })
+        // Round engine limit up to the next 500 rpm dial step (`2000 -> 2000`, `2100..2500 -> 2500`).
+        let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: 0, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -247,15 +250,7 @@ impl Adviser {
         if input.map_toggle {
             self.world.toggle(s.position);
         }
-        // The panel shows the world's own clock, so the hour and the light agree. A jump of
-        // more than half a day is the clock passing midnight (forward, or back with G).
-        let hours = self.hours.unwrap_or(FIXED_HOUR).rem_euclid(24.0);
-        if hours - self.last_hours < -12.0 {
-            self.day = (self.day + 1) % 7;
-        } else if hours - self.last_hours > 12.0 {
-            self.day = (self.day + 6) % 7;
-        }
-        self.last_hours = hours;
+        let (day, hours) = self.clock.update(self.hours, dt, self.metric);
         self.limit_age += dt;
         if self.limit_age > 0.25 {
             self.limit_age = 0.0;
@@ -274,9 +269,7 @@ impl Adviser {
         let (factor, unit) = if self.metric { (3.6, "km/h") } else { (2.236_936, "mph") };
         let _ = write!(speed, "{:.0}", (f64::from(s.speed) * factor).abs());
         let _ = write!(limit, "{}", self.limit);
-        let minutes = (hours * 60.0) as u32 % 1440;
-        let (day, hour, minute) = (self.day, minutes / 60, minutes % 60);
-        let _ = write!(clock, "{} {}:{minute:02} {}", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][day as usize], if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "am" } else { "pm" });
+        adviser_parity::format_clock(&mut clock, day, hours, self.metric);
         match s.gear {
             g if g < 0 => drop(gear.write_str("R")),
             0 => drop(gear.write_str("N")),
@@ -344,21 +337,22 @@ impl Adviser {
                     let pivot = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
                     let angle = |rpm: f32| (angles[0] + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();
                     let _ = values;
-                    // The dial: a mark and a number every 500 rpm from 0, as a stock picture shows, placed like the script's template number.
+                    // The dial: a mark and a number every 500 rpm from 0, using `id: 2110` geometry from `adviser_tachometer.sii`.
                     let radius = (self.dial_label[0] * self.dial_label[0] + self.dial_label[1] * self.dial_label[1]).sqrt() * u;
+                    let tick_angles = self.tick_spec.angles_deg;
+                    let tick_angle = |rpm: f32| (tick_angles[0] + (tick_angles[1] - tick_angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();
                     let mut mark = 0.0;
                     while mark <= self.rpm_scale + 1.0 {
-                        let a = angle(mark);
+                        let a = tick_angle(mark);
                         if let Some(tick) = &self.tick {
-                            needle(o, tick, pivot, [3.0, -65.0], a, u);
+                            needle(o, tick, pivot, self.tick_spec.reference, a, u);
                         }
-                        if let Some(font) = self.font_small.map(|f| assets.font(f))
-                        {
+                        if let Some(font) = self.font_small.map(|f| assets.font(f)) {
                             let mut text: TextBuf<4> = TextBuf::new();
                             let _ = write!(text, "{:.0}", mark / 100.0);
                             let px = font.scale * u;
-                            let at = [pivot[0] - a.sin() * radius, pivot[1] + a.cos() * radius];
-                            font.draw(o, (at[0] - font.width(px, text.as_str()) * 0.5).round(), (at[1] - font.vert_span * px * 0.5).round(), px, [236, 236, 236, 255], text.as_str());
+                            let at = adviser_parity::dial_label_origin(pivot, a, radius, font.width(px, text.as_str()), font.ascent * px);
+                            font.draw(o, at[0], at[1], px, self.dial_color, text.as_str());
                         }
                         mark += 500.0;
                     }
