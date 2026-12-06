@@ -35,7 +35,7 @@ use wts_render::gpu_types::MAT_LAMP;
 use wts_render::scene::material_info;
 use wts_render::{Camera, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture};
 use wts_traffic::signals::{Lamp, SignalSet};
-use wts_traffic::sim::{Kind, MAX_VEHICLES, Player, Pose, Sim};
+use wts_traffic::sim::{Kind, MAX_VEHICLES, Part, Player, Pose, Sim};
 use wts_traffic::{Traffic, vehicles};
 
 /// Vehicles kept on the road around the player.
@@ -55,6 +55,10 @@ const ORIGIN_GRID: f64 = 256.0;
 /// Full-throttle acceleration of AI cars and trucks, m/s2 (ours; no stock measurement).
 const CAR_ACCEL: f32 = 1.5;
 const TRUCK_ACCEL: f32 = 0.8;
+/// Half the width of the player's truck and trailer as traffic sees them, meters (8.5 ft bodies).
+const PLAYER_HALF_WIDTH: f32 = 1.3;
+/// The trailer's nose ahead of the tractor's last axle, meters.
+const TRAILER_NOSE: f32 = 2.2;
 const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
 
 /// One model instance of a pool slot's vehicle.
@@ -81,6 +85,8 @@ pub(super) struct TrafficDraw {
     poses: [Pose; MAX_VEHICLES],
     front: f32,
     back: f32,
+    /// The trailer's front and rear end from its origin, taken when it is first seen.
+    trailer_ends: Option<(f32, f32)>,
     player: DVec3,
     models: String,
     // Pictures of a scripted run: the queue at a red light, then the same view on green.
@@ -92,7 +98,19 @@ pub(super) struct TrafficDraw {
     held_frames: u32,
     pictures: u32,
     seen_most: u32,
+    /// Scripted run with the truck parked in its lane: a queue behind it is wanted and pictured.
+    park: bool,
+    queue_stage: u8,
+    queue_since: f64,
+    /// Frames longer than `SLOW_MS`: (traffic time, ms, a picture of ours was being taken).
+    slow: [(f32, f32, bool); SLOW_KEPT],
+    slow_count: u32,
+    clock: f64,
 }
+
+/// Frames longer than this are listed at the end of the run, milliseconds.
+const SLOW_MS: f64 = 30.0;
+const SLOW_KEPT: usize = 12;
 
 /// A model cooked for drawing (as `truck_model.rs` does it).
 struct Cooked {
@@ -155,7 +173,7 @@ struct Choice {
 /// Reads the vehicles and the signals around `at`, puts them in the renderer
 /// and starts the simulation. `at` is the player's start.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: Arc<Graph>, renderer: &mut Renderer, map: &str, at: [f64; 3], spec: &TruckSpec, script: bool) -> Result<TrafficDraw> {
+pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: Arc<Graph>, renderer: &mut Renderer, map: &str, at: [f64; 3], spec: &TruckSpec, script: bool, park: bool) -> Result<TrafficDraw> {
     let t0 = Instant::now();
     let signals = Arc::new(SignalSet::build(vfs, defs, jobs, map, [at[0], at[2]], SIGNAL_RADIUS)?);
     let t_signals = t0.elapsed().as_secs_f64();
@@ -282,7 +300,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         slots.push(parts);
         let body = &models[c.chassis].mesh;
         // Models look along -Z: the front bumper is the smallest z.
-        kinds.push(Kind { front: (-body.min[2]).max(1.0), back: body.max[2].max(1.0), truck: c.def.truck, max_speed: (c.def.max_speed_kph / 3.6).max(8.0), accel: if c.def.truck { TRUCK_ACCEL } else { CAR_ACCEL } });
+        kinds.push(Kind { front: (-body.min[2]).max(1.0), back: body.max[2].max(1.0), half_width: body.max[0].max(-body.min[0]).clamp(0.7, 1.4), truck: c.def.truck, max_speed: (c.def.max_speed_kph / 3.6).max(8.0), accel: if c.def.truck { TRUCK_ACCEL } else { CAR_ACCEL } });
     }
     drop(material);
 
@@ -367,28 +385,65 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         poses: [Pose::default(); MAX_VEHICLES],
         front: -first + 1.5,
         back: last + 1.5,
+        trailer_ends: None,
         player: DVec3::from_array(at),
         models: models_text,
         script,
         stage: 0,
         leader: 0,
         views: [None, None],
-        pending: VecDeque::with_capacity(4),
+        pending: VecDeque::with_capacity(8),
         held_frames: 0,
         pictures: 0,
         seen_most: 0,
+        park,
+        queue_stage: 0,
+        queue_since: 0.0,
+        slow: [(0.0, 0.0, false); SLOW_KEPT],
+        slow_count: 0,
+        clock: 0.0,
     })
 }
 
 impl TrafficDraw {
     /// Once per frame, before the picture: hands the player to the step job
     /// and places every vehicle and lit lens.
-    pub(super) fn frame(&mut self, jobs: &Jobs, renderer: &mut Renderer, dt: f64, pos: DVec3, rot: Quat, speed: f32) {
+    ///
+    /// `trailer` is the trailer's origin, rotation and how far its tail is
+    /// behind the truck's origin when they stand in line; it stays an obstacle
+    /// when it is left standing uncoupled.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn frame(&mut self, jobs: &Jobs, renderer: &mut Renderer, dt: f64, pos: DVec3, rot: Quat, speed: f32, trailer: Option<([f64; 3], [f32; 4], f32)>) {
         wts_trace::zone!("traffic frame");
-        let fwd = rot * Vec3::NEG_Z;
-        let h = Vec2::new(fwd.x, fwd.z).try_normalize().unwrap_or(Vec2::NEG_Y);
+        let flat = |q: Quat| {
+            let f = q * Vec3::NEG_Z;
+            Vec2::new(f.x, f.z).try_normalize().unwrap_or(Vec2::NEG_Y)
+        };
+        let h = flat(rot);
         self.player = pos;
-        self.traffic.frame(jobs, dt, Player { position: pos.to_array(), forward: [h.x, h.y], speed, front: self.front, back: self.back }, &mut self.poses);
+        // The frame before this one took `dt`: the long ones are kept for the end of the run.
+        self.clock += dt;
+        if dt * 1e3 > SLOW_MS && self.clock > 1.0 {
+            // The slowest SLOW_KEPT are kept.
+            let entry = (self.clock as f32, (dt * 1e3) as f32, !self.pending.is_empty() || self.held_frames > 0);
+            if let Some(least) = self.slow.iter_mut().min_by(|a, b| a.1.total_cmp(&b.1)).filter(|l| l.1 < entry.1) {
+                *least = entry;
+            }
+            self.slow_count += 1;
+        }
+        let mut player = Player { position: pos.to_array(), speed, parts: [Part { position: pos.to_array(), forward: [h.x, h.y], front: self.front, back: self.back, half_width: PLAYER_HALF_WIDTH }; 2], count: 1 };
+        if let Some((at, turned, reach)) = trailer {
+            let (at, th) = (DVec3::from_array(at), flat(Quat::from_array(turned)));
+            // The run starts coupled and in line: the tail is `reach` behind the truck's origin, and
+            // the nose is taken as TRAILER_NOSE ahead of the truck's last axle (the trailer's own
+            // box is not handed to this file).
+            let along = |p: DVec3| ((p.x - at.x) * f64::from(th.x) + (p.z - at.z) * f64::from(th.y)) as f32;
+            let tf = DVec3::new(f64::from(h.x), 0.0, f64::from(h.y));
+            let (front, back) = *self.trailer_ends.get_or_insert_with(|| (along(pos - tf * f64::from(self.back - 1.5)) + TRAILER_NOSE, -along(pos - tf * f64::from(reach))));
+            player.parts[1] = Part { position: at.to_array(), forward: [th.x, th.y], front, back, half_width: PLAYER_HALF_WIDTH };
+            player.count = 2;
+        }
+        self.traffic.frame(jobs, dt, player, &mut self.poses);
 
         let origin = (pos / ORIGIN_GRID).round() * ORIGIN_GRID;
         renderer.set_movers_origin(origin.to_array());
@@ -461,7 +516,44 @@ impl TrafficDraw {
 
         if self.script {
             self.plan_pictures();
+            if self.park {
+                self.plan_queue_pictures(h);
+            }
         }
+    }
+
+    /// Scripted run with the truck parked: once two vehicles have stood behind
+    /// it for two seconds, a picture along the queue and one from the side.
+    fn plan_queue_pictures(&mut self, h: Vec2) {
+        if self.queue_stage > 1 {
+            return;
+        }
+        let queued = self.poses.iter().filter(|p| p.alive && p.queued && p.speed < 0.1).count();
+        if queued < 2 {
+            self.queue_stage = 0;
+            return;
+        }
+        if self.queue_stage == 0 {
+            (self.queue_stage, self.queue_since) = (1, self.clock);
+            return;
+        }
+        if self.clock - self.queue_since < 2.0 || !self.pending.is_empty() {
+            return;
+        }
+        let f = DVec3::new(f64::from(h.x), 0.0, f64::from(h.y));
+        let right = f.cross(DVec3::Y).normalize_or_zero();
+        // The last vehicle of the queue: the one farthest behind the truck.
+        let far = self.poses.iter().filter(|p| p.alive && p.queued).map(|p| (self.player - DVec3::from_array(p.position)).dot(f)).fold(0.0f64, f64::max);
+        let view = |eye: DVec3, at: DVec3, fov_y: f32| {
+            let look = at - eye;
+            Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y, near: 0.1 }
+        };
+        let mid = self.player - f * (far * 0.5);
+        self.pending.push_back((view(self.player - f * (far + 14.0) + right * 6.0 + DVec3::Y * 5.0, self.player - f * (far * 0.4) + DVec3::Y * 1.5, 45.0), "traffic-queue.png"));
+        self.pending.push_back((view(mid + right * (far * 0.75 + 16.0) + DVec3::Y * 3.0, mid + DVec3::Y * 1.2, 50.0), "traffic-queue-side.png"));
+        self.pending.push_back((view(mid + DVec3::Y * (far * 1.1 + 30.0) + f * 0.01, mid, 50.0), "traffic-queue-top.png"));
+        println!("traffic: {queued} vehicles stand behind the parked truck, the last {far:.1} m behind its origin (t {:.1} s)", self.traffic.time());
+        self.queue_stage = 2;
     }
 
     /// Scripted runs: finds vehicles standing in a row at a red light and
@@ -558,6 +650,23 @@ impl TrafficDraw {
             s.alive, s.peak_alive, s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_at_red, s.min_gap, s.steps, r.jobs, r.step_us_mean, r.job_us_max, self.signals.signals.len(), self.signals.lenses.len(), self.reads, self.lens_used[0], self.lens_used[1], self.lens_used[2], self.pictures
         );
         println!("traffic: models {}", self.models);
+        println!(
+            "traffic and the player: most standing behind it {}, smallest room to it while parked {:.2} m, rectangles came to overlap {} times, of them a vehicle drove into the parked player {} times (last at {:.1}, {:.1})",
+            s.peak_queued, s.min_player_gap, s.touches, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2]
+        );
+        let mut slow = self.slow;
+        slow.sort_by(|a, b| a.0.total_cmp(&b.0));
+        print!("traffic: {} frames over {SLOW_MS:.0} ms after the first second; the slowest (time s, ms, * = one of the traffic pictures):", self.slow_count);
+        for (t, ms, picture) in slow.iter().filter(|e| e.1 > 0.0) {
+            print!(" {t:.1}: {ms:.0}{}", if *picture { "*" } else { "" });
+        }
+        println!();
+        if self.script && s.drove_into_player > 0 {
+            failures.push(format!("traffic: a vehicle drove into the parked player {} times (last at {:.1}, {:.1})", s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2]));
+        }
+        if self.script && self.park && s.peak_queued < 2 {
+            failures.push(format!("traffic: no queue behind the parked truck (most standing behind it {})", s.peak_queued));
+        }
         if self.script {
             if s.peak_alive == 0 {
                 failures.push("traffic: no vehicle appeared".into());

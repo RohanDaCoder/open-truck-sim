@@ -30,6 +30,7 @@
 pub mod chunks;
 pub mod daylight;
 pub mod dynamic;
+pub mod mirrors;
 pub mod movers;
 pub mod present;
 pub mod ctx;
@@ -59,6 +60,8 @@ use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
 pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
+pub use crate::gpu_types::MAX_MIRRORS;
+pub use crate::mirrors::{MirrorStats, MirrorView};
 pub use crate::occlusion::{HiddenReport, Tally};
 pub use crate::timing::{BAND_EDGES_M, BandClass, BindCounts, MeasureBand, PassTimes};
 pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};
@@ -92,7 +95,7 @@ const SHADOW_RES: u32 = 2048;
 /// Half depth of the shadow boxes along the sun direction, metres.
 const SHADOW_DEPTH: f32 = 1500.0;
 /// Timestamps: frame start, after uploads + cull, after shadows, after opaque + cut-out + sky, after blend.
-const STAMPS: u32 = 5;
+const STAMPS: u32 = 6;
 
 /// The shared scene arrays.
 const A_VERT: usize = 0;
@@ -185,6 +188,8 @@ pub struct GpuTimes {
     /// Upload copies and culling.
     pub cull_ms: f64,
     pub shadow_ms: f64,
+    /// The mirror views (0 when none is drawn).
+    pub mirror_ms: f64,
     pub opaque_ms: f64,
     pub blend_ms: f64,
     pub total_ms: f64,
@@ -216,6 +221,8 @@ struct Pipes {
     set_layout: vk::DescriptorSetLayout,
     cull: vk::Pipeline,
     sky: vk::Pipeline,
+    /// Lamp flares: additive quads, depth tested, after everything else.
+    flare: vk::Pipeline,
     shadow: vk::Pipeline,
     /// Depth only, for cut-out materials in the camera view.
     prepass: vk::Pipeline,
@@ -331,6 +338,11 @@ pub struct Renderer {
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
     map_lights: Box<[daylight::MapLight; gpu_types::MAX_LAMPS]>,
     map_light_n: u32,
+    /// Lights of the moving vehicles' lamps; see `set_vehicle_lights`. They take the first lamp slots.
+    vehicle_lights: [daylight::MapLight; gpu_types::MAX_VEHICLE_LIGHTS],
+    vehicle_light_n: u32,
+    /// Flare quads of the coming frames; see `set_flares`.
+    flares: Vec<daylight::Flare>,
     /// See `set_lamps`.
     lamps: [f32; 4],
     readback: Buf,
@@ -415,6 +427,7 @@ pub struct Renderer {
     /// The moving object (`dynamic.rs`).
     dynamic: dynamic::Dynamic,
     movers: movers::Movers,
+    mirrors: mirrors::Mirrors,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -615,15 +628,15 @@ impl Renderer {
             arenas.push(Arena { buf: ctx.buffer(16, Self::arena_usage(a), MemoryLocation::GpuOnly, ARENA_NAME[a])?, ranges: Ranges::new(0) });
         }
         let Ok(arenas) = <[Arena; 8]>::try_from(arenas) else { unreachable!() };
-        let cmds = ctx.buffer(BUCKETS * 24, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
+        let cmds = ctx.buffer((BUCKETS + mirrors::EXTRA_CMDS) * 24, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
         let counts = ctx.buffer(
-            BUCKETS * 8,
+            mirrors::COUNTS_BYTES,
             storage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
             MemoryLocation::GpuOnly,
             "counts",
         )?;
-        let mut stats_buf = ctx.buffer(BUCKETS * 8, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "stats")?;
-        stats_buf.mapped()[..(BUCKETS * 8) as usize].fill(0);
+        let mut stats_buf = ctx.buffer(mirrors::COUNTS_BYTES, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "stats")?;
+        stats_buf.mapped()[..mirrors::COUNTS_BYTES as usize].fill(0);
         let mut chunk_buf = ctx.buffer(u64::from(MAX_CHUNKS) * 16, storage, MemoryLocation::CpuToGpu, "chunk offsets")?;
         chunk_buf.mapped()[..(MAX_CHUNKS * 16) as usize].fill(0);
         let staging = ctx.buffer(STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "staging")?;
@@ -660,6 +673,9 @@ impl Renderer {
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
+            vehicle_lights: [daylight::MapLight::default(); gpu_types::MAX_VEHICLE_LIGHTS],
+            vehicle_light_n: 0,
+            flares: Vec::with_capacity(gpu_types::MAX_FLARES),
             lamps: [0.0; 4],
             readback,
             frame_ubo,
@@ -722,6 +738,7 @@ impl Renderer {
             stat_camera_draws: 0,
             dynamic: dynamic::Dynamic::default(),
             movers: movers::Movers::default(),
+            mirrors: mirrors::Mirrors::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -912,7 +929,10 @@ impl Renderer {
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
+        // Set for the flare pipeline alone: the blend adds, and nothing is pulled in depth.
+        let additive = std::cell::Cell::new(false);
         let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool, shadow: bool, compare: vk::CompareOp, color_write: bool| -> Result<vk::Pipeline> {
+            let additive = additive.get();
             let formats = [COLOR];
             let mut rendering = vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH);
             if !shadow {
@@ -920,7 +940,7 @@ impl Renderer {
             }
             // Reverse-Z: a positive bias means closer. Decals come toward the camera;
             // shadow casters go away from the sun.
-            let (bias, slope) = if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
+            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
@@ -939,8 +959,8 @@ impl Renderer {
                 .depth_compare_op(compare);
             let att = [vk::PipelineColorBlendAttachmentState::default()
                 .blend_enable(blend)
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .src_color_blend_factor(if additive { vk::BlendFactor::ONE } else { vk::BlendFactor::SRC_ALPHA })
+                .dst_color_blend_factor(if additive { vk::BlendFactor::ONE } else { vk::BlendFactor::ONE_MINUS_SRC_ALPHA })
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -977,6 +997,21 @@ impl Renderer {
             vk::CompareOp::GREATER_OR_EQUAL,
             true,
         )?;
+        let (flare_v, flare_f) = (shader(d, spv!("flare.vert"))?, shader(d, spv!("flare.frag"))?);
+        additive.set(true);
+        let flare = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(flare_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(flare_f).name(c"main"),
+            ],
+            false,
+            true,
+            true,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
+        additive.set(false);
         let shadow_f = shader(d, spv!("shadow.frag"))?;
         let (shadow, prepass) = {
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
@@ -1011,11 +1046,11 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f] {
+            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, cull, sky, flare, shadow, prepass, draw })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1054,7 +1089,7 @@ impl Renderer {
         if a == A_DRAW {
             // Free draw slots are all zero: clear everything past the copied part.
             self.fills.push((live, u64::from(cap) * ELEM[a] - live));
-            let cmds = self.ctx.buffer(BUCKETS * u64::from(cap) * 24, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
+            let cmds = self.ctx.buffer((BUCKETS * u64::from(cap) + mirrors::EXTRA_CMDS) * 24, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
             self.deferred.push(std::mem::replace(&mut self.cmds, cmds));
         }
         self.write_buffer_descriptors();
@@ -1805,7 +1840,7 @@ impl Renderer {
         let mut binds = BindCounts::default();
         let geometry = if self.mesh { vk::PipelineStageFlags2::TASK_SHADER_EXT | vk::PipelineStageFlags2::MESH_SHADER_EXT } else { vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::INDEX_INPUT };
         unsafe {
-            d.cmd_fill_buffer(cb, counts, 0, BUCKETS * 8, 0);
+            d.cmd_fill_buffer(cb, counts, 0, mirrors::COUNTS_BYTES, 0);
             mark(1);
             // Uploads and clears are done before any shader reads the arrays.
             barrier(
@@ -1926,6 +1961,13 @@ impl Renderer {
             );
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, self.queries, 2);
             mark(3);
+            // Mirror views (mirrors.rs), before the camera passes that show them on the mirror glass.
+            let mb = self.mirrors.record(&mirrors::Pass { d, mesh: self.ctx.mesh.as_ref(), cb, layout: self.pipes.layout, draw: self.pipes.draw, sky: self.pipes.sky, cmds, counts, draw_cap, stride });
+            binds.pipelines += mb.pipelines;
+            binds.push_constants += mb.push_constants;
+            binds.indirect_draws += mb.indirect_draws;
+            binds.direct_draws += mb.direct_draws;
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 5);
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -1983,6 +2025,13 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
+            if !self.flares.is_empty() {
+                // Lamp flares last: they add to whatever is behind them.
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.flare);
+                d.cmd_draw(cb, 6, self.flares.len() as u32, 0, 0);
+                binds.pipelines += 1;
+                binds.direct_draws += 1;
+            }
             d.cmd_end_rendering(cb);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 4);
             mark(7);
@@ -1997,10 +2046,11 @@ impl Renderer {
                 (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
             );
             // Draw and triangle counts of this frame, for `frame_stats`.
-            d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(BUCKETS * 8)]);
+            d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(mirrors::COUNTS_BYTES)]);
             d.end_command_buffer(cb)?;
         }
         self.shadow_ready = true;
+        self.mirrors.ready |= self.mirrors.drawn != 0;
         if let Some(t) = &mut self.pass_timer {
             t.binds = binds;
         }
@@ -2028,10 +2078,20 @@ impl Renderer {
         let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
         let spots = self.spots;
         // Map lights burn only while lamps are on, so a day frame carries none.
-        let ml = &*self.map_lights;
-        let lamp_n = if day.night > 0.0 { self.map_light_n } else { 0 };
+        let vn = self.vehicle_light_n as usize;
+        let lamp_n = (vn + if day.night > 0.0 { self.map_light_n as usize } else { 0 }).min(gpu_types::MAX_LAMPS);
+        let (vl, mls) = (&self.vehicle_lights, &*self.map_lights);
+        let ml = |i: usize| if i < vn { &vl[i] } else { &mls[i - vn] };
         let v = &self.view;
+        // Flares: a quad whose texture is not on the GPU yet adds nothing.
+        let fl = &self.flares;
+        let flare = |i: usize| fl.get(i).filter(|f| self.tex.get(f.texture as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq));
         Frame {
+            flare_n: [fl.len() as u32, 0, 0, 0],
+            flare_pos: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [(f.position[0] - cam.position[0]) as f32, (f.position[1] - cam.position[1]) as f32, (f.position[2] - cam.position[2]) as f32, f.texture as f32])),
+            flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
+            flare_uv: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.uv)),
+            flare_col: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [f.color[0], f.color[1], f.color[2], f.pull])),
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_hi: [hx, hy, hz, 0.0],
@@ -2061,10 +2121,20 @@ impl Renderer {
             spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
             lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
             lamp_n: [lamp_n as u32, 0, 0, 0],
-            lamp_pos: std::array::from_fn(|i| { let l = &ml[i]; [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
-            lamp_col: std::array::from_fn(|i| [ml[i].color[0], ml[i].color[1], ml[i].color[2], ml[i].cos_outer]),
-            lamp_dir: std::array::from_fn(|i| [ml[i].dir.x, ml[i].dir.y, ml[i].dir.z, ml[i].cos_inner]),
-            lamp_amb: std::array::from_fn(|i| [ml[i].ambient[0], ml[i].ambient[1], ml[i].ambient[2], ml[i].cut]),
+            lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
+            lamp_col: std::array::from_fn(|i| [ml(i).color[0], ml(i).color[1], ml(i).color[2], ml(i).cos_outer]),
+            lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
+            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0], ml(i).ambient[1], ml(i).ambient[2], ml(i).cut]),
+            // Filled by `mirror_frame` (mirrors.rs).
+            mirror_n: [0; 4],
+            mirror_view: [0.0; 4],
+            mirror_vp: [[[0.0; 4]; 4]; MAX_MIRRORS],
+            mirror_inv_vp: [[[0.0; 4]; 4]; MAX_MIRRORS],
+            mirror_planes: [[0.0; 4]; 5 * MAX_MIRRORS],
+            mirror_eye: [[0.0; 4]; MAX_MIRRORS],
+            mirror_face: [[0.0; 4]; MAX_MIRRORS],
+            mirror_uv: [[0.0; 4]; MAX_MIRRORS],
+            mirror_rect: [[0.0; 4]; MAX_MIRRORS],
         }
     }
 
@@ -2086,12 +2156,33 @@ impl Renderer {
         }
     }
 
+    /// Sets the flare quads for the coming frames: at most `MAX_FLARES`, the caller picks.
+    pub fn set_flares(&mut self, flares: &[daylight::Flare]) {
+        self.flares.clear();
+        self.flares.extend_from_slice(&flares[..flares.len().min(gpu_types::MAX_FLARES)]);
+    }
+
+    /// Puts a flare texture on the GPU and returns its slot for [`daylight::Flare::texture`]
+    /// (`NO_TEXTURE` when there is no slot left). It stays for the life of the renderer.
+    pub fn flare_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
+        self.tex_acquire(key, tex, None)
+    }
+
     /// Sets the map lights (street lamps) for the coming frames: at most `MAX_LAMPS`, the
     /// caller picks the nearest. They light the picture only while lamps are on (night).
     pub fn set_map_lights(&mut self, lights: &[daylight::MapLight]) {
         let n = lights.len().min(gpu_types::MAX_LAMPS);
         self.map_lights[..n].copy_from_slice(&lights[..n]);
         self.map_light_n = n as u32;
+    }
+
+    /// Sets the lights of vehicle lamps (tail, brake, marker) for the coming frames: at most
+    /// `MAX_VEHICLE_LIGHTS`. They burn by day too. A negative `cut` marks the falloff as
+    /// inverse-square: `color` is then the light one metre away.
+    pub fn set_vehicle_lights(&mut self, lights: &[daylight::MapLight]) {
+        let n = lights.len().min(gpu_types::MAX_VEHICLE_LIGHTS);
+        self.vehicle_lights[..n].copy_from_slice(&lights[..n]);
+        self.vehicle_light_n = n as u32;
     }
 
     /// Points the sun: azimuth in degrees clockwise from north, elevation in degrees up.
@@ -2201,6 +2292,7 @@ impl Renderer {
         self.upload_ms += t0.elapsed().as_secs_f64() * 1e3;
         wts_trace::threads::section("render: plan cascades");
         let mask = self.plan_cascades(cam);
+        self.plan_mirrors(cam);
         wts_trace::threads::section("render: record commands");
         let record_started = self.pass_timer.is_some().then(Instant::now);
         self.record(mask)?;
@@ -2212,7 +2304,8 @@ impl Renderer {
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
         self.write_movers_offset(cam);
-        let frame = self.frame_data(cam, mask);
+        let mut frame = self.frame_data(cam, mask);
+        self.mirror_frame(cam, &mut frame);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         wts_trace::threads::section("render: submit");
         self.submit()?;
@@ -2236,7 +2329,8 @@ impl Renderer {
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
         let period = f64::from(self.ctx.props.limits.timestamp_period) / 1e6;
         let ms = |a: usize, b: usize| stamps[b].saturating_sub(stamps[a]) as f64 * period;
-        let counts: [u32; 14] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..56]);
+        let counts: [u32; 32] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..128]);
+        self.tally_mirrors(&counts);
         for b in 0..7 {
             self.stats.draws[b] = counts[b];
             self.stats.triangles[b] = counts[7 + b];
@@ -2249,8 +2343,9 @@ impl Renderer {
         if let Some(timer) = &mut self.pass_timer {
             timer.read(&self.ctx.device)?;
         }
-        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
+        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), mirror_ms: ms(2, 5), opaque_ms: ms(5, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
         wts_trace::gpu_time("gpu shadow", t.shadow_ms);
+        wts_trace::gpu_time("gpu mirrors", t.mirror_ms);
         wts_trace::gpu_time("gpu cull", t.cull_ms);
         wts_trace::gpu_time("gpu opaque+cutout+sky", t.opaque_ms);
         wts_trace::gpu_time("gpu blend", t.blend_ms);
@@ -2361,12 +2456,14 @@ impl Drop for Renderer {
             }
             d.destroy_pipeline(self.pipes.cull, None);
             d.destroy_pipeline(self.pipes.sky, None);
+            d.destroy_pipeline(self.pipes.flare, None);
             d.destroy_pipeline_layout(self.pipes.layout, None);
             d.destroy_descriptor_set_layout(self.pipes.set_layout, None);
         }
         if let Some(o) = self.occl.take() {
             o.destroy(&mut self.ctx);
         }
+        self.free_mirror_sheet();
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0 };
         for img in [&mut self.color, &mut self.depth, &mut self.shadow] {

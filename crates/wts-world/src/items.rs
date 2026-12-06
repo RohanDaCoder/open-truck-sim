@@ -345,6 +345,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     look,
                     variant: s.variant.0,
                     parts: Vec::new(),
+                    tints: Vec::new(),
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
@@ -369,6 +370,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         look: 0,
                         variant: 0,
                         parts: Vec::new(),
+                        tints: Vec::new(),
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                     *out.counts.entry("FarModel").or_default() += 1;
@@ -438,6 +440,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 look: *look,
                 variant: 0,
                 parts: Vec::new(),
+                tints: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             placed = true;

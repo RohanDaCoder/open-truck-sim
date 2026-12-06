@@ -23,6 +23,8 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::{Jobs, Priority};
 use wts_render::Renderer;
 use wts_render::daylight::MapLight;
+
+use crate::flares::{FlareDef, MapFlare};
 use wts_render::gpu_types::MAX_LAMPS;
 use wts_stream::SectorId;
 use wts_world::{SECTOR_SIZE, SectorPackage, WorldLoader};
@@ -33,9 +35,7 @@ use wts_world::{SECTOR_SIZE, SectorPackage, WorldLoader};
 /// frame (2.22 on its strongest channel; behaviour spec, night frame).
 const LUMEN: f32 = 0.06;
 /// The same for units set up in lux.
-const LUX: f32 = 0.06;
-/// Strength of a signal's red lamp, scene units (fitted).
-const SIGNAL: f32 = 0.8;
+pub(crate) const LUX: f32 = 0.06;
 /// The cone's axis in the locator's own frame.
 const AXIS: Vec3 = Vec3::NEG_Z;
 /// Lights farther than this from the camera are left out, metres.
@@ -51,6 +51,27 @@ struct LightDef {
     cos_outer: f32,
 }
 
+/// One flare of a model, in the model's frame.
+struct ModelFlare {
+    at: Vec3,
+    dir: Vec3,
+    def: Arc<FlareDef>,
+}
+
+/// What shines on a model.
+#[derive(Default)]
+struct ModelLamps {
+    lights: Vec<ModelLight>,
+    flares: Vec<ModelFlare>,
+}
+
+/// The light and flare units, by unit name.
+#[derive(Default)]
+struct Defs {
+    lights: HashMap<String, LightDef>,
+    flares: HashMap<String, Arc<FlareDef>>,
+}
+
 /// One light of a model, in the model's frame.
 #[derive(Debug, Clone, Copy)]
 struct ModelLight {
@@ -60,7 +81,7 @@ struct ModelLight {
 }
 
 /// `(amount, hue in degrees, saturation in percent)` to linear rgb times the amount.
-fn hue_sat(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn hue_sat(v: [f32; 3]) -> [f32; 3] {
     let (h, s) = (v[1].rem_euclid(360.0) / 60.0, (v[2] / 100.0).clamp(0.0, 1.0));
     let f = |n: f32| {
         let k = (n + h).rem_euclid(6.0);
@@ -72,27 +93,28 @@ fn hue_sat(v: [f32; 3]) -> [f32; 3] {
     [f(5.0), f(3.0), f(1.0)]
 }
 
-fn floats3(s: &str) -> Option<[f32; 3]> {
+pub(crate) fn floats3(s: &str) -> Option<[f32; 3]> {
     let v: Vec<f32> = s.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
     v.try_into().ok()
 }
 
-/// Every `light_source` unit under `dir`, by unit name.
-fn light_defs(vfs: &Vfs, dir: &str, out: &mut HashMap<String, LightDef>) {
+/// Every `light_source` and flare unit under `dir`. Vehicle lamps are crate::flares' own.
+fn light_defs(vfs: &Vfs, dir: &str, out: &mut Defs) {
+    if dir.ends_with("/vehicle") {
+        return;
+    }
     let (files, dirs) = vfs.list(dir);
     for d in dirs {
         light_defs(vfs, &format!("{dir}/{d}"), out);
     }
     for f in files.iter().filter(|f| f.ends_with(".sii")) {
-        for u in units(vfs, &format!("{dir}/{f}")).iter().filter(|u| u.kind == "flare_traffic_light" && u.name.starts_with("flare.traffic.red") && !u.name.contains("blink")) {
-            // A signal's red lamp. Signals do not cycle yet, so every one shows red at night; the
-            // hue and saturation are the unit's, the strength and reach are ours (the lens
-            // glows and tints the housing around it).
-            let Some(c) = u.get("diffuse_color").and_then(floats3) else { continue };
-            let color = hue_sat([SIGNAL, c[1], c[2]]);
-            out.insert(u.name.clone(), LightDef { color, ambient: color, range: 2.5, cut: 1.2, cos_inner: 1.0, cos_outer: -2.0 });
+        let all = units(vfs, &format!("{dir}/{f}"));
+        for u in &all {
+            if let Some(d) = crate::flares::def_of(vfs, u) {
+                out.flares.insert(u.name.clone(), Arc::new(d));
+            }
         }
-        for u in units(vfs, &format!("{dir}/{f}")).iter().filter(|u| u.kind == "light_source") {
+        for u in all.iter().filter(|u| u.kind == "light_source") {
             let one = |k: &str| u.get(k).and_then(|s| s.trim().parse::<f32>().ok());
             let Some(range) = one("range").filter(|r| *r > 0.0) else { continue };
             let point = u.get("type").is_some_and(|t| t.trim() == "point") || one("outer_angle").is_none();
@@ -108,7 +130,7 @@ fn light_defs(vfs: &Vfs, dir: &str, out: &mut HashMap<String, LightDef>) {
             let color = u.get("diffuse_color").and_then(floats3).map_or([0.0; 3], |c| hue_sat(c).map(|v| v * kd));
             let ambient = u.get("ambient_color").and_then(floats3).map_or([0.0; 3], |c| hue_sat(c).map(|v| v * ka));
             let cos = |deg: f32| (deg.to_radians() * 0.5).cos();
-            out.insert(u.name.clone(), LightDef { color, ambient, range, cut, cos_inner: cos(inner), cos_outer: if point { -2.0 } else { cos(outer) } });
+            out.lights.insert(u.name.clone(), LightDef { color, ambient, range, cut, cos_inner: cos(inner), cos_outer: if point { -2.0 } else { cos(outer) } });
         }
     }
 }
@@ -130,61 +152,77 @@ fn light_of(defs: &HashMap<String, LightDef>, hookup: &str) -> Option<LightDef> 
     Some(def)
 }
 
+/// One sector's lights and flares.
+type Lamps = (Vec<MapLight>, Vec<MapFlare>);
+
 struct Shared {
     vfs: Arc<Vfs>,
-    defs: OnceLock<HashMap<String, LightDef>>,
-    models: Mutex<HashMap<String, Arc<[ModelLight]>>>,
-    done: Mutex<Vec<(SectorId, Vec<MapLight>)>>,
+    defs: OnceLock<Defs>,
+    models: Mutex<HashMap<String, Arc<ModelLamps>>>,
+    done: Mutex<Vec<(SectorId, Lamps)>>,
     log: bool,
 }
 
 impl Shared {
-    fn model(&self, pmd: &str) -> Arc<[ModelLight]> {
+    fn model(&self, pmd: &str) -> Arc<ModelLamps> {
         if let Some(m) = self.models.lock().unwrap().get(pmd) {
             return m.clone();
         }
         let defs = self.defs.get_or_init(|| {
-            let mut d = HashMap::new();
+            let mut d = Defs::default();
             light_defs(&self.vfs, "unit/hookup", &mut d);
             if self.log {
-                eprintln!("map lights: {} light_source units", d.len());
+                eprintln!("map lights: {} light_source units, {} flare units", d.lights.len(), d.flares.len());
             }
             d
         });
         let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
-        let mut out = Vec::new();
+        let mut out = ModelLamps::default();
         if let Ok(bytes) = self.vfs.read(&pmg)
             && let (Ok(locs), Ok(hooks)) = (locator::parse(&bytes), locator::hookups(&bytes))
         {
             for (l, h) in locs.iter().zip(&hooks) {
                 let Some(h) = h else { continue };
-                let def = light_of(defs, h);
+                let def = light_of(&defs.lights, h);
+                let flare = defs.flares.get(h.split('#').next().unwrap_or(h));
+                let dir = Quat::from_array(l.rotation).normalize() * AXIS;
+                if let Some(f) = flare {
+                    out.flares.push(ModelFlare { at: Vec3::from(l.position), dir, def: f.clone() });
+                }
                 if self.log {
-                    eprintln!("map lights: {pmd} locator {} hookup {h} at {:?} rot {:?}{}", l.name, l.position, l.rotation, if def.is_some() { "" } else { " (not a light)" });
+                    eprintln!("map lights: {pmd} locator {} hookup {h} at {:?} rot {:?}{}", l.name, l.position, l.rotation, match (def.is_some(), flare.is_some()) {
+                        (true, true) => " (light, flare)",
+                        (true, false) => "",
+                        (false, true) => " (flare)",
+                        (false, false) => " (not a light)",
+                    });
                 }
                 if let Some(def) = def {
-                    out.push(ModelLight { at: Vec3::from(l.position), dir: Quat::from_array(l.rotation).normalize() * AXIS, def });
+                    out.lights.push(ModelLight { at: Vec3::from(l.position), dir, def });
                 }
             }
         }
-        let out: Arc<[ModelLight]> = out.into();
+        let out = Arc::new(out);
         self.models.lock().unwrap().insert(pmd.to_string(), out.clone());
         out
     }
 
-    /// The lights of one sector, in the world frame.
-    fn sector(&self, pkg: &SectorPackage) -> Vec<MapLight> {
+    /// The lights and flares of one sector, in the world frame.
+    fn sector(&self, pkg: &SectorPackage) -> Lamps {
         let mut seen = HashSet::new();
-        let mut out = Vec::new();
+        let (mut out, mut flares) = (Vec::new(), Vec::new());
         for d in &pkg.draws {
             let Some(pmd) = pkg.models.get(d.mesh as usize) else { continue };
             if !seen.insert((d.mesh, d.instance)) {
                 continue;
             }
-            let lights = self.model(pmd);
-            let Some(inst) = pkg.instances.get(d.instance as usize).filter(|_| !lights.is_empty()) else { continue };
+            let lamps = self.model(pmd);
+            let Some(inst) = pkg.instances.get(d.instance as usize).filter(|_| !lamps.lights.is_empty() || !lamps.flares.is_empty()) else { continue };
             let (origin, basis) = (pkg.world(inst), Mat3::from_cols_array_2d(&inst.basis));
-            for l in lights.iter() {
+            for f in &lamps.flares {
+                flares.push(MapFlare { position: (origin + (basis * f.at).as_dvec3()).to_array(), dir: (basis * f.dir).try_normalize().unwrap_or(Vec3::NEG_Y), def: f.def.clone() });
+            }
+            for l in &lamps.lights {
                 out.push(MapLight {
                     position: (origin + (basis * l.at).as_dvec3()).to_array(),
                     dir: (basis * l.dir).try_normalize().unwrap_or(Vec3::NEG_Y),
@@ -198,16 +236,18 @@ impl Shared {
             }
         }
         if self.log {
-            eprintln!("map lights: sector {} {}: {} lights", pkg.id.x, pkg.id.z, out.len());
+            eprintln!("map lights: sector {} {}: {} lights, {} flares", pkg.id.x, pkg.id.z, out.len(), flares.len());
         }
-        out
+        (out, flares)
     }
 }
 
 /// The lights of the sectors around the camera and the pick sent to the renderer.
 pub struct MapLights {
     shared: Option<Arc<Shared>>,
-    sectors: HashMap<SectorId, Vec<MapLight>>,
+    sectors: HashMap<SectorId, Lamps>,
+    /// The flares within reach of the last pick's place.
+    flares: Vec<MapFlare>,
     pending: Vec<SectorId>,
     near: Vec<(f32, MapLight)>,
     out: Vec<MapLight>,
@@ -217,18 +257,20 @@ pub struct MapLights {
 
 impl MapLights {
     pub fn new() -> Self {
-        MapLights { shared: None, sectors: HashMap::new(), pending: Vec::new(), near: Vec::with_capacity(4096), out: Vec::with_capacity(MAX_LAMPS), last: None, sent: false }
+        MapLights { shared: None, sectors: HashMap::new(), flares: Vec::with_capacity(2048), pending: Vec::new(), near: Vec::with_capacity(4096), out: Vec::with_capacity(MAX_LAMPS), last: None, sent: false }
     }
 
-    /// Once per frame. `on` is whether lamps are lit; while they are not, nothing is read
-    /// and the renderer holds no lights.
+    /// The map's flares near the place of the last `frame` (crate::flares draws them).
+    pub fn flares(&self) -> &[MapFlare] {
+        &self.flares
+    }
+
+    /// Once per frame. `on` is whether lamps are lit; while they are not the renderer holds
+    /// no lights. The sectors are read by day too: a signal's flare shows at any hour.
     pub fn frame(&mut self, on: bool, vfs: &Arc<Vfs>, loader: &WorldLoader, jobs: &Jobs, r: &mut Renderer, at: DVec3) {
-        if !on {
-            if std::mem::take(&mut self.sent) {
-                r.set_map_lights(&[]);
-                self.last = None;
-            }
-            return;
+        if !on && std::mem::take(&mut self.sent) {
+            r.set_map_lights(&[]);
+            self.last = None;
         }
         let shared = self.shared.get_or_insert_with(|| Arc::new(Shared { vfs: vfs.clone(), defs: OnceLock::new(), models: Mutex::default(), done: Mutex::default(), log: std::env::var_os("OTS_LAMPS_LOG").is_some() }));
         let here = SectorId::new((at.x / SECTOR_SIZE).floor() as i32, (at.z / SECTOR_SIZE).floor() as i32);
@@ -254,14 +296,25 @@ impl MapLights {
             }
         }
         let before = self.sectors.len();
+        // By day there are no lights to pick, and `sent` stays false.
         self.sectors.retain(|id, _| (id.x - here.x).abs() <= 2 && (id.z - here.z).abs() <= 2);
         changed |= self.sectors.len() != before;
         if !changed && self.last.is_some_and(|l| l.distance_squared(at) < 4.0) {
             return;
         }
         self.last = Some(at);
+        self.flares.clear();
+        for f in self.sectors.values().flat_map(|s| &s.1) {
+            // 8 m more than a flare's reach: the pick is made again every 2 m of travel, and the camera sits behind the truck.
+            if DVec3::from(f.position).distance_squared(at) < 560.0 * 560.0 && self.flares.len() < self.flares.capacity() {
+                self.flares.push(f.clone());
+            }
+        }
+        if !on {
+            return;
+        }
         self.near.clear();
-        for l in self.sectors.values().flatten() {
+        for l in self.sectors.values().flat_map(|s| &s.0) {
             let d = DVec3::from(l.position).distance(at) as f32;
             if d < FAR && self.near.len() < self.near.capacity() {
                 self.near.push((d, *l));

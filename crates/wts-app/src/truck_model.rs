@@ -43,7 +43,7 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
 use wts_render::scene::{effect_kind, material_info};
 use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
@@ -293,6 +293,13 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
     }
     paint = extra.paint.unwrap_or(paint);
+    if extra.paint.is_none() && extra.first.is_empty() {
+        // Dealer paint hook (truck_paint.rs): the colour the game's dealer sells this chassis in.
+        if let Some((file, c)) = super::truck_paint::dealer(vfs, &spec.truck, &chassis_file) {
+            notes.push(format!("paint from the dealer's truck: {file}"));
+            paint = c;
+        }
+    }
     if parts.is_empty() {
         bail!("{base}: no part with a model");
     }
@@ -324,6 +331,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
     let mut placed: Vec<Placed> = Vec::new();
     let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
+    let mut lamp_parts = Vec::new(); // flares hook (crate::flares): the models that may carry lamps
     let mut waiting: Vec<&Part> = parts.iter().collect();
     let mut triangles = [0usize; 3];
     for pass in 0..4 {
@@ -398,6 +406,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                             }
                         }
                     }
+                    if part.when != When::Inside {
+                        lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: part.when == When::Outside }); // flares hook
+                    }
                     placed.push(Placed { mesh, extras: c.extras, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
                     triangles[which] += c.triangles;
                 }
@@ -419,10 +430,14 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     drop(material);
     let Finished { materials, textures: texture_count, texture_bytes, effects } = mats.finish(vfs, jobs, &mut notes);
 
+    // Mirrors hook (mirrors.rs): the glass faces, for the mirror views.
+    let cooked_meshes: Vec<&CookedMesh> = cooked.iter().flatten().map(|c| &*c.mesh).collect();
+    let mirror_glass = super::mirrors::find(&cooked_meshes, &materials, &locators, placed.iter().filter(|p| p.wheel.is_none()).map(|p| (p.mesh, p.pos, p.rot, p.when == When::Inside, &p.draws[..])));
+
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    let mut out = TruckDraw { lamps: lamp_parts, chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0, mirror_glass };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -434,7 +449,8 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         let basis = Mat3::from_quat(p.rot);
         let i = chunk.instance(p.pos.to_array(), basis.to_cols_array_2d());
         for &(submesh, material) in &p.draws {
-            draws += usize::from(chunk.draw_extras(p.mesh, submesh, i, material, p.extras));
+            let at = out.mirror_glass.instance(&mut chunk, i, material, p.when == When::Inside, p.pos, basis); // mirrors hook: the seat model's glass on its own instance
+            draws += usize::from(chunk.draw_extras(p.mesh, submesh, at, material, p.extras));
         }
         match (p.wheel, p.when) {
             _ if p.steering => out.steering_wheel = Some((i as usize, p.pos, basis)),
@@ -562,7 +578,12 @@ impl Materials {
         };
         let mut k = [0u32; 3];
         if glass || painted || effect.contains(".add.env") {
-            let mut flags = ENV_ON;
+            // Vehicle parts see the vehicle environment; a material that names one of the game's blurred
+            // reflection cubes (`fuzzy_reflection`, `soft_reflection`, `brushed_reflection` ...) sees it blurred.
+            let mut flags = ENV_ON | ENV_VEHICLE;
+            if file.as_ref().and_then(|m| m.texture("texture_reflection")).is_some_and(|t| ["fuzzy", "soft", "brushed", "blurr"].iter().any(|w| t.contains(w))) {
+                flags |= ENV_SOFT;
+            }
             if has("nofresnel") {
                 flags |= ENV_NOFRESNEL;
             }
@@ -588,11 +609,18 @@ impl Materials {
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
         let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
         *effects.entry(effect).or_default() += 1;
+        // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
+        let lum_night = if info.flags & wts_render::gpu_types::MAT_GLOW != 0 { one(&["luminance_night"], 0.0).clamp(0.0, 255.0) as u32 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | lum_night << 16, tint, texture: None, hidden: info.hidden, shading });
+        // Mirrors hook (mirrors.rs): mirror glass shows the mirror view, not its placeholder texture.
+        let mirror = super::mirrors::kind_of(info.texture.as_deref()).filter(|_| !info.hidden && super::mirrors::enabled());
+        if let (Some(kind), Some(m)) = (mirror, materials.last_mut()) {
+            (m.flags, m.shading.k) = (wts_render::gpu_types::MAT_MIRROR, [kind, 0, 0]);
+        }
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
-        texture_of.push(if info.hidden { None } else { info.texture });
+        texture_of.push(if info.hidden || mirror.is_some() { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
         materials.len() as u32 - 1
     }

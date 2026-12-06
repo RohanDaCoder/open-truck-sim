@@ -444,11 +444,15 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
             let v0 = act.first().map(|s| s.speed);
             m.push(metric("speed when the brake goes on", "mph", 2, v0.map(|v| v / MPH)));
-            // The stop: where the speed reaches zero, on the line through the last two ticks of the braking
-            // (a recorder may or may not have written the tick that ended it).
+            // The stop: where the speed reaches zero, on the line through the last tick of the braking and
+            // the tick 0.05 s before it (a recorder may or may not have written the tick that ended it).
+            // Not the last two ticks: when the last one is written at a crawl just under the 0.05 m/s that
+            // ends the script (51 then 43 mm/s in one of our runs), their slope is near zero and the line
+            // reaches zero 0.09 s late, 4 % of a full stop.
             let stop: Option<(f64, f64)> = (act.len() > 2).then(|| {
                 let i = act.iter().position(|s| s.speed < 0.05).unwrap_or(act.len() - 1).max(1);
-                let (a, b) = (act[i - 1], act[i]);
+                let back = act[..i].iter().rposition(|s| act[i].t - s.t >= 0.049).unwrap_or(0);
+                let (a, b) = (act[back], act[i]);
                 let decel = (a.speed - b.speed) / (b.t - a.t).max(1e-9);
                 let more = if decel > 1e-6 { b.speed / decel } else { 0.0 };
                 (b.along - act[0].along + b.speed * more / 2.0, b.t - act[0].t + more)
