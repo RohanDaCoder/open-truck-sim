@@ -389,3 +389,18 @@ Faults seen (positions in `design_close_3840x2160.png`):
 5. At 32 px the road in the icon is a pale wedge; the dashes do not show.
 6. Paper: the tag and claim use a darker amber than the icon beside them.
 7. The lockup SVGs hold the mark only; the name is not in them as outlines.
+
+### Window and program icon (2026-12-05)
+
+`ots.exe` carries the icon (`crates/wts-app/build.rs` compiles `assets/ots.ico` in with
+`winresource`; without a resource compiler the build warns and goes on), and the `ots play`
+window sets it for the title bar and taskbar (`logo::with_icon`). Sizes of 48 px and under use
+a second drawing of the pin. After changing the shapes, run `ots logo --out docs/brand` and
+copy `ots.ico` to `crates/wts-app/assets/`.
+
+Faults seen:
+1. At 16 px the road is a pale blob with no center line.
+2. `ots worldmap --design close --height N` with a height other than 16:9 draws the roads gray,
+   not amber. The 2:1 link-preview map was made by widening the 16:9 picture instead.
+3. The title bar and taskbar icons were not looked at on screen; the icon read back from
+   `ots.exe` shows the pin.

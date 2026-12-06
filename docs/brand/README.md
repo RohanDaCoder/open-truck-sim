@@ -11,7 +11,10 @@ the road says "drive there".
 
 | File | Use |
 |---|---|
-| `ots_icon.svg`, `ots_icon_1024.png`, `ots_icon_256.png`, `ots_icon_64.png`, `ots_icon_32.png` | App icon: the mark on a rounded near-black tile |
+| `ots_icon.svg`, `ots_icon_1024.png`, `ots_icon_256.png`, `ots_icon_64.png` | App icon: the mark on a rounded near-black tile |
+| `ots_icon_48.png`, `ots_icon_32.png`, `ots_icon_16.png` | The icon redrawn for small sizes: larger pin, wider road, one heavy center line |
+| `ots.ico` | Windows icon with 16, 24, 32, 48, 64 and 256 px. A copy in `crates/wts-app/assets/` is built into `ots.exe`; the game window uses the same drawing |
+| `ots_social_1280x640.png` | Link-preview card: mark, name and claim |
 | `ots_mark.svg`, `ots_mark_1024.png` | The bare mark with a clear background |
 | `ots_logo_dark.png` | Mark and name on a dark background |
 | `ots_logo_light.png` | Mark and name on a light background |
@@ -61,3 +64,9 @@ picture are listed in `docs/ui.md` under "Logo, icon and typeface".
 - Amber on Night or Night on Chalk. No other pairings for the mark.
 - Do not put the mark next to SCS Software's logos or game logos. The project is not affiliated
   with SCS Software.
+
+## Link preview
+
+GitHub's social preview (repository Settings, Social preview) takes a 1280 x 640 picture. Two are
+ready: `docs/media/social-preview-map.jpg` (the map picture with its side margins extended to fit
+2:1) and `docs/brand/ots_social_1280x640.png` (name and claim only).
