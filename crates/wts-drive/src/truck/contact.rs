@@ -75,11 +75,14 @@ pub struct ContactTuning {
     /// A triangle is used when leaving along its normal is at most this much
     /// further than the nearest way out, metres.
     pub seam: f32,
+    /// A face is met when the level part of its push direction is at least
+    /// this long (0.7: faces within 45 degrees of upright).
+    pub upright: f32,
 }
 
 impl Default for ContactTuning {
     fn default() -> Self {
-        ContactTuning { friction: 0.35, tilt: 0.25, push: 0.4, max_push: 0.1, slop: 0.01, seam: 0.15 }
+        ContactTuning { friction: 0.35, tilt: 0.25, push: 0.4, max_push: 0.1, slop: 0.01, seam: 0.15, upright: 0.7 }
     }
 }
 
@@ -465,9 +468,20 @@ impl Truck {
                     if depth > nearest + tuning.seam {
                         return;
                     }
-                    deepest = deepest.max(depth);
-                    let (poly, m) = clip(part.half, &v);
+                    // Obstacles push sideways only. A face that would lift the body
+                    // or press it down (the top of a low block, a sloped barrier
+                    // side, a beam overhead) is met as the upright wall under it or
+                    // left to the faces beside it: the wheels and springs carry the
+                    // truck, and a crash must not throw it into the air.
                     let n_w = rot * n;
+                    let flat = Vec3::new(n_w.x, 0.0, n_w.z);
+                    let l = flat.length();
+                    if l < tuning.upright {
+                        return;
+                    }
+                    let (poly, m) = clip(part.half, &v);
+                    let (n_w, depth) = (flat / l, (depth / l).min(depth + tuning.seam));
+                    deepest = deepest.max(depth);
                     for p in &poly[..m] {
                         let c = Contact { body: part.body, r: center + rot * *p - body.com_w, n: n_w, depth, held: 0.0, rubbed: 0.0 };
                         if count < MAX_CONTACTS {

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use wts_cook::Store;
-use wts_drive::collision::{CollisionView, CollisionWorld, sector_of};
+use wts_drive::collision::{CollisionView, CollisionWorld, SectorCollision, sector_of};
 use wts_drive::truck::contact::{ContactReport, ContactTuning, ObstacleView, Streamer};
 use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, Tuning};
 use wts_formats::defs::WorldDefs;
@@ -77,6 +77,8 @@ struct World {
     store: Arc<Store>,
     ground: CollisionWorld,
     streamer: Streamer,
+    /// Obstacles that are always there (the test pad), in place of the map's.
+    fixed: Option<ObstacleView>,
     o: [f64; 3],
 }
 
@@ -234,14 +236,15 @@ fn find_head_on(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], face: bool, fits: 
 /// A long low thin thing (a stretch of rail, fence or low wall), met at 15 degrees.
 fn find_rail(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)]) -> Option<Site> {
     let (mut low, mut thin, mut nearest) = (0, 0, 0.0f32);
-    let found = find_rail_in(scene, all, &mut low, &mut thin, &mut nearest);
+    // A low rail first; where the spot has none, any straight upright face.
+    let found = find_rail_in(scene, all, 1.8, &mut low, &mut thin, &mut nearest).or_else(|| find_rail_in(scene, all, 60.0, &mut low, &mut thin, &mut nearest));
     if found.is_none() {
         println!("  rails: {low} stretches of the right height, {thin} of them thin and straight, longest clear run toward one {nearest:.0} m");
     }
     found
 }
 
-fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], low: &mut u32, thin: &mut u32, nearest: &mut f32) -> Option<Site> {
+fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low: &mut u32, thin: &mut u32, nearest: &mut f32) -> Option<Site> {
     for &(lo, hi, _) in all {
         if (hi - lo).x.max((hi - lo).z) < 4.0 {
             continue;
@@ -253,7 +256,7 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], low: &mut u32, thi
             let near: Vec<Vec3> = pts.iter().copied().filter(|p| (p.x - seed.x).hypot(p.z - seed.z) < 5.0).collect();
             let Some(g) = scene.height(seed.x, seed.z) else { continue };
             let top = near.iter().map(|p| p.y).fold(f32::MIN, f32::max) - g;
-            if near.len() < 6 || !(0.6..=1.8).contains(&top) {
+            if near.len() < 6 || !(0.6..=tallest).contains(&top) {
                 continue;
             }
             // Its direction: the main axis of its points on the ground plane.
@@ -268,18 +271,31 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], low: &mut u32, thi
             let a = 0.5 * (2.0 * xz).atan2(xx - zz);
             let along = Vec3::new(a.cos(), 0.0, a.sin());
             let across = Vec3::new(-along.z, 0.0, along.x);
+            let rms = (near.iter().map(|p| (*p - mean).dot(across).powi(2)).sum::<f32>() / near.len() as f32).sqrt();
             let thick = near.iter().map(|p| (*p - mean).dot(across).abs()).fold(0.0, f32::max);
             let long = near.iter().map(|p| (*p - mean).dot(along).abs()).fold(0.0, f32::max);
-            if thick > 0.4 || long < 3.5 {
+            *low += 1;
+            if rms > 0.3 || thick > 1.2 || long < 3.5 {
                 continue;
             }
+            // Not something the ground has too (a raised island the wheels would climb).
+            let beside = |s: f32| scene.height((mean + across * s).x, (mean + across * s).z);
+            let (Some(on), Some(left), Some(right)) = (beside(0.0), beside(-2.5), beside(2.5)) else { continue };
+            if (on - left).abs() > 0.2 || (on - right).abs() > 0.2 {
+                continue;
+            }
+            *thin += 1;
             for (way, side) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
                 let turn = 15f32.to_radians() * side;
                 let f = along * way;
                 let dir = Vec3::new(f.x * turn.cos() - f.z * turn.sin(), 0.0, f.x * turn.sin() + f.z * turn.cos());
                 let back = Vec3::new(mean.x, 0.0, mean.z) - dir * (RUN + BEHIND);
                 let (free, hit) = scene.march(back, dir, RUN + BEHIND + 4.0, 0.12);
-                if free >= RUN + BEHIND - 12.0 && hit.is_some_and(|h| (h.x - mean.x).hypot(h.z - mean.z) < 7.0) {
+                let met = hit.is_some_and(|h| (h.x - mean.x).hypot(h.z - mean.z) < 12.0);
+                if met {
+                    *nearest = nearest.max(free);
+                }
+                if free >= RUN + BEHIND - 14.0 && met {
                     let start = back + dir * BEHIND;
                     let y = scene.height(start.x, start.z)?;
                     return Some(Site { start: Vec3::new(start.x, y, start.z), dir, reach: free - BEHIND, middle: mean, size: Vec3::new(2.0 * long, top, 2.0 * thick), along });
@@ -331,6 +347,40 @@ fn find_kerb(scene: &Scene<'_>, radius: f32) -> Option<Site> {
     best.map(|b| b.1)
 }
 
+/// The made-up test pad: level ground far from the map with a wall (20 m wide,
+/// 4 m tall), a post (0.3 m square, 6 m tall) and a rail (0.8 m tall, 200 m
+/// long), each 100 m from where its run starts.
+const PAD: SectorId = SectorId::new(200, 200);
+
+type Runs = [(&'static str, Option<Site>, f32, bool, bool); 5];
+
+fn pad_sites(world: &mut World) -> Runs {
+    let origin = [f64::from(PAD.x) * 4000.0, 0.0, f64::from(PAD.z) * 4000.0];
+    world.o = [origin[0] + 2000.0, 0.0, origin[2] + 2000.0];
+    let flat = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+    world.ground.insert(SectorCollision::from_triangles(PAD, origin, &flat, &[[0, 2, 1], [0, 3, 2]]));
+    let (mut v, mut t): (Vec<[f32; 3]>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
+    let mut quad = |a: [f32; 3], b: [f32; 3], top: f32| {
+        let n = v.len() as u32;
+        v.extend([[a[0] + 2000.0, a[1], a[2] + 2000.0], [b[0] + 2000.0, b[1], b[2] + 2000.0], [b[0] + 2000.0, top, b[2] + 2000.0], [a[0] + 2000.0, top, a[2] + 2000.0]]);
+        t.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
+    };
+    quad([-10.0, 0.0, -100.0], [10.0, 0.0, -100.0], 4.0);
+    let c = [[99.85, -100.15], [100.15, -100.15], [100.15, -99.85], [99.85, -99.85]];
+    for i in 0..4 {
+        quad([c[i][0], 0.0, c[i][1]], [c[(i + 1) % 4][0], 0.0, c[(i + 1) % 4][1]], 6.0);
+    }
+    quad([200.0, 0.0, -60.0], [200.0, 0.0, -260.0], 0.8);
+    world.fixed = Some(ObstacleView::of(&[Arc::new(SectorCollide::from_triangles(PAD, origin, &v, &t))]));
+    let turn = 15f32.to_radians();
+    let ahead = Vec3::NEG_Z;
+    let site = |start: Vec3, dir: Vec3, middle: Vec3, size: Vec3, along: Vec3| Some(Site { start, dir, reach: 100.0, middle, size, along });
+    let wall = site(Vec3::ZERO, ahead, Vec3::new(0.0, 2.0, -100.0), Vec3::new(20.0, 4.0, 0.0), Vec3::ZERO);
+    let pole = site(Vec3::new(100.0, 0.0, 0.0), ahead, Vec3::new(100.0, 3.0, -100.0), Vec3::new(0.3, 6.0, 0.3), Vec3::ZERO);
+    let rail = site(Vec3::new(200.0 - 100.0 * turn.sin(), 0.0, 0.0), Vec3::new(turn.sin(), 0.0, -turn.cos()), Vec3::new(200.0, 0.4, -100.0 * turn.cos()), Vec3::new(0.0, 0.8, 200.0), Vec3::Z);
+    [("wall, head on", wall, 30.0, false, false), ("post, head on", pole, 30.0, false, false), ("rail at 15 degrees", rail, 30.0, false, false), ("rail at 15 degrees, with trailer", rail, 30.0, false, true), ("wall, with trailer", wall, 30.0, false, true)]
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Out {
     /// Speed at the last tick before the first touch (or before the kerb), m/s.
@@ -377,7 +427,7 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
     for tick in 0..90 * HZ {
         let pos = truck.position();
         let view = world.ground_view(pos);
-        let obstacles: ObstacleView = world.streamer.view_complete(pos);
+        let obstacles: ObstacleView = world.fixed.clone().unwrap_or_else(|| world.streamer.view_complete(pos));
         let throttle = if first.is_some() { 1.0 } else { ((speed - last_speed) * 0.8).clamp(0.0, 1.0) };
         let before = ALLOCATIONS.with(Cell::get);
         let touching = report.ticks_touching;
@@ -463,10 +513,14 @@ fn main() -> Result<()> {
     let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
+    let no_pad = args.iter().position(|a| a == "--no-pad").map(|i| args.remove(i)).is_some();
     let radius: f32 = take(&mut args, "--radius").and_then(|a| a.parse().ok()).unwrap_or(250.0);
     let mut spots: Vec<(String, f64, f64)> = args.iter().filter_map(|a| a.split_once(':')).filter_map(|(n, p)| p.split_once(',').and_then(|(x, z)| Some((n.to_string(), x.parse().ok()?, z.parse().ok()?)))).collect();
     if spots.is_empty() {
         spots.push(("barstow".into(), -95851.8, 12555.4));
+    }
+    if !no_pad {
+        spots.insert(0, ("pad".into(), 0.0, 0.0));
     }
 
     let vfs = Arc::new(Vfs::open(Path::new(&game)).with_context(|| game.clone())?);
@@ -481,13 +535,15 @@ fn main() -> Result<()> {
     let streamer = Streamer::start(builder.clone(), vfs.clone(), store.clone());
     let known: Vec<SectorId> = builder.sectors().collect();
     let mut ground = CollisionWorld::new();
-    ground.set_known(known.iter().copied());
-    let mut world = World { jobs, builder, store, ground, streamer, o: [0.0; 3] };
+    ground.set_known(known.iter().copied().chain([PAD]));
+    let mut world = World { jobs, builder, store, ground, streamer, o: [0.0; 3], fixed: None };
 
     let (mut tick_ns, mut touch_ns): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
     let (mut failed, mut allocations, mut ticks) = (0, 0u64, 0u64);
     let mut table = vec!["| spot | run | target | speed before | 0.5 s after | at the end | went on | deepest overlap | most contact points | upright (1 = level) | lift | same hash twice | verdict |".to_string(), "|---|---|---|---|---|---|---|---|---|---|---|---|---|".to_string()];
     for (name, x, z) in &spots {
+        let sites: Runs = if name == "pad" { pad_sites(&mut world) } else {
+        world.fixed = None;
         let view = world.ground_view([*x, 0.0, *z]);
         let y = view.cast([*x, 4000.0, *z], [0.0, -1.0, 0.0], 8000.0).map_or(0.0, |h| 4000.0 - f64::from(h.distance));
         world.o = [*x, y, *z];
@@ -511,7 +567,7 @@ fn main() -> Result<()> {
         for l in world.streamer.loads().iter().filter(|l| ids.contains(&l.id)) {
             println!("{name}: obstacles of sector {} {}: {:.1} ms ({}), {:.2} MiB, {} triangles", l.id.x, l.id.z, l.ms, if l.cached { "from the cache" } else { "built" }, l.bytes as f64 / 1048576.0, l.triangles);
         }
-        let sites = {
+        {
             let scene = Scene { w: &world, ground: view, sectors };
             let all = boxes(&scene, radius);
             let wall = find_head_on(&scene, &all, true, |size, base, kind| kind != 0 && size.y >= 3.5 && size.x.min(size.z) >= 5.0 && size.x.max(size.z) >= 9.0 && base < 0.5);
@@ -519,7 +575,8 @@ fn main() -> Result<()> {
             let rail = find_rail(&scene, &all);
             let kerb = find_kerb(&scene, radius.min(150.0));
             println!("{name}: {} placed obstacles within {radius} m", all.len());
-            [("wall, head on", wall, 30.0, false, false), ("pole, head on", pole, 30.0, false, false), ("rail at 15 degrees", rail, 30.0, false, false), ("kerb", kerb, 10.0, true, false), ("wall, with trailer", wall, 30.0, false, true)]
+            [("wall, head on", wall, 30.0, false, false), ("pole, head on", pole, 30.0, false, false), ("rail or wall face at 15 degrees", rail, 30.0, false, false), ("kerb", kerb, 10.0, true, false), ("wall, with trailer", wall, 30.0, false, true)]
+        }
         };
         for (label, site, mph, kerb, with_trailer) in sites {
             let Some(site) = site else {
