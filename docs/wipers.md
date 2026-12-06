@@ -45,5 +45,10 @@ Public sources cited in `crates/wts-app/src/wipers.rs`:
 
 ## Open gaps
 
-- Only `front_glass` is simulated (side glass panes are not populated with drops).
-- Only verified on the Kenworth W900 (`kenworth.w900`); no stock rain interior screenshot comparison or quiet-PC GPU frame-time diff was run.
+- Only front windshield panes are simulated (`is_front_windshield`: `front_glass`, `frnt_glass*`, `f_glasspane`); side glass panes are not populated with drops.
+- Night rain check (`freightliner.cascadia2019 --spot barstow --weather rain --time 23:00 --headlights --script --seconds 12`):
+  - Previews in `A:/dev/wts-parity/gemini-wipers-all-trucks/`: `chase.jpg`, `interior.jpg`, `chase-brake.jpg`.
+  - Both interior wiper blades animate mid-sweep and droplets appear on the windshield over the headlight-lit road (`x ~ 500..1050, y ~ 430..610`).
+  - Defects: droplets against the dark upper night sky (`y ~ 150..420`) are nearly invisible without streetlight/headlight backlighting; lower-right droplets (`x ~ 720..920, y ~ 460..580`) read as faint dark spots; `chase-brake.jpg` was captured from the interior camera after the truck stopped at `t = 5.0 s` (`PLAY FAIL: the truck moved only 2 m` in the 12 s script).
+  - Note: `ots play --truck peterbilt.389` fails on launch with `no wheel locator set with 3 axles` (unrelated to wipers).
+- `scan_all_trucks_wipers` (`#[ignore]` integration test) verified all 19 ATS + 26 ETS2 trucks (`ext_ok=true`, `front_panes >= 1`, `2` on `peterbilt.389`, `timings = 3`, `miss_bones = []`). No stock rain interior screenshot comparison or quiet-PC GPU frame-time diff was run.
