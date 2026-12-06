@@ -1276,6 +1276,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    // First-frame hook: the sky pictures, the lamps' flare pictures and the mirror sheet are made here, while the world loads, not in the first frame.
+    day.prepare(&mut f.renderer, &f.jobs);
+    flares.prepare(&mut f.renderer);
+    if let Some(m) = &mirrors {
+        m.frame(&mut f.renderer, DVec3::from(lane), Quat::IDENTITY, false, &outside, &inside);
+    }
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
     f.renderer.set_camera_hint(start_eye);
@@ -1379,6 +1385,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         print!("start-up, {}", wts_trace::threads::report().table(5));
         wts_trace::threads::begin();
     }
+    crate::spikes::start();
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
         let frame_start = Instant::now();
@@ -1576,8 +1583,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(m) = &mirrors {
             m.frame(&mut f.renderer, pos, rot, seated, &outside, &inside); // mirrors hook
         }
-        if let Some(d) = dash.as_mut().filter(|_| seated) {
-            d.frame(&vfs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s); // dash screen hook
+        if let Some(d) = dash.as_mut() {
+            d.frame(&vfs, &f.jobs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s, seated); // dash screen hook
         }
         // Cab instruments hook: needles, lamps and sticks follow the simulation.
         if let Some(c) = cab.as_mut() {

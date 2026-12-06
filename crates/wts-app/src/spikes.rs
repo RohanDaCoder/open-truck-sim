@@ -130,3 +130,8 @@ pub fn print() {
         println!("worst frame after the first second: {late:.2} ms");
     });
 }
+
+/// Before the first frame: what was timed during start-up is not the first frame's.
+pub fn start() {
+    STATE.with_borrow_mut(|s| (s.used, s.open) = (0, None));
+}

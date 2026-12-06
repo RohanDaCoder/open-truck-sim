@@ -405,6 +405,7 @@ impl Cab {
     /// test switch wants a picture of this frame.
     pub(super) fn frame(&mut self, r: &mut Renderer, state: &TruckState, lights: bool, seated: bool, time_s: f64) -> bool {
         wts_trace::span!("cab instruments");
+        let _part = crate::spikes::Part::new("cab instruments");
         let t0 = self.log.map(|_| std::time::Instant::now());
         if seated {
             self.pose(state, lights);
