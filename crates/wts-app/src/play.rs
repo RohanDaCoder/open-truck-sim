@@ -1971,6 +1971,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if trailer.is_some() && job.is_none() {
             trailer_watch.report(&last, &mut failures); // trailer hook
         }
+        mirrors::check_buckets(&f.renderer, &mut failures); // mirrors hook: a full command bucket drops draws
         if !last.position.iter().all(|v| v.is_finite()) {
             failures.push("the truck's position is not a number".into());
         }

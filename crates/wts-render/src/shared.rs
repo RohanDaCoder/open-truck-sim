@@ -900,14 +900,26 @@ impl Renderer {
             return false;
         }
         let base = e.base;
+        // The new picture becomes the texture only once its upload has started: a failed start
+        // (no memory for the image) leaves the old picture in place on both sides.
+        if let Err(e) = self.restream_as(slot, base, t.clone()) {
+            eprintln!("wts-render: texture not replaced: {e:#}");
+            return false;
+        }
+        let e = self.tex[slot as usize].as_mut().unwrap();
         let old = std::mem::replace(&mut e.tex, t.clone());
         self.trash(Garbage::Texture(old));
-        self.restream(slot, base).is_ok()
+        true
     }
 
     /// Starts the upload of a replacement image holding mips `base..`.
     fn restream(&mut self, slot: u32, base: u32) -> Result<()> {
         let tex = self.tex[slot as usize].as_ref().unwrap().tex.clone();
+        self.restream_as(slot, base, tex)
+    }
+
+    /// [`Self::restream`] with the picture given: mips `base..` of `tex` replace the slot's image.
+    fn restream_as(&mut self, slot: u32, base: u32, tex: Arc<CookedTexture>) -> Result<()> {
         let img = self.tex_image(&tex, base)?;
         let image = img.image;
         let bytes = mip_bytes(&tex, base);

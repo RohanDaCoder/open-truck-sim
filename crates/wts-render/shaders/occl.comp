@@ -10,7 +10,7 @@ struct Rec {
     vec4 sphere;    // centre relative to the camera, radius
     uvec4 info;     // triangles at the drawn LOD, material flags, draw slot, bucket
 };
-layout(set = 1, binding = 0, std430) writeonly buffer Records { Rec recs[]; };
+layout(set = 2, binding = 0, std430) writeonly buffer Records { Rec recs[]; };
 
 void main() {
     uint j = gl_GlobalInvocationID.x;

@@ -28,6 +28,7 @@
 //! A frame records about forty commands and allocates nothing.
 
 pub mod chunks;
+mod compact;
 pub mod daylight;
 pub mod dynamic;
 pub mod mirrors;
@@ -84,9 +85,9 @@ fn measure_spirv() -> (&'static [u8], &'static [u8]) {
     (spv!("occl.comp"), spv!("cull_mask.comp"))
 }
 
-/// SPIR-V of the culling that keeps every draw at its own command slot (measuring only).
-fn ordered_spirv() -> &'static [u8] {
-    spv!("cull_ordered.comp")
+/// SPIR-V of the culling steps (compact.rs): decide, prefix inside blocks, prefix over blocks, emit.
+fn compact_spirv() -> [&'static [u8]; 4] {
+    [spv!("cull.comp"), spv!("prefix.comp"), spv!("prefix_top.comp"), spv!("emit.comp")]
 }
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
@@ -232,7 +233,6 @@ pub struct SceneInfo {
 struct Pipes {
     layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
-    cull: vk::Pipeline,
     sky: vk::Pipeline,
     /// Lamp flares: additive quads, depth tested, after everything else.
     flare: vk::Pipeline,
@@ -444,6 +444,8 @@ pub struct Renderer {
     grow_copies: Vec<(vk::Buffer, vk::Buffer, u64)>,
     /// Buffers to free once the next submit has finished.
     deferred: Vec<Buf>,
+    /// The culling steps and their buffers (compact.rs).
+    compact: compact::Compact,
 
     frame_no: u64,
     casc: [Casc; CASCADES as usize],
@@ -577,6 +579,7 @@ impl Renderer {
         let d = ctx.device.clone();
         let load = wts_trace::load::scope("pipelines (all)");
         let pipes = Self::pipelines(&d, mesh, ctx.max_textures, ctx.update_after_bind)?;
+        let compact = compact::Compact::new(&mut ctx, pipes.set_layout)?;
         drop(load);
         let load = wts_trace::load::scope("render targets + buffers");
         let anisotropy = ctx.props.limits.max_sampler_anisotropy.min(16.0);
@@ -777,6 +780,7 @@ impl Renderer {
             fills: Vec::new(),
             grow_copies: Vec::new(),
             deferred: Vec::new(),
+            compact,
             frame_no: 0,
             casc: [Casc::default(); CASCADES as usize],
             casc_valid: 0,
@@ -961,19 +965,6 @@ impl Renderer {
         let push = [vk::PushConstantRange::default().stage_flags(all).size(4)];
         let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]).push_constant_ranges(&push), None)? };
 
-        let cull_m = shader(d, spv!("cull.comp"))?;
-        let load = wts_trace::load::scope("pipeline").text(|| "cull (compute)".into());
-        let cull = unsafe {
-            d.create_compute_pipelines(
-                vk::PipelineCache::null(),
-                &[vk::ComputePipelineCreateInfo::default()
-                    .layout(layout)
-                    .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(cull_m).name(c"main"))],
-                None,
-            )
-            .map_err(|(_, e)| e)?[0]
-        };
-        drop(load);
         let vert = shader(d, spv!("draw.vert"))?;
         let task = shader(d, spv!("draw.task"))?;
         let meshm = shader(d, spv!("draw.mesh"))?;
@@ -1099,7 +1090,7 @@ impl Renderer {
         )?;
         no_bias.set(false);
         let shadow_f = shader(d, spv!("shadow.frag"))?;
-        let (shadow, prepass) = {
+        let shadow = {
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
             let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
                 vec![
@@ -1110,11 +1101,12 @@ impl Renderer {
             } else {
                 vec![vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"), fs]
             };
-            // The pre-pass is the same depth-only shader in the camera view: no bias, colour writes off.
-            (graphics(&stages, true, true, false, true, vk::CompareOp::GREATER_OR_EQUAL, true)?, graphics(&stages, true, true, false, false, vk::CompareOp::GREATER_OR_EQUAL, false)?)
+            graphics(&stages, true, true, false, true, vk::CompareOp::GREATER_OR_EQUAL, true)?
         };
-        let mut draw = [vk::Pipeline::null(); 4];
-        for (pass, p) in draw.iter_mut().enumerate() {
+        // The four colour passes, then the cut-out depth pre-pass: the colour shader cut short
+        // after its discard rule (PASS 4), colour writes off, so both passes keep the same pixels.
+        let mut passes = [vk::Pipeline::null(); 5];
+        for (pass, p) in passes.iter_mut().enumerate() {
             let value = (pass as u32).to_le_bytes();
             let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
             let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
@@ -1129,14 +1121,15 @@ impl Renderer {
                 vec![vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"), fs]
             };
             let compare = if pass == 3 { vk::CompareOp::EQUAL } else { vk::CompareOp::GREATER_OR_EQUAL };
-            *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
+            *p = graphics(&stages, pass < 2 || pass == 4, true, pass == 2, false, compare, pass != 4)?;
         }
+        let (draw, prepass) = ([passes[0], passes[1], passes[2], passes[3]], passes[4]);
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
+            for m in [vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, flare, rain, glass_drops, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, sky, flare, rain, glass_drops, shadow, prepass, draw })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1702,10 +1695,21 @@ impl Renderer {
         let cb = self.cb;
         let budget = budget.min(self.staging.size);
         unsafe {
-            for (old, new, bytes) in self.grow_copies.drain(..) {
+            let xfer = (vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::CLEAR, vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::TRANSFER_READ);
+            for at in 0..self.grow_copies.len() {
+                let (old, new, bytes) = self.grow_copies[at];
+                // An array that grew twice since the last submit is copied on twice: the second
+                // copy reads what the first wrote, so the first must be finished.
+                if self.grow_copies[..at].iter().any(|c| c.1 == old) {
+                    barrier(d, cb, xfer, xfer);
+                    if std::env::var_os("WTS_GROW_LOG").is_some() { eprintln!("wts-render: chained grow copy"); }
+                }
                 d.cmd_copy_buffer(cb, old, new, &[vk::BufferCopy::default().size(bytes)]);
             }
+            self.grow_copies.clear();
             if !self.fills.is_empty() {
+                // The clears follow the copies into the same array.
+                barrier(d, cb, xfer, xfer);
                 for (offset, bytes) in self.fills.drain(..) {
                     d.cmd_fill_buffer(cb, self.arenas[A_DRAW].buf.buf, offset, bytes, 0);
                 }
@@ -1955,6 +1959,7 @@ impl Renderer {
             // Loading is over: frames copy through the small buffer.
             self.ctx.free_buffer(big);
         }
+        self.compact_reserve(self.arenas[A_DRAW].ranges.cap().max(1))?;
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
         self.record_dynamic();
         self.record_movers();
@@ -1987,20 +1992,10 @@ impl Renderer {
                     vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE | if self.mesh { vk::AccessFlags2::NONE } else { vk::AccessFlags2::INDEX_READ },
                 ),
             );
-            match self.occl.as_deref().filter(|o| o.mask_on || o.ordered) {
-                // Measuring: culling that also drops the draws in the hidden mask, or keeps a fixed draw order.
-                Some(o) => {
-                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, o.layout, 0, &[self.set, o.set], &[]);
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, if o.ordered { o.cull_ordered } else { o.cull_mask });
-                }
-                None => {
-                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.layout, 0, &[self.set], &[]);
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.cull);
-                }
-            }
-            d.cmd_dispatch(cb, draw_top.div_ceil(64).max(1), 1, 1);
+            // Measuring: culling that also drops the draws in the hidden mask.
+            self.record_cull(cb, draw_top, self.occl.as_deref().filter(|o| o.mask_on).map(|o| (o.layout, o.set, o.cull_mask)));
             mark(2);
-            (binds.descriptor_sets, binds.pipelines, binds.dispatches) = (1, 1, 1);
+            (binds.descriptor_sets, binds.pipelines, binds.dispatches) = (1, 4, 4);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COMPUTE_SHADER, self.queries, 1);
             barrier(
                 d,
@@ -2019,7 +2014,8 @@ impl Renderer {
                 vk::ImageAspectFlags::COLOR,
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                none,
+                // The last frame's picture may still be read by its readback copy or the presenter's blit.
+                (vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::NONE),
                 (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
             );
             image_barrier(
@@ -2192,7 +2188,8 @@ impl Renderer {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
-                (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
+                // Read next by a copy (picture readback) or by the presenter's blit.
+                (vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::TRANSFER_READ),
             );
             // The light meter's grid of this frame (meter.rs).
             d.cmd_copy_image_to_buffer(cb, self.color.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.meter.buf.buf, &self.meter.regions);
@@ -2717,7 +2714,6 @@ impl Drop for Renderer {
             for p in self.pipes.draw {
                 d.destroy_pipeline(p, None);
             }
-            d.destroy_pipeline(self.pipes.cull, None);
             d.destroy_pipeline(self.pipes.sky, None);
             d.destroy_pipeline(self.pipes.flare, None);
             d.destroy_pipeline(self.pipes.rain, None);
@@ -2728,6 +2724,7 @@ impl Drop for Renderer {
         if let Some(o) = self.occl.take() {
             o.destroy(&mut self.ctx);
         }
+        self.compact.destroy(&mut self.ctx);
         self.free_mirror_sheet();
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None, tag: 0 };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0, tag: 0 };
