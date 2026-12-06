@@ -103,6 +103,8 @@ mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
 #[path = "plates.rs"]
 mod plates; // license plate hook (plates.rs, docs/truck-model.md)
+#[path = "wipers.rs"]
+mod wipers; // wipers hook (wipers.rs): windshield droplets and animated wipers in rain
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -275,6 +277,8 @@ struct TruckDraw {
     steering_wheel: Option<(usize, Vec3, Mat3)>,
     /// Cab instruments hook: the interior's needles, lamps and sticks.
     cab: Option<cab_anim::Cab>,
+    /// Wipers hook: exterior/interior wipers and windshield raindrops.
+    wipers: Option<wipers::Wipers>,
     /// The driver's eye in the chassis frame, the interior camera's vertical angle and its pitch down, degrees.
     eye: Vec3,
     fov: f32,
@@ -333,7 +337,7 @@ fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
             wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckDraw { lamps: Vec::new(), chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0, mirror_glass: mirrors::Found::default() }
+    TruckDraw { lamps: Vec::new(), chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, wipers: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0, mirror_glass: mirrors::Found::default() }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -522,6 +526,7 @@ struct App {
     hitch: bool,
     /// Parking lights and low beam (key L).
     lights: bool,
+    wipers_toggle: bool,
     resized: bool,
     /// Keys for the clock and the headlights (daynight.rs).
     day_keys: Vec<KeyCode>,
@@ -558,6 +563,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::F4) => collide_view::toggle(), // collision hook
                         PhysicalKey::Code(KeyCode::KeyH) => self.hitch = true,
                         PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
+                        PhysicalKey::Code(KeyCode::KeyV) => self.wipers_toggle = true,
                         PhysicalKey::Code(k) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
@@ -873,6 +879,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
         print!("{}", crate::save::SaveHook::HELP); // save hook
         print!("{}", crate::weather::Weather::HELP); // weather hook
+        print!("{}", wipers::Wipers::HELP); // wipers hook
         print!("{}", teaser::HELP); // teaser hook
         return Ok(());
     }
@@ -1249,7 +1256,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if save_hook.loaded.as_ref().is_some_and(|s| s.truck.parking_brake) {
         mapper.set_parking_brake(true);
     }
-    let mut app = App { window: None, mapper, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
+    let mut app = App { window: None, mapper, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, wipers_toggle: false, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1340,6 +1347,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, mut wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    if let Some(w) = &mut wipers {
+        w.init_gpu(&truck_vfs, &mut f.renderer, weather.is_rain()); // wipers hook: blobs_rain texture
+    }
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
     f.renderer.set_camera_hint(start_eye);
@@ -1661,6 +1672,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             d.frame(&vfs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s); // dash screen hook
         }
         // Cab instruments hook: needles, lamps and sticks follow the simulation.
+        // Wipers + cab instruments hook: update wiper sweep, windshield droplets, needles, lamps and sticks.
+        if let Some(w) = &mut wipers {
+            if std::mem::take(&mut app.wipers_toggle) {
+                w.toggle();
+            }
+            w.frame(&mut f.renderer, cab.as_mut(), weather.rain_intensity(), cur.speed, dt as f32, seated);
+        }
         if let Some(c) = cab.as_mut() {
             app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
         }
@@ -1699,6 +1717,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
         flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
+        if let Some(w) = &mut wipers {
+            w.emit_drops(&mut f.renderer, pos, rot, DVec3::from(cam.position), seated, weather.is_rain());
+        }
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
