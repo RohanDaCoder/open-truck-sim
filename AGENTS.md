@@ -142,7 +142,7 @@ Before calling any render or screenshot good:
   job runs alone and holds every job behind it for up to 10 minutes; four of them in one afternoon made a 30-job
   queue. A worker that needs a timing names the two builds and the command in its report, and the coordinator
   runs all pairs in one quiet window.
-- At most two GPU jobs queued per worker at a time, each answering as many questions as it can (one run with
+- At most four GPU jobs queued per worker at a time (owner 2026-12-06: parity comes first, keep the GPU busy; it was two), each answering as many questions as it can (one run with
   `--shots`, `--thread-report` and the check together, not three runs). Compile and unit tests come first.
 - Done signal (coordinator 2026-12-06: six finished branches sat unlanded for up to an hour because the app's
   automatic finish notes did not arrive). When you are done or blocked, do both, in this order:
