@@ -122,3 +122,64 @@ pub fn desc_for(stock: &rw_scsmap::files::Desc, x: i32, z: i32) -> rw_scsmap::fi
     d.max_boundary = [to(f64::from(x + 1) * SECTOR + 1500.0), to(f64::from(z + 1) * SECTOR + 1500.0)];
     d
 }
+
+/// Prints the painted grid and the moved vertices of every terrain item whose first node is
+/// within `r` metres of `x`, `z` on the stock map: what to look at when a strip of ground is
+/// drawn where the game shows none.
+pub fn quads(vfs: &Vfs, map: &str, x: f64, z: f64, r: f64) -> Result<()> {
+    let (sx, sz) = ((x / SECTOR).floor() as i32, (z / SECTOR).floor() as i32);
+    for ext in ["base", "aux"] {
+        let Some(s) = vfs.read(&format!("map/{map}/sec{sx:+05}{sz:+05}.{ext}")).ok().and_then(|b| Sector::parse(&b).ok()) else { continue };
+        let pos: HashMap<u64, [f64; 3]> = s.nodes.iter().map(|n| (n.uid, crate::node_pos(n))).collect();
+        if ext == "base" {
+            let kinds = crate::data_kinds(&s);
+            let data: HashMap<u64, rw_scsmap::files::DataPayload> = vfs
+                .read(&format!("map/{map}/sec{sx:+05}{sz:+05}.data"))
+                .ok()
+                .and_then(|b| rw_scsmap::files::DataFile::parse(&b, &kinds).ok())
+                .map(|d| d.entries.into_iter().collect())
+                .unwrap_or_default();
+            for i in &s.items {
+                let rw_scsmap::items::ItemData::Road(road) = &i.data else { continue };
+                let (Some(a), Some(b)) = (pos.get(&road.node0_uid), pos.get(&road.node1_uid)) else { continue };
+                if (a[0] - x).hypot(a[2] - z) > r && (b[0] - x).hypot(b[2] - z) > r {
+                    continue;
+                }
+                println!("road {:x} look {}: {:.1} {:.1} {:.1} to {:.1} {:.1} {:.1}, length {:.1}, flags {:#x}", i.header.uid, road.road_look, a[0], a[1], a[2], b[0], b[1], b[2], road.length, road.road_flags);
+                println!("  profiles: right {} x{}, left {} x{}; road heights right {:?} left {:?}", road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, road.right_road_height, road.left_road_height);
+                let Some(rw_scsmap::files::DataPayload::Road(d)) = data.get(&i.header.uid) else { continue };
+                for (name, side) in [("right", &d.right), ("left", &d.left)] {
+                    let q = &side.terrain;
+                    println!("  {name}: size {:?}, grid {} across x {} along, materials {:?}", side.terrain_size, q.size_x, q.size_y, q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>());
+                    for (row, vals) in q.quads.chunks(usize::from(q.size_x).max(1)).enumerate() {
+                        println!("    along {row}: {}", vals.iter().map(|v| format!("{v:x}")).collect::<Vec<_>>().join(" "));
+                    }
+                    for o in &q.offsets {
+                        println!("    moved along {} across {}: {:.1} {:.1} {:.1} from the first node", o.x, o.y, o.value.x, o.value.y, o.value.z);
+                    }
+                }
+            }
+        }
+        for i in &s.items {
+            let rw_scsmap::items::ItemData::Terrain(t) = &i.data else { continue };
+            let (Some(a), Some(b)) = (pos.get(&t.node0_uid), pos.get(&t.node1_uid)) else { continue };
+            if (a[0] - x).hypot(a[2] - z) > r {
+                continue;
+            }
+            println!("terrain {:x}: {:.1} {:.1} {:.1} to {:.1} {:.1} {:.1}, length {:.1}", i.header.uid, a[0], a[1], a[2], b[0], b[1], b[2], t.length);
+            for (name, side, q) in [("right", &t.right, &t.right_terrain), ("left", &t.left, &t.left_terrain)] {
+                println!(
+                    "  {name}: size {:?} profile {} x{} (before it {} x{}), grid {} across x {} along, materials {:?}",
+                    side.terrain_size, side.profile, side.profile_coef, side.previous_profile, side.previous_profile_coef, q.size_x, q.size_y, q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>()
+                );
+                for (row, vals) in q.quads.chunks(usize::from(q.size_x).max(1)).enumerate() {
+                    println!("    row {row}: {}", vals.iter().map(|v| format!("{v:08x}")).collect::<Vec<_>>().join(" "));
+                }
+                for o in &q.offsets {
+                    println!("    moved along {} across {}: {:.1} {:.1} {:.1} from the first node", o.x, o.y, o.value.x, o.value.y, o.value.z);
+                }
+            }
+        }
+    }
+    Ok(())
+}

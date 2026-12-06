@@ -1135,6 +1135,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     }
                 }
             }
+            if std::env::var_os("WTS_TERRAIN_DEBUG").is_some() {
+                eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
+            }
             if let Some(d) = data {
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());

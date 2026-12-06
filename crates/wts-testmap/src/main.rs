@@ -150,6 +150,10 @@ fn main() -> Result<()> {
             let top = take(&mut args, "--top").and_then(|t| t.parse().ok()).unwrap_or(20);
             return survey::survey(&Vfs::open(&game)?, &src_map, top);
         }
+        Some("quads") => {
+            let f = |i: usize| -> Result<f64> { Ok(args.get(i).context("quads X Z R")?.parse()?) };
+            return survey::quads(&Vfs::open(&game)?, &src_map, f(1)?, f(2)?, f(3)?);
+        }
         Some("where") => {
             let n = |i: usize| args.get(i).and_then(|a| a.parse::<i32>().ok()).context("where X Z (sector numbers)");
             return survey::where_rule(&Vfs::open(&game)?, &src_map, n(1)?, n(2)?);
