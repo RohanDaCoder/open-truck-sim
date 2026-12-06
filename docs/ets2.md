@@ -629,6 +629,60 @@ Eight PASS, four FAIL (two of them only the memory check). The memory failures w
 4. `doorstep` has no locator on the ETS2 DAF cab; `interior2` was not checked.
 5. The ground change and the builder version were not compared on ATS pictures.
 
+## Drivability pass 4 (2026-12-06)
+
+Worker `ets2drive4`, branch `claude/ots-ets2drive4-ec8d7c` (cut from `ots-ets2drive3`). Five review fixes, then the Duisburg stall.
+
+### Review fixes
+
+1. **Builder version.** `BUILDER_VERSION` is 18. Pass 3 changed what a cached sector stores and left it at 17.
+2. **Top body-corner casts.** Pass 3 shortened the four top corners' cast to start 0.3 m above the corner for every truck and trailer, so a rolled body more than 0.3 m under the surface got no hit. `body_ground` (`wts-drive/src/wheels.rs`) now uses the short cast only while the body's up axis has y above 0.5; otherwise all eight corners cast from 1.5 m above, 2.2 m long. Two unit tests: an upright roof ignores a slab 1 m overhead; a rolled roof finds ground 1 m above it. Dresden still has no jump (up.y 1.000 for the whole run, body never touched). ATS: Barstow `--fixed-step` hash `f1bdb7a09077d515`, the same on this branch twice and on main's binary.
+3. **The `Decor` rule for bridge bottoms.** Curve models whose path holds `/bridge/` and `_bottom`: ETS2 has four (`un_generic_bridge_bottom_01`, `_02` and their one-sided forms; 1.66 m deep, except the cap part at 15.66 m), ATS has two. `ca_train_bridge_1_bottom` is a slab from 0.30 to 0.75 m under the item line. `ks_topeka_arcade_bridge_bottom_curve` reaches 21.29 m down: arches standing on piers. The pass-3 rule took the Topeka piers' obstacle away. The rule is now: `generic_bridge_bottom` by name, or any bridge-bottom model with no vertex more than 3 m under the line. Topeka keeps its obstacle. Not driven.
+4. **Docs.** The pass-3 count reads eight PASS, four FAIL. The ledger row now covers passes 3 and 4.
+5. **Memory growth, the truth.** Gavle on a warm cache still fails: 12,107 to 15,720 MiB, 1.298x of a 1.25x limit. The growth comes in two steps as the sectors needed go from 8 to 10, so it is streaming, not cache building. Dresden shows the same (14,028 to 17,998 MiB, 1.283x). Paris could not be judged: it drove 210 m (7,405 to 7,407 MiB). Nothing in this branch grows memory; the limit or the start-of-run reading needs the streaming owner's look.
+
+### Duisburg: a wall across the road at -13540.8, 59.4, -6076.2
+
+Curve item `wall_concrete_01_de` (a 10.13 m high wall, look `v3`) runs from -13581.9, 49.23, -6040.2 to -13514.3, 49.22, -6094.7, under the road. The map gives each curve item a list of height offsets, one per copy end, plus one for the start (`height_offsets`, `initial_height_offset`; rw-scsmap `items/scenery.rs`). The builder never read them. Here the 21 values lower the copies by up to 0.87 m, cancelling the rise of the curve between its two end nodes. Without them the wall top stood at 60.2 m, 0.8 m over the road surface at 59.41 m: a beam across both lanes. The truck's body met it at 39.4 s and stood.
+
+`bend_curve` (`wts-world/src/items.rs`) now gives each copy the straight line through the offsets at its two ends. Curves with all offsets zero build as before and share bend parameters as before. Wall top now 59.1 to 59.4 m. Duisburg: PLAY PASS, 1,252 m, 0 obstacle steps.
+
+### Scripted drives (own sector cache, 180 s at cruise 30, one run each)
+
+Binary: this branch with main merged up to `708f19f`. Main was merged once more after the table (HEAD `3653262`); on that binary only ATS `just drive-check` and the two spot checks below were run.
+
+| City | Mode | Result | Driven | Worst off lane | Obstacle steps |
+|---|---|---|---|---|---|
+| Berlin | route-follow to Winsen | PLAY PASS | 1,957 m | 2.24 m | 0 |
+| Berlin | route-follow to Dresden | PLAY FAIL: stood 50.7 s from 119.3 s at 9649.3, 43.9, -9136.1; memory 14,028 to 17,998 MiB | 1,341 m | 4.19 m | 983 |
+| Berlin | lane-follow | PLAY FAIL: stood 146.6 s from 23.5 s at 10302.4, 38.7, -9987.6 (map closure) | 226 m | 0.79 m | 9,365 |
+| Stockholm | route-follow to Gavle | PLAY FAIL only on memory growth 12,107 to 15,720 MiB (warm cache) | 2,011 m | 2.24 m | 0 |
+| London | lane-follow | PLAY PASS | 844 m | 0.70 m | 0 |
+| Roma | route-follow to Ancona | PLAY FAIL: stood 167.7 s from 2.4 s at 6276.3, 7.9, 49429.7 | 8 m | 0.96 m | 0 |
+| Paris | route-follow to `laurent` | PLAY FAIL: stood 16.3 s from 0.1 s at -29677.4, 16.1, 5333.9 | 210 m | 0.71 m | 0 |
+| Wien | route-follow | PLAY PASS | 2,106 m | 2.24 m | 0 |
+| Amsterdam | route-follow | PLAY PASS | 1,784 m | 2.01 m | 0 |
+| Warszawa | route-follow | PLAY PASS | 2,115 m | 1.15 m | 0 |
+| Prague | route-follow | PLAY PASS | 1,962 m | 2.24 m | 0 |
+| Munchen | route-follow | PLAY PASS | 2,137 m | 2.25 m | 0 |
+| Duisburg | lane-follow | PLAY PASS | 1,252 m | 0.37 m | 0 |
+| Dusseldorf | lane-follow | PLAY PASS | 669 m | 1.78 m | 0 |
+
+Nine PASS, five FAIL of fourteen. Spot checks on the merged HEAD: Duisburg PLAY PASS, 1,252 m, 0.36 m, 0 obstacle steps; Gavle fails only on memory, 12,109 to 15,713 MiB (1.298x), 2,009 m. ATS `just drive-check` on the merged HEAD: PLAY PASS, hash `f1bdb7a09077d515`.
+
+### Roma and Paris: not from this branch
+
+Both passed in the pass-3 table and stand at the start now. Paris fails the same way on main's own binary and with the height offsets switched off. The pass-3 table was made before the branch took main's physics merges of 12-06. In both runs the truck starts 0.5 to 1.0 m above the lane (Roma: ground 8.97 m, lane 8.01 m; Paris 16.14 against 15.60), then sits in gear 4 at idle rpm (410; 534 to 549) under full throttle on a steep start. No obstacle or body contact. The likely cause is the automatic gearbox picking a launch gear without the grade and not shifting down; that belongs to the physics owner. Roma was not run on main's binary.
+
+### Still open
+
+1. Berlin to Dresden stands at 9649.3, 43.9, -9136.1 at the hall mouth (pass 3, item 1). Cause still unknown.
+2. Roma and Paris stand at the start (above).
+3. Gavle and Dresden memory growth of 1.28x to 1.30x while streaming.
+4. Dusseldorf: sector -5,0 chunk not placed, "scene array vertices is full" (179,087,944 needed, 178,954,240 fit). Worker `ots-vertexcap` has it.
+5. Duisburg end picture (`run/d4/duisburg-chase-brake.jpg`): the road ends at a hard edge against blurred backdrop facades ahead; a blue strip on the left carriageway; a dark box top left behind the HUD; a white wedge at the right edge.
+6. Height offsets were not compared against a stock picture, and not on ATS pictures. The rolled-truck cast is covered only by the unit tests.
+
 ## Left to do
 
 1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
