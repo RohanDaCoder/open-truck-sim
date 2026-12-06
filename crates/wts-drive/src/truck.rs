@@ -296,6 +296,8 @@ pub struct Truck {
     ctl_throttle: f32,
     ctl_hold: f32,
     kick_armed: bool,
+    /// A kickdown waiting for its search: 1 made on the move, 2 made while pulling away from rest.
+    kick_pending: u8,
     prev_speed: f32,
     accel: f32,
     // Brakes and steering.
@@ -582,6 +584,7 @@ impl Truck {
             ctl_throttle: 0.0,
             ctl_hold: 0.0,
             kick_armed: false,
+            kick_pending: 0,
             prev_speed: 0.0,
             accel: 0.0,
             brake_temp: ambient,
@@ -874,7 +877,9 @@ impl Truck {
 
         // Controller throttle and kickdown (4.6).
         let q = self.tuning.adaptive_shift;
-        let mut kick = false;
+        // A kickdown waits until the gearbox can search: stock, launched at full throttle with
+        // adaptive shifting on, makes its kickdown search as the launch ends (5th to 6th in
+        // `accel` of `adaptive-shift-1`), not on the tick the pedal goes down.
         if q > 0.0 {
             if input.throttle >= self.ctl_throttle {
                 self.ctl_throttle = input.throttle;
@@ -889,7 +894,7 @@ impl Truck {
                 self.kick_armed = true;
             } else if self.ctl_throttle > 0.99 && self.kick_armed {
                 self.kick_armed = false;
-                kick = true;
+                self.kick_pending = if slow { 2 } else { 1 };
             }
         } else {
             self.ctl_throttle = input.throttle;
@@ -951,8 +956,18 @@ impl Truck {
         let n = self.gear;
         let (down, up) = self.window(n, f, grade.1);
         let mut target = n;
-        if kick {
-            target = self.search(1, n_max, 0.7, f, grade, speed);
+        if self.kick_pending != 0 && self.clutch <= 0.0 {
+            // From rest the search looks upward only and waits until it finds a gear: stock holds
+            // its pull-away gear until 6th fits better than 5th, then shifts (fitted to `accel` of
+            // `adaptive-shift-1`, first change 5>6 at 2.30 s).
+            let lo = if self.kick_pending == 2 { n } else { 1 };
+            target = self.search(lo, n_max, 0.7, f, grade, speed);
+            if target != n || self.kick_pending == 1 {
+                self.kick_pending = 0;
+            }
+        }
+        if target != n {
+            // The kickdown chose.
         } else if rpm > up && n < n_max {
             // "Can still accelerate on this grade in this gear": full-throttle
             // drive force against grade, rolling loss and drag (terms `[inferred]`).
