@@ -79,6 +79,9 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "brake_torque" => tuning.brake_torque = value,
         "brake_rise" => tuning.brake_rise = value,
         "brake_fade" => tuning.brake_fade = value,
+        "brake_heat" => tuning.brake_heat = value,
+        "tire_viscous" => tuning.tire_viscous = value,
+        "mu_static_steered" => tuning.mu_static_steered = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
         "start_accel" => tuning.start_accel = value,
@@ -117,6 +120,9 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     let mut last_speed = 0.0;
     let mut tick = 0u64;
     let mut in_neutral = false;
+    // Stock shows a steering command as its input three frames after the bridge sets it (the
+    // `steer_step` recording): ours gets it as late.
+    let mut steer_line = [0.0f32; 3];
     loop {
         let t = tick as f64 * dt;
         let along = START[2] - state.position[2];
@@ -135,7 +141,9 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
         // Neutral: one press of the range selector, from D.
         let gear_down = cmd.neutral && !in_neutral;
         in_neutral = cmd.neutral;
-        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, gear_down, ..Controls::default() }, &view);
+        let steer = steer_line[0];
+        steer_line = [cmd.steer_right, steer_line[0], steer_line[1]];
+        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer, gear_down, ..Controls::default() }, &view);
         tick += 1;
         if trace && cmd.phase == script::phase::ACT {
             let n = state.wheel_count as usize;
