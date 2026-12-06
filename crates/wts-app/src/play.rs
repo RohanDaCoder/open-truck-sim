@@ -1346,7 +1346,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
-    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, mut wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     if let Some(w) = &mut wipers {
         w.init_gpu(&truck_vfs, &mut f.renderer, weather.is_rain()); // wipers hook: blobs_rain texture
@@ -1671,7 +1670,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(d) = dash.as_mut().filter(|_| seated) {
             d.frame(&vfs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s); // dash screen hook
         }
-        // Cab instruments hook: needles, lamps and sticks follow the simulation.
         // Wipers + cab instruments hook: update wiper sweep, windshield droplets, needles, lamps and sticks.
         if let Some(w) = &mut wipers {
             if std::mem::take(&mut app.wipers_toggle) {
