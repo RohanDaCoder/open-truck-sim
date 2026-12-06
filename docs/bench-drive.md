@@ -833,6 +833,144 @@ the right height.
   simulated; the 0.018 s channel offset of `tire-slip.md` section 6 changes how stock's wheel
   recordings are read and no row of the table.
 
+## Pass 5, 2026-12-06: air temperature, the ABS gate by yaw sign, the cabin's pull at its joint
+
+Result first: 263 of 336 rows are within 2.5 %, 73 are outside. Main has 70 outside with five
+fitted tire and brake constants; this has 73 with none of them. Pass 4 had 96.
+
+The spec owner answered pass 4's three questions (second round of `brake-torque.md`,
+`tire-slip.md` section 5, `mass-and-centre.md` section 9). What changed in `wts-drive`:
+
+1. **Sub-steps: nothing to change.** The spec now confirms three wheel, tire and powertrain
+   steps of 1/180 s in each 1/60 s step. That is what ours ran already.
+2. **Brake temperature.** One explicit step a tick (the spec's "once per rendered frame") from
+   chassis speed and the pedal before the ABS gates. It starts at and cools toward the weather's
+   air temperature, less 6 degrees per 1000 m above 250 m of real height. Fade is unchanged,
+   `P = 1 - 0.5 * T / 200`. The air temperature is the one named tuning value
+   `Tuning::ambient_c`, 37 (was 20). The engine reads the sun profiles' `temperature[]` for the
+   sky but not the climate profile's offset or which climate a place has, so nothing feeds the
+   value yet; `Truck::set_air_temperature` is the way in. 37 is the spec's reading of the data
+   files for a Barstow afternoon, not a measurement.
+3. **ABS gate.** One gate a wheel, once a step before the sub-steps, from the state the last
+   step left (ours did that already). New: the sign of the yaw rate picks the side each step.
+   While the truck yaws right the left wheels close under 0.4 and the right ones under 0.8, and
+   the other way round. No steering test (`abs_turn_steer` removed). The speed ratio uses the
+   tire radius from the data, not our fitted rolling radius. With ABS off no gate closes.
+4. **Cabin: not its own body in this pass.** The spec's "without a cabin body" form is in: the
+   cabin's mass times the chassis acceleration along and across acts at the joint point, read
+   from the game files (`TruckSpec::cabin_joint`: the chassis model's `cabin` locator, 0.20 m
+   up, at the front end of the cabin model's box; 1.29 m up and 0.87 m behind the front axle on
+   the W900). A stop now tips the nose down by that height over the centre of mass. Left out:
+   the cabin's own springs, its pitch and roll against the hinge limits, and the under 0.9 kN
+   the hinge passes down in a stop. The cabin model's box stands in for its collision bounds.
+
+Nothing else was fitted.
+
+### Rows outside 2.5 %, by group
+
+| group | main (pass 3) | pass 4 | pass 5 |
+|---|---:|---:|---:|
+| Full stops with ABS at brake intensity 1 | 29 | 39 | 20 |
+| Half pedal with ABS at brake intensity 1 | 6 | 25 | 19 |
+| Brake intensity 0.5, 2.0 and 3.0, full and half pedal | 20 | 20 | 21 |
+| `steer_step`, steering used and sideways move | 6 | 6 | 6 |
+| ABS off | 5 | 5 | 6 |
+| Coast-down in gear | 4 | 1 | 1 |
+| all | 70 | 96 | 73 |
+
+Against main 25 rows moved inside and 28 outside; against pass 4, 29 inside and 6 outside.
+
+| number, default label | stock | main | pass 4 | pass 5 |
+|---|---:|---:|---:|---:|
+| 0 to 60 mph, s | 21.95 | 22.08 | 22.24 | 22.24 |
+| full-brake stop from 60 mph, cold, ft | 107.9 | 110.9 | 104.2 | 107.2 |
+| mean deceleration of that stop, g | 1.119 | 1.089 | 1.159 | 1.126 |
+| peak deceleration over 0.25 s, g | 1.325 | 1.238 | 1.397 | 1.364 |
+| half-pedal stop, first braking of the launch, ft | 155.1 | 152.4 | 141.0 | 144.7 |
+| full-brake stop, ABS off, ft | 90.4 | 90.2 | 90.6 | 93.8 |
+| half-pedal stop on brakes at the limit (`default-r2`), ft | 192.7 | 190.9 | 191.9 | 193.5 |
+
+The air temperature is what moved the count. The same code with it back at 20: 96 rows
+outside. At 22: 95. At 30: 88. At 37: 73. The cold full stop is -4.4 %, -2.1 % and -0.6 % at
+20, 30 and 37. The new gate and the cabin's pull together did not change the count.
+
+### Rows that passed in pass 4 and fail now (6)
+
+| label, script | row | stock | ours | |
+|---|---|---:|---:|---:|
+| `abs-0`, `brake_full` | stopping distance, ft | 90.4 | 93.8 | +3.7 % |
+| `abs-0`, `brake_full` | mean deceleration, g | 1.336 | 1.288 | -3.6 % |
+| `abs-0`, `brake_full` | peak over 0.25 s, g | 1.769 | 1.720 | -2.8 % |
+| `abs-0`, `brake_half` | peak over 0.25 s, g | 0.889 | 0.813 | -8.6 % |
+| brake intensity 3.0, `brake_full` | stopping distance, ft | 73.5 | 77.1 | +4.9 % |
+| brake intensity 3.0, `brake_full` | mean deceleration, g | 1.643 | 1.565 | -4.7 % |
+
+Why: all six are stops where the front wheels are the limit, and the air temperature takes
+0.04 off the fade factor everywhere below 200 degrees. With the air at 20 the ABS-off full stop
+is +0.7 %, at 30 +2.3 %, at 37 +3.7 %. The stops with ABS want 37 and the stops without want
+about 20. One air temperature cannot put both inside. Either those launches ran at different
+times of day (the spec gives 22 to 37 around Barstow) or the ABS stops are still too strong
+for another reason and 37 covers it. The recordings cannot tell: the brake temperature channel
+was not recorded.
+
+### Rows that passed on main and fail now (28)
+
+All braking rows.
+
+| label | script | rows | stopping distance against stock |
+|---|---|---:|---:|
+| `default`, `motor-brake-auto-1`, `retarder-auto-1` | `brake_half`, the first braking of its launch | 13 | -6.7 %, -5.2 %, -5.5 % |
+| `hardcore-simulation-1` | `brake_full` after the stop from 99 mph | 3 | -5.0 % |
+| `default`, `retarder-auto-1`, `suspension-stiffness-0`, `trailer-stability-0`, `trailer-stability-1` | `brake_full`, stopping time | 5 | -0.6 %, -1.6 %, -2.1 %, -1.9 %, -2.5 % |
+| `suspension-stiffness-0`, `truck-stability-1` | `brake_full`, peak | 2 | -2.1 %, -10.2 % |
+| `abs-0` | `brake_full`, distance and mean | 2 | +3.7 % |
+| brake intensity 2.0 and 3.0, `truck-stability-0` | `brake_half`, onset or peak | 3 | -5.1 %, -13.5 %, -1.7 % |
+
+- **First half-pedal stop of a launch, 5 to 7 % short.** The spec expected the air temperature
+  to explain about 5 of the 9 %; it gave 1 to 2.4 points. On main the rear tires' fitted static
+  friction of 0.57 held this stop back. What stock's rear wheels do in this stop is not
+  recorded (the wheel recordings have the half stop second in the launch).
+- **Full stops on brakes at the limit, 5 % short** (`hardcore-simulation-1`, also `default-r2`
+  which was outside on main already). The air temperature changes nothing at 200 degrees. The
+  half stop on the same hot brakes is inside (+0.4 %), so the torque is right and the excess
+  is in what the rear wheels do under ABS.
+- **Stopping time rows** with the distance inside: ours ends the stop faster below 5 mph.
+- **ABS off:** above.
+
+### Rear wheels under ABS against the spec's table (`brake-torque.md` 4.3)
+
+Cold full stop, frames above 4 m/s, a wheel counted as down while its speed ratio is under 0.95.
+
+| | stock | ours, pass 5 |
+|---|---|---|
+| frames | 126 | 121 |
+| dips per rear wheel | 7, 7, 6, 8 | 5, 6, 6, 6 |
+| frames down per rear wheel | 46, 24, 42, 38 | 27, 41, 49, 36 |
+| deepest point of a dip | 0.00 to 0.53, about half of them full locks | 0.00 to 0.71, 12 of 23 under 0.05 |
+| frames rolling between two dips | 9 to 13 in 20 of 25 | 1 to 8 in 11 of 19, 14 to 25 in 8 |
+| front wheel frames under 0.95 | none | none |
+| left and right | one at a time | one at a time |
+
+The yaw-sign rule gives each wheel its own timing, as in stock, and the deep and shallow dips
+come in the same mix. The wait between dips does not match: ours is either short (the bristle
+is still loaded when the gate opens, the spec's reading) or long, where stock's is 9 to 13.
+The spec lists this as not determined (what unloads the bristle while a gate is closed).
+
+### Checked and not checked
+
+- `drive_test`: 27 checks pass, 0 allocations in `Truck::tick`, 13 replay hashes identical.
+  Full stop from 60 mph: bare 108 ft, loaded trailer 180 ft, empty trailer 107 ft.
+- `just drive-check` (scripted Barstow drive, 60 s): PLAY PASS. 248 m driven, top speed
+  21.7 mph, ends stopped and upright (up.y 1.000), 0.07 m from the lane centre, body never
+  touched the ground, no obstacle contact. Truck step mean 81 us. Frame time mean 3.99 ms,
+  99th percentile 6.89 ms, on a GPU shared with other runs (not a timing).
+- Which side takes 0.4 comes from one stock recording (the spec says so); the code's own axis
+  was not read.
+- Not checked: a stock comparison with a trailer or a second truck; the air temperature
+  against a recording (needs the telemetry's brake temperature channel in the bridge); the
+  cabin as a body; the altitude term anywhere but the bench strip and Barstow (1.2 degrees
+  there).
+
 ## Repeat tolerance
 
 The stock game does not repeat a run bit for bit. Two launches of the same five scripts at
