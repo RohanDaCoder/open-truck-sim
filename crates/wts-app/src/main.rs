@@ -45,6 +45,7 @@ mod maplights;
 mod parity;
 mod shot;
 mod ui;
+mod worldmap;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
@@ -630,6 +631,7 @@ fn main() -> Result<()> {
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
+        "worldmap" => worldmap::worldmap(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);

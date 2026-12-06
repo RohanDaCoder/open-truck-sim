@@ -125,3 +125,191 @@ show fixed placeholders. See "Cab instruments" in `docs/truck-model.md`.
 - SCS modding wiki, "Documentation/Engine/Units" (SII syntax) and "Documentation/Engine/Game data".
 - The header comments of the game's own `.font` files (the glyph table columns).
 - `def/map_data.sii` comments (what each color is for).
+
+## `ots worldmap`: both games on one picture (2026-12-05)
+
+`crates/wts-app/src/worldmap.rs`. A CPU picture, off the frame loop, from the two lane-graph
+caches (`wts-nav build` must have run for each game), the City items, `/def/city*.sii`,
+`/def/country*.sii`, the road color of `/def/map_data.sii` and the letters of `/font/normal.font`
+(every glyph, sampled on the CPU from the distance-field atlases).
+
+```
+ots worldmap --out run/teaser/worldmap_geo_7680.png                                   # 7680 x 3479
+ots worldmap --out run/teaser/worldmap_geo_reddit_3840x2160.png --width 3840 --height 2160
+ots worldmap --layout side --out run/teaser/worldmap_side_7680.png                    # 7680 x 4896
+ots worldmap --layout side --out run/teaser/worldmap_side_reddit_3840x2160.png --width 3840 --height 2160
+```
+
+Other flags: `--ats DIR`, `--ets2 DIR`, `--proj conic` (geo layout on a Lambert cone centered on
+40 W, not looked at yet), `--caption-at FX,FY`, `--no-caption`, `--fit-report` (error of every
+reference city). Each run writes its report beside the picture as `.txt`.
+
+Layout `geo` places each game by latitude and longitude. Each game's map is fitted as a Lambert
+conformal conic projection with one searched tangent parallel plus a scale, turn and shift solved
+by least squares from reference cities (48 for ATS, 80 for ETS2; coordinates in the source file):
+
+| Grid | Tangent parallel | Scale | Turn | Cities | Error rms | Worst |
+|---|---|---|---|---|---|---|
+| ATS | 39.00 N | 1:19.70 | +0.25 deg | 48 | 21.0 mi | 60.4 mi (San Antonio) |
+| ETS2 main | 51.75 N | 1:19.69 | +0.29 deg | 67 | 12.2 mi | 29.3 mi (Bucuresti) |
+| ETS2 United Kingdom | same cone | 1:14.74 | -0.17 deg | 8 | 3.7 mi | 5.2 mi (Newcastle) |
+| ETS2 Iceland | same cone | 1:19.18 | +0.57 deg | 5 | 10.6 mi | 17.4 mi (Reykjavik) |
+
+Errors are real miles: how far the game puts a city from where the fit expects it. The United
+Kingdom would be 105 mi rms off on the main grid, which is why it has its own; Iceland would be
+17 mi off, so its own grid changes little.
+
+Layout `side` draws both maps in game metres at one scale (48.0 m a pixel at 7680 wide) with an
+ocean gap of a fifth of the wider map.
+
+Counts on the owner's installs: ATS 162,990 road items, 65,783 junction prefabs, 15,654 km of
+road centerline, 290 cities, 21 of 21 states in the files have a city. ETS2 142,532 road items,
+54,579 junction prefabs, 12,734 km, 344 cities, 124 ferry and train links, 34 of 36 countries
+have a city; Spain and Portugal are defined but have no city on this install's map and stay
+blank. Render time at 7680 wide: 2.8 s in all (load 0.4 s, roads 1.4 s, land and borders 0.3 s,
+png 0.5 s).
+
+What the data does not hold, and what the picture does about it:
+- No coastline and no border lines are in the files we read. Land is a tint that reaches about
+  65 real miles (geo) from the nearest road; a border is drawn where the nearest road changes
+  country or state. Both are right where a road crosses and approximate elsewhere.
+- Road class is our guess from lanes, divider and speed limit (highway, main, local), not the
+  game's own map class.
+
+Faults seen in the pictures (positions in `worldmap_geo_reddit_3840x2160.png`):
+1. Two thirds of the geo picture is empty ocean (x 1050-2350); the maps are small in it.
+2. Ferry and train links are straight dashed chords and cross land: Iceland to Denmark and
+   Scotland (x 2530-3100, y 540-850), the Baltic fan (x 3150-3500, y 700-900), Adriatic and
+   Aegean (x 3200-3500, y 1150-1500).
+3. Land edge is a rounded halo, not a coast: the Baltic, Adriatic and English Channel are partly
+   filled; unroaded areas inland show as water holes (Nevada x 420, y 1420; Utah x 1080, y 1130
+   in the 7680 picture's crop; northern Sweden).
+4. Borders wander between roads (US state lines are not straight).
+5. Country and state names sit under the roads and are partly covered (Deutschland, Österreich,
+   Italia, Colorado, Arizona). Not written at all where too wide: Bosna i Hercegovina, España,
+   Lëtzebuerg, Црна Гора (7680); also Magyarország, Nederland, Slovenija (3840).
+6. City names with no free place, dot only: Duisburg, Manchester (7680); plus Beaumont,
+   Cernavodă, Eindhoven, Kassel, Oakland, Osnabrück, Пирдоп (3840). Names overlap roads
+   everywhere; in the Ruhr and Benelux they crowd each other.
+7. Highway, main and local roads differ little in the picture: most roads read as one bright
+   weight.
+8. Country names are in the game's native spelling and script (Ελληνική Δημοκρατία, България);
+   city names likewise.
+9. No road numbers, no stock background picture, no scale bar, no graticule labels.
+
+### Sea links between the two games and a routed trip (2026-12-05)
+
+`worldmap.rs` holds four sea links of our own (neither game has them), each an ATS port city
+and an ETS2 port city: New Orleans - Brest (3,912 nautical miles on the globe), Galveston -
+Southampton (4,192), Port Fourchon - Reykjavik (3,298), Houston - Le Havre (4,271). They are
+drawn as dashed great circles (straight lines in the side layout) with a ring on each port.
+
+`--route FROM,TO` (an ATS and an ETS2 city token; default `los_angeles,berlin`; `--no-route`
+turns it off) plans a trip across them: a lane-graph route to each ATS port, one from each ETS2
+port, and the link with the least real distance (road at each game's scale plus the sea) wins.
+It is drawn in the color of the game's navigation line. Default trip: Los Angeles to Houston,
+135.7 km of game road (84 mi), Houston - Le Havre by sea, Le Havre to Berlin 62.5 km (39 mi);
+the eight road routes take 86 ms in all.
+
+This is a planner and a picture only. `ots play` cannot board these links: it loads one game's
+world, and a port is the city's place, not a harbor item.
+
+Faults: the Houston and Galveston great circles leave over land (Louisiana and Arkansas, x
+1040-1250, y 2350-2900 in the 7680 geo picture) and arrive across southern England and Brittany;
+the trip line is thin beside the roads at 3840; the caption line of the trip is the smallest
+text on the picture.
+
+### Coastlines from Natural Earth (2026-12-05)
+
+The games' files hold no coast, so the picture reads one from outside them: Natural Earth 1:10m
+land and lake polygons (public domain, naturalearthdata.com; GeoJSON from
+`github.com/nvkelso/natural-earth-vector`, files `ne_10m_land.geojson` and
+`ne_10m_lakes.geojson`). They are not game data and are not in the repo; `--coast DIR` says where
+they are (default `A:/dev/cache/natural-earth`), `--no-coast` or a missing file falls back to the
+road reach alone and the report says so. 6,837 land and 1,090 lake polygons (lakes under a fifth
+of a degree across are left out) cost 0.2 s at 7680 wide; the whole picture takes 2.7 s.
+
+How it is drawn: real land with no game roads near it is a dim shade, game land (the lighter
+shade, within the road reach) stops at the coast, lakes are cut out, and the coast gets a thin
+line. A road that sits off the coast keeps a sleeve of land about 5 pixels wide. In the geo
+layout the coast is placed by latitude and longitude. In the side layout each game's fitted
+projection carries the coast into its own map (the United Kingdom, Ireland and Iceland through
+their own zones) and fades out across the half of the gap that faces the other game.
+
+This replaces fault 3 above (no more filled Baltic, Adriatic or Channel) and makes fault 2 mostly
+right: ferry lines now cross open water. Faults seen with the coast on (positions in the
+3840 x 2160 pictures):
+1. Geo: three sea links cross land. Houston - Le Havre and Galveston - Southampton run over the
+   eastern US and Newfoundland (x 900-1750, y 950-1650); Port Fourchon - Reykjavik crosses
+   Labrador and the tip of Greenland (x 1500-2000, y 650-1100). They are great circles between
+   city positions, not shipping lanes.
+2. Geo: where the fit is off, roads sit in the sea in a sleeve of land: the Louisiana coast south
+   of New Orleans (x 900-940, y 1680-1710), the Norwegian coast (x 3100-3300, y 380-700), Greek
+   islands (x 3450-3560, y 1400-1530).
+3. Side: Ireland is drawn through the United Kingdom's zone and has no roads; North Africa shows
+   under Europe (y 1900-2160) and Mexico and Canada around the US as dim land, so the two maps
+   no longer read as two separate sheets.
+4. Side: the coast fades to water in the gap (x 1800-1950); Greenland is cut off there.
+5. Small lakes in Canada and Finland show as specks of coast line (geo x 300-1100, y 150-700).
+6. The game compresses seas (the Channel, the Kattegat), so in the side layout Great Britain
+   sits closer to France than its coast shape suggests; coast lines of the two zones do not
+   overlap in the picture but the gap between them is not to scale.
+
+### Poster look (2026-12-05)
+
+`--poster` draws the same data with fewer, heavier marks so the picture still reads when shown
+small: highways 1.4 times wider with a soft light around them, local roads fainter, names only
+for the 24 largest cities of each game plus the trip's ends and the sea-link ports (at twice the
+size), small dots for the other cities, no country or state names, a title almost twice as
+large, a thicker trip line with a glow, larger port rings, fainter borders and grid, and no
+lakes under 0.6 degrees. 2.6 s at 3840 x 2160.
+
+```
+ots worldmap --poster --out run/teaser/worldmap_poster_3840x2160.png --width 3840 --height 2160
+ots worldmap --poster --out run/teaser/worldmap_poster_7680.png
+```
+
+Faults seen (positions in the 3840 x 2160 picture):
+1. The trip and two sea links still cross the eastern US and Newfoundland (x 800-1750,
+   y 950-1650); the Reykjavik link crosses Labrador and the tip of Greenland.
+2. Houston and Galveston port rings touch (x 795-810, y 1690-1700) and Galveston has no name;
+   nine other large cities have a dot and no name where names would collide (Amsterdam,
+   Brussel, București, Colorado Springs, Fort Worth, Kansas City, Oklahoma City,
+   Санкт-Петербург, София).
+3. In the Ruhr, Benelux and the US Midwest the highway glow merges into one bright patch
+   (x 3050-3250, y 950-1100; x 750-950, y 1250-1450).
+4. The maps still fill under half of the width; the Atlantic takes the middle third.
+5. In-game ferry lines are faint next to the heavier roads (Iceland to Denmark, the Baltic).
+6. The caption's trip line gives road distance in game miles (84 mi, 39 mi) next to real
+   nautical miles, which reads as a mismatch.
+
+### Designs: maps close together, large type (2026-12-05)
+
+The owner found the geo poster's text too small and the two lands too far apart. `--design`
+draws a whole look instead: both maps side by side at one in-game scale with a gap of 6% of the
+wider map, poster-weight roads, names for the 9 largest cities of each game plus the trip's ends
+and the ports at three times the old size, and a band of type across the bottom quarter (title
+165 px tall at 3840 x 2160, three figures on the right). Height defaults to 16:9.
+
+```
+ots worldmap --design close --out run/teaser/design_close_3840x2160.png --width 3840   # dark map with coast
+ots worldmap --design night --out run/teaser/design_night_3840x2160.png --width 3840   # roads as lights on black, no land
+ots worldmap --design paper --out run/teaser/design_paper_3840x2160.png --width 3840   # light map, dark roads, red trip
+```
+
+Land with no game roads now fades out 2.5 to 6 road-reaches from the maps in every side-by-side
+picture, so the two sheets do not meet in a seam. 1.8 to 2.3 s each.
+
+Faults seen (positions in the 3840 x 2160 pictures):
+1. A faint vertical edge remains between the two maps' faded land at x 1900-1930, y 100-750
+   (close and paper).
+2. City names sit on roads and on the trip line: Houston, Le Havre, Berlin, Los Angeles and
+   Phoenix cover part of the red line; London and Southampton sit over the Channel ferries.
+3. Galveston's name sits directly under Houston's and reads as one label (x 1550-1790, y 1130-1250).
+4. Night: Great Britain and northern Scandinavia nearly vanish, because they have few roads we
+   class as highways; in-game ferry lines are barely visible.
+5. Paper: highway knots in the Ruhr, Benelux and around Dallas clot into black patches.
+6. Names are in the game's own spelling (Санкт-Петербург, București, Wien, Roma).
+7. The trip line of the caption still mixes game miles of road with real nautical miles.
+8. The maps are not placed by geography here: Europe sits level with the US and Iceland floats
+   above the gap.
