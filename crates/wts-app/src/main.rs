@@ -186,6 +186,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     n += 1;
                 }
                 let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
+                // UV sets of the pieces with this material: the mask and the span of each set.
+                for p in m.pieces.iter().filter(|p| p.material as usize == index) {
+                    let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
+                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({})", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len());
+                }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
                 match wts_formats::material::Material::load(&vfs, &path) {
@@ -454,6 +459,10 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
+                    // Kinds the world build does not place yet (docs/parity-defects.md row 11).
+                    ItemData::Hookup(h) => println!("Hookup {:?} at {:.1} {:.1} {:.1} flags {:#x}", h.name.to_string_lossy(), p[0], p[1], p[2], item.header.flags),
+                    ItemData::Mover(m) => println!("Mover model {} look {} variant {} count {} speed {} nodes {} at {:.1} {:.1} {:.1} flags {:#x}", m.model, m.look, m.variant, m.count, m.speed, m.node_uids.len(), p[0], p[1], p[2], item.header.flags),
+                    ItemData::AnimatedModel(a) => println!("AnimatedModel {} at {:.1} {:.1} {:.1} flags {:#x}", a.model, p[0], p[1], p[2], item.header.flags),
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
