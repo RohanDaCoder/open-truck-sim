@@ -626,10 +626,12 @@ impl Renderer {
         let mut arenas = Vec::with_capacity(8);
         for a in 0..8 {
             if ctx.sparse && a <= A_MTRI {
-                // The mesh arrays: the whole range one binding can span, memory as it fills.
+                // The mesh arrays: a buffer over the whole range one binding can span, memory as
+                // it fills. The free list starts empty and takes the sizes a whole buffer would
+                // (the reserve, then doubling), so every mesh lands at the address it had before.
                 let cap = Self::sparse_cap(a);
                 let s = ctx.sparse_buffer(u64::from(cap) * ELEM[a], Self::arena_usage(a), ARENA_NAME[a])?;
-                arenas.push(Arena { buf: Buf { buf: s.buf, alloc: None, size: u64::from(cap) * ELEM[a], tag: 0 }, ranges: Ranges::new(cap), sparse: Some(s) });
+                arenas.push(Arena { buf: Buf { buf: s.buf, alloc: None, size: u64::from(cap) * ELEM[a], tag: 0 }, ranges: Ranges::new(0), sparse: Some(s) });
                 continue;
             }
             arenas.push(Arena { buf: ctx.buffer(16, Self::arena_usage(a), MemoryLocation::GpuOnly, ARENA_NAME[a])?, ranges: Ranges::new(0), sparse: None });
@@ -854,8 +856,8 @@ impl Renderer {
     pub fn gpu_memory(&self) -> GpuMemory {
         let report = self.ctx.alloc.as_ref().unwrap().generate_report();
         GpuMemory {
-            allocated: report.total_allocated_bytes,
-            reserved: report.total_capacity_bytes,
+            allocated: report.total_allocated_bytes + self.ctx.sparse_bytes,
+            reserved: report.total_capacity_bytes + self.ctx.sparse_bytes,
             arena_capacity: (0..8).map(|a| self.arena_held(a)).sum(),
             arena_used: (0..8).map(|a| u64::from(self.arenas[a].ranges.used()) * ELEM[a]).sum(),
             texture_bytes: self.tex_bytes,
@@ -1078,7 +1080,10 @@ impl Renderer {
     pub fn reserve_arenas(&mut self, reserve: &ArenaReserve) -> Result<()> {
         for (a, &want) in reserve.as_array().iter().enumerate() {
             let want = want.min(Self::arena_limit(a));
-            if self.arenas[a].sparse.is_none() && self.arenas[a].ranges.cap() < want {
+            if self.arenas[a].sparse.is_some() {
+                // Address range only: no memory is taken and nothing is copied.
+                self.arenas[a].ranges.grow(want.min(Self::sparse_cap(a)));
+            } else if self.arenas[a].ranges.cap() < want {
                 self.grow_arena(a, want)?;
             }
         }
@@ -1116,29 +1121,34 @@ impl Renderer {
     /// [`Renderer::alloc_range`]; `back` takes the range from the end of the free space.
     pub(crate) fn alloc_range_at(&mut self, a: usize, n: u32, min_cap: u32, back: bool) -> Result<u32> {
         let take = |r: &mut Ranges| if back { r.alloc_back(n) } else { r.alloc(n) };
-        if let Some(start) = take(&mut self.arenas[a].ranges) {
-            if let Some(s) = self.arenas[a].sparse.as_mut() {
-                if let Err(e) = self.ctx.sparse_commit(s, u64::from(start) * ELEM[a], u64::from(n) * ELEM[a]) {
-                    self.arenas[a].ranges.free(start, n);
-                    return Err(e);
-                }
+        let sparse = self.arenas[a].sparse.is_some();
+        let mut start = take(&mut self.arenas[a].ranges);
+        if start.is_none() {
+            let r = &self.arenas[a].ranges;
+            let need = u64::from(r.high_water()) + u64::from(n);
+            let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
+            let limit = u64::from(if sparse { Self::sparse_cap(a) } else { Self::arena_limit(a) });
+            if need > limit {
+                bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
             }
-            return Ok(start);
+            let cap = cap.min(limit);
+            if sparse {
+                // The buffer already spans the limit: only the free list grows, nothing is copied.
+                self.arenas[a].ranges.grow(cap as u32);
+            } else {
+                self.grow_arena(a, cap as u32)?;
+                self.arena_grows += 1;
+            }
+            start = take(&mut self.arenas[a].ranges);
         }
-        if self.arenas[a].sparse.is_some() {
-            bail!("scene array {} is full: no free run of {n} elements in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
+        let start = start.ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))?;
+        if let Some(s) = self.arenas[a].sparse.as_mut() {
+            if let Err(e) = self.ctx.sparse_commit(s, u64::from(start) * ELEM[a], u64::from(n) * ELEM[a]) {
+                self.arenas[a].ranges.free(start, n);
+                return Err(e);
+            }
         }
-        let r = &self.arenas[a].ranges;
-        let need = u64::from(r.high_water()) + u64::from(n);
-        let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
-        let limit = u64::from(Self::arena_limit(a));
-        if need > limit {
-            bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
-        }
-        let cap = cap.min(limit);
-        self.grow_arena(a, cap as u32)?;
-        self.arena_grows += 1;
-        take(&mut self.arenas[a].ranges).ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))
+        Ok(start)
     }
 
     // ---- textures -----------------------------------------------------------

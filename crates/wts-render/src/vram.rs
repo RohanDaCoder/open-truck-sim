@@ -4,9 +4,10 @@
 //!
 //! Builds strings and walks the allocator: call it outside the frame loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
+use crate::shared::{MESH_PARTS, MeshEntry, mesh_part};
 use crate::sparse::SPARSE_PAGE;
 use crate::{ARENA_NAME, ELEM, Renderer, vk_format};
 
@@ -23,6 +24,18 @@ fn kind(name: &str) -> usize {
         "staging" | "overlay staging" => 5,
         _ => 6,
     }
+}
+
+/// A quick 64-bit hash, for grouping equal byte runs only.
+fn hash_bytes(mut h: u64, b: &[u8]) -> u64 {
+    let mut words = b.chunks_exact(8);
+    for w in &mut words {
+        h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+    }
+    for &x in words.remainder() {
+        h = (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3);
+    }
+    h ^ b.len() as u64
 }
 
 fn mib(b: u64) -> f64 {
@@ -135,6 +148,61 @@ impl Renderer {
             let _ = writeln!(s, "    sparse bind calls {}: {:.1} ms in all on the main thread, worst {:.2} ms (no wait for the GPU; the next submit waits on the bind's semaphore)", q.calls, q.call_ms, q.worst_call_ms);
         } else {
             let _ = writeln!(s, "    no sparse buffers on this device (or WTS_NO_SPARSE): the arrays are whole buffers, reserved at start");
+        }
+
+        // Meshes: who uses them, how large they are, and whether two keys hold the same bytes.
+        {
+            let part_bytes = |e: &MeshEntry| -> [u64; 2] {
+                let m = e.data.mesh();
+                let all: u64 = (0..MESH_PARTS).map(|p| mesh_part(m, p).len() as u64).sum();
+                [all, mesh_part(m, 5).len() as u64]
+            };
+            let (mut all, mut one_user, mut extras) = ((0u32, 0u64), (0u32, 0u64), (0u32, 0u64));
+            // Size classes: under 4 MiB (placed from the end of the arrays), 4 to 32, 32 to 128, over 128.
+            let mut classes = [(0u32, 0u64); 4];
+            let mut by_content: HashMap<(u64, u64), (u32, u64)> = HashMap::new();
+            for e in self.meshes.iter().flatten() {
+                let [bytes, extra] = part_bytes(e);
+                all = (all.0 + 1, all.1 + bytes);
+                if e.refs == 1 {
+                    one_user = (one_user.0 + 1, one_user.1 + bytes);
+                }
+                if extra > 0 {
+                    extras = (extras.0 + 1, extras.1 + extra);
+                }
+                let class = [4u64 << 20, 32 << 20, 128 << 20].iter().filter(|&&limit| bytes >= limit).count();
+                classes[class] = (classes[class].0 + 1, classes[class].1 + bytes);
+                let m = e.data.mesh();
+                let hash = (0..MESH_PARTS).fold(0u64, |h, p| hash_bytes(h, mesh_part(m, p)));
+                let group = by_content.entry((bytes, hash)).or_default();
+                *group = (group.0 + 1, bytes);
+            }
+            let chunk_owned: u64 = self.chunks.iter().flatten().chain(self.legacy.iter()).map(|c| (0..5).map(|a| u64::from(c.ranges[a].1) * ELEM[a]).sum::<u64>()).sum();
+            let copies = by_content.values().filter(|g| g.0 > 1).fold((0u32, 0u32, 0u64), |a, g| (a.0 + 1, a.1 + g.0 - 1, a.2 + u64::from(g.0 - 1) * g.1));
+            let _ = writeln!(
+                s,
+                "  meshes: {} in {:.1} (with one user {} in {:.1}); vertex colour and second UV rows {:.1} of it in {} meshes; arrays owned by a chunk outright {:.1}",
+                all.0,
+                mib(all.1),
+                one_user.0,
+                mib(one_user.1),
+                mib(extras.1),
+                extras.0,
+                mib(chunk_owned)
+            );
+            let _ = writeln!(
+                s,
+                "    by size: under 4 MiB {} in {:.1}; 4 to 32 MiB {} in {:.1}; 32 to 128 MiB {} in {:.1}; over 128 MiB {} in {:.1}",
+                classes[0].0,
+                mib(classes[0].1),
+                classes[1].0,
+                mib(classes[1].1),
+                classes[2].0,
+                mib(classes[2].1),
+                classes[3].0,
+                mib(classes[3].1)
+            );
+            let _ = writeln!(s, "    same bytes under more than one key: {} sets, {} extra copies, {:.1}", copies.0, copies.1, mib(copies.2));
         }
 
         // Textures: by format, by first mip on the GPU, by size of that mip.

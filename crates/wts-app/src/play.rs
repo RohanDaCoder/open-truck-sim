@@ -135,7 +135,7 @@ keyboard.pedal_rate = 3.0
 
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report] [--texture-mib N]
          [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
@@ -853,6 +853,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
     let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
+    let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
     if thread_report {
         wts_trace::threads::begin();
@@ -1096,7 +1097,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
     let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
     let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
-    let config = RenderConfig { view, upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
+    let config = RenderConfig { view, upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
     let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
     let renderer = Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
 
