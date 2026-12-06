@@ -535,6 +535,52 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
     }
 }
 
+/// Bends a road's railing (barrier, wall, guardrail) along one side of it.
+///
+/// Source: the road item's three railing slots per side (model token and
+/// offset; SCS modding wiki map format, TruckLib `Road`) and the
+/// `railing_model` units in `def/world/railing*.sii`. Our own rules, which the
+/// public sources leave open: the offset counts outward from the line the road template is laid from
+/// (centre line plus the look's `road_offset`: on the I-40 Colorado River bridge that puts
+/// the side rail on the deck edge and the deck under the whole road); a model with sized parts (`center5m`, `center15m`) repeats
+/// its 15 m centre part on a road of 12 m or more, else its 5 m one, stretched
+/// to fill the length. Not built yet: the `start`/`end` parts where a railing
+/// stops, and the `col` parts (bridge columns).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look: u64, side: Side, offset: f32, memo: &PieceMemo, out: &mut Built) {
+    let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
+    let names: Vec<String> = model.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
+    let want = if length >= 12.0 && names.iter().any(|n| n == "center15m") { "center15m" } else { "center5m" };
+    let sized = names.iter().any(|n| n == want);
+    let shown: Vec<usize> = (0..model.pieces.len()).filter(|i| !sized || names[model.pieces[*i].part] == want).collect();
+    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
+    for p in shown.iter().flat_map(|i| &model.pieces[*i].positions) {
+        z_lo = z_lo.min(p[2]);
+        z_hi = z_hi.max(p[2]);
+    }
+    if z_lo >= z_hi {
+        return;
+    }
+    let span = (z_hi - z_lo).max(0.5);
+    let copies = ((length / f64::from(span)).round() as usize).clamp(1, 4000);
+    let params = out.bent.add_params(BendParams {
+        kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
+        copies: copies as u32,
+        z_hi,
+        div: span,
+        offset,
+        curve: CurveRec::from_nodes(a, b),
+        ..Default::default()
+    });
+    for i in shown {
+        let Some(mat) = mats.get(model.pieces[i].material) else { continue };
+        let piece = memo.get(model, i);
+        for k in 0..copies {
+            out.bent.add(mat, params, &piece, k as u32);
+        }
+    }
+}
+
 /// How far a template reaches from the road's centre line on its own side
 /// (`.0`, from the largest `x + offset`) and across it (`.1`, from the
 /// smallest), counting only the parts the road's `variant` shows. A template
@@ -936,6 +982,20 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wts_trace::zone!("world templates");
         template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
     };
+    let skip_railings = std::env::var("WTS_SKIP").is_ok_and(|s| s.split(',').any(|k| k == "railing"));
+    // Railing models of the roads' railing slots, with the look each definition names.
+    let railing_tokens: Vec<String> = roads.iter().flat_map(|(r, ..)| r.railings.iter().flat_map(|p| [p.right.model, p.left.model])).filter(|t| t.0 != 0).map(|t| t.to_string()).collect::<HashSet<_>>().into_iter().collect();
+    if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
+        eprintln!("RAILINGS {:?} defs {}", railing_tokens, defs.railing_models.len());
+    }
+    let railings: HashMap<String, Option<(Model, u64)>> = railing_tokens
+        .iter()
+        .cloned()
+        .zip(jobs.map(&railing_tokens, 1, &|t| {
+            let u = defs.railing_models.get(t)?;
+            Some((Model::load(vfs, u.get("model_desc")?).ok()?, u.get("look_name").map_or(0, |l| wts_formats::token(l.trim()))))
+        }))
+        .collect();
     clock.mark(&mut stage_ms, "templates");
     let road_builds: Vec<Option<(Built, Built, f32)>> = {
         wts_trace::zone!("world roads");
@@ -965,6 +1025,17 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
+            }
+            if !skip_railings {
+                for pair in &r.railings {
+                    for (side, rail, h) in [(Side::Right, &pair.right, half[0]), (Side::Left, &pair.left, half[1])] {
+                        let Some((model, look)) = railings.get(&rail.model.to_string()).and_then(Option::as_ref) else { continue };
+                        if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
+                            eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
+                        }
+                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, &mut out);
+                    }
+                }
             }
             if let Some(d) = data {
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
