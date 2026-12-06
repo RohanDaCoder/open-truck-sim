@@ -34,6 +34,7 @@ fn main() -> Result<()> {
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &name, chassis: None, engine: None, transmission: None })?;
     println!("{} / {} / {} / {}, {} forward gears, grade {grade} %", spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name, spec.gearbox.forward.len());
+    println!("body box {:?} to {:?}", spec.body_min, spec.body_max);
     let y = |z: f64| ((2500.0 - z) * grade / 100.0) as f32;
     let v = [[0.0, y(0.0), 0.0], [4000.0, y(0.0), 0.0], [4000.0, y(4000.0), 4000.0], [0.0, y(4000.0), 4000.0f32]];
     let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
