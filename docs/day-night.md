@@ -116,7 +116,8 @@ with code 53 twice, and Steam was not running on the PC. So no stock picture sho
   0.42) is close to white, far brighter than anything in the stock picture. The trailer's tail
   and marker lamps are red dots a few pixels wide (x 0.29 to 0.36, y 0.72); stock draws a flare
   round each. The left half of the junction (x 0 to 0.3, y 0.45 to 0.7) is near black between
-  two pools. Signal heads show all red lamps lit and each lights its own housing red.
+  two pools. Signal heads show all red lamps lit and each lights its own housing red; the right-hand
+  signal (x 0.89 to 1.0, y 0.33) throws a red streak along its mast arm.
 - 23:00 chase, braking: the trailer is a black shape standing on brightly lit concrete (x 0.18
   to 0.52, y 0.45 to 0.7); the lamp behind it lights the ground and not the trailer side facing
   the camera, and nothing casts a shadow. Brake lamps are two red dots (x 0.5, y 0.56). A
