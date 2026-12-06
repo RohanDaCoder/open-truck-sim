@@ -21,8 +21,6 @@ use crate::ctx::Ctx;
 
 /// Bytes of one page: the step in which memory comes and goes.
 pub const SPARSE_PAGE: u64 = 32 << 20;
-/// Pages of unbound memory freed per frame at most.
-const FREES_PER_FRAME: usize = 2;
 
 pub struct SparseBuf {
     pub buf: vk::Buffer,
@@ -83,11 +81,11 @@ pub struct SparseQueue {
     dead_pending: Vec<vk::DeviceMemory>,
     dead_flushed: Vec<vk::DeviceMemory>,
     dead_submitted: Vec<vk::DeviceMemory>,
-    /// Safe to free; freed a few a frame, since `vkFreeMemory` of a page takes about half a millisecond.
-    dead_ready: Vec<vk::DeviceMemory>,
-    /// Time `vkFreeMemory` took on the calling thread: in all, and the worst frame.
-    pub free_ms: f64,
-    pub worst_free_ms: f64,
+    /// Thread that calls `vkFreeMemory` on pages that are safe to free. The call took 1.2 ms a
+    /// page on average and up to 59 ms on a shared GPU, so it stays off the main thread.
+    freer: Option<(std::sync::mpsc::Sender<vk::DeviceMemory>, std::thread::JoinHandle<()>)>,
+    /// Microseconds that thread has spent in `vkFreeMemory`.
+    pub free_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// `vkQueueBindSparse` calls so far, and the time they took on the calling thread.
     pub calls: u32,
     pub call_ms: f64,
@@ -97,11 +95,15 @@ pub struct SparseQueue {
 impl SparseQueue {
     /// Frees everything. Only with the device idle.
     pub(crate) fn destroy(&mut self, device: &ash::Device) {
+        if let Some((tx, thread)) = self.freer.take() {
+            drop(tx);
+            let _ = thread.join();
+        }
         unsafe {
             for s in self.signal.take().into_iter().chain(self.sem_flushed.drain(..)).chain(self.sem_submitted.drain(..)).chain(self.sem_free.drain(..)) {
                 device.destroy_semaphore(s, None);
             }
-            for m in self.dead_pending.drain(..).chain(self.dead_flushed.drain(..)).chain(self.dead_submitted.drain(..)).chain(self.dead_ready.drain(..)) {
+            for m in self.dead_pending.drain(..).chain(self.dead_flushed.drain(..)).chain(self.dead_submitted.drain(..)) {
                 device.free_memory(m, None);
             }
         }
@@ -293,18 +295,35 @@ impl Ctx {
     pub fn sparse_settle(&mut self) {
         let q = &mut self.sparse_q;
         q.sem_free.append(&mut q.sem_submitted);
-        q.dead_ready.append(&mut q.dead_submitted);
-        if q.dead_ready.is_empty() {
+        if q.dead_submitted.is_empty() {
             return;
         }
-        let t = std::time::Instant::now();
-        let n = q.dead_ready.len().min(FREES_PER_FRAME);
-        for m in q.dead_ready.drain(..n) {
-            unsafe { self.device.free_memory(m, None) };
+        if q.freer.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<vk::DeviceMemory>();
+            let (device, us) = (self.device.clone(), q.free_us.clone());
+            let thread = std::thread::Builder::new().name("sparse page free".into()).spawn(move || {
+                for m in rx {
+                    let t = std::time::Instant::now();
+                    // No other thread holds this memory: it is unbound and the submit after the unbind is done.
+                    unsafe { device.free_memory(m, None) };
+                    us.fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            match thread {
+                Ok(thread) => q.freer = Some((tx, thread)),
+                Err(_) => {
+                    for m in q.dead_submitted.drain(..) {
+                        unsafe { self.device.free_memory(m, None) };
+                    }
+                    return;
+                }
+            }
         }
-        let ms = t.elapsed().as_secs_f64() * 1e3;
-        q.free_ms += ms;
-        q.worst_free_ms = q.worst_free_ms.max(ms);
+        if let Some((tx, _)) = &q.freer {
+            for m in q.dead_submitted.drain(..) {
+                let _ = tx.send(m);
+            }
+        }
     }
 
     /// Only with the device idle.

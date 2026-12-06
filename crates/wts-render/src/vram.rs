@@ -145,7 +145,7 @@ impl Renderer {
         let _ = writeln!(s, "    {:<22} {:>9.1}   (indirect commands: {} buckets x 24 bytes per draw slot)", "commands", mib(self.cmds.size), crate::BUCKETS);
         if self.ctx.sparse {
             let q = &self.ctx.sparse_q;
-            let _ = writeln!(s, "    sparse bind calls {}: {:.1} ms in all on the main thread, worst {:.2} ms (no wait for the GPU; the next submit waits on the bind's semaphore); freeing pages {:.1} ms in all, worst frame {:.2} ms", q.calls, q.call_ms, q.worst_call_ms, q.free_ms, q.worst_free_ms);
+            let _ = writeln!(s, "    sparse bind calls {}: {:.1} ms in all on the main thread, worst {:.2} ms (no wait for the GPU; the next submit waits on the bind's semaphore); freeing pages took {:.1} ms on its own thread", q.calls, q.call_ms, q.worst_call_ms, q.free_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3);
         } else {
             let _ = writeln!(s, "    no sparse buffers on this device (or WTS_NO_SPARSE): the arrays are whole buffers, reserved at start");
         }
