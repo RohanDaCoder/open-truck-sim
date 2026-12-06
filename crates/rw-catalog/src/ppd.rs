@@ -24,6 +24,26 @@ pub struct PrefabNode {
     /// Indices of navigation curves that start or end at this node.
     pub input_lanes: Vec<u32>,
     pub output_lanes: Vec<u32>,
+    /// The ground outline that starts at this node: one list per model variant
+    /// (a prefab without per-variant outlines has one list). See [`TerrainPoint`].
+    pub terrain_points: Vec<Vec<TerrainPoint>>,
+}
+
+/// One point of the outline a prefab's node ground starts from.
+///
+/// Layout from the LGPL-3.0 ConverterPIX (`prefab.h`: the header's
+/// `terrain_point_count`, `terrain_point_variant_count` and the three
+/// `terrain_point_*_offset` words; `ppd_node_t` starting with
+/// `terrain_point_idx`, `terrain_point_count`, `variant_idx`, `variant_count`;
+/// `ppd_terrain_point_variant_t` as two words, first point and point count)
+/// and from the GPL SCS Blender Tools' prefab exporter, which writes the same
+/// data as `TerrainPoints` (position, normal) and `TerrainPointVariants`
+/// (start, length) per node. Positions are in the prefab model's space; the
+/// normal points away from the prefab.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TerrainPoint {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,6 +245,8 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let spawn_offset = b.u32(0x40)? as usize;
     let trigger_offset = b.u32(0x54)? as usize;
     let semaphore_offset = b.u32(0x3c)? as usize;
+    let (point_count, variant_count) = (b.u32(0x18)? as usize, b.u32(0x1c)? as usize);
+    let (point_pos_offset, point_normal_offset, point_variant_offset) = (b.u32(0x44)? as usize, b.u32(0x48)? as usize, b.u32(0x4c)? as usize);
     let semaphores = b
         .table(semaphore_offset, semaphore_count, SEMAPHORE_SIZE)?
         .into_iter()
@@ -238,11 +260,32 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         .table(node_offset, node_count, NODE_SIZE)?
         .into_iter()
         .map(|at| {
+            // The node's points, then its variants as (first, count) inside them.
+            let (first, count) = (b.u32(at)? as usize, b.u32(at + 4)? as usize);
+            let (v_first, v_count) = (b.u32(at + 8)? as usize, b.u32(at + 12)? as usize);
+            let point = |i: usize| -> Result<TerrainPoint, Error> {
+                if i >= point_count {
+                    return Err(Error::Truncated(point_pos_offset));
+                }
+                Ok(TerrainPoint { position: b.floats(point_pos_offset + i * 12)?, normal: b.floats(point_normal_offset + i * 12)? })
+            };
+            let mut terrain_points = Vec::new();
+            if v_count == 0 || v_first + v_count > variant_count {
+                terrain_points.push((first..first + count).map(point).collect::<Result<Vec<_>, Error>>()?);
+            } else {
+                for v in v_first..v_first + v_count {
+                    let (s, n) = (b.u32(point_variant_offset + v * 8)? as usize, b.u32(point_variant_offset + v * 8 + 4)? as usize);
+                    // A range that leaves the node's points is not this layout: no outline.
+                    let list = if s + n <= count { (first + s..first + s + n).map(point).collect::<Result<Vec<_>, Error>>()? } else { Vec::new() };
+                    terrain_points.push(list);
+                }
+            }
             Ok(PrefabNode {
                 position: b.floats(at + 0x10)?,
                 direction: b.floats(at + 0x1c)?,
                 input_lanes: b.indices(at + 0x28, 8)?,
                 output_lanes: b.indices(at + 0x48, 8)?,
+                terrain_points,
             })
         })
         .collect::<Result<_, Error>>()?;
