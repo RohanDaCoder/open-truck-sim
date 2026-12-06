@@ -21,6 +21,8 @@ use crate::ctx::Ctx;
 
 /// Bytes of one page: the step in which memory comes and goes.
 pub const SPARSE_PAGE: u64 = 32 << 20;
+/// Pages of unbound memory freed per frame at most.
+const FREES_PER_FRAME: usize = 2;
 
 pub struct SparseBuf {
     pub buf: vk::Buffer,
@@ -81,6 +83,11 @@ pub struct SparseQueue {
     dead_pending: Vec<vk::DeviceMemory>,
     dead_flushed: Vec<vk::DeviceMemory>,
     dead_submitted: Vec<vk::DeviceMemory>,
+    /// Safe to free; freed a few a frame, since `vkFreeMemory` of a page takes about half a millisecond.
+    dead_ready: Vec<vk::DeviceMemory>,
+    /// Time `vkFreeMemory` took on the calling thread: in all, and the worst frame.
+    pub free_ms: f64,
+    pub worst_free_ms: f64,
     /// `vkQueueBindSparse` calls so far, and the time they took on the calling thread.
     pub calls: u32,
     pub call_ms: f64,
@@ -94,7 +101,7 @@ impl SparseQueue {
             for s in self.signal.take().into_iter().chain(self.sem_flushed.drain(..)).chain(self.sem_submitted.drain(..)).chain(self.sem_free.drain(..)) {
                 device.destroy_semaphore(s, None);
             }
-            for m in self.dead_pending.drain(..).chain(self.dead_flushed.drain(..)).chain(self.dead_submitted.drain(..)) {
+            for m in self.dead_pending.drain(..).chain(self.dead_flushed.drain(..)).chain(self.dead_submitted.drain(..)).chain(self.dead_ready.drain(..)) {
                 device.free_memory(m, None);
             }
         }
@@ -286,9 +293,18 @@ impl Ctx {
     pub fn sparse_settle(&mut self) {
         let q = &mut self.sparse_q;
         q.sem_free.append(&mut q.sem_submitted);
-        for m in q.dead_submitted.drain(..) {
+        q.dead_ready.append(&mut q.dead_submitted);
+        if q.dead_ready.is_empty() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let n = q.dead_ready.len().min(FREES_PER_FRAME);
+        for m in q.dead_ready.drain(..n) {
             unsafe { self.device.free_memory(m, None) };
         }
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        q.free_ms += ms;
+        q.worst_free_ms = q.worst_free_ms.max(ms);
     }
 
     /// Only with the device idle.
