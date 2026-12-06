@@ -559,9 +559,108 @@ fn drawn_variant(view: &MeshView<'_>, drawn: &[u32]) -> usize {
     (0..view.variants().len()).find(|&v| (0..parts).all(|p| !has[p] || view.shows(v, p) == shown[p])).unwrap_or(0)
 }
 
+/// One thing the serial pass does to the [`Builder`], in the order it does it.
+enum Step {
+    /// A new shape; it gets the next number within its mesh.
+    Shape(Vec<Vec3>, Vec<[u32; 3]>),
+    /// A copy of shape `shape` (number within the mesh) at an instance.
+    /// `quiet`: an empty shape places nothing and counts nothing.
+    Place { shape: u32, kind: Kind, inst: u32, quiet: bool },
+    Empty,
+    Skipped,
+}
+
+/// What one mesh of the package adds: its shapes and where they stand. Reads
+/// and decodes, touches no shared state, so meshes can be done side by side.
+fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32, u32)], decoder: &mut Option<Decoder>, scratch: &mut CookedMesh) -> Vec<Step> {
+    let mesh = group[0].0;
+    let mut steps = Vec::new();
+    let mut shapes = 0u32;
+    let instances = |f: &mut dyn FnMut(u32, Vec<u32>)| {
+        let mut i = 0;
+        while i < group.len() {
+            let inst = group[i].1;
+            let n = group[i..].iter().take_while(|d| d.1 == inst).count();
+            f(inst, group[i..i + n].iter().map(|d| d.2).collect());
+            i += n;
+        }
+    };
+    if (mesh as usize) < pkg.models.len() {
+        let path = &pkg.models[mesh as usize];
+        if SKIP_WORDS.iter().any(|w| path.contains(w)) {
+            instances(&mut |_, _| steps.push(Step::Skipped));
+            return steps;
+        }
+        let pmc = collision::load(vfs, path).unwrap_or_else(|e| {
+            eprintln!("collide: {e:#}");
+            None
+        });
+        let view = decoder.as_mut().and_then(|dec| store.mesh(path, dec)).and_then(MeshView::new);
+        match (&pmc, &view) {
+            (Some(c), _) => {
+                let mut real: BTreeMap<usize, u32> = BTreeMap::new();
+                instances(&mut |inst, subs| {
+                    // The file's variant with the name of the drawn one; else by number.
+                    let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
+                    let name = view.as_ref().and_then(|v| v.variants().get(drawn)).map(|&t| wts_formats::token_text(t));
+                    let variant = name.and_then(|n| c.variants.iter().position(|v| v.0 == n)).unwrap_or(if drawn < c.variants.len() { drawn } else { 0 });
+                    let shape = *real.entry(variant).or_insert_with(|| {
+                        let (points, tris) = real_shape(c, variant);
+                        steps.push(Step::Shape(points, tris));
+                        shapes += 1;
+                        shapes - 1
+                    });
+                    steps.push(Step::Place { shape, kind: Kind::Real, inst, quiet: false });
+                });
+            }
+            (None, Some(v)) => {
+                let mut seen: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
+                instances(&mut |inst, subs| {
+                    let shape = *seen.entry(subs).or_insert_with_key(|k| {
+                        let (points, tris) = walls(v.vertices(), v.indices(), v.submeshes(), k, 0.0);
+                        steps.push(Step::Shape(points, tris));
+                        shapes += 1;
+                        shapes - 1
+                    });
+                    steps.push(Step::Place { shape, kind: Kind::Visible, inst, quiet: false });
+                });
+            }
+            (None, None) => instances(&mut |_, _| steps.push(Step::Empty)),
+        }
+    } else if let Some(i) = pkg.generated_index(mesh) {
+        if !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
+            return steps;
+        }
+        pkg.decode_mesh(i, scratch);
+        let mut seen: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
+        instances(&mut |inst, subs| {
+            let shape = *seen.entry(subs).or_insert_with_key(|k| {
+                let (points, tris) = walls(&scratch.vertices, &scratch.indices, &scratch.submeshes, k, BENT_MIN_HEIGHT);
+                steps.push(Step::Shape(points, tris));
+                shapes += 1;
+                shapes - 1
+            });
+            steps.push(Step::Place { shape, kind: Kind::Bent, inst, quiet: true });
+        });
+    }
+    steps
+}
+
 /// Builds the obstacles of a package. `vfs` is read for `.pmc` files and
 /// `store` for the visible models. Decodes meshes: call it from a job.
 pub fn build(pkg: &SectorPackage, vfs: &Vfs, store: &Store) -> SectorCollide {
+    build_on(pkg, vfs, store, None)
+}
+
+/// Meshes handed to the workers at a time by [`build_on`]: bounds what is
+/// held between the two passes.
+const WINDOW: usize = 512;
+
+/// [`build`] with the meshes' shapes made on `jobs` (streaming class), many at
+/// a time. The result is the same bytes as the one-thread build: the shapes
+/// are made side by side, then put into the tree one mesh after the other in
+/// the package's order.
+pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts_jobs::Jobs>) -> SectorCollide {
     wts_trace::span!("collide_build");
     let started = Instant::now();
     let mut b = Builder::default();
@@ -569,77 +668,58 @@ pub fn build(pkg: &SectorPackage, vfs: &Vfs, store: &Store) -> SectorCollide {
     let mut draws: Vec<(u32, u32, u32)> = pkg.draws.iter().map(|d| (d.mesh, d.instance, d.submesh)).collect();
     draws.sort_unstable();
     draws.dedup();
-    let skip: Vec<bool> = pkg.models.iter().map(|m| SKIP_WORDS.iter().any(|w| m.contains(w))).collect();
-    let mut decoder = Decoder::new().ok();
-    let mut scratch = CookedMesh::default();
-    // Shapes already made: (mesh, 0, variant) for real ones, (mesh, 1, submeshes) for walls.
-    let mut real: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
-    let mut seen: BTreeMap<(u32, Vec<u32>), Option<u32>> = BTreeMap::new();
+    // One group per mesh.
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
     let mut at = 0;
     while at < draws.len() {
         let mesh = draws[at].0;
         let end = at + draws[at..].iter().take_while(|d| d.0 == mesh).count();
-        let group = &draws[at..end];
+        groups.push(at..end);
         at = end;
-        let instances = |f: &mut dyn FnMut(u32, Vec<u32>)| {
-            let mut i = 0;
-            while i < group.len() {
-                let inst = group[i].1;
-                let n = group[i..].iter().take_while(|d| d.1 == inst).count();
-                f(inst, group[i..i + n].iter().map(|d| d.2).collect());
-                i += n;
-            }
-        };
-        let place = |b: &mut Builder, root: Option<u32>, kind: Kind, inst: u32| match (root, pkg.instances.get(inst as usize)) {
-            (Some(root), Some(i)) => b.place(root, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
-            _ => b.stats.empty += 1,
-        };
-        if (mesh as usize) < pkg.models.len() {
-            let path = &pkg.models[mesh as usize];
-            if skip[mesh as usize] {
-                instances(&mut |_, _| b.stats.skipped += 1);
-                continue;
-            }
-            let pmc = collision::load(vfs, path).unwrap_or_else(|e| {
-                eprintln!("collide: {e:#}");
-                None
-            });
-            let view = decoder.as_mut().and_then(|dec| store.mesh(path, dec)).and_then(MeshView::new);
-            match (&pmc, &view) {
-                (Some(c), _) => instances(&mut |inst, subs| {
-                    // The file's variant with the name of the drawn one; else by number.
-                    let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
-                    let name = view.as_ref().and_then(|v| v.variants().get(drawn)).map(|&t| wts_formats::token_text(t));
-                    let variant = name.and_then(|n| c.variants.iter().position(|v| v.0 == n)).unwrap_or(if drawn < c.variants.len() { drawn } else { 0 });
-                    let root = *real.entry((mesh, variant)).or_insert_with(|| {
-                        let (points, tris) = real_shape(c, variant);
-                        b.shape(points, tris)
-                    });
-                    place(&mut b, root, Kind::Real, inst);
-                }),
-                (None, Some(v)) => instances(&mut |inst, subs| {
-                    let root = *seen.entry((mesh, subs)).or_insert_with_key(|k| {
-                        let (points, tris) = walls(v.vertices(), v.indices(), v.submeshes(), &k.1, 0.0);
-                        b.shape(points, tris)
-                    });
-                    place(&mut b, root, Kind::Visible, inst);
-                }),
-                (None, None) => instances(&mut |_, _| b.stats.empty += 1),
-            }
-        } else if let Some(i) = pkg.generated_index(mesh) {
-            if !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
-                continue;
-            }
-            pkg.decode_mesh(i, &mut scratch);
-            instances(&mut |inst, subs| {
-                let root = *seen.entry((mesh, subs)).or_insert_with_key(|k| {
-                    let (points, tris) = walls(&scratch.vertices, &scratch.indices, &scratch.submeshes, &k.1, BENT_MIN_HEIGHT);
-                    b.shape(points, tris)
+    }
+    thread_local! {
+        static TOOLS: std::cell::RefCell<(Option<Decoder>, CookedMesh)> = std::cell::RefCell::new((Decoder::new().ok(), CookedMesh::default()));
+    }
+    let steps_of = |g: &std::ops::Range<usize>| {
+        TOOLS.with(|t| {
+            let (decoder, scratch) = &mut *t.borrow_mut();
+            mesh_steps(pkg, vfs, store, &draws[g.clone()], decoder, scratch)
+        })
+    };
+    for window in groups.chunks(WINDOW) {
+        let made: Vec<Vec<Step>> = match jobs {
+            Some(jobs) if window.len() > 1 => {
+                let slots: Vec<std::sync::Mutex<Vec<Step>>> = window.iter().map(|_| std::sync::Mutex::new(Vec::new())).collect();
+                jobs.par_for_at(wts_jobs::Priority::Streaming, "collide shapes", 0..window.len(), 1, |r| {
+                    for i in r {
+                        wts_trace::span!("collide mesh");
+                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = steps_of(&window[i]);
+                    }
                 });
-                if root.is_some() {
-                    place(&mut b, root, Kind::Bent, inst);
+                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+            }
+            _ => window.iter().map(steps_of).collect(),
+        };
+        // In the package's order, as one thread would have done it.
+        for steps in made {
+            let mut roots: Vec<Option<u32>> = Vec::new();
+            for step in steps {
+                match step {
+                    Step::Shape(points, tris) => roots.push(b.shape(points, tris)),
+                    Step::Place { shape, kind, inst, quiet } => {
+                        let root = roots[shape as usize];
+                        if quiet && root.is_none() {
+                            continue;
+                        }
+                        match (root, pkg.instances.get(inst as usize)) {
+                            (Some(root), Some(i)) => b.place(root, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
+                            _ => b.stats.empty += 1,
+                        }
+                    }
+                    Step::Empty => b.stats.empty += 1,
+                    Step::Skipped => b.stats.skipped += 1,
                 }
-            });
+            }
         }
     }
     b.finish(pkg.id, pkg.origin, started)
@@ -669,7 +749,7 @@ pub fn load_or_build(builder: &SectorBuilder, pkg: &SectorPackage, vfs: &Vfs, st
         c.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
         return c;
     }
-    let c = build(pkg, vfs, store);
+    let c = build_on(pkg, vfs, store, Some(builder.jobs()));
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));

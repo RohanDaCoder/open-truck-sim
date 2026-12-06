@@ -374,6 +374,8 @@ pub struct Renderer {
     arena_grows: u32,
     stream_errors: u32,
     upload_ms: f64,
+    /// CPU time of the frame up to its submit (`render_submit` to `render_finish`).
+    submit_cpu: std::time::Duration,
 
     chunks: Vec<Option<Chunk>>,
     chunk_free: Vec<u32>,
@@ -683,6 +685,7 @@ impl Renderer {
             arena_grows: 0,
             stream_errors: 0,
             upload_ms: 0.0,
+            submit_cpu: std::time::Duration::ZERO,
             chunks: Vec::with_capacity(MAX_CHUNKS as usize),
             chunk_free: Vec::with_capacity(MAX_CHUNKS as usize),
             generation: 0,
@@ -1419,17 +1422,28 @@ impl Renderer {
     }
 
     fn submit_wait(&self) -> Result<()> {
+        self.submit()?;
+        self.wait_submitted()
+    }
+
+    /// Hands the recorded frame to the GPU and returns at once.
+    fn submit(&self) -> Result<()> {
         let d = &self.ctx.device;
         unsafe {
-            wts_trace::load_zone!("gpu submit + wait");
             d.reset_fences(&[self.fence])?;
             let started = self.pass_timer.is_some().then(Instant::now);
             d.queue_submit(self.ctx.queue, &[vk::SubmitInfo::default().command_buffers(&[self.cb])], self.fence)?;
             if let (Some(t), Some(at)) = (&self.pass_timer, started) {
                 t.submit_ms.set(at.elapsed().as_secs_f64() * 1e3);
             }
-            d.wait_for_fences(&[self.fence], true, u64::MAX)?;
         }
+        Ok(())
+    }
+
+    /// Waits until the GPU has finished the frame given by [`Self::submit`].
+    fn wait_submitted(&self) -> Result<()> {
+        wts_trace::load_zone!("gpu submit + wait");
+        unsafe { self.ctx.device.wait_for_fences(&[self.fence], true, u64::MAX)? };
         Ok(())
     }
 
@@ -2117,33 +2131,55 @@ impl Renderer {
 
     /// Renders one frame and waits for it. Returns the GPU and render-thread times.
     pub fn render(&mut self, cam: &Camera) -> Result<GpuTimes> {
+        self.render_submit(cam)?;
+        self.render_finish()
+    }
+
+    /// The first half of [`Self::render`]: records the frame and hands it to the GPU without waiting for it.
+    /// Until [`Self::render_finish`] the caller may only do work that leaves the renderer alone, or work the
+    /// GPU runs after this frame on the same queue (presenting it): that CPU time then overlaps the GPU's.
+    pub fn render_submit(&mut self, cam: &Camera) -> Result<()> {
         wts_trace::zone!("render frame");
         let _load = wts_trace::load::scope("render frame").values(self.frame_no, 0, 0);
         let t0 = Instant::now();
         self.cam_pos = DVec3::from_array(cam.position);
         self.upload_ms = 0.0;
+        wts_trace::threads::section("render: texture swaps, chunk pump");
         self.apply_tex_swaps();
         self.pump_streaming(self.config.stream_ms_per_frame);
         if self.frame_no % 16 == 0 {
             self.stream_textures();
         }
         self.upload_ms += t0.elapsed().as_secs_f64() * 1e3;
+        wts_trace::threads::section("render: plan cascades");
         let mask = self.plan_cascades(cam);
+        wts_trace::threads::section("render: record commands");
         let record_started = self.pass_timer.is_some().then(Instant::now);
         self.record(mask)?;
         if let (Some(t), Some(at)) = (&mut self.pass_timer, record_started) {
             t.record_ms = at.elapsed().as_secs_f64() * 1e3;
         }
+        wts_trace::threads::section("render: visibility, offsets, frame data");
         self.update_visibility();
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
         let frame = self.frame_data(cam, mask);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
-        let before = t0.elapsed();
+        wts_trace::threads::section("render: submit");
+        self.submit()?;
+        self.submit_cpu = t0.elapsed();
+        Ok(())
+    }
+
+    /// The second half of [`Self::render`]: waits for the GPU and reads the frame's times and counts.
+    pub fn render_finish(&mut self) -> Result<GpuTimes> {
+        wts_trace::zone!("render finish");
+        let before = self.submit_cpu;
         {
             wts_trace::zone!("gpu wait");
-            self.submit_wait()?;
+            self.wait_submitted()?;
         }
+        wts_trace::threads::section("render: free, read queries and stats");
         let t1 = Instant::now();
         self.free_deferred();
         self.frame_no += 1;
