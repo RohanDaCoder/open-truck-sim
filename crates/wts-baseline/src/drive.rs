@@ -239,7 +239,9 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64, neutral_
             let arrived = (f(&v["input"]["throttle"]) - f64::from(cmd.throttle)).abs() < 0.02 && (f(&v["input"]["brake"]) - f64::from(cmd.brake)).abs() < 0.02;
             // A phase that keeps the pedals where they were (the turn's steering) starts with its command.
             let same_pedals = (last_cmd.throttle - cmd.throttle).abs() < 0.02 && (last_cmd.brake - cmd.brake).abs() < 0.02;
-            if arrived || same_pedals || *waited > 30 {
+            // A steering phase starts when the game shows the steering as input.
+            let steered = cmd.steer_right == 0.0 || (f(&v["input"]["steering"]).abs() - f64::from(cmd.steer_right).abs()).abs() < 0.02;
+            if ((arrived || same_pedals) && steered) || *waited > 30 {
                 rec.worst_delay = rec.worst_delay.max(*waited);
                 seen_phase = cmd.phase;
                 waiting = None;

@@ -498,7 +498,7 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let t0 = act.first().map_or(0.0, |s| s.t);
             let at = |secs: f64| crossing(act, |x| x.t - t0, secs);
             m.push(metric("speed before the steering input", "mph", 2, run.last().map(|s| s.speed / MPH)));
-            for (name, secs) in [("steering used 0.25 s in", 0.25), ("steering used 0.5 s in", 0.5), ("steering used 1 s in", 1.0), ("steering used 1.5 s in", 1.5), ("steering used 2 s in", 2.0), ("steering used 2.75 s in", 2.75)] {
+            for (name, secs) in [("steering used 0.25 s in", 0.25), ("steering used 0.5 s in", 0.5), ("steering used 1 s in", 1.0), ("steering used 1.5 s in", 1.5), ("steering used 2.75 s in", 2.75)] {
                 m.push(metric(name, "", 3, at(secs).map(|c| lerp(act, c, |s| s.steer))));
             }
             // Yaw rate over 0.25 s windows: the most to the right (first half) and to the left (second half).
@@ -516,9 +516,12 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             m.push(metric("time of that peak", "s", 2, right.map(|x| x.0 + 0.125)));
             m.push(metric("peak lateral acceleration to the right", "g", 3, right.map(|x| x.1 * x.2 / G)));
             m.push(metric("peak yaw rate to the left", "deg/s", 2, left.map(|x| -x.1.to_degrees())));
-            m.push(metric("heading 1.5 s in", "deg", 2, at(1.5).map(|c| lerp(act, c, |s| s.yaw).to_degrees())));
-            m.push(metric("sideways move 1.5 s in", "m", 2, at(1.5).map(|c| lerp(act, c, |s| s.side) - act[0].side)));
-            m.push(metric("sideways move at the end", "m", 2, act.last().map(|s| s.side - act[0].side)));
+            // Heading and sideways move are taken from the heading the truck had when the steering began.
+            let (y0, s0, a0) = act.first().map_or((0.0, 0.0, 0.0), |s| (s.yaw, s.side, s.along));
+            let across = |s: &Sample| (s.side - s0) * y0.cos() - (s.along - a0) * y0.sin();
+            m.push(metric("heading change 1.5 s in", "deg", 2, at(1.5).map(|c| (lerp(act, c, |s| s.yaw) - y0).to_degrees())));
+            m.push(metric("sideways move 1.5 s in", "m", 2, at(1.5).map(|c| lerp(act, c, across))));
+            m.push(metric("sideways move at the end", "m", 2, act.last().map(across)));
         }
         Script::Turn | Script::Turn45 => {
             // The last 2 s of the steering input.
