@@ -296,9 +296,9 @@ fn trailer_part(spec: &crate::data::TrailerSpec) -> Part {
 
 /// A triangle (in the box's frame) against the box of half extents `h`.
 /// None when they are apart. Otherwise the unit direction along the
-/// triangle's plane normal that moves the box out, how far that is, and how
-/// far the nearest way out over all axes is.
-fn box_triangle(h: Vec3, v: &[Vec3; 3]) -> Option<(Vec3, f32, f32)> {
+/// triangle's plane normal that moves the box out, how far that is, how far
+/// the nearest way out over all axes is, and the direction of that way.
+fn box_triangle(h: Vec3, v: &[Vec3; 3]) -> Option<(Vec3, f32, f32, Vec3)> {
     let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
     let n = edges[0].cross(edges[1]);
     let len = n.length();
@@ -316,27 +316,33 @@ fn box_triangle(h: Vec3, v: &[Vec3; 3]) -> Option<(Vec3, f32, f32)> {
     if up <= 0.0 || down <= 0.0 {
         return None;
     }
-    let mut nearest = up.min(down);
+    let (mut nearest, mut way) = if up <= down { (up, n) } else { (down, -n) };
+    let out = (way, nearest);
     for a in [Vec3::X, Vec3::Y, Vec3::Z] {
         let (p, m) = leave(a);
         if p <= 0.0 || m <= 0.0 {
             return None;
         }
-        nearest = nearest.min(p).min(m);
+        if p.min(m) < nearest {
+            (nearest, way) = if p <= m { (p, a) } else { (m, -a) };
+        }
         for e in edges {
             let c = a.cross(e);
             let l = c.length();
             if l < 1e-6 * e.length().max(1e-6) {
                 continue;
             }
-            let (p, m) = leave(c / l);
+            let c = c / l;
+            let (p, m) = leave(c);
             if p <= 0.0 || m <= 0.0 {
                 return None;
             }
-            nearest = nearest.min(p).min(m);
+            if p.min(m) < nearest {
+                (nearest, way) = if p <= m { (p, c) } else { (m, -c) };
+            }
         }
     }
-    Some(if up <= down { (n, up, nearest) } else { (-n, down, nearest) })
+    Some((out.0, out.1, nearest, way))
 }
 
 /// The triangle cut to the box: its corners, at most nine.
@@ -464,10 +470,18 @@ impl Truck {
                 let hi = (center + reach - shift).to_array();
                 sector.query(lo.into(), hi.into(), &mut |_, tri| {
                     let v = tri.map(|p| inv * (Vec3::from(p.to_array()) + shift - center));
-                    let Some((n, depth, nearest)) = box_triangle(part.half, &v) else { return };
-                    if depth > nearest + tuning.seam {
+                    let Some((n, depth, nearest, way)) = box_triangle(part.half, &v) else { return };
+                    // A face that is far out along its own normal is a seam between
+                    // triangles, unless the nearest way out points the same way: a
+                    // thin post turned a little from the box's face. Then that way
+                    // is the contact.
+                    let (n, depth) = if depth <= nearest + tuning.seam {
+                        (n, depth)
+                    } else if way.dot(n) >= 0.7 {
+                        (way, nearest)
+                    } else {
                         return;
-                    }
+                    };
                     // Obstacles push sideways only. A face that would lift the body
                     // or press it down (the top of a low block, a sloped barrier
                     // side, a beam overhead) is met as the upright wall under it or
@@ -774,7 +788,7 @@ mod tests {
     fn a_wall_in_front_pushes_straight_back() {
         // A big wall at z = -2.9: the box (front face at z = -3) is 0.1 m into it.
         let wall = [Vec3::new(-50.0, -50.0, -2.9), Vec3::new(50.0, -50.0, -2.9), Vec3::new(0.0, 80.0, -2.9)];
-        let (n, depth, nearest) = box_triangle(H, &wall).unwrap();
+        let (n, depth, nearest, _) = box_triangle(H, &wall).unwrap();
         assert!((n - Vec3::Z).length() < 1e-5 && (depth - 0.1).abs() < 1e-5 && (nearest - 0.1).abs() < 1e-5);
         let (poly, m) = clip(H, &wall);
         assert!(m >= 4);
@@ -796,7 +810,19 @@ mod tests {
     fn the_top_of_a_block_met_from_the_side_is_far_along_its_normal() {
         // The top face (y = -1) of a block the box's front is 0.05 m into.
         let top = [Vec3::new(-5.0, -1.0, -2.95), Vec3::new(5.0, -1.0, -2.95), Vec3::new(0.0, -1.0, -9.0)];
-        let (_, depth, nearest) = box_triangle(H, &top).unwrap();
+        let (_, depth, nearest, _) = box_triangle(H, &top).unwrap();
         assert!((nearest - 0.05).abs() < 1e-4 && depth > 0.9);
+    }
+
+    #[test]
+    fn a_thin_post_turned_from_the_box_face_has_a_near_way_out_along_the_face() {
+        // One face of a 0.2 m post turned 15 degrees, the box's front 0.02 m into it.
+        let (s, c) = 15f32.to_radians().sin_cos();
+        let mid = Vec3::new(0.0, 0.0, -3.0);
+        let half = Vec3::new(c, 0.0, s) * 0.1;
+        let face = [mid - half - Vec3::Y * 5.0, mid + half - Vec3::Y * 5.0, mid + half + Vec3::Y * 5.0];
+        let (n, depth, nearest, way) = box_triangle(H, &face).unwrap();
+        assert!(depth > nearest + 0.15, "depth {depth} nearest {nearest}");
+        assert!((way - Vec3::Z).length() < 1e-5 && way.dot(n) > 0.9 && nearest < 0.05);
     }
 }

@@ -423,7 +423,7 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
     let mut out = Out { upright: 1.0, trailer_upright: 1.0, slowest: f32::MAX, finite: true, ..Out::default() };
     let mut report = ContactReport::default();
     let mut first: Option<(u64, f32)> = None;
-    let (mut last_speed, mut travel) = (0.0f32, 0.0f32);
+    let (mut last_speed, mut travel, mut last_over) = (0.0f32, 0.0f32, 0.0f32);
     for tick in 0..90 * HZ {
         let pos = truck.position();
         let view = world.ground_view(pos);
@@ -449,8 +449,15 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
             break;
         }
         out.upright = out.upright.min((rot * Vec3::Y).y);
+        // Height over the ground under the truck. A sample that jumps 2 m in one
+        // tick is the ray finding another layer of ground (a gap, a bridge edge),
+        // not the truck: it is left out.
         if let Some(h) = view.cast([s.position[0], s.position[1] + 3.0, s.position[2]], [0.0, -1.0, 0.0], 50.0) {
-            out.lift = out.lift.max(h.distance - 3.0);
+            let over = h.distance - 3.0;
+            if (over - last_over).abs() < 2.0 {
+                out.lift = out.lift.max(over);
+                last_over = over;
+            }
         }
         if let Some(t) = truck.trailer_state() {
             out.trailer_upright = out.trailer_upright.min((Quat::from_array(t.orientation) * Vec3::Y).y);
@@ -487,7 +494,7 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
             }
         }
         if trace && tick % 30 == 0 {
-            println!("    t {:5.1} s travel {:6.1} m speed {:5.1} mph y {:+.2} up {:.3} contacts {} depth {:.3} missing {}", tick as f32 / HZ as f32, travel, s.speed / MPH, p.y, (rot * Vec3::Y).y, report.last_contacts, report.last_depth, report.ticks_missing);
+            println!("    t {:5.1} s side {:+.2} m travel {:6.1} m speed {:5.1} mph y {:+.2} up {:.3} contacts {} depth {:.3} missing {}", tick as f32 / HZ as f32, (p - site.start).dot(Vec3::new(-site.dir.z, 0.0, site.dir.x)), travel, s.speed / MPH, p.y, (rot * Vec3::Y).y, report.last_contacts, report.last_depth, report.ticks_missing);
         }
         last_speed = s.speed;
     }
