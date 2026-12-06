@@ -8,6 +8,7 @@
 pub mod bent;
 pub mod bent_gpu;
 pub mod build;
+pub mod detail;
 pub mod items;
 pub mod loader;
 pub mod map;

@@ -366,6 +366,16 @@ impl RoadIndex {
         best
     }
 
+    /// Whether `w` lies on a road surface (within its half width, within 1 m of its height).
+    pub(crate) fn on_road(&self, w: DVec3) -> bool {
+        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dz| {
+                self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + 0.3).powi(2) && (s[2] - w.y).abs() < 1.0))
+            })
+        })
+    }
+
     /// Presses the ground of a terrain item or patch under nearby roads. Our
     /// own rule, not a game rule: stock shows the road where our build of a
     /// terrain item's far columns comes out a few decimetres above it (the
@@ -968,6 +978,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         })
     };
     clock.mark(&mut stage_ms, "roads");
+    let mut road_index = RoadIndex::default();
+    for ((_, a, b, _), built) in roads.iter().zip(&road_builds) {
+        if let Some((.., half)) = built {
+            let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
+            road_index.add(a, b, dpos(a).distance(dpos(b)), half);
+        }
+    }
     let terrain_builds: Vec<Built> = {
         wts_trace::zone!("world terrain");
         let mut v = jobs.map(&terrains, 4, &|(t, a, b)| {
@@ -989,19 +1006,25 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             out
         }));
         // Roads win over the ground of terrain items and patches (see `RoadIndex::press`).
-        let mut index = RoadIndex::default();
-        for ((_, a, b, _), built) in roads.iter().zip(&road_builds) {
-            if let Some((.., half)) = built {
-                let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
-                index.add(a, b, dpos(a).distance(dpos(b)), half);
-            }
-        }
         for mesh in &mut v {
-            index.press(mesh);
+            road_index.press(mesh);
         }
         v
     };
     clock.mark(&mut stage_ms, "terrain");
+    // Grass tufts and small bushes on the ground (see detail.rs): stills only.
+    let detail_build = region.circle().map(|area| {
+        wts_trace::zone!("world detail vegetation");
+        let detail = crate::detail::DetailDefs::load(vfs);
+        let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
+        let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground, &road_index, area);
+        if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
+            eprintln!("detail: {} textures with plants, {} m around {:.0} {:.0}, {plants} plants", detail.len(), detail.reach(), area.center[0], area.center[2]);
+            for (k, b) in &mesh.batches { eprintln!("detail batch {k}: {} sprites", b.idx.len() / 6); }
+        }
+        stats.vegetation += plants;
+        mesh
+    });
     stats.stage_ms = stage_ms;
     stats.roads = road_builds.iter().flatten().count();
     stats.terrain_strips = terrains.len();
@@ -1012,7 +1035,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
     }
     // Cook the built meshes (LODs, meshlets) on the jobs.
-    // Fault finding: `WTS_SKIP=road,roadside,terrain,items,sidewalk` leaves those built meshes out.
+    // Fault finding: `WTS_SKIP=road,roadside,terrain,items,sidewalk,detail` leaves those built meshes out.
     let skip = std::env::var("WTS_SKIP").unwrap_or_default();
     let keep = |name: &str| !skip.split(',').any(|s| s == name);
     let builds: Vec<Built> = road_builds
@@ -1022,6 +1045,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .chain(terrain_builds.into_iter().map(|b| (b, "terrain")))
         .chain(item_builds.into_iter().map(|b| (b, "items")))
         .chain(sidewalk_builds.into_iter().map(|b| (b, "sidewalk")))
+        .chain(detail_build.into_iter().map(|b| (b, "detail")))
         .filter(|(b, name)| !b.is_empty() && keep(name))
         .map(|(b, _)| b)
         .collect();

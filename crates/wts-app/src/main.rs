@@ -143,6 +143,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("parts: {}", names(&m.part_names));
             println!("variants: {}", names(&m.desc.variants));
             println!("looks: {}", names(&m.desc.looks));
+            if std::env::var_os("WTS_PROBE_VERTS").is_some() {
+                for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
+                    for i in 0..p.positions.len() {
+                        println!("  v{i} pos {:?} nrm {:?} uv {:?} uv1 {:?} uv2 {:?} col {:?}", p.positions[i], p.normals.get(i), p.uvs.get(i), p.uv1.get(i), p.uv2.get(i), p.colors.get(i));
+                    }
+                    println!("  idx {:?}", p.indices);
+                }
+            }
             for (v, row) in m.desc.visible.iter().enumerate() {
                 println!("  variant {} shows: {}", wts_formats::token_text(m.desc.variants[v]), row.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
             }
