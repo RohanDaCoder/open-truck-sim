@@ -154,6 +154,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("parts: {}", names(&m.part_names));
             println!("variants: {}", names(&m.desc.variants));
             println!("looks: {}", names(&m.desc.looks));
+            // Where each piece lies: a model whose parts follow one another along Z is laid part by part.
+            for p in &m.pieces {
+                let (lo, hi) = p.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|k| lo[k].min(v[k])), std::array::from_fn(|k| hi[k].max(v[k]))));
+                println!("  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}", wts_formats::token_text(m.part_names[p.part]), p.material, p.indices.len() / 3);
+            }
             if std::env::var_os("WTS_PROBE_VERTS").is_some() {
                 for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
                     for i in 0..p.positions.len() {
@@ -340,7 +345,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         println!("patch at {:.1} {:.1} {:.1} box {lo:.0?}..{hi:.0?} tess {}x{} mats {:?} grid {}x{} distinct {vals:x?} flags {:#x}", p[0], p[1], p[2], b.x_tessellation, b.z_tessellation, b.terrain.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), b.terrain.size_x, b.terrain.size_y, item.header.flags);
                     }
                     ItemData::Curve(c) => match &**c {
-                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
+                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} to {:.1?} (node rotations {:.3?}, flags {:x?}) len {:.1}: {}", p[0], p[1], p[2], loaded.node_pos(m.node_uids[1]), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.rotation).collect::<Vec<_>>(), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.flags).collect::<Vec<_>>(), m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} first part {} last part {} centre {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.first_part, s.last_part, s.center_part_variation, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
                     ItemData::Road(r) => println!(

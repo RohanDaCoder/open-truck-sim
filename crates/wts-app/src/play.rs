@@ -87,6 +87,8 @@ mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]
 mod collide_view; // collision hook
+#[path = "stall.rs"]
+mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "trailer_model.rs"]
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
@@ -584,6 +586,10 @@ struct Autopilot {
     by_curve: bool,
     /// Times the truck was more than 10 m from its lane and took the nearest one instead.
     relocated: u32,
+    /// The lane a lane change of the route is leaving (`wts_nav::NONE` when none is under way).
+    /// Until the truck is within a metre of the new lane, `off` is the distance to the nearer
+    /// of the two: a truck between two lanes 4.5 m apart is not 4.5 m off the road.
+    left: u32,
 }
 
 /// Distance along `edge` of the point of its centre line nearest to `p`, and how far `p` is from it.
@@ -644,6 +650,7 @@ impl Autopilot {
         if self.edge != wts_nav::NONE {
             // A lane change of the route is made as soon as the truck is on the lane it starts from.
             while self.route.get(self.at) == Some(&self.edge) && self.at + 1 < self.route.len() && !continues(graph, self.edge, self.route[self.at + 1]) {
+                self.left = self.edge;
                 self.at += 1;
                 self.edge = self.route[self.at];
             }
@@ -675,6 +682,11 @@ impl Autopilot {
         let mut target_speed = 0.0;
         if let Some((along, off)) = at {
             self.off = off;
+            if self.left != wts_nav::NONE {
+                // The lane being left, and what follows it once the truck has passed its end.
+                let old = std::iter::successors(Some(self.left), |&e| graph.first_continuation(e)).take(3).map(|e| project(graph, e, s.position).1).fold(f32::MAX, f32::min);
+                (self.off, self.left) = if off < 1.0 || old > 10.0 { (off, wts_nav::NONE) } else { (off.min(old), self.left) };
+            }
             let look = if self.by_curve { (speed * 1.5).clamp(6.0, 45.0) } else { (speed * 1.0).clamp(6.0, 30.0) };
             let reach = if self.by_curve { speed * speed / (2.0 * BRAKE) + 40.0 } else { 15.0 + speed * 3.5 }.max(look + 1.0);
             let (route, mut cursor) = (&self.route, self.at);
@@ -1280,6 +1292,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         cruise: (if route_follow { cruise_mph } else { 35.0 } / MPH) as f32,
         by_curve: route_follow,
         relocated: 0,
+        left: wts_nav::NONE,
     };
 
     // ---- the frame loop
@@ -1298,6 +1311,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut next_title, mut shots_taken) = (0.0f64, 0u32);
     let mut latched = (false, false);
     let mut touched = false;
+    let mut stall = stall::Stall::default(); // progress hook
     // A move to another place (F2): where, which way, whether the truck was sent there yet, and when it was asked.
     let mut settle: Option<([f64; 3], [f64; 2], bool, Instant)> = None;
     let (mut next_teleport, mut teleports) = (teleport_every.unwrap_or(f64::INFINITY), 0u32);
@@ -1446,6 +1460,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         last_drawn = cur.position;
         if script {
             worst_off = worst_off.max(autopilot.off);
+            if settle.is_none() && held.is_none() {
+                stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
+            }
         }
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
@@ -1639,8 +1656,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if route_follow {
                 println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  sectors needed {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), f.need.len(), autopilot.at + 1, autopilot.route.len());
             }
-            next_log += 5.0;
-            println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
+            next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
+            println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
             skip_frame = true;
         }
         if let Some(name) = traffic.as_mut().and_then(|t| t.shot_due()) {
@@ -1727,6 +1744,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if off_lane > 3.0 {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
         }
+        stall.report(&mut failures); // progress hook
         if moved < 100.0 && traffic_park.is_none() {
             failures.push(format!("the truck moved only {moved:.0} m"));
         }
