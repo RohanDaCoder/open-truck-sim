@@ -856,6 +856,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
+        print!("{}", crate::weather::Weather::HELP); // weather hook
         print!("{}", teaser::HELP); // teaser hook
         return Ok(());
     }
@@ -903,6 +904,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
     let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
+    let rain_arg = take(&mut args, "--weather");
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
@@ -985,6 +987,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Some(pair) => pair,
         None => (Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?), Jobs::new(c.jobs)),
     };
+    let mut weather_args: Vec<String> = rain_arg.into_iter().flat_map(|v| ["--weather".to_string(), v]).collect();
+    let mut weather = crate::weather::Weather::take(&vfs, &mut weather_args)?;
     phases.mark("game archives");
     let defs = Arc::new(WorldDefs::load(&vfs));
     phases.mark("definitions");
@@ -1139,11 +1143,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let peak_torque = spec.engine.torque_nm.max(1.0);
 
     let view = ViewDistance::from_step(view_step);
-    let renderer = match (renderer_thread.take(), make_renderer.take()) {
+    let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
         (Some(thread), _) => head_start::join_renderer(thread)?,
         (None, Some(make)) => make()?,
         (None, None) => bail!("no renderer"),
     };
+    weather.init_gpu(&vfs, &mut renderer);
 
     phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
@@ -1553,6 +1558,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
+        weather.frame(&mut f.renderer, day.hours(), dt as f32);
         day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
         crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
         let steer = Quat::from_rotation_y(-cur.steer_angle);

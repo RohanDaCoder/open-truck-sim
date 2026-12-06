@@ -41,6 +41,8 @@ fn main() {
         ("sky.frag", "sky.frag", None),
         ("flare.vert", "flare.vert", None),
         ("flare.frag", "flare.frag", None),
+        ("rain.vert", "rain.vert", None),
+        ("rain.frag", "rain.frag", None),
         ("overlay.vert", "overlay.vert", None),
         ("overlay.frag", "overlay.frag", None),
         ("overlay_lines.vert", "overlay_lines.vert", None),
