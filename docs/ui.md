@@ -285,3 +285,34 @@ Faults seen (positions in the 3840 x 2160 picture):
 5. In-game ferry lines are faint next to the heavier roads (Iceland to Denmark, the Baltic).
 6. The caption's trip line gives road distance in game miles (84 mi, 39 mi) next to real
    nautical miles, which reads as a mismatch.
+
+### Designs: maps close together, large type (2026-12-05)
+
+The owner found the geo poster's text too small and the two lands too far apart. `--design`
+draws a whole look instead: both maps side by side at one in-game scale with a gap of 6% of the
+wider map, poster-weight roads, names for the 9 largest cities of each game plus the trip's ends
+and the ports at three times the old size, and a band of type across the bottom quarter (title
+165 px tall at 3840 x 2160, three figures on the right). Height defaults to 16:9.
+
+```
+ots worldmap --design close --out run/teaser/design_close_3840x2160.png --width 3840   # dark map with coast
+ots worldmap --design night --out run/teaser/design_night_3840x2160.png --width 3840   # roads as lights on black, no land
+ots worldmap --design paper --out run/teaser/design_paper_3840x2160.png --width 3840   # light map, dark roads, red trip
+```
+
+Land with no game roads now fades out 2.5 to 6 road-reaches from the maps in every side-by-side
+picture, so the two sheets do not meet in a seam. 1.8 to 2.3 s each.
+
+Faults seen (positions in the 3840 x 2160 pictures):
+1. A faint vertical edge remains between the two maps' faded land at x 1900-1930, y 100-750
+   (close and paper).
+2. City names sit on roads and on the trip line: Houston, Le Havre, Berlin, Los Angeles and
+   Phoenix cover part of the red line; London and Southampton sit over the Channel ferries.
+3. Galveston's name sits directly under Houston's and reads as one label (x 1550-1790, y 1130-1250).
+4. Night: Great Britain and northern Scandinavia nearly vanish, because they have few roads we
+   class as highways; in-game ferry lines are barely visible.
+5. Paper: highway knots in the Ruhr, Benelux and around Dallas clot into black patches.
+6. Names are in the game's own spelling (Санкт-Петербург, București, Wien, Roma).
+7. The trip line of the caption still mixes game miles of road with real nautical miles.
+8. The maps are not placed by geography here: Europe sits level with the US and Iceland floats
+   above the gap.

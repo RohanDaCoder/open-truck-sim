@@ -5,6 +5,7 @@
 //!              [--width 7680] [--height N] [--ats DIR] [--ets2 DIR]
 //!              [--caption-at FX,FY] [--no-caption] [--fit-report]
 //!              [--coast DIR] [--no-coast] [--poster]
+//!              [--design close|night|paper]
 //! ```
 //!
 //! Everything drawn is read from the two installs: roads and ferries from the
@@ -961,6 +962,12 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let coast_dir = PathBuf::from(take(&mut args, "--coast").unwrap_or_else(|| COAST_DIR.into()));
     let no_coast = flag(&mut args, "--no-coast");
     let poster = flag(&mut args, "--poster");
+    // A design is a whole look: both maps close together at one scale, heavy marks, a band of large type.
+    let design = take(&mut args, "--design");
+    let th = Theme::of(design.as_deref())?;
+    let (layout, poster) = if design.is_some() { (Layout::Side, true) } else { (layout, poster) };
+    let height = height.or(design.is_some().then_some(width * 9 / 16));
+    let band = if design.is_some() { 0.24 } else { 0.0 };
     let list = flag(&mut args, "--fit-report");
     ensure!(args.is_empty(), "worldmap: unknown arguments {args:?}");
 
@@ -997,21 +1004,21 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let mut boxes: Vec<[f64; 4]> = games.iter().zip(&places).map(|(g, p)| bounds(g, p)).collect();
     if layout == Layout::Side {
         // Same scale, centers on one line, an ocean gap of a fifth of the wider map.
-        let gap = (boxes[0][2] - boxes[0][0]).max(boxes[1][2] - boxes[1][0]) * 0.2;
+        let gap = (boxes[0][2] - boxes[0][0]).max(boxes[1][2] - boxes[1][0]) * if design.is_some() { 0.06 } else { 0.2 };
         places[1].shift = [boxes[0][2] + gap - boxes[1][0], (boxes[0][1] + boxes[0][3]) / 2.0 - (boxes[1][1] + boxes[1][3]) / 2.0];
         boxes[1] = [boxes[1][0] + places[1].shift[0], boxes[1][1] + places[1].shift[1], boxes[1][2] + places[1].shift[0], boxes[1][3] + places[1].shift[1]];
     }
     let all = [boxes[0][0].min(boxes[1][0]), boxes[0][1].min(boxes[1][1]), boxes[0][2].max(boxes[1][2]), boxes[0][3].max(boxes[1][3])];
-    let margin = width as f64 * 0.035;
+    let margin = width as f64 * if design.is_some() { 0.02 } else { 0.035 };
     let (bw, bh) = (all[2] - all[0], all[3] - all[1]);
     let (w, h, scale) = match height {
-        Some(h) => (width, h, ((width as f64 - 2.0 * margin) / bw).min((h as f64 - 2.0 * margin) / bh)),
+        Some(h) => (width, h, ((width as f64 - 2.0 * margin) / bw).min((h as f64 * (1.0 - band) - 2.0 * margin) / bh)),
         None => {
             let s = (width as f64 - 2.0 * margin) / bw;
             (width, (bh * s + 2.0 * margin).ceil() as usize, s)
         }
     };
-    let origin = [(w as f64 - bw * scale) / 2.0 - all[0] * scale, (h as f64 - bh * scale) / 2.0 - all[1] * scale];
+    let origin = [(w as f64 - bw * scale) / 2.0 - all[0] * scale, (h as f64 * (1.0 - band) - bh * scale) / 2.0 - all[1] * scale];
     let to_px = |q: [f64; 2]| -> [f32; 2] { [(q[0] * scale + origin[0]) as f32, (q[1] * scale + origin[1]) as f32] };
     // Line widths and letters are sized for 7680 across and shrink slowly below that.
     let s = (w as f32 / 7680.0).max(0.6);
@@ -1195,7 +1202,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     // Coast: land and lake polygons from Natural Earth, when the files are there.
     let t = Instant::now();
     let mut coast_note = String::new();
-    let coast: Option<(Plane, Plane)> = if no_coast {
+    let coast: Option<(Plane, Plane)> = if no_coast || !th.landfill {
         None
     } else {
         match read_shapes(&coast_dir.join("ne_10m_land.geojson")) {
@@ -1324,7 +1331,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     // Background: water, the grid of the globe, land, borders.
     let mut img = Picture { w, h, rgb: vec![0; w * h * 3] };
     for px in img.rgb.chunks_exact_mut(3) {
-        px.copy_from_slice(&WATER);
+        px.copy_from_slice(&th.water);
     }
     if layout == Layout::Geo {
         let mut grid = Plane::new(w, h);
@@ -1339,7 +1346,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                 grid.line(to_px(p.globe(f64::from(lat), f64::from(lon))), to_px(p.globe(f64::from(lat), f64::from(lon + 1))), 0.3 * s);
             }
         }
-        img.layer(&grid.v, GRID, if poster { 0.45 } else { 0.8 });
+        img.layer(&grid.v, th.grid, if poster { 0.45 } else { 0.8 });
     }
     // Land reaches this far from a road, in pixels: about 65 real miles in the geo layout at full width.
     let reach = if layout == Layout::Geo { 48.0 * s } else { 60.0 * s };
@@ -1348,7 +1355,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         let t = ((d - reach * 0.7) / (reach * 0.3)).clamp(0.0, 1.0);
         1.0 - t * t * (3.0 - 2.0 * t)
     };
-    for y in 0..h {
+    for y in 0..if th.landfill { h } else { 0 } {
         for x in 0..w {
             let i = y * w + x;
             let mut a = land_at(dist[i]);
@@ -1358,7 +1365,10 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                 // or a spot where the fit is off) keeps a thin sleeve of land.
                 let m = f32::from(mask.v[i]) / 255.0;
                 if m > 0.0 {
-                    img.blend(x, y, DRY, m);
+                    // Side by side, land with no game roads fades out away from the maps, so the two sheets do not meet in a seam.
+                    let d = f32::from(dist[i]) / 3.0;
+                    let far = if layout == Layout::Side { 1.0 - ((d - 2.5 * reach) / (3.5 * reach)).clamp(0.0, 1.0) } else { 1.0 };
+                    img.blend(x, y, th.dry, m * far);
                 }
                 a *= m.max((2.0 - f32::from(dist[i]) / 3.0 / (5.0 * s)).clamp(0.0, 1.0));
             }
@@ -1368,16 +1378,17 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             // A slight change of shade from one country or state to the next.
             let tone = (i32::from(label[i] & 127) * 5 % 4 - 1) * 3;
             let lift = if poster { 9 } else { 0 } + tone;
-            let c = [(i32::from(LAND[0]) + lift) as u8, (i32::from(LAND[1]) + lift) as u8, (i32::from(LAND[2]) + lift) as u8];
+            let c = [(i32::from(th.land[0]) + lift).clamp(0, 255) as u8, (i32::from(th.land[1]) + lift).clamp(0, 255) as u8, (i32::from(th.land[2]) + lift).clamp(0, 255) as u8];
             img.blend(x, y, c, a);
             let edge = (x + 1 < w && label[i + 1] != label[i] && land_at(dist[i + 1]) > 0.0) || (y + 1 < h && label[i + w] != label[i] && land_at(dist[i + w]) > 0.0);
             if edge {
-                img.blend(x, y, BORDER, if poster { 0.4 } else { 0.75 } * a);
+                img.blend(x, y, th.border, if poster { 0.4 } else { 0.75 } * a);
             }
         }
     }
     if let Some((_, line)) = &coast {
-        img.layer(&line.v, COAST, 0.7);
+        let faded: Vec<u8> = line.v.iter().zip(&dist).map(|(v, d)| if layout == Layout::Side { (f32::from(*v) * (1.0 - ((f32::from(*d) / 3.0 - 2.5 * reach) / (3.5 * reach)).clamp(0.0, 1.0))) as u8 } else { *v }).collect();
+        img.layer(&faded, th.coast, 0.7);
     }
     let t_land = t.elapsed();
 
@@ -1394,7 +1405,16 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             "both maps at the same in-game scale".to_string()
         },
     ];
-    if let Some(t) = &trip_text {
+    if design.is_some() {
+        caption = vec![
+            "OPEN TRUCK SIM".to_string(),
+            "American Truck Simulator and Euro Truck Simulator 2 on one map, joined by sea".to_string(),
+            trip_text.clone().unwrap_or_default(),
+            format!("{} road segments", group(ats.road_items + ets.road_items)),
+            format!("{} cities", ats.cities.len() + ets.cities.len()),
+            "2 games, 1 engine".to_string(),
+        ];
+    } else if let Some(t) = &trip_text {
         caption.push(t.clone());
     }
     for g in games {
@@ -1427,30 +1447,32 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                 continue;
             }
             let (cx, cy) = ((sums[lab][0] / sums[lab][2]) as f32, (sums[lab][1] / sums[lab][2]) as f32);
-            font.draw(&mut img, cx - tw / 2.0, cy - 10.7 * px, px, gap, COUNTRY, 0.55, 0.0, &name);
+            font.draw(&mut img, cx - tw / 2.0, cy - 10.7 * px, px, gap, th.country, 0.55, 0.0, &name);
         }
     }
 
     // Roads: the road color of the game's own map, dimmer for the lower classes.
     let style = crate::ui::map::MapStyle::load(&ats_vfs);
-    let road = [style.road[0], style.road[1], style.road[2]];
+    let road = th.road.unwrap_or([style.road[0], style.road[1], style.road[2]]);
     // The trip uses the color of the game's own navigation line.
     let navigation = wts_formats::defs::units(&ats_vfs, "/def/map_data.sii").iter().find_map(|u| u.get("navigation_color").and_then(crate::ui::hex_color)).map_or([207, 12, 12], |c| [c[0], c[1], c[2]]);
-    let dim = |k: f32| [(f32::from(road[0]) * k) as u8, (f32::from(road[1]) * k) as u8, (f32::from(road[2]) * k) as u8];
-    img.layer(&planes[4].v, FERRY, 0.5);
-    if poster {
+    let navigation = th.trip.unwrap_or(navigation);
+    // Lower road classes fade toward black on the dark looks and toward the land on the light one.
+    let dim = |k: f32| -> [u8; 3] { std::array::from_fn(|i| if th.road.is_some() { (f32::from(th.land[i]) + (f32::from(road[i]) - f32::from(th.land[i])) * k) as u8 } else { (f32::from(road[i]) * k) as u8 }) };
+    img.layer(&planes[4].v, th.ferry, 0.5);
+    if poster && th.glow {
         // A soft light around the highways and the trip.
         img.layer(&blur(&planes[2].v, w, h, (5.0 * s) as usize, 2.6), road, 0.5);
     }
     img.layer(&planes[0].v, dim(0.62), if poster { 0.55 } else { 0.85 });
     img.layer(&planes[1].v, dim(0.82), 1.0);
-    img.layer(&planes[3].v, INK, 0.7);
+    img.layer(&planes[3].v, th.ink, 0.7);
     img.layer(&planes[2].v, road, 1.0);
-    img.layer(&planes[5].v, SEA, 0.95);
-    if poster {
+    img.layer(&planes[5].v, th.sea, 0.95);
+    if poster && th.glow {
         img.layer(&blur(&planes[6].v, w, h, (9.0 * s) as usize, 2.2), navigation, 0.7);
     }
-    img.layer(&planes[7].v, INK, 0.85);
+    img.layer(&planes[7].v, th.ink, 0.85);
     img.layer(&planes[6].v, navigation, 1.0);
     let t_paint = t.elapsed();
 
@@ -1468,13 +1490,14 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     for (gi, g) in games.iter().enumerate() {
         for c in &g.cities {
             let at = to_px(places[gi].place(c.country, c.x, c.z));
+            let u = h as f32 / 2160.0 / s;
             let (r, px) = if c.population >= 500_000.0 { (4.2, 1.05) } else if c.population >= 100_000.0 { (3.3, 0.88) } else { (2.6, 0.74) };
             if poster {
                 // Names for the ends of the trip, the ports, and the largest cities of each game; a small dot for the rest.
                 let ends = route_arg.split(',').any(|t| t == c.token) || SEA_LINKS.iter().any(|(a, b)| *a == c.token || *b == c.token);
                 let rank = g.cities.iter().filter(|o| o.population > c.population).count();
-                let named = ends || rank < 24;
-                let (r, px) = if named { (4.6, 2.2) } else { (1.5, 0.0) };
+                let named = ends || rank < if design.is_some() { 9 } else { 24 };
+                let (r, px) = if !named { (1.5, 0.0) } else if design.is_some() { (6.0 * u, 3.1 * u) } else { (4.6, 2.2) };
                 dots.push(Dot { at, r: r * s, px: px * s, name: c.name.clone(), population: if ends { f64::MAX } else { c.population } });
                 continue;
             }
@@ -1482,17 +1505,17 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         }
     }
     dots.sort_by(|a, b| b.population.total_cmp(&a.population).then(a.name.cmp(&b.name)));
-    let mut taken: Vec<[f32; 4]> = dots.iter().map(|d| [d.at[0] - d.r - 1.0, d.at[1] - d.r - 1.0, d.at[0] + d.r + 1.0, d.at[1] + d.r + 1.0]).collect();
+    let mut taken: Vec<[f32; 4]> = dots.iter().map(|d| if d.px == 0.0 { [f32::MAX, f32::MAX, f32::MIN, f32::MIN] } else { [d.at[0] - d.r - 1.0, d.at[1] - d.r - 1.0, d.at[0] + d.r + 1.0, d.at[1] + d.r + 1.0] }).collect();
     for d in &dots {
-        img.disc(d.at[0], d.at[1], d.r + 1.3 * s, INK, if d.px == 0.0 { 0.5 } else { 0.9 });
-        img.disc(d.at[0], d.at[1], d.r, TEXT, if d.px == 0.0 { 0.8 } else { 1.0 });
+        img.disc(d.at[0], d.at[1], d.r + 1.3 * s, th.ink, if d.px == 0.0 { 0.5 } else { 0.9 });
+        img.disc(d.at[0], d.at[1], d.r, th.text, if d.px == 0.0 { 0.8 } else { 1.0 });
     }
     // Ports of the sea links.
     for (_, _, _, line) in &sea {
         for p in [line[0], line[line.len() - 1]] {
-            img.disc(p[0], p[1], 7.0 * s * port_k, INK, 0.9);
-            img.disc(p[0], p[1], 5.6 * s * port_k, SEA, 1.0);
-            img.disc(p[0], p[1], 2.6 * s * port_k, INK, 1.0);
+            img.disc(p[0], p[1], 7.0 * s * port_k, th.ink, 0.9);
+            img.disc(p[0], p[1], 5.6 * s * port_k, th.sea, 1.0);
+            img.disc(p[0], p[1], 2.6 * s * port_k, th.ink, 1.0);
         }
     }
     let mut unnamed: Vec<String> = Vec::new();
@@ -1501,35 +1524,46 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             continue;
         }
         let tw = font.width(d.px, 0.0, &d.name);
-        let th = 15.0 * d.px;
+        let tall = 15.0 * d.px;
         let off = d.r + 3.0 * s;
         // Right, left, above, below, then the four corners.
         let spots = [
-            [d.at[0] + off, d.at[1] - th / 2.0],
-            [d.at[0] - off - tw, d.at[1] - th / 2.0],
-            [d.at[0] - tw / 2.0, d.at[1] - off - th],
+            [d.at[0] + off, d.at[1] - tall / 2.0],
+            [d.at[0] - off - tw, d.at[1] - tall / 2.0],
+            [d.at[0] - tw / 2.0, d.at[1] - off - tall],
             [d.at[0] - tw / 2.0, d.at[1] + off],
-            [d.at[0] + off * 0.7, d.at[1] - off * 0.7 - th],
+            [d.at[0] + off * 0.7, d.at[1] - off * 0.7 - tall],
             [d.at[0] + off * 0.7, d.at[1] + off * 0.7],
-            [d.at[0] - off * 0.7 - tw, d.at[1] - off * 0.7 - th],
+            [d.at[0] - off * 0.7 - tw, d.at[1] - off * 0.7 - tall],
             [d.at[0] - off * 0.7 - tw, d.at[1] + off * 0.7],
         ];
         let free = spots.iter().find(|p| {
-            let b = [p[0], p[1], p[0] + tw, p[1] + th];
+            let b = [p[0], p[1], p[0] + tw, p[1] + tall];
             b[0] >= 2.0 && b[1] >= 2.0 && b[2] <= w as f32 - 2.0 && b[3] <= h as f32 - 2.0 && taken.iter().enumerate().all(|(ti, t)| ti == di || b[2] < t[0] || b[0] > t[2] || b[3] < t[1] || b[1] > t[3])
         });
         match free {
             Some(p) => {
                 // The box is centered on the capital letters: their middle is 10.7 font units under the line's top.
-                font.label(&mut img, p[0], p[1] + th / 2.0 - 10.7 * d.px, d.px, 0.0, TEXT, 1.0, INK, &d.name);
-                taken.push([p[0], p[1], p[0] + tw, p[1] + th]);
+                font.label(&mut img, p[0], p[1] + tall / 2.0 - 10.7 * d.px, d.px, 0.0, th.text, 1.0, th.ink, &d.name);
+                taken.push([p[0], p[1], p[0] + tw, p[1] + tall]);
             }
             None => unnamed.push(d.name.clone()),
         }
     }
 
     // The caption.
-    if !no_caption {
+    if design.is_some() && !no_caption {
+        // The band of large type under the maps: title and two lines on the left, three figures on the right.
+        let u = h as f32 / 2160.0;
+        let (left, right, top) = (w as f32 * 0.03, w as f32 * 0.97, h as f32 * (1.0 - band as f32));
+        font.label(&mut img, left, top + 20.0 * u, 11.0 * u, 12.0 * u, th.text, 1.0, th.water, &caption[0]);
+        font.label(&mut img, left, top + 250.0 * u, 3.6 * u, 0.0, th.soft, 1.0, th.water, &caption[1]);
+        font.label(&mut img, left, top + 345.0 * u, 2.6 * u, 0.0, th.soft, 1.0, th.water, &caption[2]);
+        for (i, line) in caption[3..].iter().enumerate() {
+            let tw = font.width(5.0 * u, 0.0, line);
+            font.label(&mut img, right - tw, top + (45.0 + 118.0 * i as f32) * u, 5.0 * u, 0.0, if i == 0 { road } else { th.text }, 1.0, th.water, line);
+        }
+    } else if !no_caption {
         let (fx, fy) = match (&caption_at, layout) {
             (Some(v), _) => (v[0] as f32, v[1] as f32),
             // The middle of the ocean between the two maps.
@@ -1541,8 +1575,8 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         let mut y = fy * h as f32;
         for (i, line) in caption.iter().enumerate() {
             let tw = font.width(sizes[i], gaps[i], line) - gaps[i];
-            let color = if i == 0 { TEXT } else { [176, 186, 194] };
-            font.label(&mut img, fx * w as f32 - tw / 2.0, y, sizes[i], gaps[i], color, 1.0, WATER, line);
+            let color = if i == 0 { th.text } else { th.soft };
+            font.label(&mut img, fx * w as f32 - tw / 2.0, y, sizes[i], gaps[i], color, 1.0, th.water, line);
             y += 21.4 * sizes[i] * if i == 0 { 1.15 } else { 1.25 };
         }
     }
@@ -1633,4 +1667,59 @@ fn blur(src: &[u8], w: usize, h: usize, r: usize, gain: f32) -> Vec<u8> {
         v = pass(&v, h, w, w, 1);
     }
     v.iter().map(|&x| ((x as f32 / 256.0) * gain).min(255.0) as u8).collect()
+}
+
+/// The colors of a look.
+struct Theme {
+    water: [u8; 3],
+    grid: [u8; 3],
+    dry: [u8; 3],
+    land: [u8; 3],
+    border: [u8; 3],
+    coast: [u8; 3],
+    ferry: [u8; 3],
+    /// Rims of roads, dots and letters.
+    ink: [u8; 3],
+    text: [u8; 3],
+    soft: [u8; 3],
+    country: [u8; 3],
+    sea: [u8; 3],
+    /// None: the road color of the game's own map.
+    road: Option<[u8; 3]>,
+    /// None: the color of the game's navigation line.
+    trip: Option<[u8; 3]>,
+    glow: bool,
+    /// Whether land, coast and borders are drawn at all.
+    landfill: bool,
+}
+
+impl Theme {
+    fn of(design: Option<&str>) -> Result<Theme> {
+        let dark = Theme { water: WATER, grid: GRID, dry: DRY, land: LAND, border: BORDER, coast: COAST, ferry: FERRY, ink: INK, text: TEXT, soft: [176, 186, 194], country: COUNTRY, sea: SEA, road: None, trip: None, glow: true, landfill: true };
+        Ok(match design {
+            None | Some("close") => dark,
+            // Roads as lights on black: no land, no coast.
+            Some("night") => Theme { water: [4, 6, 10], ink: [0, 0, 0], text: [248, 242, 226], soft: [150, 152, 156], sea: [90, 170, 215], landfill: false, ..dark },
+            // A printed map: light land, dark roads, red trip.
+            Some("paper") => Theme {
+                water: [200, 213, 221],
+                grid: [186, 200, 209],
+                dry: [226, 223, 212],
+                land: [248, 245, 237],
+                border: [168, 164, 156],
+                coast: [118, 134, 146],
+                ferry: [70, 112, 150],
+                ink: [248, 245, 237],
+                text: [26, 28, 32],
+                soft: [72, 78, 86],
+                country: [150, 146, 138],
+                sea: [22, 100, 150],
+                road: Some([44, 46, 52]),
+                trip: Some([216, 36, 28]),
+                glow: false,
+                landfill: true,
+            },
+            Some(o) => bail!("--design {o}: close, night or paper"),
+        })
+    }
 }
