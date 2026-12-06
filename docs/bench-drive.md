@@ -660,6 +660,65 @@ so it takes the compiled defaults of spec 5.2.
 Not explained from the recordings and not worked on: `steer_step` (one-digit rounding, as
 above), coast-down (stock's scatter between launches), the first upshift tie (waits for item 3).
 
+## Pass 6, 2026-12-06: brake temperature measured
+
+Stock's brake temperature is now on file, per frame, from the telemetry SDK channel
+`truck.brake.temperature`. No truck constant changed in this pass.
+
+Recordings: `bench/drive/stock-brake-temp/abs1-full-half` (defaults) and `abs0-full-half`
+(`g_abs 0`). Each launch ran `brake_full`, then `brake_half`. The `.wheels.csv.gz` files end
+with three new columns: brake temperature (C), effective brake, game time (minutes).
+
+| | ABS on | ABS off |
+|---|---:|---:|
+| game time at the start of the launch, minutes | 600 | 600 |
+| temperature on the first frame, C | 30.12 | 29.42 |
+| when the brake goes on for the full stop | 30.45 | 29.63 |
+| at the end of the full stop | 163.51 | 141.69 |
+| rise over the full stop | 133.1 | 112.1 |
+| stopping distance, ft | 108.0 | 90.3 |
+| rise per metre of the stop | 4.04 | 4.07 |
+| first frame of the next script (6 s later) | 155.89 | 135.34 |
+| when the brake goes on for the half stop | 128.19 | 112.00 |
+| end of the half stop | 200 (reached 14.5 m/s) | 200 (reached 9 m/s) |
+
+What this settles:
+
+1. **Start temperature: about 30 C in both launches.** ABS on and off start 0.7 C apart, at
+   the same game time (10:00, the preview save's). Neither 37 C nor 20 C is the start. The
+   two fits differed for another reason: the ABS-off stop is 18 % shorter, so its brakes end
+   21 C cooler and fade less in the stop that follows.
+2. **The air temperature is a little above the start value.** With no pedal the brakes warm
+   from 30.13 to 30.45 C in the 22 s run-up. At the spec's cooling rate that puts the air
+   near 31.5 C. The SDK has no air temperature channel, so this is inferred.
+3. **Warming follows the spec's formula at the data file's rate, 4.0.** Run on the recorded
+   speed and pedal from the recorded start, `T += (|v| * u * 4.0 - (T - T_amb) * 0.01) * dt`
+   gives 161.75 C at the end of the ABS-on full stop (recorded 163.51, 1.3 % more rise) and
+   199.93 C at the end of the half stop (recorded 199.93). Our `brake_heat` 1.3 is 30 % too
+   fast.
+4. **Cooling is the spec's 0.01 per second.** 155.89 to 152.21 C over 2.98 s at rest gives
+   0.0100 with the air at 30 C; the 22 s run-up at speed gives the same rate, so road speed
+   does not cool the brakes faster.
+5. **The top temperature is 200 C,** and the half stop that follows a full stop spends its
+   second half there.
+6. **Fade is consistent with `P = 1 - 0.5 * T / 200`, loosely.** In the ABS-on half stop no
+   wheel locks. From 163 to 200 C the formula with the speed curve of 5.6 predicts 10 % less
+   brake force and stock loses 4 % (7.20 to 6.92 m/s2). At a steady 200 C the speed curve
+   predicts 17 % more from 14 to 1 m/s and stock gains 13 %. The deceleration includes drag
+   and tire effects, so this is a check within about 6 %, not a measurement of the factor.
+
+Not determined: the air temperature itself and how it moves with the hour and the weather
+(one hour recorded, clear sky); a first stop of a launch at half pedal with ABS on or off
+(the two `half, full` launches were dropped to keep the owner's PC free); the fade factor
+by itself; why the half-pedal deceleration takes 0.6 s to build.
+
+The channel is not in Roadwright's bridge yet. These launches used a copy of Roadwright's
+committed source with three lines added to `rw-bridge` (`plugin.rs`: a `BrakeTemp` channel
+kind, the row `truck.brake.temperature` as a float, its store; `protocol.rs`: the field
+`brake_temperature` in `Telemetry`), built into its own target folder and passed as
+`--runner`. Roadwright itself was not touched. `drive --wheels` writes 0 in the temperature
+column with a bridge that lacks the channel.
+
 ## Repeat tolerance
 
 The stock game does not repeat a run bit for bit. Two launches of the same five scripts at

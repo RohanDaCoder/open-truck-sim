@@ -230,7 +230,8 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64, neutral_
         if let Some(w) = wheels.as_deref_mut() {
             use std::fmt::Write as _;
             let list = |v: &Value| v.as_array().map(|a| a.iter().map(|x| format!("{:.4}", f(x))).collect::<Vec<_>>().join(",")).unwrap_or_default();
-            let _ = writeln!(w, "{t:.4},{},{speed:.4},{},{}", cmd.phase, list(&v["wheel_spin"]), list(&v["wheel_deflection"]));
+            // The last three columns need a bridge that passes `truck.brake.temperature` (they read 0 from one that does not).
+            let _ = writeln!(w, "{t:.4},{},{speed:.4},{},{},{:.3},{:.3},{}", cmd.phase, list(&v["wheel_spin"]), list(&v["wheel_deflection"]), f(&v["brake_temperature"]), f(&v["effective"]["brake"]), v["game_time_min"].as_u64().unwrap_or(0));
         }
 
         // A phase begins in the curve when the game shows its pedals as input.
@@ -482,7 +483,7 @@ fn session(
                 ensure!(along.abs() < 30.0 && side.abs() < 3.0 && yaw.abs() < 0.1 && f(&v["speed"]).abs() < 0.1, "after the teleport the truck is {along:.1} m along, {side:.1} m right, {yaw:.3} rad off, {:.2} m/s", f(&v["speed"]));
             }
             eprintln!("  {} ...", script.name());
-            let mut wheel_text = wheels_dir.map(|_| String::from("t_s,phase,speed_m_s,spin turns/s per wheel...,spring travel m per wheel...
+            let mut wheel_text = wheels_dir.map(|_| String::from("t_s,phase,speed_m_s,spin turns/s per wheel...,spring travel m per wheel...,brake temperature C,effective brake,game time min
 "));
             let rec = run_script(&mut pipe, script, line, strip, &neutral.0, wheel_text.as_mut())?;
             if matches!(script, Script::CoastNeutral | Script::CoastNeutral30) {
