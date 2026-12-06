@@ -72,6 +72,10 @@ pub const FX_GLASS: u32 = 9;
 pub const FX_PAINT: u32 = 10;
 /// `lamp`: `dif.spec` plus the base colour where the mask (second layer, UV 1) says a lamp is lit.
 pub const FX_LAMP: u32 = 11;
+/// `ui.rfx` on a sign board: an atlas image or frame, cut out at half alpha, casts no shadow (wts-world signs.rs).
+pub const FX_SIGN: u32 = 12;
+/// `ui.font.msdf.rfx` on a sign board: text out of a multi-channel distance field, `spec.a` holds the field's range in texels.
+pub const FX_MSDF: u32 = 13;
 
 /// Bits 24.. of `Material::k[1]`: the material reflects the environment.
 pub const ENV_ON: u32 = 1 << 24;
