@@ -823,7 +823,11 @@ the right height.
 
 - `drive_test`: all checks pass, 0 allocations in `Truck::tick`, 13 replay hashes identical;
   trailer rows settle and stop straight (loaded 174 ft, empty 104 ft from 60 mph).
-- `just drive-check` (scripted Barstow drive): see the lines in `docs/process.md` for this pass.
+- `just drive-check` (60 s scripted Barstow drive): PLAY PASS. 231 m driven, top speed 25.1 mph,
+  at most 1.91 m off the lane centre, upright at the end (up.y 1.000), engine at idle after the
+  final stop, body never touched the ground, no obstacle touched; truck step 28 us mean. The
+  frame time of that run (62.6 ms) was taken with 13 jobs in the GPU queue and says nothing.
+  The same drive on main was not run side by side.
 - Not checked: any stock comparison with a trailer; a second truck; the lateral side (0.85 and
   0.79 are in, `steer_step` rows did not move); rain; the cabin's own motion, which is not
   simulated; the 0.018 s channel offset of `tire-slip.md` section 6 changes how stock's wheel
