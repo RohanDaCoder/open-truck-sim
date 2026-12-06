@@ -15,7 +15,7 @@ Numbers below are for the Kenworth W900 on the 6x4 mid chassis, ATS 1.5x install
 | `def/vehicle/truck/<truck>/data.sii` (`accessory_truck_data`) | `defaults[]` and `fallback[]` (which unit fills each slot), `interior_camera` |
 | `chassis/<name>.sii` (`accessory_chassis_data`) | `model`, `variant`, `look`, `defaults[]` |
 | `cabin/<name>.sii` (`accessory_cabin_data`) | `model`, `variant`, `look`, `defaults[]`; `wiper_model` and `windows_model` are noted and skipped |
-| `interior/<name>.sii` (`accessory_interior_data`) | `model`, `variant`, `look` (driver's seat), `ext_model`, `ext_variant`, `ext_look` (the cab's inside seen from outside); `animated_model` is noted and skipped |
+| `interior/<name>.sii` (`accessory_interior_data`) | `model`, `variant`, `look` (driver's seat), `ext_model`, `ext_variant`, `ext_look` (the cab's inside seen from outside); `animated_model` (needles, lamps, sticks, column) is drawn in the seat view, see Cab instruments |
 | `paint_job/<name>.sii` (`accessory_paint_job_data`) | `base_color`; `paint_job_mask` is noted and skipped |
 | `accessory/<type>/<name>.sii` (`accessory_addon_data`) | `exterior_model`, `interior_model`, `variant`, `look`, `defaults[]` |
 | `def/vehicle/{f,r}_{tire,disc,hub,nuts}/<name>.sii` (`accessory_wheel_data`, `accessory_rim_data`) | `model`, `look` |
@@ -111,12 +111,81 @@ Interior view:
 2. Air cleaner, lower left outside the door: stock is mirror chrome; ours is light gray with the
    perforation pattern and little reflection.
 3. Hood, center: stock paint is glossy with highlights; ours is near white with no detail.
-4. Gauges: stock has needles and lit faces; ours has faces only. The dashboard screen and GPS
-   show their placeholder words.
-5. Door window, left: stock has glass in a frame; ours has no door glass (animated model, not
+4. Gauges: needles and lamps are drawn since 2026-12-05 (see Cab instruments); faces are not
+   lit. The dashboard screen and GPS are dark.
+5. Door window, left: stock has glass in a frame; ours has no door glass (`windows_model`, not
    drawn).
 6. Whole cab: ours is brighter and flatter than stock; stock has darker shading under the
    roof console and around the windshield.
+
+## Cab instruments (2026-12-05)
+
+The interior's `animated_model` is read and drawn in the seat view (`crates/wts-app/src/cab_anim.rs`;
+readers in `wts-formats`: `model::skeleton`, the skin streams of each piece, and `anim::Clip` for
+`.pma`). Layouts come from ConverterPIX (`pmg_0x15.h`, `pma_0x03.h` to `pma_0x05.h`,
+`animation.cpp`). `crates/wts-formats/tests/skin_anim.rs` checks them on the W900 of the local
+install: 60 bones whose bind matrices equal the chained parent poses, 5,423 vertices with weights
+that sum to 255, and 47 clips that write back byte for byte.
+
+How it is drawn: the engine has no skinning stage, so the model is cut into one rigid mesh per
+bone (a triangle goes to the heaviest bone of its first vertex). 5,320 of 5,423 vertices sit on
+one bone; 174 of 4,953 triangles have a blended vertex and are drawn rigid. Each bone mesh is an
+instance of the truck's moving chunk, placed each frame from the clip pose. The update costs
+2.5 us a frame (mean of 540 frames, `OTS_CAB_TEST=log`) and allocates nothing.
+
+A gauge clip runs from the dial's lowest value (first frame) to its highest (last frame), and
+`<clip>_min` / `<clip>_max` in `animations.sui` give those values, so the needle position is
+`(value - min) / (max - min)` along the clip. A lamp clip moves the lamp 0.1 m away in its first
+frame (off) and puts it in place in its last (on).
+
+| Instrument | Source |
+| --- | --- |
+| Speedometer | sim speed (0 to 137 km/h, the dial's 85 mph) |
+| Tachometer | sim engine speed (0 to 3,000) |
+| Brake application gauge | brake pedal |
+| Parking brake button, stick and lamp | parking brake |
+| Light switch | lights on or off (`OTS_LIGHTS`, key L) |
+| Fuel, AdBlue | placeholder: full (the sim has no fuel level) |
+| Air pressure | placeholder: 8.3 bar (about 120 psi) |
+| Water temperature | placeholder: 85 C |
+| Oil temperature, oil pressure | placeholder: 95 C, 3.1 bar |
+| Battery | placeholder: 14 V |
+| Differential temperature | placeholder: 60 C |
+| Turn signals, high beam, wipers, door windows, other switches | not driven; they stay in their rest pose |
+
+Steering: the W900 has no steering clip. The wheel is a separate static model on the
+`steering_w` bone and turns as before (900 degrees lock to lock, still an assumption); the
+column of the animated model sits at the default tilt and reach (`wheel_updown_anim_default`,
+`wheel_frontback_anim_default`). Turn signals are not wired because the blinker state
+lives inside the sound session and is not exposed to the play loop.
+
+Dash screens: the "DASHBOARD" and "GPS" words were not unbound textures. They are the game's own
+placeholder pictures (`/vehicle/truck/share/dashboard.tobj`, `gps.tobj`) that the game replaces
+with its UI at run time. They are now drawn black, as a switched-off screen. A live dash computer
+and GPS are not done.
+
+How a needle was checked: `OTS_CAB_TEST` (words `speed=MPH`, `rpm=`, `view`, `shot=SECS`, `log`,
+`cam=x:y:z:fov:pitch`, `parking`) forces a reading and puts a camera square on a dial. At forced
+5, 25, 45, 65 and 85 mph and 500, 1,000, 1,500, 2,000 and 3,000 rpm each needle sat on the
+printed tick of that value. In scripted drives the logged sim value at the moment of the picture
+matched the needle: 0 mph and 650 rpm at standstill, 9.4 mph and 1,145 rpm, 42.5 mph (just under
+the 45 tick) and 1,364 rpm, 56.5 mph (just over 55) and 1,327 rpm. `ots probe cab` lists bones,
+clips and what drives them.
+
+Against stock from the seat (stock: red W900 of another cab, engine off, other camera height, so
+positions are approximate):
+1. Gauge faces, center and right of the wheel: stock faces are black with white numerals and
+   thin bezels; ours have bright chrome bezels that reflect flat sky blue and tan.
+2. Needles: stock (engine off) rest at the low stop; ours show running values. Not comparable in
+   this pair; a stock picture with the engine running is owed.
+3. Steering wheel, lower center: ours is nearly black with no shading and covers the speedometer
+   and tachometer from the default seat position; in the stock picture both dials show over the rim.
+4. Screen right of the gauges: dark in both. 
+5. Dial faces have no backlight in ours; no night picture of the cab was taken.
+6. Left mirror: black in ours (no mirror pass), live in stock.
+7. On-screen overlay: ours covers the lower left and right corners of the dash.
+
+Only the W900 was run. Other trucks use the same clip names and go through the same code, untested.
 
 ## Assumptions not yet checked against the game
 
@@ -140,8 +209,8 @@ Interior view:
 | Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
 | Contact shadow | the truck casts no shadow on the ground |
 | Mirrors | `eut2.reflective` mirror faces are black; there is no mirror pass |
-| Gauges, dashboard screen, GPS | the placeholder textures show; no needles, no UI |
-| Animated interior | `animated_model` (steering column, sticks, pedals) is skinned; not drawn |
+| Dashboard screen, GPS | drawn dark; no UI on them |
+| Gauge values | fuel, air, temperatures, oil and battery are fixed placeholders; turn signal and high-beam lamps are not driven; faces are not backlit |
 | Trailer cables | the model looks for a `trlr_cables` locator; the chassis has `trlr_cables1` |
 | Cabin suspension, `tire_shift`, fake shadow | not read |
 | Driver, plates, the player's own accessories | the default set of the chassis is always used |

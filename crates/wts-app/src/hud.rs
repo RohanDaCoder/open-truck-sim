@@ -23,7 +23,7 @@
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -44,6 +44,22 @@ pub const NOTICE_BYTES: usize = 96;
 
 static SHOW_HELP: AtomicBool = AtomicBool::new(true);
 static SHOW_TIMES: AtomicBool = AtomicBool::new(false);
+/// `--no-hud`: no overlay at all.
+static HIDE: AtomicBool = AtomicBool::new(false);
+/// The world clock's hour as `f32` bits (a NaN while the clock is off), and whether the truck's lights are on.
+static WORLD_HOURS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+static WORLD_LIGHTS: AtomicBool = AtomicBool::new(false);
+
+/// `--no-hud`: the overlay draws nothing, for clean pictures. Call before [`Hud::new`].
+pub fn hide(on: bool) {
+    HIDE.store(on, Ordering::Relaxed);
+}
+
+/// Once a frame: the world clock's hour (none while it is off) and the truck's lights, for the route advisor.
+pub fn world(hours: Option<f32>, lights: bool) {
+    WORLD_HOURS.store(hours.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+    WORLD_LIGHTS.store(lights, Ordering::Relaxed);
+}
 
 struct Notices {
     lines: [TextBuf<NOTICE_BYTES>; NOTICE_CAPACITY],
@@ -134,8 +150,12 @@ pub fn key(code: KeyCode) {
     }
 }
 
-const HELP_1: &str = "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake    R reset";
-const HELP_2: &str = "M map    F5 map zoom    F1 this help    F3 frame time    F12 picture    Esc quit";
+const HELP: [&str; 4] = [
+    "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake",
+    "R reset    H couple trailer    L lights    F2 next city    M map    F5 map zoom",
+    "T/G clock +/- 30 min    Y clock runs, stops    F4 collision view",
+    "F1 this help    F3 frame time    F12 picture    Esc quit",
+];
 
 const TEXT: [u8; 4] = [240, 242, 245, 255];
 const DIM: [u8; 4] = [176, 182, 192, 255];
@@ -188,7 +208,7 @@ impl Hud {
     /// `window` is the window's size in pixels; `game` the game folder (ETS2 gets km/h).
     pub fn new(r: &mut Renderer, window: (u32, u32), spec: &TruckSpec, game: &Path, vfs: &Arc<Vfs>, graph: &Graph, at: [f64; 3]) -> Hud {
         let mode = std::env::var("OTS_HUD").unwrap_or_default();
-        if mode == "0" {
+        if mode == "0" || HIDE.load(Ordering::Relaxed) {
             return Hud { inner: None };
         }
         if mode == "all" {
@@ -207,8 +227,15 @@ impl Hud {
         let rpm_limit = spec.engine.rpm_limit.max(500.0);
         let adviser = match Adviser::new(vfs, game, &mut overlay, r, graph, rpm_limit, metric) {
             Ok(mut a) => {
-                if mode == "map" {
+                a.lamp_test = mode == "all";
+                // `OTS_HUD=map` opens the world map; `map:EAST,SOUTH,SCALE` also moves it that many
+                // metres from the truck and sets the metres per design unit (pictures of a pan and zoom).
+                if let Some(rest) = mode.strip_prefix("map") {
                     a.open_map(at);
+                    let mut n = rest.trim_start_matches(':').split(',').filter_map(|v| v.trim().parse::<f64>().ok());
+                    if let (Some(east), Some(south), Some(scale)) = (n.next(), n.next(), n.next()) {
+                        a.place_map(east, south, scale.clamp(1.0, 400.0));
+                    }
                 }
                 Some(a)
             }
@@ -310,6 +337,8 @@ impl Inner {
         let mut map_open = false;
         let stock = self.adviser.is_some();
         if let Some(a) = self.adviser.as_mut() {
+            let hours = f32::from_bits(WORLD_HOURS.load(Ordering::Relaxed));
+            a.set_world((!hours.is_nan()).then_some(hours), WORLD_LIGHTS.load(Ordering::Relaxed));
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
@@ -430,44 +459,33 @@ impl Inner {
             o.text(SMALL, x, ty, DIM, " ms");
             readout = (pad + labels + 5.0 * cell + 2.0 * m, pad + small + px(12.0));
         }
+        // ---- the key help: top left over the game's tachometer, bottom left beside the plain dashboard
+        let help_w = HELP.iter().map(|l| o.text_width(SMALL, l)).fold(0.0, f32::max) + 2.0 * m;
+        let help_h = HELP.len() as f32 * (small + px(4.0)) + px(8.0);
+        let help_y = match (stock, readout.1 > 0.0) {
+            (true, true) => readout.1 + px(8.0),
+            (true, false) => pad,
+            (false, _) => h - pad - help_h,
+        };
+        let help = SHOW_HELP.load(Ordering::Relaxed) && !map_open;
+        if help {
+            o.rect(pad, help_y, help_w, help_h, if stock { [8, 10, 14, 150] } else { PANEL });
+            for (i, line) in HELP.iter().enumerate() {
+                o.text(SMALL, pad + m, help_y + px(6.0) + i as f32 * (small + px(4.0)), if i == 0 { TEXT } else { DIM }, line);
+            }
+        }
+        // What the notice keeps clear of at the top left: the readout, and the help under it.
+        let taken = if help && stock { (readout.0.max(pad + help_w), help_y + help_h) } else { readout };
         if self.notice_left > 0.0 {
             let fade = (self.notice_left / 0.4).clamp(0.0, 1.0) as f32;
             let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (f32::from(c[3]) * fade) as u8];
             let tw = o.text_width(MEDIUM, self.notice.as_str());
             let (bw, bh) = (tw + 2.0 * m, medium + px(12.0));
             let bx = ((w - bw) * 0.5).round();
-            // Under the frame-time readout when the two would touch.
-            let by = if bx < readout.0 + px(8.0) { readout.1 + px(8.0) } else { pad };
+            // Under the readout and the help when it would touch them.
+            let by = if bx < taken.0 + px(8.0) { taken.1 + px(8.0) } else { pad };
             o.rect(bx, by, bw, bh, alpha(PANEL));
             o.text(MEDIUM, bx + m, by + px(6.0), alpha(TEXT), self.notice.as_str());
-        }
-
-        // ---- the key help, bottom left: one line when it fits beside the dashboard
-        if SHOW_HELP.load(Ordering::Relaxed) && stock && !map_open {
-            // The tachometer has the bottom left: the help goes under the readout, top left.
-            let by = if readout.1 > 0.0 { readout.1 + px(8.0) } else { pad };
-            let tw = o.text_width(SMALL, HELP_1).max(o.text_width(SMALL, HELP_2));
-            o.rect(pad, by, tw + 2.0 * m, 2.0 * small + px(16.0), [8, 10, 14, 150]);
-            o.text(SMALL, pad + m, by + px(6.0), TEXT, HELP_1);
-            o.text(SMALL, pad + m, by + px(10.0) + small, DIM, HELP_2);
-        } else if SHOW_HELP.load(Ordering::Relaxed) && !map_open {
-            let room = x0 - pad - pad - 2.0 * m;
-            let gap = "      ";
-            let one = o.text_width(SMALL, HELP_1) + o.text_width(SMALL, gap) + o.text_width(SMALL, HELP_2);
-            if one <= room {
-                let by = h - pad - small - px(12.0);
-                o.rect(pad, by, one + 2.0 * m, small + px(12.0), PANEL);
-                let end = o.text(SMALL, pad + m, by + px(6.0), TEXT, HELP_1);
-                let end = o.text(SMALL, end, by + px(6.0), TEXT, gap);
-                o.text(SMALL, end, by + px(6.0), DIM, HELP_2);
-            } else {
-                let tw = o.text_width(SMALL, HELP_1).max(o.text_width(SMALL, HELP_2));
-                let bh = 2.0 * small + px(16.0);
-                let by = h - pad - bh;
-                o.rect(pad, by, tw + 2.0 * m, bh, PANEL);
-                o.text(SMALL, pad + m, by + px(6.0), TEXT, HELP_1);
-                o.text(SMALL, pad + m, by + px(10.0) + small, DIM, HELP_2);
-            }
         }
     }
 }

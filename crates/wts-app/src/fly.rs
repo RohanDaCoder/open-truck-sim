@@ -747,6 +747,8 @@ struct Flight {
     garbage: Vec<Garbage>,
     need: Vec<SectorId>,
     worst_update_ms: f64,
+    /// Small plants around the camera (see `detail_ring.rs`).
+    ring: detail_ring::Ring,
 }
 
 impl Flight {
@@ -826,6 +828,7 @@ impl Flight {
         if stale {
             self.trash.signal.notify_one();
         }
+        self.detail_ring(cam)?;
         Ok(())
     }
 
@@ -1043,6 +1046,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        ring: detail_ring::Ring::new(),
     };
 
     // ---- start-up: stand at the route start until everything around it is drawn
@@ -1442,6 +1446,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
 }
 
 /// `ots play` builds on the streaming code above (a child module, so it can use it as it is).
+#[path = "detail_ring.rs"]
+mod detail_ring;
 #[path = "play.rs"]
 pub(crate) mod play;
 

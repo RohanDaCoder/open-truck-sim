@@ -110,6 +110,7 @@ Before calling any render or screenshot good:
 ## Git
 
 - Commit regularly (owner 12-05): a small commit at every working step and before every report.
+  Pushing is done only by the coordinator, through `just publish` (never `git push origin main`).
   Push only when the owner asks.
 - Commits use the `finalpantasy` handle and its noreply email, already set in this repo's
   git config.

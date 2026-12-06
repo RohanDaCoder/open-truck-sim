@@ -11,6 +11,7 @@
 //! - Map sectors come from `rw_scsmap` (re-exported as [`map`]), `.sii`
 //!   units and prefab descriptors from `rw_catalog` ([`sii`], [`ppd`]).
 
+pub mod anim;
 pub mod collision;
 pub mod defs;
 pub mod locator;

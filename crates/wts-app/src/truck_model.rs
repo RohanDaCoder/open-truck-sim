@@ -243,9 +243,6 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             ("accessory_interior_data", _) => {
                 add("model", variant.clone(), look.clone(), Place::Locator("interior".into()), When::Inside);
                 add("ext_model", key("ext_variant", &variant), key("ext_look", &look), Place::Locator("ext_interior".into()), When::Outside);
-                if u.get("animated_model").is_some() {
-                    notes.push(format!("{source}: animated_model not drawn (skinned: steering column, sticks, pedals)"));
-                }
                 head = Some(source.clone());
             }
             ("accessory_paint_job_data", _) => {
@@ -392,7 +389,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -415,6 +412,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
     }
 
+    // Cab instruments hook (cab_anim.rs): the interior's animated model, cut by bone, in the same chunk.
+    out.cab = set.units.get("interior").and_then(|(_, u)| super::cab_anim::load(vfs, jobs, u, locators.get("interior").copied(), paint, &mut chunk));
+
     // ---- the driver's head: the interior model's origin, moved by the camera's head_offset
     let camera_name = data.get("interior_camera").map_or("", str::trim).to_string();
     let (mut offset, mut fov_h, mut pitch) = (Vec3::ZERO, 70.0f32, 0.0f32);
@@ -436,6 +436,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // chase camera's 70 matched the game at 55 vertical at the compare spot).
     out.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees();
     out.pitch_down = -pitch;
+    if let Some(c) = &out.cab {
+        c.test_camera(&mut out.eye, &mut out.fov, &mut out.pitch_down); // cab instruments hook: OTS_CAB_TEST close-up camera
+    }
 
     println!(
         "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
@@ -500,7 +503,10 @@ impl Materials {
         let effect = file.as_ref().map_or_else(|| "(unreadable)".into(), |m| m.effect.clone());
         let has = |part: &str| effect.split('.').any(|p| p == part);
         let (glass, painted, lamp) = (has("glass"), has("truckpaint"), has("lamp"));
-        let tint = if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        // The dash computer and GPS screens bind a placeholder picture ("DASHBOARD", "GPS") that the
+        // game paints its live UI over. Until that UI is drawn they are dark screens (docs/truck-model.md).
+        let screen = info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj") || t.ends_with("/truck/share/gps.tobj"));
+        let tint = if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
         // What the effect needs beyond `dif.spec` (docs/materials.md sections 3.4, 4.7, 4.17,
         // 4.18 and 4.19; names and attributes from SCS Blender Tools `eut2/*/__init__.py`
         // and the SCS modding wiki's "Supported shaders" page).
@@ -549,7 +555,7 @@ impl Materials {
         *effects.entry(effect).or_default() += 1;
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);

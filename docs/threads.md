@@ -74,7 +74,7 @@ Same binary, `--no-overlap` against the default, in one round each:
 | 2 | Barstow, `--view 0 --size 320x180` | 0.83 / 1.49 | 0.71 / 1.36 | -14% |
 | 2 | Los Angeles, `--view 0 --size 320x180` | 1.24 / 3.41 | 0.98 / 1.76 | -21% |
 | 3 (PC busy with other jobs) | Barstow, default | 2.50 / 11.39 | 2.40 / 8.30 | -4% |
-| 3 (PC busy with other jobs) | Los Angeles, default | V3LAS | V3LA | V3LAD |
+| 3 (PC busy with other jobs) | Los Angeles, default | 6.20 / 10.88 | 4.16 / 5.65 | -33% (noisy round) |
 
 Kept. The gain is the main thread's own 0.1 to 0.2 ms, which is all there was to overlap.
 
@@ -195,7 +195,7 @@ Everything else is under 0.003 ms.
 - Same simulation run to run: three `--fixed-step` Barstow runs before change 4 (two with overlap,
   one `--no-overlap`) and three after it all print state hash `39f891fd4e2c795f` over 3601 steps.
 - Same obstacle bytes and same ground mesh: `collide_par` and `ground_par` above.
-- Pictures: PICTURES
+- Pictures: with `--fixed-step` the three scripted shots are taken at the same truck pose in every run. The late shot (`chase-brake.png`, world fully loaded) matches between the build before change 4 and the build after it: 9 of 2,073,600 pixels differ by more than 2 levels, 1 by more than 8 (`ots diff`); two runs of one build differ by the same 1 pixel. Overlap against `--no-overlap`: 9 pixels over 2, 1 over 8. The two early shots (`chase.png`, `interior.png`) differ on road and building textures by 3 to 57% of pixels, and two runs of the same build differ from each other just as much (57%): textures are still streaming in at that point and how far they have got depends on wall time. Truck, sky and geometry edges match in those shots. No baseline picture from before change 1 exists at a fixed pose (the flag came with this work); the free-running baseline shots were taken at different poses and cannot be compared pixel by pixel.
 - `just drive-check`: PLAY PASS.
 
 Not checked: other PCs and core counts (8 or fewer cores would show different job-system

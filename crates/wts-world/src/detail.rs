@@ -19,7 +19,10 @@
 //! - a plant is placed at a random point of a ground triangle, turned by a
 //!   random angle, scaled 0.8 to 1.2;
 //! - only the whole-area build grows them, within `max_distance` of the area
-//!   centre (a still's camera). Streamed sectors have none yet;
+//!   centre (a still's camera);
+//! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
+//!   app draws the ones near the camera as one mesh that follows it ([`ring`]),
+//!   rebuilt as the camera moves so the sprites keep facing it;
 //! - not read yet: the per-side and per-quad "no detail vegetation" flags,
 //!   the per-side start and end distance, and `distribution_map_path`.
 //!   Ground on a road surface is left bare instead.
@@ -32,7 +35,10 @@ use wts_formats::vfs::Vfs;
 
 use wts_formats::model::Model;
 
-use crate::build::{Area, Built, MeshClass, RoadIndex};
+use bytemuck::{Pod, Zeroable};
+use wts_cook::CookedMesh;
+
+use crate::build::{Area, Batch, Built, MeshClass, RoadIndex};
 
 /// See the module doc: `density * global density / RATE_DIV` plants per m2.
 const RATE_DIV: f64 = 12_000.0;
@@ -98,11 +104,13 @@ impl DetailDefs {
 }
 
 /// One sprite of a detail model: its level centre in the model, and per
-/// corner the offset across from that centre and the height above the
-/// plant's foot (metres), and the texture coordinate.
-struct Sprite {
+/// corner the offset across from that centre, the height above the plant's
+/// foot (metres) and the texture coordinate (`[across, up, u, v]`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct Sprite {
     centre: [f32; 3],
-    corners: [([f32; 2], [f32; 2]); 4],
+    corners: [[f32; 4]; 4],
 }
 
 /// A detail model as sprites, with its material.
@@ -129,7 +137,7 @@ fn sprites(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
             let at = |k: usize| p.positions[q * 4 + k];
             // Level centre of the quad; each corner keeps its own stored height.
             let centre = [0, 1, 2].map(|a| if a == 1 { 0.0 } else { (0..4).map(|k| at(k)[a]).sum::<f32>() / 4.0 });
-            sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|k| ([p.uv1[q * 4 + k][0], at(k)[1] + p.uv1[q * 4 + k][1]], p.uvs[q * 4 + k])) });
+            sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|k| [p.uv1[q * 4 + k][0], at(k)[1] + p.uv1[q * 4 + k][1], p.uvs[q * 4 + k][0], p.uvs[q * 4 + k][1]]) });
         }
     }
     Some(Sprites { material, sprites })
@@ -144,17 +152,23 @@ fn next(state: &mut u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// The detail plants on the ground triangles of `meshes` within the defs'
-/// draw distance of the centre of `area`, as one mesh, and their number.
-/// Every sprite faces the centre of `area`. The same map always grows the
-/// same plants.
-pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = &'a Built>, roads: &RoadIndex, area: &Area) -> (Built, usize) {
-    let centre = DVec3::from(area.center);
-    let mut out = Built::new(MeshClass::Item, centre);
-    let mut plants = 0usize;
+/// Where the plants grow: calls `emit(position, model path, yaw, scale)` for
+/// every plant on the ground triangles of `meshes`, and stops when it returns
+/// false. `tri` says whether a triangle (corners, longest side) can hold a
+/// wanted plant; `keep` whether a plant is wanted. Both paths (stills and
+/// streamed sectors) place through this, so the same ground mesh grows the
+/// same plants in both: a plant's place, model, turn and size come from a
+/// seed made of its triangle's corners and number, never from `tri` or `keep`.
+fn place<'a>(
+    vfs: &Vfs,
+    defs: &DetailDefs,
+    meshes: impl Iterator<Item = &'a Built>,
+    roads: &RoadIndex,
+    tri: &dyn Fn([DVec3; 3], f64) -> bool,
+    keep: &dyn Fn(DVec3) -> bool,
+    emit: &mut dyn FnMut(DVec3, &str, f64, f64) -> bool,
+) {
     let mut texture_of: HashMap<String, Option<String>> = HashMap::new();
-    let mut model_of: HashMap<String, Option<Sprites>> = HashMap::new();
-    let reach = defs.max_distance.min(area.radius);
     for mesh in meshes {
         for (key, b) in &mesh.batches {
             let mat = key.split('#').next().unwrap_or(key);
@@ -165,11 +179,10 @@ pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<It
                 let p = b.pos[i as usize];
                 mesh.anchor + DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
             };
-            for (t, tri) in b.idx.chunks_exact(3).enumerate() {
-                let (p0, p1, p2) = (at(tri[0]), at(tri[1]), at(tri[2]));
-                let near = |p: DVec3| (p.x - centre.x).hypot(p.z - centre.z);
+            for (t, corners) in b.idx.chunks_exact(3).enumerate() {
+                let (p0, p1, p2) = (at(corners[0]), at(corners[1]), at(corners[2]));
                 let side = p0.distance(p1).max(p1.distance(p2)).max(p2.distance(p0));
-                if near(p0).min(near(p1)).min(near(p2)) > reach + side {
+                if !tri([p0, p1, p2], side) {
                     continue;
                 }
                 let area_m2 = (p1 - p0).cross(p2 - p0).length() * 0.5;
@@ -186,7 +199,7 @@ pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<It
                     let mut pick = next(&mut state) * def.total;
                     let yaw = next(&mut state) * std::f64::consts::TAU;
                     let scale = 0.8 + 0.4 * next(&mut state);
-                    if near(w) > reach || roads.on_road(w) {
+                    if !keep(w) || roads.on_road(w) {
                         continue;
                     }
                     let model = def.models.iter().find(|m| {
@@ -194,35 +207,147 @@ pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<It
                         pick < 0.0
                     });
                     let Some(model) = model.or(def.models.last()) else { continue };
-                    let Some(model) = model_of.entry(model.0.clone()).or_insert_with(|| sprites(vfs, &model.0)) else { continue };
-                    // Across: level, square to the line from the area centre to the plant.
-                    let away = DVec3::new(w.x - centre.x, 0.0, w.z - centre.z).normalize_or(DVec3::X);
-                    let across = DVec3::new(-away.z, 0.0, away.x);
-                    let (sin, cos) = yaw.sin_cos();
-                    // Half up, half toward the viewer: the renderer lights the side of a
-                    // face that looks at the camera, and a plain up normal on a slope above
-                    // the camera would be turned to face down and go dark.
-                    let nrm = (DVec3::Y - away).normalize().as_vec3().to_array();
-                    let batch = out.batches.entry(model.material.clone()).or_default();
-                    for s in &model.sprites {
-                        let c = DVec3::new(f64::from(s.centre[0]), f64::from(s.centre[1]), f64::from(s.centre[2])) * scale;
-                        let c = w + DVec3::new(c.x * cos + c.z * sin, c.y, c.z * cos - c.x * sin);
-                        let base = batch.pos.len() as u32;
-                        for (offset, uv) in s.corners {
-                            let p = c + across * (f64::from(offset[0]) * scale) + DVec3::Y * (f64::from(offset[1]) * scale) - centre;
-                            batch.pos.push([p.x as f32, p.y as f32, p.z as f32]);
-                            batch.nrm.push(nrm);
-                            batch.uv.push(uv);
-                        }
-                        batch.idx.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-                    }
-                    plants += 1;
-                    if plants >= MAX_DETAIL {
-                        return (out, plants);
+                    if !emit(w, &model.0, yaw, scale) {
+                        return;
                     }
                 }
             }
         }
     }
+}
+
+/// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
+/// (level, square to the line from the viewer to the plant). Positions are
+/// stored from `anchor`.
+fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, viewer: DVec3, anchor: DVec3) {
+    let away = DVec3::new(w.x - viewer.x, 0.0, w.z - viewer.z).normalize_or(DVec3::X);
+    let across = DVec3::new(-away.z, 0.0, away.x);
+    let (sin, cos) = yaw.sin_cos();
+    // Half up, half toward the viewer: the renderer lights the side of a
+    // face that looks at the camera, and a plain up normal on a slope above
+    // the camera would be turned to face down and go dark.
+    let nrm = (DVec3::Y - away).normalize().as_vec3().to_array();
+    for s in sprites {
+        let c = DVec3::new(f64::from(s.centre[0]), f64::from(s.centre[1]), f64::from(s.centre[2])) * scale;
+        let c = w + DVec3::new(c.x * cos + c.z * sin, c.y, c.z * cos - c.x * sin);
+        let base = batch.pos.len() as u32;
+        for k in s.corners {
+            let p = c + across * (f64::from(k[0]) * scale) + DVec3::Y * (f64::from(k[1]) * scale) - anchor;
+            batch.pos.push([p.x as f32, p.y as f32, p.z as f32]);
+            batch.nrm.push(nrm);
+            batch.uv.push([k[2], k[3]]);
+        }
+        batch.idx.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+    }
+}
+
+/// The detail plants on the ground triangles of `meshes` within the defs'
+/// draw distance of the centre of `area`, as one mesh, and their number.
+/// Every sprite faces the centre of `area`. The same map always grows the
+/// same plants.
+pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = &'a Built>, roads: &RoadIndex, area: &Area) -> (Built, usize) {
+    let centre = DVec3::from(area.center);
+    let mut out = Built::new(MeshClass::Item, centre);
+    let mut plants = 0usize;
+    let mut model_of: HashMap<String, Option<Sprites>> = HashMap::new();
+    let reach = defs.max_distance.min(area.radius);
+    let near = |p: DVec3| (p.x - centre.x).hypot(p.z - centre.z);
+    place(vfs, defs, meshes, roads, &|p, side| near(p[0]).min(near(p[1])).min(near(p[2])) <= reach + side, &|w| near(w) <= reach, &mut |w, model, yaw, scale| {
+        let Some(model) = model_of.entry(model.to_string()).or_insert_with(|| sprites(vfs, model)) else { return true };
+        face(out.batches.entry(model.material.clone()).or_default(), &model.sprites, w, yaw, scale, centre, centre);
+        plants += 1;
+        plants < MAX_DETAIL
+    });
     (out, plants)
+}
+
+/// Cap on the plants one sector keeps.
+pub const MAX_SECTOR_DETAIL: usize = 1_000_000;
+
+/// One plant of a sector: its foot from the sector origin, its turn
+/// (radians), its size and its model (an index into the set's models).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct Plant {
+    pub local: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+    pub model: u32,
+}
+
+/// The detail plants of one streamed sector: where each grows and what its
+/// model looks like. The game draws these around the camera only, so a sector
+/// keeps the list and the app draws the ones near the camera ([`ring`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailSet {
+    /// Per model: its material.
+    pub(crate) materials: Vec<String>,
+    /// Per model: first sprite and number of sprites in `sprites`.
+    pub(crate) ranges: Vec<[u32; 2]>,
+    pub(crate) sprites: Vec<Sprite>,
+    pub plants: Vec<Plant>,
+    /// Draw distance around the camera, metres.
+    pub reach: f32,
+}
+
+impl DetailSet {
+    pub(crate) fn bytes(&self) -> usize {
+        use std::mem::size_of_val as s;
+        s(&self.plants[..]) + s(&self.sprites[..]) + s(&self.ranges[..]) + self.materials.iter().map(|m| m.len() + 24).sum::<usize>()
+    }
+}
+
+/// The plants of a sector whose minimum corner is `origin`: every plant
+/// `holds` accepts, placed exactly as [`scatter`] places them.
+pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = &'a Built>, roads: &RoadIndex, origin: DVec3, holds: &dyn Fn(DVec3) -> bool) -> DetailSet {
+    let mut set = DetailSet { reach: defs.max_distance as f32, ..Default::default() };
+    let mut model_of: HashMap<String, Option<u32>> = HashMap::new();
+    let (mut materials, mut ranges, mut all, mut plants) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    place(vfs, defs, meshes, roads, &|_, _| true, holds, &mut |w, model, yaw, scale| {
+        let id = model_of.entry(model.to_string()).or_insert_with(|| {
+            let s = sprites(vfs, model)?;
+            materials.push(s.material);
+            ranges.push([all.len() as u32, s.sprites.len() as u32]);
+            all.extend(s.sprites);
+            Some(ranges.len() as u32 - 1)
+        });
+        let Some(model) = *id else { return true };
+        let p = w - origin;
+        plants.push(Plant { local: [p.x as f32, p.y as f32, p.z as f32], yaw: yaw as f32, scale: scale as f32, model });
+        plants.len() < MAX_SECTOR_DETAIL
+    });
+    (set.materials, set.ranges, set.sprites, set.plants) = (materials, ranges, all, plants);
+    set
+}
+
+/// The plants of `sets` (each with its sector origin) within their draw
+/// distance of `centre`, as one cooked mesh stored from `centre` with every
+/// sprite facing it; the material name of each submesh; and the number of
+/// plants. `None` when there are none. Runs on a job.
+pub fn ring(sets: &[(DVec3, &DetailSet)], centre: DVec3) -> Option<(CookedMesh, Vec<String>, usize)> {
+    wts_trace::zone!("detail ring");
+    let mut out = Built::new(MeshClass::Item, centre);
+    let mut plants = 0usize;
+    for (origin, set) in sets {
+        let reach = f64::from(set.reach);
+        let c = centre - *origin;
+        for p in &set.plants {
+            let (dx, dz) = (f64::from(p.local[0]) - c.x, f64::from(p.local[2]) - c.z);
+            if dx * dx + dz * dz > reach * reach || plants >= MAX_DETAIL {
+                continue;
+            }
+            let Some(&[first, count]) = set.ranges.get(p.model as usize) else { continue };
+            let w = *origin + DVec3::new(f64::from(p.local[0]), f64::from(p.local[1]), f64::from(p.local[2]));
+            let batch = match out.batches.get_mut(&set.materials[p.model as usize]) {
+                Some(b) => b,
+                None => out.batches.entry(set.materials[p.model as usize].clone()).or_default(),
+            };
+            face(batch, &set.sprites[first as usize..][..count as usize], w, f64::from(p.yaw), f64::from(p.scale), centre, centre);
+            plants += 1;
+        }
+    }
+    (plants > 0).then(|| {
+        let (mesh, names) = out.cook();
+        (mesh, names, plants)
+    })
 }

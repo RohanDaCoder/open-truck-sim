@@ -16,7 +16,7 @@
 //! graph.
 //!
 //! Differences from the game's map, on purpose for now: top-down instead of
-//! the tilted 3D view; every road in the "discovered" color; prefabs drawn as
+//! the tilted 3D view; every road in the color of a road not driven yet; prefabs drawn as
 //! their lane curves, not as the filled shapes of their map points; no
 //! background picture, road numbers or icons.
 
@@ -54,10 +54,11 @@ pub struct MapStyle {
 
 impl MapStyle {
     pub fn load(vfs: &Vfs) -> MapStyle {
-        let mut s = MapStyle { road: [255, 188, 32, 255], outline: [0, 0, 0, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0] };
+        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0] };
         for u in wts_formats::defs::units(vfs, "/def/map_data.sii") {
             let color = |k: &str| u.get(k).and_then(hex_color);
-            s.road = color("road_discovered_color").unwrap_or(s.road);
+            // No profile, so no road has been driven: every road is in the color of a new game.
+            s.road = color("road_color").unwrap_or(s.road);
             s.outline = color("outline_color").unwrap_or(s.outline);
             for (i, v) in u.all("zoom_uplift").enumerate().take(8) {
                 s.uplift[i] = v.trim().parse().unwrap_or(s.uplift[i]);
@@ -154,7 +155,7 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
 
 /// Starts the city loader. The list appears in `cities` when it is done.
 pub fn load_cities(vfs: Arc<Vfs>, game: PathBuf, cities: Arc<Mutex<Vec<City>>>) {
-    let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("cities"));
+    let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("cities2"));
     let _ = std::thread::Builder::new().name("ui-cities".into()).spawn(move || {
         let parse = |text: &str| -> Vec<City> {
             text.lines()
@@ -189,7 +190,11 @@ fn write_cache(path: &Path, text: &str) -> std::io::Result<()> {
 fn read_cities(vfs: &Vfs) -> Vec<City> {
     let jobs = wts_jobs::Jobs::new(4);
     let Ok(areas) = wts_nav::build::cities(vfs, &jobs, "") else { return Vec::new() };
-    let names: std::collections::HashMap<String, String> = wts_formats::defs::units(vfs, "/def/city.sii").into_iter().filter_map(|u| Some((u.short_name().to_string(), u.get("city_name")?.to_string()))).collect();
+    // `/def/city.sii` and every `/def/city.<dlc>.sii` (each includes one file per city).
+    let names: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city").into_iter().filter_map(|(token, u)| Some((token, u.get("city_name")?.to_string()))).collect();
+    if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") {
+        println!("ots ui: {} city names, {} city areas", names.len(), areas.len());
+    }
     let mut out: Vec<(String, f64, f64, f64)> = Vec::new();
     for (token, p) in areas {
         match out.last_mut().filter(|c| c.0 == token) {
@@ -238,25 +243,25 @@ impl MapData {
         let t = step.min(MINI_STEPS - 1) as f32 / (MINI_STEPS - 1) as f32;
         let across = (self.style.uplift[2] * (self.style.uplift[3] / self.style.uplift[2]).powf(t)) * 0.5;
         let zoom = rect[2] / across;
-        let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.68];
+        // The truck sits in the middle of the map, as in stock.
+        let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
         let mut view = LineView {
             clip: rect,
             origin,
             center: [pos[0] as f32, pos[2] as f32],
             turn: heading_up(forward[0], forward[1]),
             zoom,
-            width_scale: (self.style.road_factor[2] + (self.style.road_factor[3] - self.style.road_factor[2]) * t) * 0.6,
+            // The game's own factors: at the close zoom a five-lane road comes out as wide as in a stock picture.
+            width_scale: self.style.road_factor[2] + (self.style.road_factor[3] - self.style.road_factor[2]) * t,
             min_half_px: 1.0 * u,
             grow_px: (1.2 * u).max(1.0),
             over: [self.style.outline[0], self.style.outline[1], self.style.outline[2], 255],
         };
         let reach = f64::from((rect[2] * rect[2] + rect[3] * rect[3]).sqrt() / zoom) + 60.0;
-        // Every outline first, then every road, so lanes side by side share one outline.
-        for pass in 0..2 {
-            if pass == 1 {
-                view.grow_px = 0.0;
-                view.over = [0; 4];
-            }
+        // Stock fills its roads in one flat color with no outline: lanes and junction curves side by side read as one band.
+        view.grow_px = 0.0;
+        view.over = [0; 4];
+        {
             for s in &self.sectors {
                 let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
                 let dx = (x0 - pos[0]).max(pos[0] - x0 - SECTOR_SIZE).max(0.0);
@@ -267,7 +272,7 @@ impl MapData {
             }
         }
         if let Some(img) = arrow {
-            let size = 44.0 * u;
+            let size = 41.0 * u;
             turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size], 0.0);
         }
     }
@@ -298,6 +303,12 @@ impl WorldMap {
                 self.placed = true;
             }
         }
+    }
+
+    /// Moves the view `east` and `south` metres and sets the scale (for pictures).
+    pub fn place(&mut self, east: f64, south: f64, scale: f64) {
+        self.center = [self.center[0] + east, self.center[1] + south];
+        self.scale = scale;
     }
 
     /// Pans by a drag in pixels and zooms by wheel steps around the cursor.
@@ -376,9 +387,10 @@ impl WorldMap {
             let line = font.vert_span * px;
             // Names that would sit on a name already placed are left out.
             let mut placed = [[0.0f32; 4]; 160];
+            let mut which = [0u16; 160];
             let mut n = 0;
             if let Ok(cities) = data.cities.try_lock() {
-                for c in cities.iter() {
+                for (i, c) in cities.iter().enumerate().take(usize::from(u16::MAX)) {
                     let p = to_px(f64::from(c.x), f64::from(c.z));
                     if p[0] < -100.0 || p[1] < -30.0 || p[0] > w + 100.0 || p[1] > h + 30.0 {
                         continue;
@@ -388,15 +400,20 @@ impl WorldMap {
                     if placed[..n].iter().any(|q| r[0] < q[0] + q[2] && q[0] < r[0] + r[2] && r[1] < q[1] + q[3] && q[1] < r[1] + r[3]) {
                         continue;
                     }
-                    if n < placed.len() {
-                        placed[n] = r;
-                        n += 1;
+                    if n == placed.len() {
+                        break;
                     }
+                    placed[n] = r;
+                    which[n] = i as u16;
+                    n += 1;
                     let d = (3.0 * u).round();
                     o.rect(p[0] - d - u, p[1] - d - u, 2.0 * (d + u), 2.0 * (d + u), [0, 0, 0, 255]);
                     o.rect(p[0] - d, p[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
                     o.rect(r[0], r[1], r[2], r[3], [20, 22, 26, 170]);
-                    font.draw(o, r[0] + 4.0 * u, r[1], px, [255, 255, 255, 255], &c.name);
+                }
+                // The names after every box: one batch of boxes and one of text, not two for each city.
+                for (r, i) in placed[..n].iter().zip(which) {
+                    font.draw(o, r[0] + 4.0 * u, r[1], px, [255, 255, 255, 255], &cities[usize::from(i)].name);
                 }
             }
             let hint = "World map    drag: move    wheel or PageUp / PageDown: zoom    M: close";

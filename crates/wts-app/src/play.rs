@@ -76,13 +76,17 @@ use super::{Assets, FOV, Flight, HEIGHT, Handoff, LOAD_RADIUS, RESERVE_BASE, RES
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
-mod start;
+pub(crate) mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
+#[path = "traffic.rs"]
+mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]
 mod collide_view; // collision hook
 #[path = "trailer_model.rs"]
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
+#[path = "cab_anim.rs"]
+pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -125,8 +129,8 @@ keyboard.pedal_rate = 3.0
 
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
-         [--cook DIR] [--sector-cache DIR] [--boxes] [--orbit DEG]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
+         [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
 
@@ -156,11 +160,13 @@ Keyboard                         Gamepad
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
+--traffic  AI cars and trucks on the lanes near the truck, and lit traffic lights (docs/traffic.md).
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
 --route-follow   with --script: plans a route to another city (--to CITY, else the nearest one at least
            12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
+--no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
 ";
@@ -245,6 +251,8 @@ struct TruckDraw {
     inside: Vec<(usize, Vec3, Mat3)>,
     /// The steering wheel in the cab (drawn from the driver's seat): it turns about its own Z.
     steering_wheel: Option<(usize, Vec3, Mat3)>,
+    /// Cab instruments hook: the interior's needles, lamps and sticks.
+    cab: Option<cab_anim::Cab>,
     /// The driver's eye in the chassis frame, the interior camera's vertical angle and its pitch down, degrees.
     eye: Vec3,
     fov: f32,
@@ -301,7 +309,7 @@ fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
             wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
+    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -839,7 +847,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
     let overlap = !flag(&mut args, "--no-overlap"); // threads hook: off = wait for the GPU before the dashboard and present, as before
     let boxes = flag(&mut args, "--boxes");
+    let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
     let with_trailer = flag(&mut args, "--trailer");
+    crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
     let cargo_kg: f32 = take(&mut args, "--cargo-kg").map(|s| s.parse()).transpose().context("--cargo-kg")?.unwrap_or(0.0);
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
@@ -926,7 +936,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("definitions");
     let io = Io::new(&jobs, 0);
     let store_index = cook.join("index.wtsi");
-    let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &c.map, &sector_cache)?;
+    let builder = SectorBuilder::new(vfs.clone(), defs.clone(), &store_index, &jobs, &c.map, &sector_cache)?;
     let mut collide = collide_view::Collide::start(&builder, &vfs, &store_index)?; // collision hook
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig { load_radius: LOAD_RADIUS[view_step as usize], unload_radius: UNLOAD_RADIUS[view_step as usize], budget_bytes: ([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize] * 1073741824.0) as u64, ..StreamConfig::default() };
@@ -967,6 +977,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             g
         }
     };
+    let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
     phases.mark("lane graph");
     let (mut lane, mut heading, lane_distance) = match (city, at) {
         (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
@@ -1103,6 +1114,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        ring: super::detail_ring::Ring::new(),
     };
 
     // ---- the window
@@ -1183,7 +1195,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
-    let TruckDraw { wheels, outside, inside, steering_wheel, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script)?) } else { None }; // traffic hook 3 of 7
+    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
     f.renderer.set_camera_hint(start_eye);
@@ -1311,6 +1324,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0);
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
+        if cab.as_ref().is_some_and(|c| c.test_view) {
+            view_mode = View::Interior; // cab instruments hook: OTS_CAB_TEST=view, for still pictures
+        }
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
         lap(0, &mut part_sum, &mut part_max);
@@ -1431,11 +1447,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let pos = p0 + (p1 - p0) * t;
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
+        if let Some(t) = traffic.as_mut() {
+            t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed); // traffic hook 4 of 7
+        }
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
+        day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
+        crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -1456,6 +1477,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             // Lock to lock is taken as 900 degrees (not read from the game yet).
             let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
             f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
+        }
+
+        // Cab instruments hook: needles, lamps and sticks follow the simulation.
+        if let Some(c) = cab.as_mut() {
+            app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
         }
 
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
@@ -1489,7 +1515,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(2, &mut part_sum, &mut part_max);
         wts_trace::threads::section("play: render");
         // threads hook: the dashboard and the present are built while the GPU draws the frame (docs/threads.md)
-        f.renderer.render_submit(&cam)?;
+        f.renderer.render_submit(traffic.as_mut().and_then(|t| t.camera()).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
         let early = if overlap { None } else { Some(f.renderer.render_finish()?) };
         lap(3, &mut part_sum, &mut part_max);
         wts_trace::threads::section("play: hud");
@@ -1573,6 +1599,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
             skip_frame = true;
         }
+        if let Some(name) = traffic.as_mut().and_then(|t| t.shot_due()) {
+            save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // traffic hook 6 of 7
+            skip_frame = true;
+        }
         let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
             let name = if script { ["chase.png", "interior.png", "chase-brake.png", "uncoupled.png"][shots_taken.min(3) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
@@ -1633,6 +1663,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         eprintln!("ots play: the city was not remembered: {e:#}");
     }
     let mut failures: Vec<String> = Vec::new();
+    if let Some(t) = traffic.as_mut() {
+        t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
+    }
     if script {
         if up.y < 0.95 {
             failures.push(format!("the truck is not upright (up.y {:.3})", up.y));

@@ -13,6 +13,7 @@
 //! signals, beams, and every lamp but the parking brake. Fuel shows a full
 //! bar (no fuel simulation yet).
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,8 @@ enum Kind {
     /// Markup with the unit's own `|`-separated value as arguments.
     Text(Markup, Vec<String>),
     Map,
+    /// An indicator of the tachometer's bottom row: the button template's normal and lit looks.
+    Lamp(Markup, Markup),
     Needle { img: Img, angles: [f32; 2], values: [f32; 2], reference: [f32; 2] },
 }
 
@@ -78,29 +81,53 @@ pub struct Adviser {
     /// The dial ends at this engine speed.
     rpm_scale: f32,
     zoom_step: usize,
-    /// Minutes of game time since Monday 0:00.
-    clock_min: f64,
+    /// The world clock's hour (`daynight.rs`); none while the light stands at the fixed frame's hour.
+    hours: Option<f32>,
+    /// Days since Monday, counted from the clock passing midnight, and the hour last shown.
+    day: u32,
+    last_hours: f32,
+    /// The truck's lights are on (the low beam lamp).
+    lights: bool,
+    /// `OTS_HUD=all`: the parking brake lamp is drawn whatever the brake does (pictures).
+    pub lamp_test: bool,
     /// The speed limit shown, and seconds since the lane under the truck was looked up.
     limit: u32,
     limit_age: f64,
 }
+
+/// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
+const FIXED_HOUR: f32 = 13.0;
 
 /// How opaque the panels are, 0 to 255: measured from a stock picture.
 const PANEL_ALPHA: u8 = 158;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
-const HIDDEN: [i32; 12] = [1770, 1108, 1104, 1103, 1107, 1106, 1200, 2406, 2311, 2312, 2313, 2110];
+const HIDDEN: [i32; 11] = [1770, 1108, 1104, 1103, 1107, 1106, 1200, 2311, 2312, 2313, 2110];
 
 impl Adviser {
     pub fn new(vfs: &Arc<Vfs>, game: &Path, o: &mut Overlay, r: &mut Renderer, graph: &Graph, rpm_limit: f32, metric: bool) -> Result<Adviser> {
         let mut assets = Assets::new(vfs)?;
         let mut items = Vec::new();
         let mut dial_label = [-54.5, 22.0];
+        // The indicator looks: `n_pml` is the lamp off, `p_pml` the lamp lit.
+        let buttons: HashMap<String, (String, String)> = wts_formats::defs::units(vfs, "/ui/template/button.sii")
+            .into_iter()
+            .filter_map(|u| Some((super::header(&u).1, (u.get("n_pml")?.to_string(), u.get("p_pml")?.to_string()))))
+            .filter(|(name, _)| name.starts_with("btn.adv_"))
+            .collect();
         let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
         for (path, widget, groups) in roots {
             let script = Script::load(vfs, path)?;
             let electric = script.by_id(2200).map(|e| e.name.clone());
+            // The script is laid out with the time-to-destination row (1200) under the map. Without a
+            // route stock hides the row and the map reaches the panel's bottom, with the margin it has
+            // at the sides; the zoom key (group 1400) sits in the map's corner and moves down with it.
+            let grow = match (script.by_id(1001), script.by_id(1700)) {
+                (Some(panel), Some(map)) if widget == Widget::Gps => (map.coords[3] - panel.coords[3] - (map.coords[0] - panel.coords[0])).max(0.0),
+                _ => 0.0,
+            };
+            let zoom_group = script.by_id(1400).map(|e| e.name.clone());
             let pivot = script.by_id(2101).map(|e| [(e.coords[0] + e.coords[1]) * 0.5, (e.coords[2] + e.coords[3]) * 0.5]);
             if let (Some(p), Some(label)) = (pivot, script.by_id(2180)) {
                 dial_label = [(label.coords[0] + label.coords[1]) * 0.5 - p[0], p[1] - (label.coords[2] + label.coords[3]) * 0.5];
@@ -130,8 +157,14 @@ impl Adviser {
                         }
                     }
                     "ui::text" => match e.unit.get("text") {
+                        // The pump icon beside the fuel bar: the script holds its low-fuel look (red); with fuel in the tank stock shows it in the text color.
+                        Some(text) if e.id == 2406 => Kind::Text(assets.compile(vfs, o, r, &text.replace("@@clr_red@@", "@@clr_txt@@")), Vec::new()),
                         Some(text) if !text.is_empty() => Kind::Text(assets.compile(vfs, o, r, &text.to_string()), Vec::new()),
                         _ => continue,
+                    },
+                    "ui::button_common" => match buttons.get(e.unit.get("look_template").unwrap_or("")) {
+                        Some((off, on)) => Kind::Lamp(assets.compile(vfs, o, r, off), assets.compile(vfs, o, r, on)),
+                        None => continue,
                     },
                     "ui_map" => Kind::Map,
                     "ui_gauge" => {
@@ -141,7 +174,14 @@ impl Adviser {
                     }
                     _ => continue,
                 };
-                items.push(Item { widget, id: e.id, layer, coords: e.coords, kind });
+                let mut coords = e.coords;
+                if matches!(kind, Kind::Map) {
+                    coords[3] -= grow;
+                } else if zoom_group.as_deref().is_some_and(|g| script.under(e, g)) {
+                    coords[2] -= grow;
+                    coords[3] -= grow;
+                }
+                items.push(Item { widget, id: e.id, layer, coords, kind });
             }
         }
         anyhow::ensure!(items.iter().any(|i| matches!(i.kind, Kind::Map)), "the route advisor script has no map unit");
@@ -159,14 +199,18 @@ impl Adviser {
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // The dial ends at the engine's limit, as the game's does.
         let rpm_scale = rpm_limit.max(500.0);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: 0, clock_min: 10.0 * 60.0, limit: 0, limit_age: f64::INFINITY })
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: 0, hours: None, day: 0, last_hours: FIXED_HOUR, lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY })
     }
 
-    /// Sets the clock the panel shows: minutes of game time since Monday 0:00.
-    /// For the day and night work to call once it is merged.
-    #[allow(dead_code)]
-    pub fn set_clock(&mut self, minutes: f64) {
-        self.clock_min = minutes;
+    /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
+    pub fn set_world(&mut self, hours: Option<f32>, lights: bool) {
+        self.hours = hours;
+        self.lights = lights;
+    }
+
+    /// Moves the open world map: `east` and `south` metres from where it is, at `scale` metres per design unit (for pictures).
+    pub fn place_map(&mut self, east: f64, south: f64, scale: f64) {
+        self.world.place(east, south, scale);
     }
 
     /// Whether the world map is up.
@@ -195,8 +239,15 @@ impl Adviser {
         if input.map_toggle {
             self.world.toggle(s.position);
         }
-        // One real second is about twenty seconds of game time, as in the game.
-        self.clock_min = (self.clock_min + dt * 20.0 / 60.0) % (7.0 * 24.0 * 60.0);
+        // The panel shows the world's own clock, so the hour and the light agree. A jump of
+        // more than half a day is the clock passing midnight (forward, or back with G).
+        let hours = self.hours.unwrap_or(FIXED_HOUR).rem_euclid(24.0);
+        if hours - self.last_hours < -12.0 {
+            self.day = (self.day + 1) % 7;
+        } else if hours - self.last_hours > 12.0 {
+            self.day = (self.day + 6) % 7;
+        }
+        self.last_hours = hours;
         self.limit_age += dt;
         if self.limit_age > 0.25 {
             self.limit_age = 0.0;
@@ -215,15 +266,15 @@ impl Adviser {
         let (factor, unit) = if self.metric { (3.6, "km/h") } else { (2.236_936, "mph") };
         let _ = write!(speed, "{:.0}", (f64::from(s.speed) * factor).abs());
         let _ = write!(limit, "{}", self.limit);
-        let minutes = self.clock_min as u32;
-        let (day, hour, minute) = (minutes / 1440 % 7, minutes / 60 % 24, minutes % 60);
+        let minutes = (hours * 60.0) as u32 % 1440;
+        let (day, hour, minute) = (self.day, minutes / 60, minutes % 60);
         let _ = write!(clock, "{} {}:{minute:02} {}", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][day as usize], if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "am" } else { "pm" });
         match s.gear {
             g if g < 0 => drop(gear.write_str("R")),
             0 => drop(gear.write_str("N")),
             g => drop(write!(gear, "D{g}")),
         }
-        let parking = s.flags & 2 != 0;
+        let parking = s.flags & 2 != 0 || self.lamp_test;
 
         let assets = &self.assets;
         let mut lamp_x = 0.0f32;
@@ -268,11 +319,16 @@ impl Adviser {
                     }
                     assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
                 }
+                Kind::Lamp(off, on) => {
+                    // Only the low beam has a source: turn signals and the high beam stay unlit.
+                    let lit = item.id == 2402 && self.lights;
+                    assets.draw(o, if lit { on } else { off }, &[""; 4], rect, u, 1.0);
+                }
                 Kind::Needle { img, angles, values, reference } => {
                     let pivot = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
-                    let angle = |rpm: f32| (angles[0] + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();|rpm: f32| (angles[0] + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.02)).to_radians();
+                    let angle = |rpm: f32| (angles[0] + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();
                     let _ = values;
-                    // The dial: a mark every 250 rpm and a number every 500, placed like the script's template number.
+                    // The dial: a mark and a number every 500 rpm from 0, as a stock picture shows, placed like the script's template number.
                     let radius = (self.dial_label[0] * self.dial_label[0] + self.dial_label[1] * self.dial_label[1]).sqrt() * u;
                     let mut mark = 0.0;
                     while mark <= self.rpm_scale + 1.0 {
@@ -280,9 +336,7 @@ impl Adviser {
                         if let Some(tick) = &self.tick {
                             needle(o, tick, pivot, [3.0, -65.0], a, u);
                         }
-                        if mark > 0.0
-                            && mark % 500.0 == 0.0
-                            && let Some(font) = self.font_small.map(|f| assets.font(f))
+                        if let Some(font) = self.font_small.map(|f| assets.font(f))
                         {
                             let mut text: TextBuf<4> = TextBuf::new();
                             let _ = write!(text, "{:.0}", mark / 100.0);
@@ -290,7 +344,7 @@ impl Adviser {
                             let at = [pivot[0] - a.sin() * radius, pivot[1] + a.cos() * radius];
                             font.draw(o, (at[0] - font.width(px, text.as_str()) * 0.5).round(), (at[1] - font.vert_span * px * 0.5).round(), px, [236, 236, 236, 255], text.as_str());
                         }
-                        mark += 250.0;
+                        mark += 500.0;
                     }
                     needle(o, img, pivot, *reference, angle(s.rpm), u);
                 }
