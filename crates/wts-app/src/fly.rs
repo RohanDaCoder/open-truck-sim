@@ -7,6 +7,9 @@
 //!         [--upload-mib N] [--reserve-scale F] [--max-seconds S] [--deadline S] [--no-shots]
 //!         [--gpu-bend]          curve models and road templates are bent in the vertex stage, not on the CPU
 //!         [--spots m,m,..]      after the flight, a settled shot at each of these route distances (metres)
+//!         [--settle S]          longest wait for a parked spot to go calm (default 30 s)
+//!         [--bend-audit]        check every sector's GPU bend against its CPU bend (positions, normals, bounds, LOD
+//!                               tables) and replay the culling choices of both along the route; slows the load
 //!         [--gpu-times FILE [--gpu-bands] [--gpu-spots m,m,.. [--gpu-frames N] [--gpu-shots DIR]]]
 //! ```
 //!
@@ -58,6 +61,7 @@ use wts_jobs::{Jobs, Priority};
 use wts_render::scene::{MaterialInfo, material_info_of};
 use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
+use wts_world::bent_audit::{BendAudit, CullParams, GroupRecord, Pose};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -247,6 +251,8 @@ struct Assets {
 /// over every chunk job (they run on several workers at once).
 #[derive(Default)]
 struct Generated {
+    /// `--bend-audit`: every package's GPU bend is checked against its CPU bend.
+    bend_audit: Option<BendAuditState>,
     chunks: AtomicU64,
     /// Time inside `decode_mesh` and `gpu_bent`, nanoseconds, and the slowest sector.
     ns: AtomicU64,
@@ -548,6 +554,15 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
             None => map.push(u32::MAX),
         }
     }
+    if let Some(state) = &assets.generated.bend_audit {
+        let fresh = state.lock().unwrap_or_else(|e| e.into_inner()).0.insert((pkg.id.x, pkg.id.z));
+        if fresh {
+            let (audit, records) = pkg.audit_gpu_bent();
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.1.add(&audit);
+            s.2.extend(records);
+        }
+    }
     let g = &assets.generated;
     let t = Instant::now();
     // With --gpu-bend the recipes are not decoded: their pieces go up straight, once.
@@ -601,9 +616,11 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     for i in &pkg.instances {
         chunk.instance(i.local, i.basis);
     }
-    for d in &pkg.draws {
-        if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
-            chunk.draw(mesh, d.submesh, d.instance, d.material);
+    if layout.is_none() {
+        for d in &pkg.draws {
+            if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
+                chunk.draw(mesh, d.submesh, d.instance, d.material);
+            }
         }
     }
     // ADAPTER: wts-world's layout to the renderer's instance slots and draws.
@@ -633,9 +650,18 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
         for group in &b.groups {
             bounds.push(chunk.bend_bounds(mesh_at[group.mesh as usize], group.center));
         }
-        for d in &b.draws {
-            let group = &b.groups[d.group as usize];
-            chunk.draw_bent(&BentDraw {
+        // Draws in the package's order, a bent group in the place of its recipe draw: coplanar
+        // layers that tie in depth (later draw wins) then resolve as on the CPU path.
+        let mut next = 0;
+        for (di, d) in pkg.draws.iter().enumerate() {
+            if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
+                chunk.draw(mesh, d.submesh, d.instance, d.material);
+            }
+            while next < b.draws.len() && b.groups[b.draws[next].group as usize].draw as usize <= di {
+                let d = &b.draws[next];
+                next += 1;
+                let group = &b.groups[d.group as usize];
+                chunk.draw_bent(&BentDraw {
                 mesh: piece_mesh,
                 submesh: d.piece,
                 bounds: bounds[d.group as usize],
@@ -644,8 +670,9 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
                 copies: d.copies,
                 radius: group.radius,
                 batch: d.batch,
-                lods: &d.lods[..d.lod_count as usize],
-            });
+                    lods: &d.lods[..d.lod_count as usize],
+                });
+            }
         }
     }
     chunk
@@ -835,6 +862,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| format!("out/fly/view{view_step}")));
     let no_shots = flag(&mut args, "--no-shots");
     let gpu_bend = flag(&mut args, "--gpu-bend");
+    let bend_audit = flag(&mut args, "--bend-audit");
     let spots: Vec<f64> = take(&mut args, "--spots").map(|a| a.split(',').map(|m| m.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--spots")?.unwrap_or_default();
     let with_bus = flag(&mut args, "--bus");
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
@@ -845,6 +873,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
     let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
     let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(575);
+    // Longest wait for a parked spot to go calm, seconds (a loaded PC needs more than 30).
+    let settle: f64 = take(&mut args, "--settle").and_then(|a| a.parse().ok()).unwrap_or(30.0);
     let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
     let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
     let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
@@ -901,7 +931,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         missing_textures: AtomicU32::new(0),
         missing_materials: AtomicU32::new(0),
         gpu_bend,
-        generated: Generated::default(),
+        generated: Generated { bend_audit: bend_audit.then(Default::default), ..Default::default() },
     });
     let setup_s = since_start(Instant::now());
     wts_trace::load::mark("streamer + loader + store ready");
@@ -1220,7 +1250,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_camera_hint(eye);
         let t = Instant::now();
         let (mut calm, mut frames) = (0u32, 0u32);
-        let cap = 30.0_f64.min(deadline as f64 - 5.0 - os::seconds_since_process_start()).max(1.0);
+        let cap = settle.min(deadline as f64 - 5.0 - os::seconds_since_process_start()).max(1.0);
         while calm < 64 && t.elapsed().as_secs_f64() < cap {
             f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
             f.renderer.render(&cam)?;
@@ -1235,14 +1265,17 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         let stats = f.renderer.frame_stats();
         spot_notes.push(format!(
-            "spot {m:.0} m: eye {:.2?}, {} after {frames} frames; still-frame GPU {gpu_ms:.3} ms; camera draws {}, camera triangles {}, shadow triangles {}",
+            "spot {m:.0} m: eye {:.2?}, {} after {frames} frames; still-frame GPU {gpu_ms:.3} ms; camera draws {}, camera triangles {}, shadow triangles {}; textures {} MiB on the GPU",
             eye,
             if calm >= 64 { "calm" } else { "NOT calm, time ran out" },
             stats.camera_draws(),
             stats.camera_triangles(),
-            stats.shadow_triangles()
+            stats.shadow_triangles(),
+            f.renderer.texture_stats().resident_bytes >> 20
         ));
-        save_shot(&f.jobs, &mut f.renderer, shots.join(format!("spot-{m:.0}m.png")), true)?;
+        // Whole metres keep the old name; a nudged spot (4930.0001) gets its own file.
+        let name = if m.fract() == 0.0 { format!("spot-{m:.0}m.png") } else { format!("spot-{m}m.png") };
+        save_shot(&f.jobs, &mut f.renderer, shots.join(name), true)?;
     }
 
     // ---- the extra shot, reached through streaming
@@ -1368,6 +1401,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         ld(&g.gpu_curves),
         ld(&g.cpu_fallback),
     );
+    if let Some(state) = &f.assets.generated.bend_audit {
+        bend_audit_report(state, &route);
+    }
     for failure in &verdict.failures {
         println!("FAIL: {failure}");
     }
@@ -1384,3 +1420,99 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
 /// `ots play` builds on the streaming code above (a child module, so it can use it as it is).
 #[path = "play.rs"]
 pub(crate) mod play;
+
+/// `--bend-audit`: what the chunk jobs counted (each sector once), printed after
+/// the flight, then the culling shader's choices replayed for both bend paths
+/// along the route, forwards and backwards, at view steps 0, 2 and 4.
+type BendAuditState = Mutex<(std::collections::HashSet<(i32, i32)>, BendAudit, Vec<GroupRecord>)>;
+
+fn bend_audit_report(state: &BendAuditState, route: &Route) {
+    let state = state.lock().unwrap_or_else(|e| e.into_inner());
+    let (a, records) = (&state.1, &state.2);
+    println!(
+        "bend audit: {} sectors, {} recipe submeshes in {} GPU draws, {} vertices",
+        state.0.len(),
+        a.groups,
+        a.draws,
+        a.vertices
+    );
+    println!(
+        "bend audit positions: GPU against CPU at most {:.4} mm apart ({} vertices over 0.1 mm, {} over 1 mm); CPU path from the 64-bit bend at most {:.4} mm, GPU path {:.4} mm",
+        a.pos_gpu_cpu * 1e3,
+        a.pos_over_tenth_mm,
+        a.pos_over_mm,
+        a.pos_cpu_true * 1e3,
+        a.pos_gpu_true * 1e3
+    );
+    println!("bend audit normals: largest difference {:.6} ({} vertices over 1/255)", a.normal_worst, a.normal_over_step);
+    println!(
+        "bend audit draw spheres: {} differ from the CPU draw's; LOD tables that differ {}; GPU-bent vertices outside their sphere {} (worst {:.4} mm), outside by more than the shader's 1 mm {}",
+        a.sphere_differs,
+        a.lods_differ,
+        a.outside_sphere,
+        a.outside_sphere_worst * 1e3,
+        a.outside_padded_sphere
+    );
+    println!(
+        "bend audit task-stage spheres: {} checked over {} vertices; vertices outside {} (worst {:.4} mm); radius {:.2} times the tightest on average",
+        a.task_spheres,
+        a.task_vertices,
+        a.task_outside,
+        a.task_outside_worst * 1e3,
+        a.task_radius_ratio / a.task_spheres.max(1) as f64
+    );
+    // Poses every 2 m, as the flight camera looks; backwards: the same eyes in
+    // reverse order, looking the other way.
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let planes = |fwd: DVec3| {
+        let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, fwd.as_vec3(), glam::Vec3::Y);
+        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(FOV.to_radians(), aspect, 0.1);
+        let vp = proj * view;
+        let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
+        let plane = |p: glam::Vec4| (p / p.truncate().length()).to_array();
+        [plane(r3 + r0), plane(r3 - r0), plane(r3 + r1), plane(r3 - r1), plane(r3 - r2)]
+    };
+    let (mut forwards, mut backwards) = (Vec::new(), Vec::new());
+    let (mut c0, mut c1) = (0usize, 0usize);
+    let mut m = 0.0;
+    while m <= route.length_m {
+        let (p, _) = route.at(m, &mut c0);
+        let (ahead, _) = route.at(m + route.look_ahead_m, &mut c1);
+        let fwd = (DVec3::from(ahead) - DVec3::from(p)).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let eye = [p[0], p[1] + route.camera_height_m, p[2]];
+        forwards.push(Pose { eye, planes: planes(fwd) });
+        backwards.push(Pose { eye, planes: planes(-fwd) });
+        m += 2.0;
+    }
+    backwards.reverse();
+    let proj_scale = HEIGHT as f32 / (2.0 * (FOV.to_radians() * 0.5).tan());
+    // The six replays at once, one thread each; printed in order.
+    let mut jobs = Vec::new();
+    for step in [0usize, 2, 4] {
+        let v = ViewDistance::ALL[step].params();
+        let p = CullParams { proj_scale, lod_pixels: 1.0, object_m: v.object_m, min_pixels: v.min_pixels };
+        for (name, poses) in [("forwards", &forwards), ("backwards", &backwards)] {
+            jobs.push((step, name, poses, p));
+        }
+    }
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = jobs.iter().map(|(_, _, poses, p)| s.spawn(move || wts_world::bent_audit::replay(records, poses, p, 0.001))).collect();
+        handles.into_iter().map(|h| h.join().expect("replay thread")).collect()
+    });
+    {
+        for ((step, name, poses, _), r) in jobs.iter().zip(&results) {
+            println!(
+                "bend audit replay, view step {step}, {name}: {} poses, {} (pose, piece) pairs in reach, {} drawn; LOD differs {}; drawn by the CPU path only {}; by the GPU path only {}; LOD switches CPU {} GPU {}, at a different step {}",
+                poses.len(),
+                r.pairs,
+                r.drawn,
+                r.lod_differs,
+                r.missing,
+                r.extra,
+                r.cpu_switches,
+                r.gpu_switches,
+                r.switch_differs
+            );
+        }
+    }
+}
