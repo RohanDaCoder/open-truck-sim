@@ -72,7 +72,7 @@ use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, Sha
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
-use super::{Assets, FOV, Flight, HEIGHT, Handoff, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
+use super::{Assets, FOV, Flight, HEIGHT, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
@@ -870,6 +870,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
+    let head_start_on = !flag(&mut args, "--no-head-start"); // loading hook 1 of 5 (head_start.rs): off = renderer, window, then the first sector load, as before
     let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
     let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
@@ -912,6 +913,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
+    // Loading hook 2 of 5: the renderer is made on its own thread while the game's files are read.
+    let make_renderer = {
+        let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
+        move || {
+            let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
+            let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
+            let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
+            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
+            Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)
+        }
+    };
+    let (mut renderer_thread, mut make_renderer) = if head_start_on { (Some(head_start::renderer(make_renderer)?), None) } else { (None, Some(make_renderer)) };
     if let Some(other) = spot.as_deref().filter(|s| *s != "barstow") {
         bail!("unknown spot {other}: barstow, or --city NAME, or --at x,y,z");
     }
@@ -978,7 +991,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let streamer = Streamer::new(&index, cfg.clone());
     let mut ground = Ground { world: CollisionWorld::new(), store: Arc::new(wts_cook::open(&store_index)?) };
     ground.world.set_known(builder.sectors());
-    let loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
+    let mut loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
     let assets = Arc::new(Assets {
         store: Store::open(&store_index)?,
         materials: Mutex::new(Default::default()),
@@ -1108,6 +1121,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     phases.mark("start lane, route");
+    // Loading hook 3 of 5: the sectors around the start load, their chunks are prepared and the ground is built from here on.
+    let head = head_start_on.then(|| head_start::HeadStart::begin(&mut loader, &index, &cfg, &jobs, &assets, &ground.store, &ground.world, [lane[0], lane[1] + 4.0, lane[2]], lane));
 
     // ---- sound hook 3 of 4: the device (the game goes on without one), the truck's sound, the sample loader thread.
     // Every stock truck engine is a six; the cylinder count is not in the game's data.
@@ -1118,12 +1133,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let peak_torque = spec.engine.torque_nm.max(1.0);
 
     let view = ViewDistance::from_step(view_step);
-    let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
-    let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
-    let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
-    let config = RenderConfig { view, upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
-    let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
-    let renderer = Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
+    let renderer = match (renderer_thread.take(), make_renderer.take()) {
+        (Some(thread), _) => head_start::join_renderer(thread)?,
+        (None, Some(make)) => make()?,
+        (None, None) => bail!("no renderer"),
+    };
 
     phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
@@ -1153,7 +1167,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         index,
         tracked: std::collections::HashMap::with_capacity(1024),
         generation: 0,
-        prepared: Handoff::new(256),
+        prepared: head.as_ref().map_or_else(|| Handoff::new(256), |h| h.prepared.clone()),
+        early: head.clone(), // loading hook 4 of 5
         trash,
         fresh: Vec::with_capacity(256),
         gone: Vec::with_capacity(256),
@@ -1256,6 +1271,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.stream(start, DVec3::ZERO, 1.0 / 60.0)?;
         f.renderer.flush_uploads()?;
         f.empty_garbage();
+        if let Some(h) = &head {
+            h.hand_ground(&mut ground.world); // loading hook 5 of 5: the ground builds the head start began
+        }
         if start_view.is_none() {
             start_view = ground.view(&f, lane);
         }
@@ -1277,6 +1295,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut spawn = lane;
     if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
         spawn[1] = y + 0.02;
+    }
+    if let Some(h) = &head {
+        h.finish(&mut f.loader);
     }
     phases.mark("world around the start");
     let setup_s = t_setup.elapsed().as_secs_f64();
