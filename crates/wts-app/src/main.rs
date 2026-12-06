@@ -336,6 +336,34 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
             }
         }
+        "find" => {
+            // Every model and prefab of the whole map whose file path holds one of the words.
+            if args.is_empty() {
+                bail!("find WORD [WORD ...]");
+            }
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let all: Vec<&map::SectorName> = index.sectors.iter().collect();
+            let loaded = map::load(&vfs, &jobs, &c.map, &all)?;
+            let mut found = std::collections::BTreeMap::<String, (usize, [f64; 3], f32)>::new();
+            for item in &loaded.items {
+                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                let (path, scale) = match &item.data {
+                    ItemData::Model(m) => (defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.scale.x),
+                    ItemData::Prefab(pf) => (defs.prefabs.get(&pf.head.model.to_string()).and_then(|u| u.get("model_desc")).map_or(pf.head.model.to_string(), str::to_string), 1.0),
+                    _ => continue,
+                };
+                if args.iter().any(|w| path.contains(w.as_str())) {
+                    let e = found.entry(path).or_insert((0, p, scale));
+                    e.0 += 1;
+                }
+            }
+            for (path, (n, p, scale)) in found {
+                println!("{path}  x{n}  first at {:.1} {:.1} {:.1}  scale {scale:.2}", p[0], p[1], p[2]);
+            }
+        }
         "mats" => {
             // Every terrain material token painted within R of a point, with the
             // material it resolves to and how many grids list it.
