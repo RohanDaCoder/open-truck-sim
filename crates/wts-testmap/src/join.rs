@@ -313,6 +313,8 @@ pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Re
     for (cut, shift) in cuts.into_iter().zip(&shifts) {
         joined.reports.push(commit(world, cut, *shift));
     }
+    let cleared = clear_corridor(world, &gaps);
+    eprintln!("cleared {cleared} stock items out of the joining roads' way");
     let mut ids = Ids::new(world);
     let count = ends.len();
     for (i, points) in gaps.iter().enumerate() {
@@ -467,4 +469,72 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
     out.unmatched = (0..n).filter(|&i| ways[i].1.sig != ways[(i + 1) % n].0.sig).count();
     out.closing = found.unwrap_or_else(|| curve(&last, &first, 1.0));
     Some(out)
+}
+
+/// Half the width of the strip kept clear along a joining road, in metres.
+const CLEAR: f64 = 9.0;
+
+/// Takes out the stock scenery a joining road runs through. A road leaves a piece along the
+/// stock road's last direction, but the stock road went on its own way from there, so what stood
+/// beside it (rails, rocks, signs, a strip of terrain) can lie across the new road. Returns the
+/// number of items removed.
+fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
+    // The joining roads' centre lines, a point every 4 m or less.
+    let mut line: Vec<[f64; 2]> = Vec::new();
+    for g in gaps {
+        for w in g.windows(2) {
+            let n = ((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]) / 4.0).ceil().max(1.0) as usize;
+            line.extend((0..=n).map(|k| {
+                let t = k as f64 / n as f64;
+                [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][2] + (w[1][2] - w[0][2]) * t]
+            }));
+        }
+    }
+    // Looked up by 32 m cell.
+    let cell = |p: [f64; 2]| ((p[0] / 32.0).floor() as i64, (p[1] / 32.0).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+    for p in &line {
+        grid.entry(cell(*p)).or_default().push(*p);
+    }
+    let near = |p: [f64; 2]| {
+        let (cx, cz) = cell(p);
+        (-1..=1).any(|dx| (-1..=1).any(|dz| grid.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < CLEAR))))
+    };
+    let mut gone: HashSet<u64> = HashSet::new();
+    for (_, item) in &world.items {
+        let scenery = matches!(
+            item.data,
+            ItemData::Model(_) | ItemData::Buildings(_) | ItemData::Curve(_) | ItemData::Sign(_) | ItemData::Terrain(_) | ItemData::BezierPatch(_) | ItemData::Compound(_) | ItemData::Hookup(_) | ItemData::Mover(_) | ItemData::Walker(_) | ItemData::AnimatedModel(_) | ItemData::Hinge(_)
+        );
+        if !scenery {
+            continue;
+        }
+        let at: Vec<[f64; 2]> = item.data.node_uids().iter().filter_map(|u| world.nodes.get(u)).map(|n| [node_pos(n)[0], node_pos(n)[2]]).collect();
+        // Its nodes, and the straight lines between them: a rail or a terrain strip runs from node to node.
+        let hit = at.iter().any(|p| near(*p))
+            || at.windows(2).any(|w| {
+                let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / 4.0).ceil().max(1.0) as usize;
+                (1..n).any(|k| {
+                    let t = k as f64 / n as f64;
+                    near([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])
+                })
+            });
+        if hit {
+            gone.insert(item.header.uid);
+        }
+    }
+    world.items.retain(|(_, i)| !gone.contains(&i.header.uid));
+    for (_, item) in &mut world.items {
+        match &mut item.data {
+            ItemData::FarModel(f) => f.child_uids.retain(|u| !gone.contains(u)),
+            ItemData::VisibilityArea(v) => v.child_uids.retain(|u| !gone.contains(u)),
+            _ => {}
+        }
+    }
+    world.vis_children.retain(|u| !gone.contains(u));
+    for uid in &gone {
+        world.data.remove(uid);
+        world.layer.remove(uid);
+    }
+    gone.len()
 }
