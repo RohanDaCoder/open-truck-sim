@@ -10,6 +10,7 @@ anyhow = { workspace = true }
 ash = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
+fontdue = "0.9"
 gpu-allocator = { workspace = true }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }

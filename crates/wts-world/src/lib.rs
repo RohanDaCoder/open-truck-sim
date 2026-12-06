@@ -6,6 +6,7 @@
 //!   jobs, cached on disk, fed to `wts_stream::Streamer` (streaming).
 
 pub mod bent;
+pub mod bent_audit;
 pub mod bent_gpu;
 pub mod build;
 pub mod collide;
