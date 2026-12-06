@@ -39,6 +39,7 @@ const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
 const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
+const uint MAT_CABGLOW = 128u; // glow that follows the vehicle light switch (dashboard backlight)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
@@ -77,6 +78,11 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 spot_right[2]; // xyz right; w tangent of the half angle up and down
     vec4 spot_col[2];   // rgb diffuse colour; w specular over diffuse
     vec4 lamp_fill;     // rgb added to the ambient light on surfaces at night (stands in for street lamp pools)
+    uvec4 lamp_n;       // x: map lights in use (0 by day)
+    vec4 lamp_pos[64];  // map lights (street lamps): xyz relative to the camera; w range (m)
+    vec4 lamp_col[64];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
+    vec4 lamp_dir[64];  // xyz direction of the cone; w cosine of the half inner angle
+    vec4 lamp_amb[64];  // rgb colour sent all round; w cut range: full strength out to it (m)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };

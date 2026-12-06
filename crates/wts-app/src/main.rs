@@ -41,6 +41,7 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod maplights;
 mod parity;
 mod shot;
 mod ui;
@@ -178,6 +179,9 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             for l in wts_formats::locator::load(&vfs, pmd)? {
                 println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
+            }
+            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).map_err(anyhow::Error::from).and_then(|b| wts_formats::locator::hookups(&b)) {
+                names.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|n| (i, n))).for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
             }
         }
         "extract" => {
