@@ -26,11 +26,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GLSLC");
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
+    println!("cargo:rerun-if-changed=shaders/compact.glsl");
     // (output name, source, extra define): cull_mask.comp is cull.comp with the measuring mask.
     let shaders = [
         ("cull.comp", "cull.comp", None),
         ("cull_mask.comp", "cull.comp", Some("-DWTS_MASK")),
-        ("cull_ordered.comp", "cull.comp", Some("-DWTS_ORDERED")),
+        ("prefix.comp", "prefix.comp", None),
+        ("prefix_top.comp", "prefix.comp", Some("-DWTS_TOP")),
+        ("emit.comp", "emit.comp", None),
         ("occl.comp", "occl.comp", None),
         ("draw.vert", "draw.vert", None),
         ("draw.task", "draw.task", None),

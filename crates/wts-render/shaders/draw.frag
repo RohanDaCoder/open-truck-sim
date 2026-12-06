@@ -1,7 +1,8 @@
 #version 460
 #include "common.glsl"
 // 0 opaque, 1 cut-out (alpha test), 2 blended (decals, glass), 3 cut-out after a
-// depth pre-pass (the depth test is "equal", so nothing is discarded here).
+// depth pre-pass (the depth test is "equal", so nothing is discarded here), 4 that
+// pre-pass itself (the cut-out discard rule, then nothing).
 layout(constant_id = 0) const uint PASS = 0u;
 
 // Relative to the main camera, and to the eye of the view being drawn (the camera, or a mirror's).
@@ -144,7 +145,7 @@ void main() {
     // and our behaviour spec of the stock frame). Plants fade out over the last fifth of
     // their draw distance through a screen dither; the stock dither changes every frame
     // and is smoothed by its temporal pass, ours is fixed.
-    if (PASS == 1u) {
+    if (PASS == 1u || PASS == 4u) {
         // Sign images are cut at half alpha: their soft edges would otherwise draw as a dark rim.
         if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
         if ((M.m.y & MAT_VEG) != 0u) {
@@ -152,6 +153,11 @@ void main() {
             // Interleaved gradient noise (Jorge Jimenez, 2014).
             if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
         }
+    }
+    // The depth pre-pass ends here: it needs the cut-out rule above and nothing else.
+    if (PASS == 4u) {
+        o_color = vec4(0.0);
+        return;
     }
     // Glass keeps every pixel: its base alpha is a specular map, not coverage.
     // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
