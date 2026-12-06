@@ -22,6 +22,9 @@ pub enum Format {
     /// textures carry it; the reader hands such a source out as RGBA8 with
     /// the 16-bit levels in [`Texture::rg16`].
     Rg16,
+    /// HDR shared-exponent RGB (DXGI R9G9B9E5_SHAREDEXP = 67), 4 bytes a pixel,
+    /// used by the game's panoramic skybox and star textures.
+    Rgb9e5,
 }
 
 impl Format {
@@ -42,6 +45,7 @@ impl Format {
             29 => (Format::Rgba8, true),
             87 | 88 | 90 => (Format::Bgra8, false),
             91 | 93 => (Format::Bgra8, true),
+            67 => (Format::Rgb9e5, false),
             _ => return None,
         })
     }
@@ -52,7 +56,7 @@ impl Format {
 
     pub fn from_code(c: u32) -> Option<Format> {
         use Format::*;
-        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8, Rg16].get(c as usize).copied()
+        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8, Rg16, Rgb9e5].get(c as usize).copied()
     }
 
     /// Bytes per 4x4 block (BC) or per pixel (plain).
@@ -60,13 +64,13 @@ impl Format {
         match self {
             Format::Bc1 | Format::Bc4 => 8,
             Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => 16,
-            Format::Rgba8 | Format::Bgra8 | Format::Rg16 => 4,
+            Format::Rgba8 | Format::Bgra8 | Format::Rg16 | Format::Rgb9e5 => 4,
         }
     }
 
     pub fn block_dim(self) -> usize {
         match self {
-            Format::Rgba8 | Format::Bgra8 | Format::Rg16 => 1,
+            Format::Rgba8 | Format::Bgra8 | Format::Rg16 | Format::Rgb9e5 => 1,
 
             _ => 4,
         }

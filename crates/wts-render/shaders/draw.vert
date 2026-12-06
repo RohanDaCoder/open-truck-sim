@@ -31,5 +31,5 @@ void main() {
     }
     o_uv = uv;
     o_mat = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
-    gl_Position = view_clip(o_rel);
+    gl_Position = view_clip_mat(o_rel, d.a.y);
 }

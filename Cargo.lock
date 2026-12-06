@@ -3102,6 +3102,7 @@ dependencies = [
  "wts-cook",
  "wts-drive",
  "wts-formats",
+ "wts-freight",
  "wts-input",
  "wts-jobs",
  "wts-nav",
@@ -3211,6 +3212,17 @@ dependencies = [
  "rw-hashfs",
  "rw-scsmap",
  "wts-trace",
+]
+
+[[package]]
+name = "wts-freight"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "wts-formats",
+ "wts-jobs",
+ "wts-nav",
+ "wts-world",
 ]
 
 [[package]]

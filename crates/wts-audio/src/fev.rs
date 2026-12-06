@@ -992,6 +992,51 @@ impl Bank {
             _ => None,
         }
     }
+
+    /// Finds a mixer bus by exact GUID string or `.bank.guids` path (`bus:/outside/...`).
+    pub fn bus_by_name(&self, name: &str) -> Option<&Bus> {
+        let want = name.trim_start_matches("bus:");
+        self.buses.values().find(|b| {
+            self.names
+                .get(&b.guid)
+                .is_some_and(|n| n == name || n.trim_start_matches("bus:") == want)
+        })
+    }
+
+    /// Walks `routing.output` up to the root bus, summing `volume_db` along the chain.
+    /// Returns `None` if `bus_name` is absent; stops cleanly on cycles or missing parents.
+    pub fn bus_chain_db(&self, bus_name: &str) -> Option<f32> {
+        let mut cur = self.bus_by_name(bus_name)?;
+        let mut sum = cur.volume_db;
+        for _ in 0..32 {
+            let parent = cur.routing.output;
+            if parent.is_zero() {
+                break;
+            }
+            let Some(next) = self.buses.get(&parent) else { break };
+            if next.guid == cur.guid {
+                break;
+            }
+            sum += next.volume_db;
+            cur = next;
+        }
+        Some(sum)
+    }
+
+    /// Lists every named mixer bus with `(path, volume_db, parent_path)` for inspection.
+    pub fn bus_gains(&self) -> Vec<(String, f32, Option<String>)> {
+        let mut out: Vec<(String, f32, Option<String>)> = self
+            .buses
+            .values()
+            .map(|b| {
+                let name = self.name(&b.guid);
+                let parent = (!b.routing.output.is_zero()).then(|| self.name(&b.routing.output));
+                (name, b.volume_db, parent)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
 }
 
 // ---------------------------------------------------------------- curves

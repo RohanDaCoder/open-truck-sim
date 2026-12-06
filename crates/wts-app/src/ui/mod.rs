@@ -18,6 +18,7 @@
 
 pub mod adviser;
 pub mod map;
+pub mod route;
 
 use std::collections::HashMap;
 

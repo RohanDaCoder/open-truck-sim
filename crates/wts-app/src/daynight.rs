@@ -11,6 +11,8 @@
 //! `accessory_head_lights_data` unit: colour, range, beam angle, aspect, where
 //! the reflectors sit and how each beam is turned.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use glam::{DVec3, EulerRot, Quat, Vec3};
 use winit::keyboard::KeyCode;
@@ -18,6 +20,7 @@ use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::daylight::{Climate, Clock, Daylight, SpotLight, lamps_on_elevation};
+use wts_render::sky::SkyCache;
 
 use crate::fly::flag;
 use crate::take;
@@ -78,6 +81,7 @@ impl Beams {
 const BEAM_GAIN: f32 = 0.6;
 
 pub struct DayNight {
+    vfs: Arc<Vfs>,
     climate: Climate,
     lamps_on: f32,
     clock: Option<Clock>,
@@ -85,6 +89,8 @@ pub struct DayNight {
     beams: Option<Beams>,
     pub headlights: bool,
     shown: Option<f32>,
+    sky_init: bool,
+    sky_cache: SkyCache,
     /// Lamps are lit at the hour shown.
     night: bool,
     lamps: crate::maplights::MapLights,
@@ -93,7 +99,7 @@ pub struct DayNight {
 impl DayNight {
     /// Takes `--time`, `--time-rate` and `--headlights` out of `args`. `truck` names the
     /// truck whose head lights to read (none for a flight).
-    pub fn new(vfs: &Vfs, args: &mut Vec<String>, truck: Option<&str>) -> Result<Self> {
+    pub fn new(vfs: &Arc<Vfs>, args: &mut Vec<String>, truck: Option<&str>) -> Result<Self> {
         let hours = take(args, "--time").map(|s| Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
         let rate: f32 = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?.unwrap_or(0.1);
         let headlights = flag(args, "--headlights");
@@ -105,7 +111,20 @@ impl DayNight {
         if truck.is_some() && beams.is_none() {
             eprintln!("ots: no head light data for this truck: no beams");
         }
-        Ok(DayNight { climate, lamps_on: lamps_on_elevation(vfs), clock: hours.map(|hours| Clock { hours, rate: 0.0 }), rate, beams, headlights, shown: None, night: false, lamps: crate::maplights::MapLights::new() })
+        Ok(DayNight {
+            vfs: Arc::clone(vfs),
+            climate,
+            lamps_on: lamps_on_elevation(vfs),
+            clock: hours.map(|hours| Clock { hours, rate: 0.0 }),
+            rate,
+            beams,
+            headlights,
+            shown: None,
+            sky_init: false,
+            sky_cache: SkyCache::new(2048),
+            night: false,
+            lamps: crate::maplights::MapLights::new(),
+        })
     }
 
     /// The clock's hour; none while the clock is off (the fixed light).
@@ -167,8 +186,16 @@ impl DayNight {
                 self.shown = Some(c.hours);
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
+                let s = self.climate.sky_at(c.hours, d.exposure);
+                let sky = self.sky_cache.resolve(&self.vfs, r, &s);
                 r.set_daylight(Some(d));
+                r.set_sky(sky);
             }
+        } else if !self.sky_init && !self.climate.is_empty() {
+            self.sky_init = true;
+            let s = self.climate.sky_at(13.0, 0.165);
+            let sky = self.sky_cache.resolve(&self.vfs, r, &s);
+            r.set_sky(sky);
         }
         let mut lights = [SpotLight::default(); 2];
         if let (true, Some(b), Some((pos, rot))) = (self.headlights, &self.beams, truck) {

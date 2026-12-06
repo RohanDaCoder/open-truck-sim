@@ -1,0 +1,13 @@
+[package]
+name = "wts-freight"
+description = "Cargo jobs from the player's install: companies, cargoes, trailer definitions and economy values, the company yards of the map, job offers, the route shown on the map and the delivery check"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+wts-formats = { workspace = true }
+wts-jobs = { workspace = true }
+wts-nav = { path = "../wts-nav" }
+wts-world = { workspace = true }
