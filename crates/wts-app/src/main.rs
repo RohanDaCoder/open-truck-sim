@@ -18,6 +18,7 @@
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
 //! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
+//! ots census [--game ats|ets2] [--radius M] [--top N] [--csv PATH]   CPU-only count of triangles, instances and textures around every city and over the map (docs/census.md)
 //! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
@@ -38,6 +39,7 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
+mod census;
 mod compare;
 mod daynight;
 mod fly;
@@ -805,6 +807,18 @@ fn main() -> Result<()> {
     wts_trace::init("main");
     wts_trace::load::mark("tracy client started");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `ots census --game ats|ets2` names the game by its short name.
+    if args.iter().any(|a| a == "census")
+        && let Some(i) = args.iter().position(|a| a == "--game")
+        && let Some(v) = args.get(i + 1).cloned()
+        && matches!(v.as_str(), "ats" | "ets2")
+    {
+        let (dir, map) = if v == "ats" { (DEFAULT_GAME, "usa") } else { ("F:/Steam/steamapps/common/Euro Truck Simulator 2", "europe") };
+        args[i + 1] = dir.to_string();
+        if !args.iter().any(|a| a == "--map") {
+            args.extend(["--map".to_string(), map.to_string()]);
+        }
+    }
     let c = Common::parse(&mut args);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
     match cmd.as_str() {
@@ -824,6 +838,7 @@ fn main() -> Result<()> {
         "pick" => pick::pick(&c, args),
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
+        "census" => census::census(&c, args),
         "logo" => logo::logo(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");

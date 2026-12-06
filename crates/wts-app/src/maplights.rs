@@ -339,3 +339,17 @@ impl MapLights {
         self.sent = true;
     }
 }
+
+/// Census hook (census.rs, docs/census.md): where the lights of a sector's models are, no renderer needed.
+pub(crate) struct LightCounter(Shared);
+
+impl LightCounter {
+    pub(crate) fn new(vfs: Arc<Vfs>) -> Self {
+        LightCounter(Shared { vfs, defs: OnceLock::new(), models: Mutex::new(HashMap::new()), done: Mutex::new(Vec::new()), log: false })
+    }
+
+    /// World positions of the lights (flares not counted) the sector's models carry.
+    pub(crate) fn positions(&self, pkg: &SectorPackage) -> Vec<[f64; 3]> {
+        self.0.sector(pkg).0.iter().map(|l| l.position).collect()
+    }
+}
