@@ -1,37 +1,44 @@
-# Job Report: Weather (`gemini/weather`)
+# Report: `gemini/wipers`
 
-- **Branch:** `gemini/weather` (merged main at `34b9caa`)
-- **Worktree:** `A:/dev/worktree/world-truck-sim/gemini-weather`
+- Branch: `gemini/wipers` (branched from `gemini/weather` `7dedcaa`, merged main at `699d05a` -> `67870de`)
+- Worktree: `A:/dev/worktree/world-truck-sim/gemini-wipers`
+- Doc: `docs/wipers.md`
+
+## Defects observed by position (in `after-interior-1280.jpg` and `after-front-1280.jpg`)
+
+1. Upper windshield over bright sky (`after-interior-1280.jpg`, `x ~ 350..1150`, `y ~ 150..240`): raindrops read faintly as pale translucent rings against white clouds, while larger droplets over dark right-side foliage/fence (`x ~ 950..1240`, `y ~ 300..550`) read slightly gray-opaque rather than pure scene refraction.
+2. Front windshield exterior (`after-front-1280.jpg`, `x ~ 590..690`, `y ~ 315..345`): both exterior wiper blades are visible at rest (`t = 0.1 s`), symmetrical inverted-V parked pose; mid-sweep exterior motion was not captured separately because `chase-brake.png` at `t = 5.0 s` had switched to interior view under `--script`.
+3. Far-right interior viewport border (`after-interior-1280.jpg`, `x ~ 1150..1280`, `y ~ 290..460`): the right interior wiper blade tip reaches near the right border of the frame.
+4. Pre-existing scene/UI defects inherited from `main`/`weather` (unrelated to wipers): faint HUD help-strip lines 2-4 over bright clouds (`after-front-1280.jpg`), overall washed-out sand/sky and bright green right hedge, and uncalibrated route advisor dial scale/clock.
 
 ## What works
-- `ots play --weather rain` (and `ots parity --weather rain`) reads `def/climate/default/bad.sii`, `def/game_data.sii` (`rain_cube_strength`, `rain_planar_strength`, `rain_specular_strength`), and `material/environment/rain.tobj` at start-up from the player's install.
-- Selects daytime rain variant 8 (`rain_intensity` 0.61, `rain_max_wetness` 0.70 scaled to 0.81), dims directional sun shadows (`shadow_strength` 0.12), switches sky to overcast clouds without a sharp sun disc, darkens upward-facing road/ground/vehicle surfaces with subtle wet sheen, specular highlights, and Fresnel sky reflection, and draws 2,048 world-wrapped falling rain streaks around the camera (`rain.vert`/`rain.frag`).
-- Zero per-frame heap allocation; clear default (`--weather clear` or omitted) leaves the clear-weather pass and shaders unchanged.
-- Post-merge verification (`merged main at 34b9caa`):
-  - `cargo check --workspace --all-targets`: clean (0 errors; 1 pre-existing warning in untouched `wts-lab-ideas`).
-  - `cargo test --release -p wts-render`: 16 passed, 0 failed.
-  - `just drive-check "--vsync"` (clear default): `PLAY PASS` (`60.0 s, 8579 frames`, `0` missing sectors/models/textures/materials).
-- Pre-merge rain checks:
-  - `ots play --spot barstow --weather rain --script --hidden --mute`: `PLAY PASS` (day: mean 4.72 ms, GPU 3.355 ms; night 22:00 `--headlights`: mean 5.97 ms, GPU 4.470 ms).
-  - `ots parity --only barstow --weather rain --ours-only` against stock `g_set_weather 1 f`: mean dE 18.0, road dE 8.5, terrain dE 11.0, edges missing 7%, +0.82 stops.
 
-## What does not work / Defects by position
-1. `A:/dev/wts-parity/gemini-weather/stock/barstow.side.jpg` (x=0.50..1.00, y=0.00..0.15): overcast sky uses procedural value noise with horizontal cloud bands instead of `bad.sii` skybox textures (`sky dE` 16.9).
-2. `A:/dev/wts-parity/gemini-weather/stock/barstow.side.jpg` (x=0.78..0.99, y=0.05..0.16; `buildings dE` 20.1): variant 8 brightness leaves bright buildings and gravel +0.82 stops brighter than stock rain.
-3. `A:/dev/wts-parity/gemini-weather/stock/barstow.side.jpg` (x=0.50..1.00) & `day-rain-after/chase.jpg`: rain streaks are visible at night over dark wet asphalt (`night-rain-after/chase.jpg` x=0.25..0.45, y=0.60..0.90) and faintly by day, but remain sparser/fainter than stock's streaks over the cab and road (`barstow.game.jpg` x=0.35..0.60, y=0.35..0.65).
-4. `A:/dev/wts-parity/gemini-weather/day-rain-after/interior.jpg` (x=0.30..0.95, y=0.10..0.60): no windshield rain droplets (`blobs_rain.mat`) or animated wipers (`wiper_model` skipped by `truck_model.rs`).
-5. Unrelated baseline defects visible in frame: black tree-crown cutout holes (`barstow.side.jpg` x=0.50..0.53, y=0.03..0.12) and overexposed white shed under night street lamp (`night-rain-after/chase.jpg` x=0.54..0.64, y=0.34..0.44).
+- Animated W900 exterior wipers (`vehicle/truck/kenworth_w900/cabin/wipers.pmd` + `wipers_anim.pma`) and interior wipers (`Source::Wiper` + `Source::WiperStick`) driven from `wiper_duration_and_delay[]` in `def/vehicle/truck/kenworth.w900/interior/s72_splendor_gray.sii` / `animations.sui`.
+- Windshield droplet simulation on `front_glass` (`glass_pane_data` / `wiper_data` + `def/vehicle/interior_glass_config_rain.sii`) using `material/environment/blobs_rain.mat` / `blobs_rain.tobj` (`4x4` `Bgra8` tangent/alpha atlas) with `MAX_GLASS_DROPS = 1024` and zero per-frame heap allocation.
+- Both interior blades sweep cleanly across the windshield and clear raindrops inside their swept arcs while droplets accumulate outside the arcs (`after-interior-1280.jpg`).
+- `--weather rain` auto-starts wipers in mode 2; pressing `V` cycles `off -> intermittent -> slow -> fast -> off`.
+- Clear-weather runs (`--weather clear`) remain completely unaffected.
 
 ## What was not checked
-- Quiet-PC exclusive-GPU frame-time delta (back-to-back 15 s fixed-step pair ran on a shared GPU: clear 4.770 ms vs rain 3.415 ms, dominated by GPU sharing variance).
-- Rain in ETS2 or outside Barstow, and wet-road tire friction (physics is owned by another worker).
 
-## Picture paths (outside the repo)
-- `A:/dev/wts-parity/gemini-weather/stock/barstow.game.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/stock/barstow.side.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/day-rain-after/chase.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/day-rain-after/interior.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/day-rain-after/chase-brake.png`
-- `A:/dev/wts-parity/gemini-weather/night-rain-after/chase.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/night-rain-after/interior.png` / `.jpg`
-- `A:/dev/wts-parity/gemini-weather/night-rain-after/chase-brake.png`
+- Non-W900 trucks (only Kenworth W900 tested).
+- Side-window `glass_pane_data` panes (`front_glass` only).
+- Stock ATS rain interior screenshot side-by-side comparison and quiet-PC GPU frame-time diff.
+- Separate exterior mid-sweep chase screenshot (animated with the same `WiperState` phase as interior).
+
+## Verification
+
+- `cargo test --release -p wts-render`: `17 passed; 0 failed` (`glass_drops::tests::glass_drop_matches_std430` plus all existing tests).
+- `cargo test --release -p wts-app wipers`: `3 passed; 0 failed` (`parses_sii_timings_and_glass_panes`, `swept_blade_clears_only_drops_under_arc`, `wiper_mode_cycle_and_park_round_trip`).
+- `cargo check --workspace --all-targets`: clean (0 warnings in touched crates).
+- `just drive-check "--vsync"` (post-merge at `67870de`): `PLAY PASS` (`60.0 s, 8624 frames`, `0` missing sectors, `0` missing models, `0` missing textures, `0` missing materials).
+- Rain capture (`ots.exe play --spot barstow --weather rain --orbit 180 --script --seconds 11 --shots run/wipers-orbit --hidden --mute --vsync`): captured front exterior + interior views with `0` missing models/textures/materials (`11.0 s` exit only because scripted 60 s drive had not moved far enough from start).
+
+## Pictures (outside repo)
+
+- `A:/dev/wts-parity/gemini-wipers/blobs_rain_rgba.png`
+- `A:/dev/wts-parity/gemini-wipers/blobs_rain_rgb.png`
+- `A:/dev/wts-parity/gemini-wipers/blobs_rain_alpha.png`
+- `A:/dev/wts-parity/gemini-wipers/after-front-1280.jpg`
+- `A:/dev/wts-parity/gemini-wipers/after-interior-1280.jpg`
+- `A:/dev/wts-parity/gemini-wipers/after-front-brake-1280.jpg`
