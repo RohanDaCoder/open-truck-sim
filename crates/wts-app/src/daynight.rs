@@ -136,6 +136,15 @@ impl DayNight {
         self.lamps.frame(self.night, vfs, loader, jobs, r, at);
     }
 
+    /// Flares hook (crate::flares): whether lamps are lit, and the map.s flares near the truck.
+    pub fn night(&self) -> bool {
+        self.night
+    }
+
+    pub fn map_flares(&self) -> &[crate::flares::MapFlare] {
+        self.lamps.flares()
+    }
+
     /// Once per frame: moves the clock and hands the light and the beams to the renderer.
     /// `truck` is the truck's position and orientation.
     pub fn frame(&mut self, r: &mut Renderer, dt: f32, truck: Option<(DVec3, Quat)>) {

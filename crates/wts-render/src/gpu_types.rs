@@ -163,10 +163,24 @@ pub struct Frame {
     pub lamp_dir: [[f32; 4]; MAX_LAMPS],
     /// rgb colour sent all round, at any surface angle; w cut range: full strength out to it (m)
     pub lamp_amb: [[f32; 4]; MAX_LAMPS],
+    /// x: flares drawn this frame
+    pub flare_n: [u32; 4],
+    /// Flares (docs/day-night.md): xyz centre relative to the camera, w texture slot
+    pub flare_pos: [[f32; 4]; MAX_FLARES],
+    /// xy the quad's centre on the flare's plane, zw its half size, metres
+    pub flare_rect: [[f32; 4]; MAX_FLARES],
+    /// Texture coordinates at the quad's left bottom (xy) and right top (zw)
+    pub flare_uv: [[f32; 4]; MAX_FLARES],
+    /// rgb colour added at full texture, display units; w metres the quad is pulled towards the camera
+    pub flare_col: [[f32; 4]; MAX_FLARES],
 }
 
 /// Map lights the shader takes per frame (the nearest ones).
 pub const MAX_LAMPS: usize = 64;
+/// Flare quads the frame takes (the nearest ones).
+pub const MAX_FLARES: usize = 256;
+/// Lamp slots the vehicles' own lamp lights may take.
+pub const MAX_VEHICLE_LIGHTS: usize = 16;
 
 impl Default for Frame {
     fn default() -> Self {
@@ -192,7 +206,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 + 64 * MAX_FLARES);
     }
 
     #[test]

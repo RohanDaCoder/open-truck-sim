@@ -324,6 +324,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
     let mut placed: Vec<Placed> = Vec::new();
     let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
+    let mut lamp_parts = Vec::new(); // flares hook (crate::flares): the models that may carry lamps
     let mut waiting: Vec<&Part> = parts.iter().collect();
     let mut triangles = [0usize; 3];
     for pass in 0..4 {
@@ -398,6 +399,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                             }
                         }
                     }
+                    if part.when != When::Inside {
+                        lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: part.when == When::Outside }); // flares hook
+                    }
                     placed.push(Placed { mesh, extras: c.extras, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
                     triangles[which] += c.triangles;
                 }
@@ -422,7 +426,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    let mut out = TruckDraw { lamps: lamp_parts, chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -588,9 +592,11 @@ impl Materials {
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
         let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
         *effects.entry(effect).or_default() += 1;
+        // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
+        let lum_night = if info.flags & wts_render::gpu_types::MAT_GLOW != 0 { one(&["luminance_night"], 0.0).clamp(0.0, 255.0) as u32 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | lum_night << 16, tint, texture: None, hidden: info.hidden, shading });
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
