@@ -91,6 +91,10 @@ pub struct DayNight {
     shown: Option<f32>,
     sky_init: bool,
     sky_cache: SkyCache,
+    /// Set by `prepare`: sky pictures are read on jobs from then on.
+    sky_jobs: Option<wts_jobs::Jobs>,
+    sky_loading: Vec<(String, wts_jobs::Handle<Result<Arc<wts_cook::CookedTexture>>>)>,
+    sky_last: Option<wts_render::sky::SkyState>,
     /// Lamps are lit at the hour shown.
     night: bool,
     lamps: crate::maplights::MapLights,
@@ -123,6 +127,9 @@ impl DayNight {
             shown: None,
             sky_init: false,
             sky_cache: SkyCache::new(2048),
+            sky_jobs: None,
+            sky_loading: Vec::with_capacity(4),
+            sky_last: None,
             night: false,
             lamps: crate::maplights::MapLights::new(),
         })
@@ -182,22 +189,77 @@ impl DayNight {
     pub fn frame(&mut self, r: &mut Renderer, dt: f32, truck: Option<(DVec3, Quat)>) {
         if let Some(c) = &mut self.clock {
             c.advance(dt);
-            // The light is worked out again only when the clock has moved a second of game time.
-            if self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) && !self.climate.is_empty() {
+        }
+        self.light(r);
+        self.beams(r, truck);
+    }
+
+    /// Before the first frame: the light and the sky pictures of the starting hour, read here
+    /// so that no frame waits for the archive. From then on a sky picture the running clock
+    /// reaches is read on a job, and the pictures shown stay up until it is in.
+    pub fn prepare(&mut self, r: &mut Renderer, jobs: &wts_jobs::Jobs) {
+        self.light(r);
+        self.sky_jobs = Some(jobs.clone());
+    }
+
+    /// The light and the sky of the clock's hour, when it moved.
+    fn light(&mut self, r: &mut Renderer) {
+        if self.climate.is_empty() {
+            return;
+        }
+        let s = match &self.clock {
+            Some(c) => {
+                // The light is worked out again only when the clock has moved a second of game time.
+                if self.sky_loading.is_empty() && !self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) {
+                    return;
+                }
                 self.shown = Some(c.hours);
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
-                let s = self.climate.sky_at(c.hours, d.exposure);
-                let sky = self.sky_cache.resolve(&self.vfs, r, &s);
                 r.set_daylight(Some(d));
-                r.set_sky(sky);
+                self.climate.sky_at(c.hours, d.exposure)
             }
-        } else if !self.sky_init && !self.climate.is_empty() {
-            self.sky_init = true;
-            let s = self.climate.sky_at(13.0, 0.165);
+            None => {
+                if self.sky_init {
+                    return;
+                }
+                self.sky_init = true;
+                self.climate.sky_at(13.0, 0.165)
+            }
+        };
+        crate::part!("sky resolve");
+        let Some(jobs) = &self.sky_jobs else {
             let sky = self.sky_cache.resolve(&self.vfs, r, &s);
-            r.set_sky(sky);
+            self.sky_last = Some(sky);
+            return r.set_sky(sky);
+        };
+        let mut i = 0;
+        while i < self.sky_loading.len() {
+            if self.sky_loading[i].1.is_done() {
+                let (path, read) = self.sky_loading.swap_remove(i);
+                self.sky_cache.put(r, &path, read.join());
+            } else {
+                i += 1;
+            }
         }
+        let mut waiting = false;
+        for path in self.sky_cache.missing(&s) {
+            waiting = true;
+            if !self.sky_loading.iter().any(|l| l.0 == path) {
+                let (vfs, p, max) = (self.vfs.clone(), path.to_string(), self.sky_cache.max_dim());
+                self.sky_loading.push((path.to_string(), jobs.spawn_in(wts_jobs::Priority::Streaming, move || SkyCache::decode(&vfs, &p, max))));
+            }
+        }
+        let mut sky = self.sky_cache.state(&s);
+        match self.sky_last {
+            // The pictures of the hour before stay up, with their own blend, until the new ones are read.
+            Some(last) if waiting => (sky.tex_a, sky.tex_b, sky.blend, sky.stars_tex) = (last.tex_a, last.tex_b, last.blend, last.stars_tex),
+            _ => self.sky_last = Some(sky),
+        }
+        r.set_sky(sky);
+    }
+
+    fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
         let mut lights = [SpotLight::default(); 2];
         if let (true, Some(b), Some((pos, rot))) = (self.headlights, &self.beams, truck) {
             for (i, l) in lights.iter_mut().enumerate() {
