@@ -332,3 +332,7 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-05: landmark hunting by flying around was slow. Fix: `ots probe find WORD...` lists placed models by path with a position; `--stand x,z,lane` then snaps to the nearest lane.
 - 2026-12-05: a pale base paint washed out to white or pink in sun. A dark base color (0.20 red, 0.45 blue) reads as the intended color; pale showroom colors do not yet.
 - 2026-12-06 coordinator: three workers ended their turn with a run still queued ("continuing when it reports") and sat idle until nudged. Fix: AGENTS rule, queue jobs run in the foreground.
+- 2026-12-06 truck materials: the W900 was white because the truck's `fallback[]` paint job was taken as its default; no truck a player can buy uses it. Fix: take the paint of the dealer's offer on the same chassis (`truck_paint.rs`).
+- 2026-12-06 truck materials: an hour went on guessing why chrome was white. Fix: debug views `WTS_DEBUG=13` (lit diffuse alone) and `14` (highlight and reflection alone) showed in one run that the reflected ground was the cause.
+- 2026-12-06 truck materials: previews kept in the session scratch folder were deleted mid-task by another chat's cleanup, and the baseline pictures went with them. Fix: keep working pictures under `run/<name>/` in the worktree until the report is written.
+- 2026-12-06 truck materials: a debug still waited over eight minutes in the GPU queue behind other workers. Fix: put several cameras in one `--cam` run and send long batches to the background.
