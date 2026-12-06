@@ -978,6 +978,10 @@ impl Renderer {
         let task = shader(d, spv!("draw.task"))?;
         let meshm = shader(d, spv!("draw.mesh"))?;
         let frag = shader(d, spv!("draw.frag"))?;
+        // Opaque variant: the same shader with early depth tests declared. Measuring: WTS_AB 16 puts
+        // the shader as it was before the opaque pass lost its discards on every pass.
+        let frag_early = shader(d, spv!("draw_early.frag"))?;
+        let frag_old = shader(d, spv!("draw_old.frag"))?;
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
@@ -1114,7 +1118,7 @@ impl Renderer {
             let value = (pass as u32).to_le_bytes();
             let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
             let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
-            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main").specialization_info(&spec);
+            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(if ab() & 16 != 0 { frag_old } else if pass == 0 { frag_early } else { frag }).name(c"main").specialization_info(&spec);
             let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
                 vec![
                     vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::TASK_EXT).module(task).name(c"main"),
@@ -1128,7 +1132,7 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
+            for m in [cull_m, vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
                 d.destroy_shader_module(m, None);
             }
         }
@@ -2278,7 +2282,7 @@ impl Renderer {
             horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
             zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
-            flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
+            flags: [u32::from(self.mesh), debug_view() | (ab() & 1) << 16, self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
@@ -2747,6 +2751,15 @@ impl Drop for Renderer {
             self.ctx.free_buffer(b);
         }
     }
+}
+
+/// Measuring switches from env `WTS_AB`, read once (a sum), so one build times old against new:
+/// 1 = night-light quads are sent to the blended pass by day too (as before 2026-12-06),
+/// 16 = the fragment shader as it was before (discards in the opaque pass, no early depth).
+/// To be removed once Barstow and the night frame are timed (docs/bench-gpu.md).
+fn ab() -> u32 {
+    static AB: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *AB.get_or_init(|| std::env::var("WTS_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
 /// Debug view from env `WTS_DEBUG`, read once (1 = UV, 2 = unlit texture, 3 = material id).

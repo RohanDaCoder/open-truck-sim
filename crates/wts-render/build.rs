@@ -36,6 +36,8 @@ fn main() {
         ("draw.task", "draw.task", None),
         ("draw.mesh", "draw.mesh", None),
         ("draw.frag", "draw.frag", None),
+        ("draw_early.frag", "draw.frag", Some("-DWTS_EARLY")),
+        ("draw_old.frag", "draw.frag", Some("-DWTS_OLD")),
         ("shadow.frag", "shadow.frag", None),
         ("sky.vert", "sky.vert", None),
         ("sky.frag", "sky.frag", None),

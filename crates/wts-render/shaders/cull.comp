@@ -78,6 +78,8 @@ void main() {
     bool veg = (flags & MAT_VEG) != 0u;
     // Measuring filter (off when F.band.y is 0): one distance band, one material class.
     if (F.band.y > 0.0 && (dist < F.band.x || dist >= F.band.y || (F.band.z == 1.0 && !veg) || (F.band.z == 2.0 && veg))) return;
+    // Night-light quads draw nothing by day: their alpha is the texture times F.sun.w, cut under 0.02.
+    if ((flags & MAT_LIGHT) != 0u && F.sun.w < 0.02 && (F.flags.y & 0x10000u) == 0u) return;
     // Vegetation drops to a coarser LOD sooner (F.view.w times the pixel error).
     float px = F.params.y * (veg ? F.view.w : 1.0);
     uint lod = 0u;
