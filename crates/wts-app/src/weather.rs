@@ -29,6 +29,7 @@ pub struct Weather {
     rain_tex: u32,
     time_s: f32,
     last_hours: Option<f32>,
+    intensity: f32,
 }
 
 impl Weather {
@@ -42,7 +43,7 @@ impl Weather {
             Some(other) => bail!("unknown --weather {other}: want clear or rain"),
         };
         if mode == WeatherMode::Clear {
-            return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None });
+            return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 });
         }
         let bad = BadWeather::load(vfs, "default", lamps_on_elevation(vfs));
         if bad.is_empty() {
@@ -54,7 +55,15 @@ impl Weather {
                 bad.variant, sample.rain_intensity, sample.wetness, sample.shadow_strength, bad.rain.specular_strength, bad.rain.cube_strength
             );
         }
-        Ok(Self { mode, bad: Some(bad), rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None })
+        Ok(Self { mode, bad: Some(bad), rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 })
+    }
+
+    pub fn is_rain(&self) -> bool {
+        self.mode == WeatherMode::Rain
+    }
+
+    pub fn rain_intensity(&self) -> f32 {
+        self.intensity
     }
 
     /// Uploads `material/environment/rain.tobj` once after the renderer is created.
@@ -80,6 +89,7 @@ impl Weather {
         self.time_s = (self.time_s + dt.clamp(0.0, 0.25)) % 3600.0;
         let h = hours.unwrap_or(13.0);
         if bad.is_empty() {
+            self.intensity = 0.75;
             r.set_weather(WeatherState {
                 wetness: 0.9,
                 rain_intensity: 0.75,
@@ -93,6 +103,7 @@ impl Weather {
             return;
         }
         let (day, state) = bad.at(h, self.time_s, self.rain_tex);
+        self.intensity = state.rain_intensity;
         if self.last_hours.is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0) {
             self.last_hours = Some(h);
             r.set_daylight(Some(day));

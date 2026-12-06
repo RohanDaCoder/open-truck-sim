@@ -126,8 +126,16 @@ layout(set = 0, binding = 8, std430) buffer Commands { uint cmds[]; };
 layout(set = 0, binding = 9, std430) buffer Counts { uint counts[]; };
 layout(set = 0, binding = 10) uniform sampler samp;
 layout(set = 0, binding = 11) uniform sampler2DShadow shadow_map;
+struct GlassDrop {
+    vec4 pos_radius;
+    vec4 right_stretch;
+    vec4 up_alpha;
+    uvec4 meta;
+};
+
 layout(set = 0, binding = 12, std430) readonly buffer Chunks { vec4 chunk_off[]; }; // xyz: chunk origin - camera; w: 1 when visible
-layout(set = 0, binding = 13) uniform texture2D textures[];
+layout(set = 0, binding = 13, std430) readonly buffer GlassDrops { GlassDrop glass_drops[]; };
+layout(set = 0, binding = 14) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
