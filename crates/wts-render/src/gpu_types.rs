@@ -114,6 +114,8 @@ pub const MAT_GLOW: u32 = 16;
 pub const MAT_LIGHT: u32 = 32;
 /// A lit signal lamp: drawn in its tint colour as it is, no sun, shadow, fog or tone curve.
 pub const MAT_LAMP: u32 = 64;
+/// A `decal` effect: lies in the plane under it, so its vertices are pulled toward the eye in the vertex stage (common.glsl `view_clip_mat`, docs/road-paint.md).
+pub const MAT_DECAL: u32 = 1024;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
@@ -199,6 +201,22 @@ pub struct Frame {
     pub flare_uv: [[f32; 4]; MAX_FLARES],
     /// rgb colour added at full texture, display units; w metres the quad is pulled towards the camera
     pub flare_col: [[f32; 4]; MAX_FLARES],
+    /// x: sky_a slot (NO_TEXTURE = none), y: sky_b slot, z: stars slot, w: floatBitsToUint(blend)
+    pub sky_tex: [u32; 4],
+    /// rgb: sky_color; w: sun_opacity
+    pub sky_col: [f32; 4],
+    /// rgb: sky_bottom_color; w: stars_color
+    pub sky_bot: [f32; 4],
+    /// rgb: sun_halo_color; w: moon_halo_scale
+    pub sun_halo: [f32; 4],
+    /// xyz: moon_dir; w: night_boost
+    pub moon_dir: [f32; 4],
+    /// rgb: moon_color
+    pub moon_col: [f32; 4],
+    /// rgb: moon_halo_color
+    pub moon_halo: [f32; 4],
+    /// rgb: starmap_color
+    pub starmap_col: [f32; 4],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
@@ -238,7 +256,8 @@ mod tests {
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS);
+        // `16 * 8`: sky_tex..starmap_col skybox rows.
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8);
     }
 
     #[test]
