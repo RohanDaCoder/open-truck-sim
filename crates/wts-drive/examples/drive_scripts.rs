@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! drive_scripts --out DIR [--label NAME] [--scripts a,b] [--strip M] [--set CVAR=VALUE]...
-//!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec]
+//!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec] [--trace]
 //!               [--game DIR] [--truck NAME] [--chassis NAME] [--engine NAME] [--transmission NAME]
 //! ```
 //!
@@ -100,7 +100,7 @@ fn attitude(q: [f32; 4]) -> (f64, f64) {
 
 /// Runs one script. `heat` is the brake temperature to start with (None: cold) and gets the
 /// temperature at the end.
-fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>) -> Result<Vec<Sample>> {
+fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>, trace: bool) -> Result<Vec<Sample>> {
     let mut truck = Truck::new(spec.clone(), tuning.clone(), START, [0.0, -1.0]);
     if let Some(t) = *heat {
         truck.set_brake_temperature(t);
@@ -131,6 +131,12 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
         let view = world.view(truck.position()).context("the truck left the strip")?;
         state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, ..Controls::default() }, &view);
         tick += 1;
+        if trace && cmd.phase == script::phase::ACT {
+            let n = state.wheel_count as usize;
+            let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", state.wheel_speed[i])).collect();
+            let load: Vec<String> = (0..n).map(|i| format!("{:.0}", state.wheel_load[i] / 1000.0)).collect();
+            println!("trace {:.3} v {:.2} w {} kN {} T {:.0}", tick as f64 * dt, state.speed, rim.join(" "), load.join(" "), truck.brake_temperature());
+        }
         if tick % every == 0 {
             let (yaw, pitch) = attitude(state.orientation);
             let speed = f64::from(state.speed);
@@ -189,6 +195,8 @@ fn main() -> Result<()> {
         sets.push(format!("tune:{s}"));
     }
     let carry = args.iter().position(|a| a == "--carry-heat").map(|i| args.remove(i)).is_some();
+    // --trace: print wheel speeds (rad/s), wheel loads and the brake temperature for every tick of the manoeuvre.
+    let trace = args.iter().position(|a| a == "--trace").map(|i| args.remove(i)).is_some();
     // --dump-spec: print what was read from the game files and stop.
     let dump = args.iter().position(|a| a == "--dump-spec").map(|i| args.remove(i)).is_some();
     if !args.is_empty() {
@@ -210,7 +218,7 @@ fn main() -> Result<()> {
             _ => None,
         };
         let brakes_start = heat.unwrap_or(tuning.ambient_c);
-        let samples = run(&spec, &tuning, &world, script, strip, &mut heat)?;
+        let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace)?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![
             ("side".into(), "ours".into()),
