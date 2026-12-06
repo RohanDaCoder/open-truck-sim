@@ -30,8 +30,10 @@ use crate::{BUCKETS, COLOR, Camera, DEPTH, Renderer, image_barrier};
 /// The first mirror bucket (matches `MIRROR_BUCKET` in common.glsl).
 pub(crate) const MIRROR_BUCKET: u32 = BUCKETS as u32;
 const MIRROR_PASSES: u32 = 3;
-/// Commands a mirror bucket holds.
-pub(crate) const MIRROR_CMDS: u32 = 16384;
+/// Commands a mirror bucket holds. Measured 2026-12-06 on scripted drives with both W900 mirrors
+/// at their 80 m range: the busiest bucket asked for 200 at Barstow and 144 in Los Angeles. A full
+/// bucket leaves draws out; `ots play --script` fails the run when one fills (`MirrorStats`).
+pub(crate) const MIRROR_CMDS: u32 = 4096;
 /// Commands of all mirror buckets together, after the camera and cascade buckets.
 pub(crate) const EXTRA_CMDS: u64 = MAX_MIRRORS as u64 * MIRROR_PASSES as u64 * MIRROR_CMDS as u64;
 /// Bytes of the count array: 7 bucket counts, 7 triangle counts, 12 mirror bucket counts,
