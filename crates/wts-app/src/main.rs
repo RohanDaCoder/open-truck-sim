@@ -184,6 +184,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 names.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|n| (i, n))).for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
             }
         }
+        "cab" => fly::play::cab_anim::probe(&Vfs::open(&c.game)?, &args)?,
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).
             let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
