@@ -473,3 +473,7 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2drive4: two hours went to a Roma and Paris stall that main already had. Fix: when a drive that passed before fails, run it on main's own binary first, before reading the branch diff.
 - 2026-12-06 ets2drive4: the Duisburg wall was found by printing every field of the map item at the stall point; `height_offsets` was parsed and never used. Fix: when geometry sits wrong, list the item's unread fields before looking at physics.
 - 2026-12-06 ets2drive4: queued ten GPU jobs at once. Fix: two at a time (now a rule in AGENTS.md).
+- 2026-12-06 groundfix: the first fence theory (model parts longer than the curve) cost an hour; a top-down still showed the item itself swinging through the gate. Fix: for anything drawn in the wrong place, take a top-down `ots shot` before reading code.
+- 2026-12-06 groundfix: `ots shot --look yaw,pitch` looks down with a positive pitch; one GPU job went to three pictures of the sky. Fix: top view is `--look 0,89`.
+- 2026-12-06 groundfix: a blue patch in a still that a top view does not show is a height step between two ground sheets seen at a low angle, or a hole under a tree. Fix: `ots probe cover X Z` at the pick point names the items on both sides in one call.
+- 2026-12-06 groundfix: a whole-map survey of one stored field (curve length against chord and arc, split by one flag bit) settled the flag's meaning in 20 s where reading angles did not. Fix: when a flag is suspected, compare a stored number both ways across the whole map.

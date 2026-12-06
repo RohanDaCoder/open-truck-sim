@@ -133,3 +133,63 @@ pub(crate) fn median_ground(a: &wts_formats::map::Node, b: &wts_formats::map::No
         batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| v + i));
     }
 }
+
+/// The model at `pmd` when it has a part whose name starts with `terrain_`, read once for the run.
+fn terrain_model(vfs: &Vfs, pmd: &str) -> Option<Arc<Model>> {
+    static MEMO: OnceLock<Mutex<HashMap<String, Option<Arc<Model>>>>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(m) = memo.lock().unwrap_or_else(PoisonError::into_inner).get(pmd) {
+        return m.clone();
+    }
+    let m = Model::load(vfs, pmd).ok().filter(|m| m.part_names.iter().any(|n| is_terrain_part(*n))).map(Arc::new);
+    memo.lock().unwrap_or_else(PoisonError::into_inner).insert(pmd.to_string(), m.clone());
+    m
+}
+
+fn is_terrain_part(name: u64) -> bool {
+    wts_formats::map::Token(name).to_string().starts_with("terrain_")
+}
+
+/// The `terrain_*` parts of a placed model as ground in the item's own terrain material, and the
+/// model's material numbers the mesh replaces.
+///
+/// A model item carries a terrain material, colour and rotation (map format: the model item's
+/// terrain fields, TruckLib `Model.TerrainMaterial`). Models such as
+/// `terrain_decal_model_no_decal` hold flat pieces in parts named `terrain_t1_1` .. whose own
+/// material is a plain dirt texture; in the stock pictures of the parity set (I-15 desert spot)
+/// those places show the ground the item names, not dirt. A material that other parts of the
+/// model also use stays in the model's draws, and its terrain pieces with it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, parts: &[u64], material: &str, at: DVec3, basis: glam::Mat3) -> Option<(Built, Vec<u32>)> {
+    let m = terrain_model(vfs, pmd)?;
+    let _ = look;
+    let v = m.variant_index(variant);
+    let shown = |part: usize| (variant != ONLY_PARTS && m.shows(v, part)) || m.part_names.get(part).is_some_and(|n| parts.contains(n));
+    let terrain = |part: usize| m.part_names.get(part).is_some_and(|n| is_terrain_part(*n));
+    let shared: Vec<u32> = m.pieces.iter().filter(|p| !terrain(p.part)).map(|p| p.material as u32).collect();
+    let mut built = Built::new(MeshClass::Sidewalk, at);
+    let mut hide = Vec::new();
+    for piece in &m.pieces {
+        let mat = piece.material as u32;
+        if !terrain(piece.part) || shared.contains(&mat) {
+            continue;
+        }
+        if !hide.contains(&mat) {
+            hide.push(mat);
+        }
+        if !shown(piece.part) || piece.positions.is_empty() {
+            continue;
+        }
+        let batch = built.batches.entry(material.to_string()).or_default();
+        let base = batch.pos.len() as u32;
+        let normal = basis.inverse().transpose();
+        for (p, n) in piece.positions.iter().zip(&piece.normals) {
+            let w = at + (basis * Vec3::from(*p)).as_dvec3() - DVec3::Y * crate::build::GROUND_DROP;
+            batch.pos.push((w - built.anchor).as_vec3().to_array());
+            batch.nrm.push((normal * Vec3::from(*n)).normalize_or_zero().to_array());
+            batch.uv.push(ground_uv(built.anchor, w));
+        }
+        batch.idx.extend(piece.indices.iter().map(|i| base + i));
+    }
+    (!hide.is_empty()).then_some((built, hide))
+}

@@ -460,6 +460,15 @@ fn close(out: &mut CookedMesh, vertex_base: usize, o: &Open) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_runs_straight_between_its_ends() {
+        let c = super::CurveRec::line([0.0, 1.0, 0.0], [10.0, 1.0, 20.0]);
+        let (mid, dir) = c.at(0.5);
+        assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
+        assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
+        assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
+    }
+
     use super::*;
 
     /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.

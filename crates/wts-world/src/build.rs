@@ -883,6 +883,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
     let mut terrains = Vec::new();
+    let mut model_grounds: Vec<Built> = Vec::new();
     let mut patches = Vec::new();
     let mut clock = StageClock::new();
     let mut stage_ms = Vec::new();
@@ -903,6 +904,19 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     };
                     let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
                     let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
+                    let parts: Vec<u64> = m.additional_parts.iter().map(|t| t.0).collect();
+                    let inst = basis(dquat(node.rotation).as_quat(), s);
+                    // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
+                    let mut hide = Vec::new();
+                    if m.terrain_material.0 != 0 {
+                        let mat = crate::terrain::keyed(&[terrain_mat(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
+                        if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
+                            hide = mats;
+                            if !built.is_empty() {
+                                model_grounds.push(built);
+                            }
+                        }
+                    }
                     wants.push(ModelWant {
                         pmd: lods[0].1.clone(),
                         look: m.look.0,
@@ -910,7 +924,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         // The item's own extra parts (map format: the model item's additional parts list,
                         // TruckLib `Model.AdditionalParts`): brand dressing such as the `_taco` roof and
                         // signs of `co_fastfood1`, which no variant shows. Left out until 2026-12-06.
-                        parts: m.additional_parts.iter().map(|t| t.0).collect(),
+                        parts,
                         // Colour variant: bits 8-15 of the item's flags hold its number, counted from one, in
                         // the model definition's `color_variant` list (measured on the stock map: the
                         // `_cofibreak` fast food has 5 and `adv_cofibreak` is entry 4 from zero; the
@@ -919,8 +933,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             0 => Vec::new(),
                             n => defs.model_colors(&token, n as usize - 1),
                         },
-                        hide: Vec::new(),
-                        instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
+                        hide,
+                        instance: Instance { position: node_position(node), basis: inst },
                     });
                 }
                 ItemData::Prefab(p) => {
@@ -1081,6 +1095,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         missing.extend(g.missing);
         let mut builds = g.builds;
         builds.append(&mut stand_in_builds);
+        builds.append(&mut model_grounds);
         builds
     };
     clock.mark(&mut stage_ms, "sidewalks");
