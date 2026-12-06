@@ -534,6 +534,14 @@ impl CollisionWorld {
         arrived
     }
 
+    /// Takes over a build started elsewhere (the head start of a drive), as if
+    /// [`Self::submit`] had started it. Ignored when the sector is here or on its way.
+    pub fn adopt(&mut self, id: SectorId, handle: Handle<Option<SectorCollision>>) {
+        if !(self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id)) {
+            self.pending.push((id, handle));
+        }
+    }
+
     /// Puts a built sector in directly.
     pub fn insert(&mut self, c: SectorCollision) {
         self.sectors.insert(c.id, Arc::new(c));

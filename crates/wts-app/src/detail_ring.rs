@@ -131,7 +131,7 @@ impl Flight {
             let mut plants = 0;
             let chunk = wts_world::detail::ring(&sets, centre).map(|(mesh, names, n)| {
                 plants = n;
-                let materials = assets.materials(&names);
+                let materials = assets.materials(&names, None);
                 let mut chunk = SharedChunk::new(vec![SharedMesh { key: path_hash(&format!("/detail-ring/{serial}")), data: Arc::new(mesh) }], materials, 1, names.len());
                 let o = centre - home.origin();
                 let instance = chunk.instance([o.x as f32, o.y as f32, o.z as f32], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
