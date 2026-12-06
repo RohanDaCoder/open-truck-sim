@@ -203,6 +203,20 @@ void main() {
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_cam, n, soft) : 0.0;
     if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
+    sh = mix(1.0, sh, F.weather2.y);
+    // Wet surfaces during rain: upward-facing roads/ground/vehicles darken and gain specular + Fresnel sheen.
+    float wet = 0.0;
+    float wet_puddle = 0.0;
+    float spec_exp = M.spec.a;
+    if (F.weather.x > 0.001 && (M.m.y & (MAT_VEG | MAT_WATER | MAT_LIGHT | MAT_LAMP | MAT_MIRROR)) == 0u && M.k.x != FX_GLASS && M.k.x != FX_LEAVES && M.k.x != FX_GRASS) {
+        float up = smoothstep(0.65, 0.94, n.y);
+        vec2 wpos = i_cam.xz + F.cam_hi.xz + F.cam_lo.xz;
+        wet_puddle = smoothstep(0.35, 0.75, sky_noise(wpos * 0.14));
+        wet = F.weather.x * up;
+        c.rgb *= mix(1.0, mix(0.76, 0.60, wet_puddle), wet);
+        spec_c = mix(spec_c, max(spec_c, vec3(0.35 * F.weather.z)), wet * mix(0.6, 1.0, wet_puddle));
+        spec_exp = mix(spec_exp, max(spec_exp, 52.0), wet);
+    }
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
     // by screen-space occlusion, which we do not have yet (taken as 1).
@@ -211,12 +225,18 @@ void main() {
         * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
     vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + (F.sky_amb.rgb + F.lamp_fill.rgb) * A;
     vec3 H = normalize(L + V);
-    vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
+    vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), spec_exp) * min(10.0 * max(d, 0.0), 1.0) * sh;
     // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
     // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
     if (M.k.x == FX_PAINT) spec_c *= vc2;
     vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
     vec3 shine = spec_c * specular;
+    if (wet > 0.001) {
+        float nv = clamp(dot(n, V), 0.0, 1.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - nv, 4.0);
+        vec3 refl = env_radiance(reflect(-V, n));
+        shine += refl * (F.weather.w * wet * mix(0.22, 0.55, wet_puddle) * fresnel);
+    }
     // Headlights: up to two spot lights (docs/day-night.md). Range, colour and beam size
     // are the truck's own (`accessory_head_lights_data`); the falloff with distance and
     // the shape inside the beam stand in for the game's beam mask texture. No shadows.
@@ -241,7 +261,7 @@ void main() {
         float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
         vec3 Hs = normalize(Ls + V);
         body += F.spot_col[s].rgb * w * c.rgb * ds;
-        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0);
+        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), spec_exp) * min(10.0 * ds, 1.0);
     }
     // Map lights (docs/day-night.md): the nearest street lamps and other `light_source`
     // units of the map, at night only (the count is 0 by day). Colour, range, cut range
@@ -279,7 +299,7 @@ void main() {
         fall *= lamp_reach;
         vec3 lit = F.lamp_col[i].rgb * (cone * fall);
         body += c.rgb * lit * nl;
-        shine += lit * spec_c * pow(clamp(dot(n, normalize(Ll + V)), 0.0, 1.0), M.spec.a) * min(10.0 * nl, 1.0);
+        shine += lit * spec_c * pow(clamp(dot(n, normalize(Ll + V)), 0.0, 1.0), spec_exp) * min(10.0 * nl, 1.0);
 // The glowing part is as wide as the light is big: a metre for a tall street lamp, a
         // hand's width for a signal lamp.
         float head = clamp(cut * 0.12, 0.12, 1.0);
