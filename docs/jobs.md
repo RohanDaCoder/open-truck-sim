@@ -78,13 +78,31 @@ None of these rules is in a public source, and none was checked against the game
 ## The scripted run
 
 `ots play --job N --script` drives the job itself and takes five pictures. It only drives
-forward: out of the yard towards the first lane, along the route with the lane follower of
-`ots play --script`, then off the road 12 m before the route's end and along the unloading
-place's axis until the trailer's middle reaches the node. It uncouples one second after the
-trailer counts as parked.
+forward, in five legs:
 
-It knows nothing about fences and buildings in a yard. It works where the place has a straight
-run-in from a lane, and jams where it does not.
+1. Leave: onto the axis of the route's first lane before its start, so the truck is straight
+   when it passes the gate (exit lanes run within 2 m of gate posts and signs).
+2. Road: the lane follower of `ots play --script`, 30 mph at most.
+3. End: the route's last 12 m slowly to its very end. The last lane leads through the gate.
+4. Park: towards a point on the unloading place's axis, further ahead the further the truck is
+   beside the axis (2.5 times the offset, 9 to 25 m), until the trailer's middle reaches the node.
+5. Stop, and uncouple one second after the trailer counts as parked.
+
+It knows nothing about fences, buildings or stacked goods in a yard. It works where the last
+lane ends roughly in line with the place and far enough from it for the trailer to straighten
+(about 30 m plus the sideways offset). It jams elsewhere, gives up after standing 15 s against
+something, and the run then prints PLAY FAIL. It cannot reverse, so it cannot use a dock.
+
+Yards near Barstow, from top views (`ots jobs --city barstow --spots` prints every place with
+its nearest lanes in and out):
+
+| Yard | Leaving | Unloading place |
+|---|---|---|
+| Bitumen `bit_rd_svc` | straight out of the gate; a sign stands 2 m beside the exit lane | one beside the shed, 46 m to the side of the lane; one (`0x60072`) lies outside the fence between house gardens and is not usable |
+| American Lines `aml_rail_wrk` | gate 39 m ahead, 4 m to the side | open dirt lot, last lane parallel to the axis and 8.6 m beside it, 51 m out: the one the scripted run uses |
+| SellGoods `sg_whs`, Eddy's `ed_mkt` | exit lane ahead | docks, Eddy's one 1 m below the lot: reverse only |
+| Elegrid `ele_epw_svc` | lane 9 m beside the place | open lot, but the lane passes 19 m in front at a right angle: too short to straighten |
+| Coastline Mining, Chemso | not looked at | not looked at |
 
 ## Limits
 
