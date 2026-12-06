@@ -94,14 +94,14 @@ Difference is (ours - stock) / stock.
 | brake_full | 0 to 60 mph, s | 21.95 | 22.12 | +0.8 |
 | brake_full | speed when the brake goes on, mph | 60.09 | 60.11 | +0.0 |
 | brake_full | stopping distance, ft | 107.9 | 110.9 | +2.8 |
-| brake_full | stopping time, s | 2.43 | 2.57 | +5.8 |
-| brake_full | mean deceleration (v2 / 2d), g | 1.119 | 1.089 | -2.7 |
+| brake_full | stopping time, s | 2.43 | 2.49 | +2.3 |
+| brake_full | mean deceleration (v2 / 2d), g | 1.119 | 1.089 | -2.6 |
 | brake_full | peak deceleration over 0.25 s, g | 1.325 | 1.238 | -6.6 |
 | brake_full | time from brake on to 0.5 g, s | 0.05 | 0.05 | +0.0 |
 | brake_half | 0 to 60 mph, s | 21.95 | 22.12 | +0.8 |
 | brake_half | speed when the brake goes on, mph | 60.09 | 60.11 | +0.0 |
 | brake_half | stopping distance, ft | 155.1 | 153.3 | -1.1 |
-| brake_half | stopping time, s | 3.43 | 3.38 | -1.2 |
+| brake_half | stopping time, s | 3.42 | 3.38 | -1.2 |
 | brake_half | mean deceleration (v2 / 2d), g | 0.778 | 0.788 | +1.2 |
 | brake_half | peak deceleration over 0.25 s, g | 0.998 | 1.075 | +7.7 |
 | brake_half | time from brake on to 0.5 g, s | 0.17 | 0.13 | -20.0 |
@@ -210,7 +210,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | setting | script | number | stock | stock change, % | ours | ours change, % | ours vs stock, % |
 |---|---|---|---:|---:|---:|---:|---:|
 | g_abs=0 | brake_full | stopping distance, ft | 90.4 | -16.2 | 90.2 | -18.7 | -0.2 |
-| g_abs=0 | brake_full | stopping time, s | 2.10 | -13.5 | 2.05 | -20.3 | -2.5 |
+| g_abs=0 | brake_full | stopping time, s | 2.10 | -13.6 | 2.05 | -17.6 | -2.5 |
 | g_abs=0 | brake_full | mean deceleration (v2 / 2d), g | 1.336 | +19.4 | 1.339 | +23.0 | +0.2 |
 | g_abs=0 | brake_full | peak deceleration over 0.25 s, g | 1.769 | +33.5 | 1.696 | +37.1 | -4.1 |
 | g_abs=0 | brake_half | stopping distance, ft | 169.9 | -7.0 | 180.4 | -4.6 | +6.2 |
@@ -228,7 +228,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_adaptive_shift=1 | coast_gear | mean deceleration, first 30 s, m/s2 | 0.337 | +1.0 | 0.339 | +0.0 | +0.5 |
 | g_adaptive_shift=1 | coast_gear | gear 10 s later | 16 | -5.9 | 16 | -5.9 | +0.0 |
 | g_brake_intensity=0.5 | brake_full | stopping distance, ft | 166.6 | +54.4 | 157.3 | +41.8 | -5.6 |
-| g_brake_intensity=0.5 | brake_full | stopping time, s | 3.70 | +52.1 | 3.50 | +36.2 | -5.2 |
+| g_brake_intensity=0.5 | brake_full | stopping time, s | 3.70 | +52.0 | 3.50 | +40.7 | -5.3 |
 | g_brake_intensity=0.5 | brake_full | mean deceleration (v2 / 2d), g | 0.724 | -35.2 | 0.768 | -29.5 | +6.0 |
 | g_brake_intensity=0.5 | brake_full | peak deceleration over 0.25 s, g | 0.962 | -27.4 | 0.994 | -19.6 | +3.4 |
 | g_brake_intensity=0.5 | brake_half | stopping distance, ft | 352.3 | +93.0 | 348.7 | +84.4 | -1.0 |
@@ -236,19 +236,19 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_brake_intensity=0.5 | brake_half | mean deceleration (v2 / 2d), g | 0.343 | -48.2 | 0.346 | -45.8 | +1.1 |
 | g_brake_intensity=0.5 | brake_half | peak deceleration over 0.25 s, g | 0.422 | -46.4 | 0.425 | -48.4 | +0.7 |
 | g_brake_intensity=2.0 | brake_full | stopping distance, ft | 91.3 | -15.4 | 85.4 | -23.0 | -6.4 |
-| g_brake_intensity=2.0 | brake_full | stopping time, s | 2.18 | -10.4 | 1.96 | -23.9 | -10.1 |
+| g_brake_intensity=2.0 | brake_full | stopping time, s | 2.18 | -10.4 | 1.95 | -21.6 | -10.4 |
 | g_brake_intensity=2.0 | brake_full | mean deceleration (v2 / 2d), g | 1.322 | +18.2 | 1.414 | +29.8 | +6.9 |
 | g_brake_intensity=2.0 | brake_full | peak deceleration over 0.25 s, g | 1.629 | +23.0 | 1.816 | +46.8 | +11.5 |
 | g_brake_intensity=2.0 | brake_half | stopping distance, ft | 121.3 | -33.6 | 124.9 | -33.9 | +3.0 |
-| g_brake_intensity=2.0 | brake_half | stopping time, s | 2.69 | -32.4 | 2.77 | -29.9 | +2.9 |
+| g_brake_intensity=2.0 | brake_half | stopping time, s | 2.69 | -32.4 | 2.77 | -29.9 | +3.0 |
 | g_brake_intensity=2.0 | brake_half | mean deceleration (v2 / 2d), g | 0.995 | +50.3 | 0.967 | +51.4 | -2.8 |
 | g_brake_intensity=2.0 | brake_half | peak deceleration over 0.25 s, g | 1.172 | +48.7 | 1.258 | +52.6 | +7.4 |
 | g_brake_intensity=3.0 | brake_full | stopping distance, ft | 73.5 | -31.8 | 82.1 | -26.0 | +11.6 |
-| g_brake_intensity=3.0 | brake_full | stopping time, s | 1.67 | -31.2 | 1.95 | -24.1 | +16.8 |
-| g_brake_intensity=3.0 | brake_full | mean deceleration (v2 / 2d), g | 1.643 | +46.8 | 1.472 | +35.2 | -10.4 |
+| g_brake_intensity=3.0 | brake_full | stopping time, s | 1.66 | -31.7 | 1.95 | -21.5 | +17.5 |
+| g_brake_intensity=3.0 | brake_full | mean deceleration (v2 / 2d), g | 1.643 | +46.9 | 1.472 | +35.2 | -10.4 |
 | g_brake_intensity=3.0 | brake_full | peak deceleration over 0.25 s, g | 2.160 | +63.0 | 1.892 | +52.9 | -12.4 |
 | g_brake_intensity=3.0 | brake_half | stopping distance, ft | 104.5 | -42.8 | 98.3 | -48.0 | -5.9 |
-| g_brake_intensity=3.0 | brake_half | stopping time, s | 2.45 | -38.3 | 2.13 | -46.1 | -13.2 |
+| g_brake_intensity=3.0 | brake_half | stopping time, s | 2.45 | -38.3 | 2.12 | -46.3 | -13.5 |
 | g_brake_intensity=3.0 | brake_half | mean deceleration (v2 / 2d), g | 1.156 | +74.7 | 1.229 | +92.3 | +6.3 |
 | g_brake_intensity=3.0 | brake_half | peak deceleration over 0.25 s, g | 1.514 | +92.1 | 1.477 | +79.1 | -2.5 |
 | g_hardcore_simulation=1 | accel | 0 to 30 mph, s | 8.81 | -0.1 | 8.98 | +0.0 | +2.0 |
@@ -257,8 +257,8 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_hardcore_simulation=1 | accel | speed at 1000 m, mph | 87.62 | -0.0 | 87.68 | +0.0 | +0.1 |
 | g_hardcore_simulation=1 | accel | speed at the end of the strip, mph | 99.07 | -0.0 | 99.12 | +0.0 | +0.1 |
 | g_hardcore_simulation=1 | accel | gear changes to 60 mph | 5 | +0.0 | 5 | +0.0 | +0.0 |
-| g_hardcore_simulation=1 | brake_full | stopping distance, ft | 135.3 | -0.7 | 135.3 | +21.9 | -0.0 |
-| g_hardcore_simulation=1 | brake_full | stopping time, s | 2.95 | -0.4 | 2.92 | +13.5 | -1.0 |
+| g_hardcore_simulation=1 | brake_full | stopping distance, ft | 135.3 | -0.7 | 135.3 | +22.0 | -0.0 |
+| g_hardcore_simulation=1 | brake_full | stopping time, s | 2.95 | -0.4 | 2.92 | +17.3 | -1.1 |
 | g_hardcore_simulation=1 | brake_full | mean deceleration (v2 / 2d), g | 0.893 | +0.7 | 0.893 | -18.0 | +0.0 |
 | g_hardcore_simulation=1 | brake_full | peak deceleration over 0.25 s, g | 1.078 | +2.6 | 1.133 | -8.4 | +5.1 |
 | g_hardcore_simulation=1 | coast_gear | speed 10 s later, mph | 52.57 | +0.1 | 52.40 | +0.0 | -0.3 |
@@ -276,7 +276,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_intelligent_transmission=1 | coast_gear | mean deceleration, first 30 s, m/s2 | 0.334 | -0.0 | 0.339 | +0.0 | +1.5 |
 | g_intelligent_transmission=1 | coast_gear | gear 10 s later | 17 | +0.0 | 17 | +0.0 | +0.0 |
 | g_motor_brake_auto=1 | brake_half | stopping distance, ft | 150.8 | -2.8 | 152.4 | +0.0 | +1.1 |
-| g_motor_brake_auto=1 | brake_half | stopping time, s | 3.33 | -2.8 | 3.33 | +0.0 | +0.1 |
+| g_motor_brake_auto=1 | brake_half | stopping time, s | 3.33 | -2.8 | 3.33 | +0.0 | +0.2 |
 | g_motor_brake_auto=1 | brake_half | mean deceleration (v2 / 2d), g | 0.800 | +2.9 | 0.792 | +0.0 | -1.0 |
 | g_motor_brake_auto=1 | brake_half | peak deceleration over 0.25 s, g | 1.033 | +3.5 | 1.048 | +0.0 | +1.5 |
 | g_motor_brake_auto=1 | coast_gear | speed 10 s later, mph | 52.60 | +0.2 | 52.40 | +0.0 | -0.4 |
@@ -296,7 +296,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_retarder_auto=1 | coast_gear | mean deceleration, first 30 s, m/s2 | 0.333 | -0.4 | 0.339 | +0.0 | +1.9 |
 | g_retarder_auto=1 | coast_gear | gear 10 s later | 17 | +0.0 | 17 | +0.0 | +0.0 |
 | g_suspension_stiffness=0 | brake_full | stopping distance, ft | 111.6 | +3.4 | 112.8 | +1.7 | +1.1 |
-| g_suspension_stiffness=0 | brake_full | stopping time, s | 2.51 | +3.4 | 2.53 | -1.6 | +0.7 |
+| g_suspension_stiffness=0 | brake_full | stopping time, s | 2.51 | +3.4 | 2.53 | +1.7 | +0.7 |
 | g_suspension_stiffness=0 | brake_full | mean deceleration (v2 / 2d), g | 1.082 | -3.3 | 1.071 | -1.7 | -1.0 |
 | g_suspension_stiffness=0 | brake_full | peak deceleration over 0.25 s, g | 1.283 | -3.1 | 1.283 | +3.7 | -0.0 |
 | g_suspension_stiffness=0 | turn | speed, last 2 s of steering, mph | 19.37 | -0.0 | 19.36 | +0.0 | -0.0 |
@@ -305,7 +305,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_suspension_stiffness=0 | turn | yaw rate per unit of steering used, deg/s | 48.2 | +0.0 | 48.2 | +0.0 | -0.1 |
 | g_suspension_stiffness=0 | turn | turn radius (speed / yaw rate), m | 543.0 | -0.0 | 543.0 | +0.0 | +0.0 |
 | g_suspension_stiffness=0.5 | brake_full | stopping distance, ft | 112.2 | +4.0 | 116.1 | +4.7 | +3.5 |
-| g_suspension_stiffness=0.5 | brake_full | stopping time, s | 2.54 | +4.5 | 2.61 | +1.3 | +2.6 |
+| g_suspension_stiffness=0.5 | brake_full | stopping time, s | 2.54 | +4.4 | 2.60 | +4.6 | +2.5 |
 | g_suspension_stiffness=0.5 | brake_full | mean deceleration (v2 / 2d), g | 1.076 | -3.8 | 1.040 | -4.5 | -3.3 |
 | g_suspension_stiffness=0.5 | brake_full | peak deceleration over 0.25 s, g | 1.267 | -4.4 | 1.194 | -3.5 | -5.7 |
 | g_suspension_stiffness=0.5 | turn | speed, last 2 s of steering, mph | 19.37 | -0.0 | 19.36 | +0.0 | -0.0 |
@@ -314,7 +314,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_suspension_stiffness=0.5 | turn | yaw rate per unit of steering used, deg/s | 48.2 | -0.0 | 48.2 | +0.0 | -0.0 |
 | g_suspension_stiffness=0.5 | turn | turn radius (speed / yaw rate), m | 543.1 | +0.0 | 543.0 | +0.0 | -0.0 |
 | g_trailer_stability=0 | brake_full | stopping distance, ft | 111.8 | +3.7 | 115.0 | +3.7 | +2.9 |
-| g_trailer_stability=0 | brake_full | stopping time, s | 2.53 | +3.9 | 2.59 | +0.6 | +2.4 |
+| g_trailer_stability=0 | brake_full | stopping time, s | 2.53 | +3.9 | 2.59 | +3.9 | +2.3 |
 | g_trailer_stability=0 | brake_full | mean deceleration (v2 / 2d), g | 1.079 | -3.5 | 1.050 | -3.6 | -2.7 |
 | g_trailer_stability=0 | brake_full | peak deceleration over 0.25 s, g | 1.270 | -4.2 | 1.210 | -2.2 | -4.7 |
 | g_trailer_stability=0 | turn | speed, last 2 s of steering, mph | 19.36 | -0.0 | 19.36 | +0.0 | +0.0 |
@@ -323,7 +323,7 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_trailer_stability=0 | turn | yaw rate per unit of steering used, deg/s | 48.2 | -0.1 | 48.2 | +0.0 | +0.0 |
 | g_trailer_stability=0 | turn | turn radius (speed / yaw rate), m | 543.0 | +0.0 | 543.0 | +0.0 | -0.0 |
 | g_trailer_stability=1 | brake_full | stopping distance, ft | 112.4 | +4.2 | 115.0 | +3.7 | +2.3 |
-| g_trailer_stability=1 | brake_full | stopping time, s | 2.54 | +4.6 | 2.59 | +0.6 | +1.8 |
+| g_trailer_stability=1 | brake_full | stopping time, s | 2.54 | +4.5 | 2.59 | +3.9 | +1.7 |
 | g_trailer_stability=1 | brake_full | mean deceleration (v2 / 2d), g | 1.074 | -4.0 | 1.050 | -3.6 | -2.2 |
 | g_trailer_stability=1 | brake_full | peak deceleration over 0.25 s, g | 1.302 | -1.7 | 1.210 | -2.2 | -7.1 |
 | g_trailer_stability=1 | turn | speed, last 2 s of steering, mph | 19.37 | -0.0 | 19.36 | +0.0 | -0.0 |
@@ -331,12 +331,12 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_trailer_stability=1 | turn | yaw rate, last 2 s, deg/s | 0.91 | +0.0 | 0.91 | +0.0 | -0.0 |
 | g_trailer_stability=1 | turn | yaw rate per unit of steering used, deg/s | 48.2 | -0.0 | 48.2 | +0.0 | -0.1 |
 | g_trailer_stability=1 | turn | turn radius (speed / yaw rate), m | 543.0 | -0.0 | 543.0 | +0.0 | +0.0 |
-| g_truck_stability=0 | brake_full | stopping distance, ft | 112.8 | +4.6 | 119.5 | +7.7 | +5.9 |
-| g_truck_stability=0 | brake_full | stopping time, s | 2.56 | +5.2 | 2.73 | +6.0 | +6.7 |
+| g_truck_stability=0 | brake_full | stopping distance, ft | 112.8 | +4.6 | 119.5 | +7.8 | +5.9 |
+| g_truck_stability=0 | brake_full | stopping time, s | 2.56 | +5.1 | 2.73 | +9.7 | +6.8 |
 | g_truck_stability=0 | brake_full | mean deceleration (v2 / 2d), g | 1.071 | -4.3 | 1.011 | -7.2 | -5.6 |
 | g_truck_stability=0 | brake_full | peak deceleration over 0.25 s, g | 1.254 | -5.4 | 1.240 | +0.2 | -1.1 |
 | g_truck_stability=0 | brake_half | stopping distance, ft | 192.5 | +5.4 | 190.6 | +0.8 | -1.0 |
-| g_truck_stability=0 | brake_half | stopping time, s | 4.17 | +4.8 | 3.97 | +0.6 | -4.7 |
+| g_truck_stability=0 | brake_half | stopping time, s | 4.16 | +4.7 | 3.97 | +0.6 | -4.6 |
 | g_truck_stability=0 | brake_half | mean deceleration (v2 / 2d), g | 0.627 | -5.2 | 0.634 | -0.8 | +1.0 |
 | g_truck_stability=0 | brake_half | peak deceleration over 0.25 s, g | 0.759 | -3.6 | 0.822 | -0.3 | +8.2 |
 | g_truck_stability=0 | turn | speed, last 2 s of steering, mph | 19.36 | -0.0 | 19.24 | -0.6 | -0.6 |
@@ -345,8 +345,8 @@ Read from the curve files; time counts from the start of the named part of the s
 | g_truck_stability=0 | turn | yaw rate per unit of steering used, deg/s | 48.1 | -0.2 | 47.8 | -0.8 | -0.7 |
 | g_truck_stability=0 | turn | turn radius (speed / yaw rate), m | 543.8 | +0.1 | 540.0 | -0.5 | -0.7 |
 | g_truck_stability=1 | brake_full | stopping distance, ft | 115.4 | +7.0 | 110.5 | -0.4 | -4.2 |
-| g_truck_stability=1 | brake_full | stopping time, s | 2.62 | +7.6 | 2.47 | -4.0 | -5.6 |
-| g_truck_stability=1 | brake_full | mean deceleration (v2 / 2d), g | 1.047 | -6.4 | 1.093 | +0.4 | +4.4 |
+| g_truck_stability=1 | brake_full | stopping time, s | 2.62 | +7.5 | 2.47 | -0.8 | -5.6 |
+| g_truck_stability=1 | brake_full | mean deceleration (v2 / 2d), g | 1.047 | -6.4 | 1.093 | +0.3 | +4.4 |
 | g_truck_stability=1 | brake_full | peak deceleration over 0.25 s, g | 1.325 | -0.0 | 1.333 | +7.7 | +0.7 |
 | g_truck_stability=1 | brake_half | stopping distance, ft | 188.4 | +3.2 | 190.9 | +1.0 | +1.3 |
 | g_truck_stability=1 | brake_half | stopping time, s | 3.98 | +0.1 | 3.97 | +0.6 | -0.2 |
@@ -538,7 +538,8 @@ After pass 1 the warm full stops were 9 to 10 % short. They are now within 1.5 %
 
 ### Still outside tolerance (2.5 %)
 
-71 of 336 numbers. `wts-baseline drive-compare --all` marks each with `<<`. By cause:
+71 of 336 numbers after pass 2 (70 after pass 3, below). `wts-baseline drive-compare --all` marks
+each with `<<`. By cause:
 
 - **Acceleration, all labels: inside**, including adaptive shifting (stock 5>6>10>13>16>18,
   ours the same gears at the same times).
@@ -573,6 +574,91 @@ After pass 1 the warm full stops were 9 to 10 % short. They are now within 1.5 %
 - **Settings our tuning does not have** (hardcore simulation, intelligent transmission,
   automatic motor brake, automatic retarder, trailer stability): the rows outside are the
   braking ones above.
+
+## Pass 3, 2026-12-06: the misses by cause, and stock's wheels
+
+One row moved inside: 266 of 336 are within 2.5 %, 70 are outside. No row that passed now
+fails. The truck's constants did not change. The 70 rows cannot be fixed by constants: the
+recordings below show that the tire and the weight split work differently in stock.
+
+| group | rows outside before | after |
+|---|---:|---:|
+| Full stops with ABS at brake intensity 1 (nine labels) | 29 | 28 |
+| Brake intensity 0.5, 2.0 and 3.0, full and half pedal | 20 | 20 |
+| `steer_step`, steering used and sideways move | 6 | 6 |
+| ABS off | 5 | 5 |
+| Half pedal with ABS at brake intensity 1 | 5 | 5 |
+| Coast-down in gear | 4 | 4 |
+| First upshift 5>8 where stock goes 5>9 (`truck-stability-0`) | 2 | 2 |
+| all | 71 | 70 |
+
+The row that moved is `default` / `brake_full` stopping time (+5.8 % to +2.3 %). It was a fault
+of the measure, on our side only. The stop was extended to zero speed along the last two ticks.
+Our last tick was written at a crawl (51 then 43 mm/s, the script ends under 50), so the line
+reached zero 0.09 s late. `script.rs` now draws the line through the last tick and the tick
+0.05 s before it. Every other row keeps its side of the tolerance.
+
+### Stock wheel speeds and spring travel
+
+New stock recordings with `drive --wheels`: `bench/drive/stock-wheels/wheels-cold` (defaults)
+and `wheels-abs0` (`g_abs 0`), each `brake_full` then `brake_half`. The `.wheels.csv.gz` files
+hold spin (turns/s) and spring travel (m) per wheel and frame. They are not in the row table.
+The repeat stop came out at 108.8 ft and 1.110 g (107.9 and 1.119 in `default-cold-a`), with a
+peak of 1.274 g against 1.325: stock's own peak moves 3.9 % between launches, so a peak row
+inside 2.5 % is partly luck.
+
+What they show, and what ours does:
+
+1. **Front wheels never lock, even with ABS off at full pedal.** They run 0.25 to 0.4 m/s
+   slower than the road for the whole stop. Pass 2 read the ABS-off stop as "every wheel
+   locked" and took `mu_kinetic` 0.8 and `tire_viscous` 0.6 from it. Only the four rear wheels
+   lock there.
+2. **Rear wheels lock one at a time and all the way.** A rear wheel goes from road speed to
+   zero in two frames, the gate lets it go, and it is back at road speed 7 frames later; each
+   wheel has its own timing. Ours brakes left and right alike, and after the first dip its rear
+   wheels only fall to 50 to 70 % of road speed, over about 10 frames.
+3. **A braked or driven wheel slips in proportion to its force.** At half pedal (0.74 g, no
+   wheel locks, ABS never acts) all six wheels run 0.15 to 0.22 m/s slower than the road from
+   60 mph down to 4 mph. The full-pedal front wheels (about 1.1 times their load) slip 0.24 to
+   0.39 m/s. Item 13 above is the same thing under power (0.19 m/s in 5th). That is about
+   0.25 m/s of slip per unit of force over load. Ours slips under 0.3 % under power (item 13);
+   its slip under braking was not measured. A relaxation term
+   on the bristle (60 and 30 per second) was tried and dropped: the truck took 8 s to reach
+   9 mph.
+4. **With ABS off at half pedal the rear wheels settle at half speed.** From 42 mph down they
+   turn at 35 to 50 % of road speed for 1.5 s, one after another, then stop at 13 mph. A tire
+   whose friction rises with slip speed does that; it fits the spec's 0.1 s/m slip term better
+   than our 0.06.
+5. **Weight split.** Parked, every stock wheel sits 3 to 5 mm into its spring, so each axle
+   carries about its `kerb_weight[]`: 56 % on the front. Ours has the centre of mass at the
+   model origin (spec 6.7) and carries 44 % on the front. In a full stop stock's rear springs
+   let out 20 to 30 mm and its nose drops 7.4 mrad; ours 4.3 mrad. Our rear wheels carry about
+   12 kN each in the stop, stock's 7 to 8 kN by the spring curve of spec 6.1.
+6. **Half pedal gives less brake force than the spec's torque.** With no wheel locked and ABS
+   idle, stock holds 7.3 m/s2 at pedal 0.5 for the whole stop (the telemetry's effective brake
+   reads 0.5; this stop came second in its launch, so its brakes were warm). The spec's torque
+   (5.7) at pedal 0.5 comes to about 14 m/s2 for this truck before fade, and to about 15 kN at
+   the road for each rear wheel after the fade of one full stop. A rear wheel carrying 8 to
+   10 kN would lock under that, and none did. Ours matched the half stops in pass 2 only
+   because its rear tires (static friction 0.57) cannot carry their share. The brake intensity
+   rows miss in both directions for the same reason.
+
+Tried with these, all labels: centre of mass on the kerb-weight point (`--tune kerb_balance=1`)
+107 rows outside; one friction pair for all wheels at 1.22 times the spec's 0.9 and 0.75 with
+the spec's slip term (`mu_static` and `mu_static_steered` 1.1, `mu_kinetic` 0.915,
+`tire_viscous` 1) 100; both 99. With both, the ABS-off full stop is inside on distance, mean and
+peak, but the stops with ABS are 9 to 18 % too strong, because of item 6. `kerb_balance` stays
+in `Tuning` at 0 for the next pass.
+
+For the spec owner, in the order the next pass needs them: the brake torque against pedal
+position (item 6); where the centre of mass sits along the chassis and which mass rests on the
+springs (item 5; the cabin's 650 kg may not); what makes a rolling tire slip under force
+(item 3). The surface friction is now found: `/material/material.db` lists each `game_substance`
+with `pt_static_friction`, `pt_dynamic_friction` and `pt_crr`. `road` sets only `pt_crr` 0.02,
+so it takes the compiled defaults of spec 5.2.
+
+Not explained from the recordings and not worked on: `steer_step` (one-digit rounding, as
+above), coast-down (stock's scatter between launches), the first upshift tie (waits for item 3).
 
 ## Repeat tolerance
 

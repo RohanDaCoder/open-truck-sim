@@ -90,6 +90,7 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "rolling_radius" => tuning.rolling_radius = value,
         "ambient_c" => tuning.ambient_c = value,
         "steer_sensitivity" => tuning.steer_sensitivity = value,
+        "kerb_balance" => tuning.kerb_balance = value,
         _ => return false,
     }
     true
