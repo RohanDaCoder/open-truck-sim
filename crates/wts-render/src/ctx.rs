@@ -147,11 +147,11 @@ impl Ctx {
             }
             unsafe { instance.get_physical_device_features2(pdev, &mut f2) };
             let f = f2.features;
-            if f.multi_draw_indirect == 0 || f.texture_compression_bc == 0 {
+            if f.multi_draw_indirect == 0 || f.texture_compression_bc == 0 || f.shader_storage_buffer_array_dynamic_indexing == 0 {
                 bail!("{name}: needs multiDrawIndirect and BC textures");
             }
         }
-        if has12.draw_indirect_count == 0 || has12.runtime_descriptor_array == 0 || has12.descriptor_binding_partially_bound == 0 {
+        if has12.draw_indirect_count == 0 || has12.runtime_descriptor_array == 0 || has12.descriptor_binding_partially_bound == 0 || has12.shader_storage_buffer_array_non_uniform_indexing == 0 {
             bail!("{name}: needs drawIndirectCount and descriptor indexing");
         }
         if has13.dynamic_rendering == 0 || has13.synchronization2 == 0 || has11.shader_draw_parameters == 0 {
@@ -175,6 +175,7 @@ impl Ctx {
         let features = vk::PhysicalDeviceFeatures::default()
             .multi_draw_indirect(true)
             .texture_compression_bc(true)
+            .shader_storage_buffer_array_dynamic_indexing(true)
             .sparse_binding(sparse)
             .sparse_residency_buffer(sparse)
             .sampler_anisotropy(has10.sampler_anisotropy != 0);
@@ -197,6 +198,7 @@ impl Ctx {
             .descriptor_indexing(true)
             .runtime_descriptor_array(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
+            .shader_storage_buffer_array_non_uniform_indexing(true)
             .descriptor_binding_partially_bound(true)
             .descriptor_binding_variable_descriptor_count(true)
             .descriptor_binding_sampled_image_update_after_bind(uab);

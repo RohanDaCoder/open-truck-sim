@@ -406,3 +406,11 @@ impl Mirrors {
         println!("mirrors: GPU parts a frame: cull {:.3} ms, sun shadows {:.3}, mirrors {:.3}, opaque and sky {:.3}, blended {:.3}, all {:.3}", g[0], g[1], g[2], g[3], g[4], g[5]);
     }
 }
+
+/// Scripted check: a mirror command bucket that filled up left draws out of a mirror picture.
+pub(super) fn check_buckets(renderer: &Renderer, failures: &mut Vec<String>) {
+    let s = renderer.mirror_stats();
+    if s.worst_bucket >= s.capacity {
+        failures.push(format!("a mirror command bucket was full: {} draws wanted, room for {}", s.worst_bucket, s.capacity));
+    }
+}

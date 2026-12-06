@@ -10,14 +10,14 @@ struct Rec {
     vec4 sphere;    // centre relative to the camera, radius
     uvec4 info;     // triangles at the drawn LOD, material flags, draw slot, bucket
 };
-layout(set = 1, binding = 0, std430) writeonly buffer Records { Rec recs[]; };
+layout(set = 2, binding = 0, std430) writeonly buffer Records { Rec recs[]; };
 
 void main() {
     uint j = gl_GlobalInvocationID.x;
     uint b = pc.bucket;
     uint cap = uint(recs.length()) / 3u;
     if (j >= counts[b] || j >= cap) return;
-    uint at = b * uint(F.params.w) + j;
+    uint at = b * floatBitsToUint(F.params.w) + j;
     uint di;
     uint tris;
     if (F.flags.x == 0u) {

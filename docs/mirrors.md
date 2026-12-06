@@ -27,8 +27,9 @@ chase camera. Code: `crates/wts-app/src/mirrors.rs` (finds the glass, sets the v
 3. Each frame the app hands the renderer up to four views (`Renderer::set_mirrors`). A view
    whose glass is outside the camera's picture is skipped that frame.
 4. The one cull pass also tests every object against each mirror view (own eye, 80 m, own LOD
-   and small-object cut) and appends to three short command buckets per view (opaque, cut-out,
-   blended; 16,384 commands each). No second cull pass, no extra buffers per frame.
+   and small-object cut) and fills three short command buckets per view (opaque, cut-out,
+   blended; 4,096 commands each, against a measured peak of 200 at Barstow and 144 in Los Angeles;
+   a scripted run fails when a bucket fills). No second cull pass, no extra buffers per frame.
 5. The views are drawn with the camera's own pipelines into one 768 x 512 sheet (384 x 512 per
    mirror), before the main pass. The sheet sits in the last slot of the texture array.
 6. A glass fragment looks up its view's part of the sheet through its own texture coordinates,
