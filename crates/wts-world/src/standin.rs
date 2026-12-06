@@ -92,3 +92,44 @@ pub(crate) fn prefab_ground(vfs: &Vfs, defs: &WorldDefs, w: &Placed<'_>) -> Opti
     }
     (!built.is_empty()).then_some((built, stand))
 }
+
+/// How far a template's shown pieces reach towards the road's centre line: the smallest x of the
+/// template laid `offset` off the line (negative when it crosses the line).
+pub(crate) fn template_inner(template: &Model, variant: u64, offset: f32) -> f32 {
+    let variant = template.variant_index(variant);
+    template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions).map(|p| p[0] + offset).fold(f32::MAX, f32::min)
+}
+
+/// The ground between the two carriageways of a road whose look sets them apart (`road_offset`).
+///
+/// The road templates end at their inner edges and nothing else of the item covers the gap: the
+/// road's `.data` payload names a `center_material` (with a colour) for it. Built as a flat strip
+/// along the road from the left carriageway's inner edge (`inner[1]` metres left of the centre
+/// line) to the right one's (`inner[0]` metres right), lowered like all generated ground.
+///
+/// Source: the payload's field names (SCS modding wiki map format, as parsed by `rw_scsmap`) and
+/// the stock picture of I-5 in the Central Valley (-111891, -20228), where the median is ground.
+/// The flat shape is our own.
+pub(crate) fn median_ground(a: &wts_formats::map::Node, b: &wts_formats::map::Node, length: f64, inner: [f32; 2], material: &str, out: &mut Built) {
+    let (right, left) = (f64::from(inner[0]), f64::from(inner[1]));
+    if right + left < 0.3 || length < 0.5 {
+        return;
+    }
+    let rows = ((length / 5.0).ceil() as usize).clamp(1, 400);
+    let batch = out.batches.entry(material.to_string()).or_default();
+    let base = batch.pos.len() as u32;
+    for r in 0..=rows {
+        let (p, across, up, _) = crate::build::frame(a, b, r as f64 / rows as f64);
+        for x in [-left, right] {
+            let w = p + across * x - up * crate::build::GROUND_DROP;
+            batch.pos.push((w - out.anchor).as_vec3().to_array());
+            batch.nrm.push(up.as_vec3().to_array());
+            batch.uv.push(ground_uv(out.anchor, w));
+        }
+    }
+    for r in 0..rows as u32 {
+        let v = base + r * 2;
+        let quad = [v, v + 1, v + 2, v + 3].map(|i| DVec3::from(Vec3::from(batch.pos[i as usize]).as_dvec3()));
+        batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| v + i));
+    }
+}
