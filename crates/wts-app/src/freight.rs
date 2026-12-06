@@ -148,6 +148,10 @@ pub fn jobs(c: &Common, mut args: Vec<String>) -> Result<()> {
                     into[2]
                 );
             }
+            match offers::arrive(&l.graph, s) {
+                Some((hit, Some(i))) => println!("  a route to this yard ends {:.1} m from the approach of place {} (flags {:#x}) at {:.1}, {:.1}", hit.distance, i + 1, s.spots[i].flags, hit.position[0], hit.position[2]),
+                _ => println!("  a route to this yard ends at its nearest lane: no unloading place"),
+            }
         }
     }
     if l.offers.is_empty() {
@@ -273,7 +277,7 @@ impl Job {
         let summary = offer_line(&l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
         let wanted = l.defs.assets[o.trailer].as_ref().filter(|_| o.drawn).map(|a| TrailerFiles { chassis: a.chassis.clone(), definition: a.definition.clone(), body: a.body.clone() });
-        let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() }) {
+        let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None }) {
             Ok(t) => Some(t),
             Err(e) => {
                 println!("job: the files of {} did not load ({e:#})", l.defs.trailers[o.trailer].name);
@@ -286,8 +290,9 @@ impl Job {
                 (t, wanted)
             }
             None => {
-                println!("job: {} is not built yet: the 53 ft dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
-                (TrailerSpec::load(vfs, &TrailerChoice::default()).context("the stock dry van trailer")?, None)
+                println!("job: {} is not built yet: the stock dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
+                let (_, a) = wts_freight::assets::stock(vfs).context("this install has no stock dry van")?;
+                (TrailerSpec::load(vfs, &TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None }).context("the stock dry van trailer")?, None)
             }
         };
         let (source, dest) = (&l.sites[o.source], &l.sites[o.dest]);
@@ -376,7 +381,7 @@ impl Job {
 
     /// The files of the trailer the job's cargo is on, when the engine can draw it (else the dry van is used).
     pub fn trailer_choice(&self) -> Option<TrailerChoice<'_>> {
-        self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() })
+        self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None })
     }
 
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.

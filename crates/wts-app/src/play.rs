@@ -185,7 +185,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
---trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
+--trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
 --job N    takes offer N of `ots jobs --city NAME [--seed S]` (default city barstow): starts at the source
            company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
            the destination's unloading place and uncoupled (H). With --script it drives itself. docs/jobs.md
