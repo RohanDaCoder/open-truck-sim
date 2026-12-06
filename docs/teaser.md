@@ -120,3 +120,27 @@ Both trucks stand without a trailer. The sky is the engine's own procedural sky.
 - Golden Gate, Monument Valley, Gateway Arch, Eiffel Tower, Atomium and the Dutch windmill were
   scouted and dropped: the landmark was a far-off backdrop model or hidden, or the spot had
   larger faults (sky-colored holes in the ground, wrong fence texture, a rock over the road).
+
+## Trucks with no cross-game mod (checked 2026-12-05)
+
+Checked by web search of the mod sites (modland, allmods, Steam Workshop, the SCS forum).
+
+- ATS trucks in ETS2: every released ATS truck already has an ETS2 port. The "American truck
+  pack" v2.3 lists the whole set, including the VNL 2025, VNR Electric, 57X and Cascadia 2024.
+  No ATS truck passes this test, so the Brandenburg Gate picture still uses the W900.
+- ETS2 trucks in ATS: ports exist for the Scania S, Volvo FH6, DAF XD, MAN TGX 2020 and Iveco
+  S-Way. No ATS port was found for the three electric trucks: Scania S BEV, Renault E-Tech T
+  and DAF XF Electric.
+
+Three more stills at the Las Vegas sign, same stand and camera as `ats-vegas.png`, with
+`--truck` and `--truck-preset` swapped (exact flags in each `.cmd.txt`):
+
+| Picture | Truck | Defects |
+|---|---|---|
+| `ats-vegas-bev.png` (pick) | `scania.s_2024e` | Same as `ats-vegas.png`. It looks like the diesel Scania S apart from the "45 S" badge. |
+| `ats-vegas-etech.png` | `renault.etech_t` | Windshield is opaque pale white. Road surface in the foreground is blurred. "100% ELECTRIC" door text reads well. |
+| `ats-vegas-dafe.png` | `daf.xf_electric` | Windshield is opaque white. Red paint. |
+
+The white windshields come from the glass rule in `draw.frag`: these two trucks have a pale
+glass tint and a stronger reflection value than the Scania, and the rule turns that into
+opacity. Not changed here, because the shader is shared and fitted to stock pictures.
