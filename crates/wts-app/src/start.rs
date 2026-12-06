@@ -282,9 +282,13 @@ impl Phases {
 
 // ---- memory -----------------------------------------------------------------------------
 
-/// The working set of this process right now, bytes (0 where it cannot be read).
+/// Memory of this process right now, bytes: the working set (which counts
+/// the pages of the memory-mapped stores Windows happens to keep in, so it
+/// swings by gigabytes with what else runs on the PC) and the private bytes
+/// (what the process itself allocated: the number that shows a leak).
+/// Zeros where it cannot be read.
 #[cfg(windows)]
-pub fn working_set_bytes() -> u64 {
+pub fn memory_bytes() -> (u64, u64) {
     use std::ffi::c_void;
     #[repr(C)]
     #[derive(Default)]
@@ -305,10 +309,10 @@ pub fn working_set_bytes() -> u64 {
     let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
     // SAFETY: the pseudo-handle is always valid and `c` is a valid out-pointer of the stated size.
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    if ok != 0 { c.working_set as u64 } else { 0 }
+    if ok != 0 { (c.working_set as u64, c.pagefile as u64) } else { (0, 0) }
 }
 
 #[cfg(not(windows))]
-pub fn working_set_bytes() -> u64 {
-    0
+pub fn memory_bytes() -> (u64, u64) {
+    (0, 0)
 }

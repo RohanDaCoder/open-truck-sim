@@ -920,28 +920,74 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
     if route_follow {
-        let from = graph.nearest_with(lane, 1.0, wts_nav::eflag::MAIN).context("no lane at the start")?;
+        // The start may be any lane of the road the truck was put on: the one the route is shortest from
+        // (the lane it stands on may lead away from the destination, with kilometres to the first place to turn).
+        let mut starts: Vec<([f64; 3], [f64; 2], wts_nav::query::Hit)> = Vec::new();
+        for side in [0.0, -6.0, 6.0, -12.0, 12.0, -20.0, 20.0, -30.0, 30.0] {
+            let p = [lane[0] - heading[1] * side, lane[1], lane[2] + heading[0] * side];
+            if let Some((q, h, _)) = lane_pose(&graph, p, wts_nav::eflag::MAIN)
+                && let Some(hit) = graph.nearest_with(q, 1.0, wts_nav::eflag::MAIN)
+                && graph.edges[hit.edge as usize].kind == wts_nav::kind::ROAD
+                && starts.iter().all(|s| s.2.edge != hit.edge)
+            {
+                starts.push((q, h, hit));
+            }
+        }
+        if starts.is_empty() {
+            let hit = graph.nearest_with(lane, 1.0, wts_nav::eflag::MAIN).context("no lane at the start")?;
+            starts.push((lane, heading, hit));
+        }
         let mut scratch = wts_nav::query::RouteScratch::default();
         let mut order: Vec<usize> = match to_city {
             Some(i) => vec![i],
             None => (0..cities.len()).collect(),
         };
-        let away = |i: usize| (cities[i].position[0] - lane[0]).hypot(cities[i].position[2] - lane[2]);
+        let origin = lane;
+        let away = |i: usize| (cities[i].position[0] - origin[0]).hypot(cities[i].position[2] - origin[2]);
         order.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
         let need = cruise_mph / MPH * seconds;
         let mut path = Vec::new();
+        // Of the first ten cities with a route, the one whose route leads farthest away.
+        let (mut tried, mut farthest) = (0, -1.0f64);
         for i in order {
             if to_city.is_none() && away(i) < 8000.0 {
                 continue;
             }
             let Some((p, _, _)) = start::city_pose(&graph, cities[i].position, 0) else { continue };
             let Some(to) = graph.nearest_with(p, 1.0, wts_nav::eflag::MAIN) else { continue };
-            let Some(info) = graph.route(from, to, &mut scratch, &mut path) else { continue };
+            let mut best: Option<(usize, wts_nav::query::RouteInfo)> = None;
+            for (k, s) in starts.iter().enumerate() {
+                if let Some(info) = graph.route(s.2, to, &mut scratch, &mut path)
+                    && best.is_none_or(|b| info.length < b.1.length)
+                {
+                    best = Some((k, info));
+                }
+            }
+            let Some((k, _)) = best else { continue };
+            let Some(info) = graph.route(starts[k].2, to, &mut scratch, &mut path) else { continue };
             let ferry = path.iter().any(|&e| graph.edges[e as usize].kind >= wts_nav::kind::FERRY);
             if to_city.is_some() || (info.length >= 12000.0 && !ferry) {
-                route_note = format!("route to {}: {:.1} km over {} lanes{}", cities[i].name, info.length / 1000.0, path.len(), if info.length < need { " (shorter than the run at cruise speed: the truck stops at its end)" } else { "" });
-                route = std::mem::take(&mut path);
-                break;
+                // How far from the start the truck is after two thirds of the run at cruise speed: a route
+                // that leaves the start area tests streaming, one that goes round the block does not.
+                let (mut along, mut out) = (0.0, 0.0f64);
+                for &e in &path {
+                    along += f64::from(graph.edges[e as usize].length);
+                    let p = graph.point(e, 0);
+                    out = (p[0] - starts[k].0[0]).hypot(p[2] - starts[k].0[2]);
+                    if along >= need * 0.66 {
+                        break;
+                    }
+                }
+                tried += 1;
+                if out > farthest {
+                    farthest = out;
+                    route_note = format!("route to {}: {:.1} km over {} lanes{}", cities[i].name, info.length / 1000.0, path.len(), if info.length < need { " (shorter than the run at cruise speed: the truck stops at its end)" } else { "" });
+                    route = path.clone();
+                    (lane, heading) = (starts[k].0, starts[k].1);
+                }
+                if tried >= 10 {
+                    break;
+                }
             }
         }
         if route.is_empty() {
@@ -1090,7 +1136,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // A city start that is under a bridge or under the ground moves to the city's next lane in the open.
     if let (Some(i), Some(v)) = (city, start_view.as_ref())
         && let Some((p, h)) = open_pose(&graph, v, cities[i].position)
-        && p != lane
+        && (p[0] - lane[0]).hypot(p[2] - lane[2]) > 1.0
+        && !route_follow
     {
         println!("ots play: the first lane of {} is under cover; starting {:.0} m from it", cities[i].name, (p[0] - lane[0]).hypot(p[2] - lane[2]));
         (lane, heading) = (p, h);
@@ -1151,7 +1198,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // Seconds from launch to the first frame the truck could be driven in (the time in the picker left out).
     let mut drivable_s: Option<f64> = None;
     let mut drivable_told = false;
-    // Working set, MiB: after the first minute, the highest and the latest of the 5 s samples.
+    // Private bytes, MiB: after the first minute, the highest and the latest of the 5 s samples.
     let (mut ram_minute, mut ram_high, mut ram_now) = (0.0f64, 0.0f64, 0.0f64);
     let mut skip_frame = false;
     // Wall time per frame of each part: sum and worst, ms.
@@ -1396,13 +1443,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             skip_frame = true;
         }
         if script && time_s >= next_log {
-            ram_now = mib(start::working_set_bytes());
+            let (working, private) = start::memory_bytes();
+            ram_now = mib(private);
             ram_high = ram_high.max(ram_now);
             if ram_minute == 0.0 && time_s >= 60.0 {
                 ram_minute = ram_now;
             }
             if route_follow {
-                println!("  t {time_s:5.1} s  RAM {ram_now:.0} MiB  GPU memory {:.0} MiB  sectors needed {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(f.renderer.gpu_bytes()), f.need.len(), autopilot.at + 1, autopilot.route.len());
+                println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  sectors needed {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), f.need.len(), autopilot.at + 1, autopilot.route.len());
             }
             next_log += 5.0;
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
@@ -1447,7 +1495,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
     if route_follow {
-        println!("long drive: RAM {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
+        println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
     if teleports > 0 {
         println!("moves to another city: {teleports}");
@@ -1479,8 +1527,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if waits > 0 {
                 failures.push(format!("{waits} frames waited for the ground under the truck"));
             }
-            if ram_minute > 0.0 && ram_now > 1.5 * ram_minute {
-                failures.push(format!("memory grew from {ram_minute:.0} MiB after the first minute to {ram_now:.0} MiB"));
+            if ram_minute > 0.0 && ram_now > 1.25 * ram_minute {
+                failures.push(format!("private memory grew from {ram_minute:.0} MiB after the first minute to {ram_now:.0} MiB"));
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
