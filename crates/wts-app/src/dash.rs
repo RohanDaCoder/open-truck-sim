@@ -143,6 +143,7 @@ impl Dash {
         }
         self.last_time = now;
         if let Some(t) = &self.pending {
+            crate::part!("dash upload");
             if r.replace_texture(key(), t) {
                 self.pending = None;
                 self.sent_at = now;
@@ -158,6 +159,7 @@ impl Dash {
             return;
         }
         self.last_key = k;
+        crate::part!("dash paint");
         let mut rgba = self.paint(vfs, &values);
         if let Some(dir) = &self.dump {
             dump_png(dir, "dash.png", self.size, &rgba);

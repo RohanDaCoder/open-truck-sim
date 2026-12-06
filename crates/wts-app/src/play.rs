@@ -1391,7 +1391,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             max[i] = max[i].max(ms);
         };
         wts_trace::span!("play frame");
-        wts_trace::threads::section("play: events + input");
+        crate::spikes::section("play: events + input");
         if matches!(event_loop.pump_app_events(Some(Duration::ZERO), &mut app), PumpStatus::Exit(_)) {
             break;
         }
@@ -1420,7 +1420,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
         lap(0, &mut part_sum, &mut part_max);
-        wts_trace::threads::section("play: ground + collision view");
+        crate::spikes::section("play: ground + collision view");
         // ---- the simulation: steps due, controls and ground in; the two latest states out
         // ---- F2: to the next city of the list that has a lane to stand on
         if (std::mem::take(&mut app.next_city) || time_s >= next_teleport) && !cities.is_empty() {
@@ -1457,7 +1457,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 skip_frame = true;
             }
         }
-        wts_trace::threads::section("play: sim exchange");
+        crate::spikes::section("play: sim exchange");
         let held = teaser.hold(ground_view.as_ref(), &spec, &rest, spawn[1]); // teaser hook: the truck stands where it was put
         let (mut prev, mut cur, done, tprev, tcur, coupled) = {
             wts_trace::span!("play sim exchange");
@@ -1517,7 +1517,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
-        wts_trace::threads::section("play: sound state");
+        crate::spikes::section("play: sound state");
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
@@ -1538,15 +1538,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the pose to draw: between the two latest states
-        wts_trace::threads::section("play: truck, trailer, day, camera");
+        crate::spikes::section("play: truck, trailer, day, camera");
         let t = (1.0 + issued as f64 + acc_us as f64 / STEP_US as f64 - done as f64).clamp(0.0, 2.0);
         let (p0, p1) = (DVec3::from(prev.position), DVec3::from(cur.position));
         let pos = p0 + (p1 - p0) * t;
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
+        crate::spikes::section("play: traffic");
         if let Some(t) = traffic.as_mut() {
             t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7
         }
+        crate::spikes::section("play: day, map lights");
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
@@ -1554,6 +1556,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
         crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
+        crate::spikes::section("play: wheels, mirrors, dash, cab");
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -1587,6 +1590,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             f.renderer.set_dynamic_instance(*i, at.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
         }
 
+        crate::spikes::section("play: trailer, camera, flares");
         let mut trailer_pose = None; // flares hook
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
@@ -1618,24 +1622,24 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
-        wts_trace::threads::section("play: stream");
+        crate::spikes::section("play: stream");
         f.stream(cam_pos, DVec3::new(f64::from(cur.velocity[0]), f64::from(cur.velocity[1]), f64::from(cur.velocity[2])), dt)?;
         lap(2, &mut part_sum, &mut part_max);
-        wts_trace::threads::section("play: render");
+        crate::spikes::section("play: render");
         // threads hook: the dashboard and the present are built while the GPU draws the frame (docs/threads.md)
         f.renderer.render_submit(traffic.as_mut().and_then(|t| t.camera()).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
         let early = if overlap { None } else { Some(f.renderer.render_finish()?) };
         lap(3, &mut part_sum, &mut part_max);
-        wts_trace::threads::section("play: hud");
+        crate::spikes::section("play: hud");
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
-        wts_trace::threads::section("play: present");
+        crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
             presenter.resize(&f.renderer, s.width, s.height)?;
         }
         lap(5, &mut part_sum, &mut part_max);
-        wts_trace::threads::section("play: wait for the GPU");
+        crate::spikes::section("play: wait for the GPU");
         let times = match early {
             Some(t) => t,
             None => f.renderer.render_finish()?,
@@ -1647,7 +1651,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
-        wts_trace::threads::section("play: garbage, late check, title, log");
+        crate::spikes::section("play: garbage, late check, title, log");
         f.empty_garbage();
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
@@ -1665,6 +1669,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if !skip_frame && frame_ms.len() < capacity {
             frame_ms.push((took * 1e3) as f32);
         }
+        crate::spikes::frame(n, time_s, (took * 1e3) as f32, !skip_frame); // longest-frame hook (spikes.rs)
         skip_frame = false;
         n += 1;
         dt = if fixed_step { 1.0 / 60.0 } else { took.max(1e-6) };
@@ -1765,6 +1770,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     for (i, name) in PARTS.iter().enumerate() {
         println!("  {name:<34} mean {:7.3} ms, worst {:8.3} ms", part_sum[i] / n.max(1) as f64, part_max[i]);
     }
+    crate::spikes::print();
     if let Some(m) = &mirrors {
         m.report(&f.renderer); // mirrors hook
     }

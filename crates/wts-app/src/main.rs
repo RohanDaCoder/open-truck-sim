@@ -50,6 +50,7 @@ mod maplights;
 mod parity;
 mod pick;
 mod shot;
+mod spikes;
 mod ui;
 mod logo;
 mod worldmap;

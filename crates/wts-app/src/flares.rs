@@ -350,6 +350,7 @@ impl Flares {
         }
         let mut slot = m.slot.load(Ordering::Relaxed);
         if slot == UNSET {
+            crate::part!("flare texture");
             slot = m.tex.as_ref().and_then(|t| r.flare_texture(m.key, t).ok()).unwrap_or(NO_TEXTURE);
             m.slot.store(slot, Ordering::Relaxed);
         }

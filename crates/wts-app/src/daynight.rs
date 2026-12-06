@@ -175,6 +175,7 @@ impl DayNight {
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
                 let s = self.climate.sky_at(c.hours, d.exposure);
+                crate::part!("sky resolve");
                 let sky = self.sky_cache.resolve(&self.vfs, r, &s);
                 r.set_daylight(Some(d));
                 r.set_sky(sky);
@@ -182,6 +183,7 @@ impl DayNight {
         } else if !self.sky_init && !self.climate.is_empty() {
             self.sky_init = true;
             let s = self.climate.sky_at(13.0, 0.165);
+            crate::part!("sky resolve");
             let sky = self.sky_cache.resolve(&self.vfs, r, &s);
             r.set_sky(sky);
         }
