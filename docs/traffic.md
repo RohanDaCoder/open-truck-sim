@@ -1,6 +1,7 @@
 # Traffic lights and AI traffic (`ots play --traffic`)
 
-Status 2026-12-05: first version. Traffic lights run their cycles and show the lit lamp. A pool of
+Status 2026-12-06: second pass (section "Second pass" below: the player as an obstacle, straight
+stops at signals, frame time). Status 2026-12-05: first version. Traffic lights run their cycles and show the lit lamp. A pool of
 the game's own AI cars and trucks follows lanes near the player. Nothing here has been measured
 against the stock game yet; the section "No stock comparison" lists what that leaves open.
 
@@ -12,6 +13,10 @@ seven marked hook lines in `crates/wts-app/src/play.rs`.
 
 ```
 ots play --spot barstow --script --hidden --mute --traffic --shots DIR
+ots play --at -95835.5,22.2,12294.6 --script --hidden --mute --traffic --trailer --traffic-park 0 --seconds 150 --shots DIR
+                                              the truck stands in a lane before the Barstow signal; fails if no queue forms or a vehicle drives into it
+wts-traffic run --at X,Y,Z --heading DEG [--held 1]   a standing tractor and trailer; --held lists vehicles standing at red and how much the lane turns under them
+wts-traffic lane EDGE                         one lane of the graph: points and neighbours
 wts-traffic signals --at X,Z [--radius M]     signals near a spot: program, head model, lenses, guarded lanes
 wts-traffic vehicles                          the AI vehicle definitions
 wts-traffic run --at X,Y,Z [--seconds S]      the simulation without a picture: counts and time per step
@@ -66,16 +71,92 @@ Two findings that correct earlier notes:
 - Spawn on a lane of the drivable network 150 to 450 m from the player (40 m during the first two
   seconds so a run starts populated), never within 25 m of another vehicle. Taken out beyond 500 m,
   at a dead end, or after standing 150 s.
-- Each vehicle plans six lane segments ahead and takes a random continuation at junctions. No lane
+- Each vehicle plans eight lane segments ahead and takes a random continuation at junctions. No lane
   changes, no overtaking, no reaction to a collision.
 - Speed: the lane's limit (truck limit for trucks), the vehicle's `max_speed`, and a bend limit of
   2.0 m/s² sideways.
 - Following: the Intelligent Driver Model with a 2.5 m standing gap, 1.5 s headway, 2.5 m/s²
   comfortable braking and 8 m/s² at most. The obstacle ahead is the nearest of: a vehicle on the
-  planned path, a vehicle about to merge into it, the player's truck inside a 2.2 m corridor, a
+  planned path, a vehicle about to merge into it, the player's truck and trailer (see "Second pass"), a
   signal showing red or yellow (stop point 1 m before the guarded curve starts), a `stop` rule not
   yet served, and a dead end.
 - Height comes from the lane's centre line, not from the ground mesh.
+
+## Second pass (2026-12-06)
+
+### The player's truck and trailer
+
+- The player is two rectangles on the ground, tractor and trailer (2.6 m wide), each with its own
+  position and direction, so a jackknifed or uncoupled trailer is still in the way. The first
+  version used three points on the tractor's axis and did not know the trailer.
+- A lane is blocked where its centre line enters a rectangle widened by the vehicle's half width
+  plus 0.3 m. Within 30 m the vehicle's own rectangle is also laid along its lane every 1.5 m and
+  tested against the player's, because in a bend the corners swing wider than the centre line.
+- The vehicle then follows the player as it follows any vehicle (2.5 m standing gap). Vehicles
+  that stand behind a vehicle held by the player count as queued too.
+- New vehicles never appear faster than comfortable braking stops them 15 m short of the player or
+  of the nearest vehicle. Before this a vehicle could appear at speed 20 m behind a standing queue
+  and overlap its last car (-0.15 m in one run).
+- Contact is measured on its own, not taken from the following rule: every step each vehicle's
+  rectangle is tested against the player's two. `drove into the parked player` counts new overlaps
+  after the player has stood for 2 s; a scripted run fails on the first one.
+- The trailer's ends are taken from the first frame (tail from `TrailerDraw::reach`, nose 2.2 m
+  ahead of the tractor's last axle), because the trailer's own box is not handed to `traffic.rs`.
+
+### Straight stops at signals
+
+- Cause of the car standing at an angle: the stop point was the start of the guarded curve, and in
+  some prefabs a short lane piece before it already bends (lanes fan out inside the junction). At
+  the Barstow junctions these pieces turn up to 13 degrees under a stopped car.
+- Now the vehicle stops at the latest lane start of that prefab behind which the lane runs straight
+  for its own length (no piece turned more than 2.5 degrees). A vehicle already past that point
+  has entered the junction and drives on.
+- The body lies along the line through two points of its path 2.8 m apart, not along the lane's
+  direction at one point.
+- Left: the ramp lane 227160 into the junction at -95880, 12286 is itself a bend (7 degrees over
+  4.8 m); vehicles stand along it, which is the road's own shape.
+
+### Measured (2026-12-06)
+
+| What | Value |
+|---|---|
+| Parked run (command above, 150 s) | `PLAY PASS`: 2 vehicles stood behind the trailer, 0 overlaps with the player |
+| Headless, truck parked at three spots, 1,200 s each | 8, 6 and 11 vehicles queued at most; 0 drove into it; smallest gap between vehicles 2.25 m |
+| Vehicles standing at red on a bending lane piece, headless 600 s | before 2 lane pieces (10 and 13 degrees); after none (only the ramp bend above) |
+| `just drive-check "--traffic"` | `PLAY PASS`, smallest gap 2.30 m |
+| Step time | 17 us headless, 64 us in the app (workers at low priority) |
+
+Frame time, 60 s Barstow run with `--exclusive-gpu` (other chats' builds still load the CPU):
+
+| Build | Without `--traffic` | With `--traffic` |
+|---|---|---|
+| Before (main 6d2c240) | mean 4.81 ms (208 fps), 99.9th 12.65, worst 17.36 ms | mean 5.63 ms (178 fps), 99.9th 19.94, worst 36.66 ms |
+| After (this branch, main merged) | mean 5.38 ms (186 fps), 99.9th 13.63, worst 44.81 ms | mean 3.76 ms (266 fps), 99.9th 7.84, worst 16.63 ms |
+
+- The reported 242 ms worst frame and 93 fps were GPU sharing, not traffic. The same build on the
+  shared queue gave worst frames of 296 ms with traffic and 350 ms without, and 5 to 119 fps
+  depending on what else ran.
+- Run to run the mean moves by more than traffic costs (the "after" run with traffic is faster
+  than the one without), so the cost of 24 vehicles is under what these runs can resolve.
+- `traffic.rs` now lists the frames over 30 ms at the end of a run and marks the ones taken with
+  the traffic pictures' camera: 0 such frames in the exclusive run.
+- The step already ran as a job. Nothing in the step or the frame allocates; what is left is the
+  boxed closure `wts-jobs` makes for every job (30 per second), which is that crate's design.
+
+### Defects in the pictures of the parked run
+
+`traffic-queue.png`, `traffic-queue-top.png`:
+
+1. Centre: a red SUV stands in the free lane beside the queued truck. The trailer's side is about
+   0.5 m from where the SUV's side would pass (narrow ramp lanes, trailer straight on a bend), and
+   the 0.3 m room plus the 0.2 m margin of the swept test block it. A stock car would probably pass.
+2. Centre: the queued AI truck is a tractor without a trailer.
+3. Right: a sign panel is plain green (world, not traffic).
+4. Top view, lower left: a pale blue wedge where ground is missing (world).
+
+`traffic-red.png` (junction at -95812, 12539): the three standing vehicles are straight in their
+lanes. The first one's nose is on the painted stop line and a black SUV in the left lane stands
+about 3 m past it: stop points still come from the lane data, not from the painted line.
 
 ## Threads and memory
 

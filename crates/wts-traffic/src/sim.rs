@@ -431,8 +431,10 @@ impl Sim {
             let kph = if self.kinds[slot].truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { 13.9 };
             let seed = self.random() | 1;
-            // Never faster than comfortable braking stops it 15 m short of the player.
-            let speed = (limit.min(self.kinds[slot].max_speed) * 0.7).min((2.0 * BRAKE * (to_player as f32 - 15.0).max(0.0)).sqrt());
+            // Never faster than comfortable braking stops it 15 m short of the player or of
+            // the nearest vehicle (it may stand at the end of a queue on this lane).
+            let nearest = self.cars.iter().filter(|c| c.alive).map(|c| (c.position[0] - position[0]).hypot(c.position[2] - position[2])).fold(to_player, f64::min);
+            let speed = (limit.min(self.kinds[slot].max_speed) * 0.7).min((2.0 * BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
             self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, position, forward, ..NO_CAR };
             self.stats.spawned += 1;
         }
