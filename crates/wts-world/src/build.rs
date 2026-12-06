@@ -198,8 +198,17 @@ pub(crate) fn dpos(n: &Node) -> DVec3 {
     DVec3::from(node_position(n))
 }
 
+/// A node rotation (scalar first) as a unit quaternion. Stock ETS2 has nodes
+/// with an all-zero rotation (a plane tree in Berlin): those count as not
+/// turned. Normalizing them gave NaN, and the NaN model was an obstacle the
+/// truck stopped against with nothing to see.
 pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
-    DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0])).normalize()
+    let q = DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0]));
+    if q.is_finite() && q.length_squared() > 1e-12 {
+        q.normalize()
+    } else {
+        DQuat::IDENTITY
+    }
 }
 
 pub(crate) fn basis(rot: Quat, scale: Vec3) -> [[f32; 3]; 3] {
