@@ -206,7 +206,8 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 + 64 * MAX_FLARES);
+        // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES);
     }
 
     #[test]
