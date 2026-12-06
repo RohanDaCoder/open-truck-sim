@@ -138,3 +138,9 @@ Before calling any render or screenshot good:
   what was not checked, picture paths. No progress messages.
 - Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`); open the full frame only for a crop you need (coordinator 2026-12-05, token cost).
 - No Slack. No real names, emails or user-profile paths in files or commits.
+- Timing runs belong to the coordinator (coordinator 2026-12-06): workers never pass `--exclusive-gpu`. An exclusive
+  job runs alone and holds every job behind it for up to 10 minutes; four of them in one afternoon made a 30-job
+  queue. A worker that needs a timing names the two builds and the command in its report, and the coordinator
+  runs all pairs in one quiet window.
+- At most two GPU jobs queued per worker at a time, each answering as many questions as it can (one run with
+  `--shots`, `--thread-report` and the check together, not three runs). Compile and unit tests come first.

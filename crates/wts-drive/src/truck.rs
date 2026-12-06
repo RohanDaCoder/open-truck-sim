@@ -232,11 +232,42 @@ impl Default for Tuning {
 const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 
 /// D, N, R of the automatic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Range {
     Reverse,
     Neutral,
+    #[default]
     Drive,
+}
+
+/// Dynamic & drivetrain state needed to resume a truck mid-drive (`save` hook).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResumeState {
+    pub orientation: [f32; 4],
+    pub velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    pub gear: i32,
+    pub range: Range,
+    pub rpm: f32,
+    pub stalled: bool,
+    pub brake_temp: f32,
+    pub steer: f32,
+}
+
+impl Default for ResumeState {
+    fn default() -> Self {
+        Self {
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            gear: 0,
+            range: Range::Drive,
+            rpm: 600.0,
+            stalled: false,
+            brake_temp: 30.0,
+            steer: 0.0,
+        }
+    }
 }
 
 /// Where an automatic shift is (4.8).
@@ -760,6 +791,58 @@ impl Truck {
 
     pub fn range(&self) -> Range {
         self.range
+    }
+
+    /// Snapshots kinematic, gearbox, and engine state for saving (`save` hook).
+    pub fn resume_state(&self) -> ResumeState {
+        ResumeState {
+            orientation: self.rot.to_array(),
+            velocity: self.linvel.to_array(),
+            angular_velocity: self.angvel.to_array(),
+            gear: self.gear,
+            range: self.range,
+            rpm: self.engine_omega * RPM,
+            stalled: self.stalled,
+            brake_temp: self.brake_temp,
+            steer: self.steer,
+        }
+    }
+
+    /// Restores speed, gear, range, engine RPM/stalled state, wheel spin, and
+    /// brake temperature onto a freshly placed `Truck` (`save` hook).
+    pub fn restore(&mut self, s: &ResumeState) {
+        let q = Quat::from_array(s.orientation);
+        if q.is_finite() && q.length_squared() > 1e-4 {
+            self.rot = q.normalize();
+        }
+        self.linvel = Vec3::from(s.velocity);
+        self.angvel = Vec3::from(s.angular_velocity);
+        let v_fwd = self.linvel.dot(self.rot * Vec3::NEG_Z);
+        self.prev_speed = v_fwd;
+        for w in &mut self.wheels[..self.wheel_count] {
+            w.omega = v_fwd / w.radius.max(0.1);
+        }
+        let lo = -(self.spec.gearbox.reverse.len() as i32);
+        let hi = self.spec.gearbox.forward.len() as i32;
+        self.gear = s.gear.clamp(lo, hi);
+        self.target_gear = self.gear;
+        self.range = s.range;
+        self.phase = Phase::Steady;
+        self.wait = 0.0;
+        self.shifting = false;
+        self.launching = false;
+        self.clutch = if self.gear == 0 { 1.0 } else { 0.0 };
+        self.stalled = s.stalled;
+        self.engine_omega = if s.stalled {
+            0.0
+        } else {
+            (s.rpm / RPM).clamp(0.0, self.spec.engine.rpm_limit * 1.1 / RPM)
+        };
+        let w_c = self.ratio(self.gear) * self.spec.gearbox.final_drive * self.driven_omega();
+        self.w_c = w_c;
+        self.w_cf = w_c;
+        self.set_brake_temperature(s.brake_temp);
+        self.steer = s.steer.clamp(-1.0, 1.0);
     }
 
     /// Chassis mass with fuel and cabin, kg.
@@ -1438,6 +1521,147 @@ impl Truck {
             s.wheel_load[i] = w.load;
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::collision::{CollisionView, SectorCollision};
+    use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec};
+    use wts_stream::SectorId;
+
+    fn sample_spec() -> TruckSpec {
+        TruckSpec {
+            truck: "test.truck".into(),
+            chassis: "6x4".into(),
+            mass_kg: 9250.0,
+            axles: vec![
+                AxleSpec { z: -2.6, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.3, dual: false, powered: false, steered: true, kerb_load_kg: 4500.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+                AxleSpec { z: 1.4, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+                AxleSpec { z: 2.7, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+            ],
+            engine: EngineSpec {
+                name: "test".into(),
+                torque_nm: 2500.0,
+                curve: vec![(600.0, 0.55), (1000.0, 0.95), (1400.0, 1.0), (1900.0, 0.8), (2100.0, 0.0)],
+                volume: 15.0,
+                resistance_torque: 150.0,
+                rpm_idle: 600.0,
+                rpm_limit: 2100.0,
+                rpm_limit_hysteresis: 50.0,
+                rpm_limit_neutral: 2100.0,
+                rpm_limit_neutral_hysteresis: 50.0,
+                rpm_range_low_gear: (950.0, 1450.0),
+                rpm_range_high_gear: (1100.0, 1550.0),
+                rpm_range_power: (1250.0, 1750.0),
+                rpm_range_engine_brake: (1300.0, 1900.0),
+                engine_brake: 1.0,
+                engine_brake_positions: 3,
+                flywheel_inertia: 1.5,
+                drivetrain_loss: 0.0,
+                turbo: true,
+                electric: false,
+            },
+            gearbox: GearboxSpec {
+                name: "test_18".into(),
+                forward: vec![14.4, 12.3, 10.4, 8.9, 7.5, 6.4, 5.4, 4.6, 3.9, 3.3, 2.8, 2.4, 2.0, 1.7, 1.4, 1.2, 1.0, 0.85],
+                reverse: vec![-12.0, -3.5],
+                final_drive: 3.36,
+                shift_time: 0.7,
+                retarder: 3,
+                standard_class: false,
+                stall_torque_ratio: 0.0,
+            },
+            physics: PhysicsSii {
+                steering_speed_coef: 4.0,
+                steering_angle_coef: 2.0,
+                steering_ratio_coef: 0.95,
+                steering_sensitivity: [1.0, 0.4, 0.2, 10.0],
+                brake_torque_factor: 1.0,
+                braking_curve_peak_rel: 1.5,
+                brake_characteristic_rpm: 250.0,
+                brake_balance: 1.1,
+                max_brake_temperature: 200.0,
+                brake_cooling_rate: 0.01,
+                brake_friction_warming_rate: 4.0,
+                cabin_mass: 650.0,
+                cabin_suspension_travel: 0.05,
+                damping_scaling_front_factor: 0.68,
+                damping_scaling_rear_factor: 1.25,
+                damping_scaling_trailer_factor: 0.35,
+                fifth_wheel_pitch: 20.0,
+                fifth_wheel_roll: 3.0,
+                sway_bar_stiffness_factor: 2.0,
+                thrust_characteristic_viscosity_factor: 1.0,
+                transmission_viscosity_factor: 1.0,
+                transmission_viscosity_retarder_factor: 1.0,
+                wheel_viscosity_factor: 1.0,
+                clutch_viscosity_factor: 1.0,
+                clutch_connected_viscosity_factor: 10.0,
+                inertia_scaling_const: 1.0,
+                transmission_rel_flywheel_inertia: 0.5,
+                air_resistance: 3.0,
+                bristle_stiffness: [1.0, 1.0],
+                bristle_damping: [1.0, 1.0],
+                slip: [1.0, 1.0],
+            },
+            tires: TireSpec { roll_resistance: 0.006, grip_factor: 1.0, wet_grip: 0.9 },
+            cog_height: 0.9,
+            air_resistance: None,
+            max_steering_angle: 40.0,
+            sway_bar_stiffness: 1.0,
+            suspension_class: SuspensionClass::Heavy,
+            tank_liters: 800.0,
+            body_min: [-1.25, 0.4, -4.0],
+            body_max: [1.25, 3.6, 3.5],
+            fifth_wheel: [0.0, 1.1, 1.9],
+            cabin_joint: [0.0, 1.2, -1.8],
+            notes: Vec::new(),
+        }
+    }
+
+    fn flat_view() -> CollisionView {
+        let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+        let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
+        CollisionView::of(&[col])
+    }
+
+    #[test]
+    fn resume_keeps_speed_gear_and_engine_state() {
+        let view = flat_view();
+        let spec = sample_spec();
+        let mut truck = Truck::new(spec.clone(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        let drive_in = Controls { throttle: 0.85, ..Controls::default() };
+        let mut last = TruckState::default();
+        for _ in 0..360 {
+            last = truck.tick(drive_in, &view);
+        }
+        assert!(last.speed > 10.0, "expected truck to accelerate past 10 m/s, got {}", last.speed);
+        assert!(last.gear > 0, "expected forward gear, got {}", last.gear);
+        let saved = truck.resume_state();
+
+        let mut resumed = Truck::new(spec.clone(), Tuning::default(), last.position, [0.0, -1.0]);
+        resumed.restore(&saved);
+        let rs = resumed.resume_state();
+        assert_eq!(rs.gear, saved.gear);
+        assert_eq!(rs.range, saved.range);
+        assert!((rs.rpm - saved.rpm).abs() < 1e-2);
+        let mut after = resumed.tick(drive_in, &view);
+        for _ in 0..9 {
+            after = resumed.tick(drive_in, &view);
+        }
+        assert!((after.speed - last.speed).abs() < 2.0, "speed collapsed on resume: saved {}, got {}", last.speed, after.speed);
+        assert!(after.gear > 0 && after.rpm > 650.0);
+
+        // Stalled engine restores at 0 RPM when saved stalled.
+        let stalled_in = ResumeState { stalled: true, gear: 0, rpm: 0.0, ..saved };
+        let mut stopped = Truck::new(spec, Tuning { auto_restart: false, ..Tuning::default() }, last.position, [0.0, -1.0]);
+        stopped.restore(&stalled_in);
+        let st = stopped.tick(Controls::default(), &view);
+        assert_eq!(st.rpm, 0.0);
     }
 }
 

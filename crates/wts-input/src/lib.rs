@@ -457,6 +457,11 @@ impl InputMapper {
         &self.bindings
     }
 
+    /// Sets the latched parking brake state (used when restoring a saved run).
+    pub fn set_parking_brake(&mut self, on: bool) {
+        self.parking = on;
+    }
+
     /// Adds the bindings of another text (for example
     /// [`wheel::DEFAULT_WHEEL_BINDINGS`]) to a mapper that is already in
     /// use. Only its `action = source` lines are taken; settings such as

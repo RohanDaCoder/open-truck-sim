@@ -59,7 +59,7 @@ impl Profile {
 }
 
 /// A number as the unit format writes it: plain decimal, or `&` and the eight hex digits of the float's bits.
-fn number(s: &str) -> Option<f32> {
+pub(crate) fn number(s: &str) -> Option<f32> {
     let s = s.trim();
     match s.strip_prefix('&') {
         Some(hex) => u32::from_str_radix(hex, 16).ok().map(f32::from_bits),
@@ -68,7 +68,7 @@ fn number(s: &str) -> Option<f32> {
 }
 
 /// A scalar or a `(a, b, c)` tuple; `None` for text.
-fn numbers(s: &str) -> Option<Vec<f32>> {
+pub(crate) fn numbers(s: &str) -> Option<Vec<f32>> {
     let s = s.trim();
     let inner = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(s);
     inner.split(',').map(number).collect()
@@ -84,8 +84,13 @@ pub struct Climate {
 impl Climate {
     /// Reads `def/climate/<climate>/nice.sii`. Empty when the file is not there.
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
+        Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"))
+    }
+
+    /// Reads any climate `.sii` file (`nice.sii` or `bad.sii`). Empty when the file is not there.
+    pub fn load_file(vfs: &Vfs, path: &str) -> Self {
         let mut profiles = Vec::new();
-        for u in units(vfs, &format!("def/climate/{climate}/nice.sii")) {
+        for u in units(vfs, path) {
             if u.kind != "sun_profile" {
                 continue;
             }
@@ -192,15 +197,20 @@ pub struct Daylight {
 }
 
 impl Daylight {
-    /// The light at a clock hour. `lamps_on` is the sun elevation under which lamps are lit.
+    /// The light at a clock hour using the default clear-weather variant.
     pub fn at(c: &Climate, hours: f32, lamps_on: f32) -> Self {
+        Self::at_variant(c, hours, lamps_on, VARIANT)
+    }
+
+    /// The light at a clock hour and array variant. `lamps_on` is the sun elevation under which lamps are lit.
+    pub fn at_variant(c: &Climate, hours: f32, lamps_on: f32, variant: usize) -> Self {
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
         let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
         let around = c.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
-            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, VARIANT), b.get(key, VARIANT));
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
             std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
         };
         let mix1 = |key: &str| mix3(key)[0];

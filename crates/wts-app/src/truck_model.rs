@@ -259,10 +259,8 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             ("accessory_chassis_data", _) => add("model", variant, look, Place::Truck, When::Always),
             ("accessory_cabin_data", _) => {
                 add("model", variant, look, Place::Truck, When::Outside);
-                for skipped in ["wiper_model", "windows_model"] {
-                    if u.get(skipped).is_some() {
-                        notes.push(format!("{source}: {skipped} not drawn (animated)"));
-                    }
+                if u.get("windows_model").is_some() {
+                    notes.push(format!("{source}: windows_model not drawn (animated)"));
                 }
             }
             ("accessory_interior_data", _) => {
@@ -454,7 +452,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { lamps: lamp_parts, chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0, mirror_glass };
+    let mut out = TruckDraw { lamps: lamp_parts, chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, wipers: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0, mirror_glass };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -480,6 +478,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
 
     // Cab instruments hook (cab_anim.rs): the interior's animated model, cut by bone, in the same chunk.
     out.cab = set.units.get("interior").and_then(|(_, u)| super::cab_anim::load(vfs, jobs, u, locators.get("interior").copied(), paint, &mut chunk));
+    // Wipers hook (wipers.rs): exterior wipers, cab wiper bones, and windshield droplet sim.
+    let int_pair = set.units.get("interior");
+    out.wipers = set.units.get("cabin").map(|(_, cabin_u)| {
+        super::wipers::Wipers::load(vfs, jobs, cabin_u, int_pair.map(|(s, _)| s.as_str()), int_pair.map(|(_, u)| u), &locators, out.cab.as_ref(), paint, &mut chunk, &mut notes, false)
+    });
 
     // ---- the driver's head: the interior model's origin, moved by the camera's head_offset
     let camera_name = data.get("interior_camera").map_or("", str::trim).to_string();
