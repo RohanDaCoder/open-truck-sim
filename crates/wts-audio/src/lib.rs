@@ -9,6 +9,10 @@
 //! - [`decode`]: WAV, Ogg Vorbis and FSB5 sample decoders.
 //! - [`fsb5`]: the sample table of an FMOD Studio `.bank` file.
 //! - [`vorbis_setup`]: the Vorbis setup headers those samples need.
+//! - [`truck_sound`]: the state a truck hands to sound each frame, and the trait that turns it into voices.
+//! - [`truck_synth`]: the implementation that works today (synthesized loops, real one-shots by name).
+//! - [`session`]: what a running game holds: device, truck sound, mute, volume, the WAV check.
+//! - [`measure`]: level, clipping, gap and pitch checks of a rendered run.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -27,7 +31,11 @@ pub mod decode;
 pub mod device;
 pub mod fsb5;
 pub mod limiter;
+pub mod measure;
 pub mod mixer;
+pub mod session;
+pub mod truck_sound;
+pub mod truck_synth;
 pub mod vorbis_setup;
 
 pub use mixer::{Command, Config, Handle, Listener, Mixer, QueueFull, Sound, Spatial, Stats, VoiceId, VoiceParams};
