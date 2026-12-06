@@ -84,6 +84,11 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 lamp_col[64];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
     vec4 lamp_dir[64];  // xyz direction of the cone; w cosine of the half inner angle
     vec4 lamp_amb[64];  // rgb colour sent all round; w cut range: full strength out to it (m)
+    uvec4 flare_n;      // x: flares drawn this frame
+    vec4 flare_pos[256];  // lamp flares: xyz centre relative to the camera; w texture slot
+    vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
+    vec4 flare_uv[256];   // texture coordinates at the left bottom (xy) and right top (zw)
+    vec4 flare_col[256];  // rgb colour added at full texture; w pull towards the camera (m)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };

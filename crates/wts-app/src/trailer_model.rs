@@ -90,6 +90,8 @@ struct Placed {
 /// The trailer as the frame loop moves it.
 pub(super) struct TrailerDraw {
     pub chunk: Option<SharedChunk>,
+    /// Flares hook (crate::flares): the placed models that may carry lamps.
+    pub lamps: Vec<crate::flares::LampPart>,
     /// Every instance that is not a wheel: number, position and basis in the
     /// trailer's frame, and when it is shown (see [`Placed::legs`]).
     fixed: Vec<(usize, Vec3, Mat3, Option<bool>)>,
@@ -195,6 +197,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     let mut placed: Vec<Placed> = Vec::new();
     let mut waiting: Vec<&Part> = parts.iter().collect();
     let mut triangles = 0usize;
+    let mut lamp_parts = Vec::new(); // flares hook (crate::flares)
     let mut own_legs = false;
     for pass in 0..4 {
         let mut next = Vec::new();
@@ -243,6 +246,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
                 }
                 continue;
             }
+            lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: false }); // flares hook
             placed.push(Placed { mesh, extras: c.extras, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: None });
             triangles += c.triangles;
             if part.pmd == chassis_pmd {
@@ -272,7 +276,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TrailerDraw { chunk: None, fixed: Vec::new(), wheels: Vec::new(), spin: [0.0; MAX_WHEELS], reach: fifth_wheel_z + spec.body_max[2] - spec.kingpin[2] };
+    let mut out = TrailerDraw { lamps: lamp_parts, chunk: None, fixed: Vec::new(), wheels: Vec::new(), spin: [0.0; MAX_WHEELS], reach: fifth_wheel_z + spec.body_max[2] - spec.kingpin[2] };
     for (n, &center) in wheel_at.iter().enumerate() {
         out.wheels.push(WheelDraw { parts: Vec::new(), center, steered: false, rest: rest_compression.get(n).copied().unwrap_or(0.0) });
     }

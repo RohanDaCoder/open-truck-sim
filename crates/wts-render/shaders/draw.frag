@@ -49,8 +49,10 @@ const float GLOW_LUM = 0.6;
 const float GLOW_LIGHT = 0.6;
 // Dashboard backlight: display brightness of a full-white backlit texel, before the tone curve (fitted).
 const float GLOW_CAB = 1.0;
-// How much brighter than the ground under it a lamp head shines (fitted; stands in for the flare sprite).
-const float LAMP_HEAD = 30.0;
+// The same per unit of the material's `luminance_night` (fitted: the W900's gauges carry 10).
+const float GLOW_CAB_LUM = 0.35;
+// How much brighter than the ground under it a lamp head shines (fitted; the flare is drawn over it).
+const float LAMP_HEAD = 8.0;
 
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
@@ -225,7 +227,10 @@ void main() {
         float cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
         // Full strength out to the cut range, then a smooth fade to nothing at the range.
         float cut = F.lamp_amb[i].w;
-        float fall = 1.0 - smoothstep(cut, F.lamp_pos[i].w, sqrt(d2));
+        float fall = 1.0 - smoothstep(abs(cut), F.lamp_pos[i].w, sqrt(d2));
+        // A vehicle lamp (negative cut range): the colour is the light one metre away, and it
+        // thins with the square of the distance, fading out over the range past the cut.
+        if (cut < 0.0) fall *= min(1.0 / max(d2, 0.01), 16.0);
         float nl = max(dot(n, Ll), 0.0);
         fall *= lamp_reach;
         vec3 lit = F.lamp_col[i].rgb * (cone * fall);
@@ -234,13 +239,17 @@ void main() {
 // The glowing part is as wide as the light is big: a metre for a tall street lamp, a
         // hand's width for a signal lamp.
         float head = clamp(cut * 0.12, 0.12, 1.0);
-        body += (F.lamp_col[i].rgb + F.lamp_amb[i].rgb) * ((1.0 - smoothstep(0.35 * head, head, sqrt(d2))) * LAMP_HEAD);
+        if (cut > 0.0) body += (F.lamp_col[i].rgb + F.lamp_amb[i].rgb) * ((1.0 - smoothstep(0.35 * head, head, sqrt(d2))) * LAMP_HEAD);
     }
     // Night glow (F.sun.w is 1 when lamps are on). `dif.lum` and `building.*`: the texture
     // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
     // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
     // mapping to light units is not known.
-    if ((M.m.y & MAT_CABGLOW) != 0u) body += c.rgb * base_a * (GLOW_CAB * F.lamps.x / F.sun_color.w);
+    if ((M.m.y & MAT_CABGLOW) != 0u) {
+        // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
+        float lum = float(M.m.y >> 16u);
+        body += c.rgb * base_a * ((lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) * F.lamps.x / F.sun_color.w);
+    }
     else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
     if ((M.m.y & MAT_LIGHT) != 0u) {
         // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender

@@ -247,6 +247,8 @@ struct WheelDraw {
 /// (`truck_model::load`) or the stand-in boxes ([`truck_shape`]).
 struct TruckDraw {
     chunk: Option<SharedChunk>,
+    /// Flares hook (crate::flares): the placed models that may carry lamps.
+    lamps: Vec<crate::flares::LampPart>,
     wheels: Vec<WheelDraw>,
     /// Instances drawn only in the chase view, and only from the driver's seat: number, position, basis.
     outside: Vec<(usize, Vec3, Mat3)>,
@@ -311,7 +313,7 @@ fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
             wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
+    TruckDraw { lamps: Vec::new(), chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -1204,6 +1206,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         None => (None, None),
     };
+    let mut flares = crate::flares::Flares::new(&truck_vfs, &shape.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)); // flares hook (flares.rs, docs/day-night.md)
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
@@ -1500,11 +1503,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
         }
 
+        let mut trailer_pose = None; // flares hook
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
             let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
             let turned = Quat::from_array(tprev.orientation).slerp(Quat::from_array(tcur.orientation), t as f32).normalize();
             tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
+            trailer_pose = Some((at, turned));
             trailer_watch.see(&tcur, coupled);
             // The chase camera backs off to take the trailer in while it is coupled or right behind.
             let near = coupled || (at - pos).length() < f64::from(tr.reach) + 10.0;
@@ -1524,6 +1529,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
+        // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
+        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture

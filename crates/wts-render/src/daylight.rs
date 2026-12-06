@@ -297,6 +297,23 @@ pub struct MapLight {
     pub cos_outer: f32,
 }
 
+/// One flare quad (docs/day-night.md): a camera-facing rectangle of a flare texture, added
+/// to the picture. A flare model of several quads is several of these at one position.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Flare {
+    pub position: [f64; 3],
+    /// The quad's centre on the flare's plane (right, up) and its half size, metres.
+    pub rect: [f32; 4],
+    /// Texture coordinates at the left bottom and the right top.
+    pub uv: [f32; 4],
+    /// Colour added where the texture is full, before the exposure.
+    pub color: [f32; 3],
+    /// Metres the quad is drawn nearer the camera than its position.
+    pub pull: f32,
+    /// From [`crate::Renderer::flare_texture`].
+    pub texture: u32,
+}
+
 /// The clock: a time of day that can be stepped or left running.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {

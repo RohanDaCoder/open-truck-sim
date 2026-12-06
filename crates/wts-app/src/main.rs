@@ -41,6 +41,7 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod flares;
 mod maplights;
 mod parity;
 mod shot;
