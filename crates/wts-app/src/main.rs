@@ -51,6 +51,7 @@ mod parity;
 mod pick;
 mod save;
 mod shot;
+mod spikes;
 mod ui;
 mod logo;
 mod weather;

@@ -174,8 +174,8 @@ lives inside the sound session and is not exposed to the play loop.
 
 Dash screens: the "DASHBOARD" and "GPS" words were not unbound textures. They are the game's own
 placeholder pictures (`/vehicle/truck/share/dashboard.tobj`, `gps.tobj`) that the game replaces
-with its UI at run time. They are now drawn black, as a switched-off screen. A live dash computer
-and GPS are not done.
+with its UI at run time. They were drawn black at first; both are live now (see "Dash screens and license plates" and
+"GPS screen").
 
 How a needle was checked: `OTS_CAB_TEST` (words `speed=MPH`, `rpm=`, `view`, `shot=SECS`, `log`,
 `cam=x:y:z:fov:pitch`, `parking`) forces a reading and puts a camera square on a dial. At forced
@@ -277,8 +277,8 @@ Cab by day, wheel straight and at full right lock (`side-day-cab-wheel.jpg`):
 ### Not done, with what was found
 
 - Dash computer main screen and license plates: done (2026-12-06), see "Dash screens and license
-  plates" below. The GPS map screen (`/ui/gps.sii`), the cruise icon and the warning group are
-  not drawn.
+  plates" below. The GPS map screen is drawn since
+  2026-12-06 ("GPS screen" below). The cruise icon and the warning group are not drawn.
 - Stock pictures with lights on. The bridge has no input for the light switch (its buttons are
   `engine`, `parkingbrake`, the cameras, the blinkers and a few more), so stock low beams, the
   lit dashboard and vehicle flares are still unjudged.
@@ -327,8 +327,61 @@ and `play.rs`. Off switches: `OTS_DASH=0`, `OTS_PLATES=0`.
   and the plate prefers it, then `lp`, `r_lp`, `r_plate_l`.
 - UI pictures are V-flipped: the screen mesh and the plate quad run V bottom up, so the painted
   pictures are flipped before upload.
-- Not checked: GPS screen, night look of the screen, other states, trailer plates, other trucks,
+- Not checked: night look of the screen, other states, trailer plates, other trucks,
   side-by-side with stock.
+
+## GPS screen (2026-12-06)
+
+The black block on the dash was the GPS screen. Its material binds the placeholder
+`/vehicle/truck/share/gps.tobj`, which the game replaces at run time.
+
+What the game's files ask for:
+
+- The interior's `computers.sui` names the layout: `gps_path: "/ui/gps.sii"`.
+- `/ui/gps.sii` is a 256 by 256 window with two groups.
+  - Group 100, three layers: a background (`white.mat`, color `ff191919`); a picture over the
+    whole window, `/material/ui/dashboard/bare_map.mat`, which is the game's live map (the
+    file's own texture is a white placeholder); and the speed limit sign at left 7, right 47,
+    top 148, bottom 108, with `look_template: txt.db_navi_spd`.
+  - Group 200: one black picture that covers the screen.
+- The sign's template is in `/ui/template/text.ats.sii`: `limit_sign.mat` stretched over the
+  rectangle with the number in `/font/big.font` at 1.3, black, centered.
+
+What is drawn (`crates/wts-app/src/gps.rs`, off with `OTS_GPS=0`):
+
+- Group 100 by layer. The map is painted on the CPU from the same road strips the route
+  advisor's map uses: roads in the map style's road color, the job's route in the advisor's
+  route color, `/material/ui/map/player.mat` in the middle, the truck's direction up. The
+  zoom is the route advisor's close zoom.
+- The sign shows the limit of the last road under the truck (junction curves carry none), in
+  mph for ATS and km/h for ETS2. Its picture is a distance field (`ui.sdf.rfx`), which the CPU
+  painter now turns into a plain picture the way the overlay's shader shows it.
+- The picture is painted again only when the truck has moved 1.5 m, turned, or the limit or
+  route segment changed, and at most four times a second.
+- Cost: 5.8 to 22.7 ms per repaint on the main thread (most 6 to 10), measured at Barstow with
+  4,375 strips held and other sessions' jobs running. That breaks the rule that nothing blocks the main
+  thread. The dash paint has the same fault and worker `ots-firstframe` is moving it to a job;
+  the GPS paint should move with it.
+
+Pictures: stock `A:/dev/wts-parity/look2-cab/barstow.game.png`, ours
+`A:/dev/wts-parity/look2-cab/ours/interior.png` and `gps.png` (the screen alone); side by side
+`A:/dev/wts-parity/look2-previews/cab-stock-ours.jpg` and `gps-stock-ours.jpg`.
+
+Differences from stock, by position on the screen:
+
+1. Whole screen: stock tilts the map (a view from behind and above the truck, roads ahead get
+   smaller). Ours is flat, top down. The files do not give the tilt or the camera height.
+2. Arrow: stock has it about three quarters of the way down, so more road ahead shows. Ours
+   is in the middle.
+3. Middle: stock paints the junction ahead of the truck yellow. Ours draws a route line only
+   while a job has a route; the scripted drive has none, so the line is unchecked in a picture.
+3. Top right of the stock screen: small icons (a camera, the job's destination). Ours draws no
+   icons.
+4. Roads: stock draws all roads in one gray, a little narrower than ours at this zoom.
+5. Group 200 (the black cover) is never shown. When the game shows it is not in the files;
+   stock with the engine on shows the map.
+6. The two cab pictures are different trucks at different places in the junction, so the
+   dashboards around the screen cannot be compared pixel for pixel.
 
 ## Assumptions not yet checked against the game
 
@@ -354,7 +407,7 @@ and `play.rs`. Off switches: `OTS_DASH=0`, `OTS_PLATES=0`.
 | Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
 | Contact shadow | the truck casts no shadow on the ground |
 | Mirrors | drawn since 2026-12-06 (`docs/mirrors.md`); the picture angle is set by eye, no stock picture at the same spot yet |
-| Dashboard screen, GPS | drawn dark; no UI on them |
+| Dashboard screen, GPS | drawn from the game's UI files; the GPS map is flat, top down, with no icons or destination mark |
 | Gauge values | fuel, air, temperatures, oil and battery are fixed placeholders; turn signal and high-beam lamps are not driven; faces are not backlit |
 | Trailer cables | the model looks for a `trlr_cables` locator; the chassis has `trlr_cables1` |
 | Cabin suspension, `tire_shift`, fake shadow | not read |

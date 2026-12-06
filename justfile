@@ -42,3 +42,8 @@ publish:
     if git log public -p --format='%an %ae %cn %ce %B' | grep -qEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     test "$(git log public --format='%an %cn' | sort -u)" = "finalpantasy finalpantasy"
     GH_TOKEN="$(gh auth token --user finalpantasy)" git push origin public:main
+
+# Coordinator inbox: every branch with work not on main, how long it has waited and whether it merges cleanly.
+inbox:
+    @git for-each-ref --format='%(refname:short)' refs/heads/claude refs/heads/gemini refs/heads/ots-* | while read b; do n=$(git rev-list --count main..$b); [ "$n" = 0 ] && continue; if git merge-tree --write-tree main $b >/dev/null 2>&1; then c=clean; else c=CONFLICT; fi; echo "$(git log -1 --format='%cr' $b) | $b | $n commits | $c | $(git log -1 --format='%s' $b | cut -c1-60)"; done
+    @ls -1 run/done 2>/dev/null | sed 's/^/done note: /' || true

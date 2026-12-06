@@ -4,6 +4,10 @@
 // depth pre-pass (the depth test is "equal", so nothing is discarded here), 4 that
 // pre-pass itself (the cut-out discard rule, then nothing).
 layout(constant_id = 0) const uint PASS = 0u;
+#ifdef WTS_EARLY
+// The opaque pass has no discard (see main), so depth is tested and written before shading.
+layout(early_fragment_tests) in;
+#endif
 
 // Relative to the main camera, and to the eye of the view being drawn (the camera, or a mirror's).
 layout(location = 0) in vec3 i_cam;
@@ -109,7 +113,9 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         float sd = max(min(base.r, base.g), min(max(base.r, base.g), base.b));
         vec2 texels = vec2(textureSize(sampler2D(textures[nonuniformEXT(M.m.x)], samp), 0));
         float px = max(0.5 * dot(M.spec.a / texels, 1.0 / max(fwidth(i_uv), vec2(1e-6))), 1.0);
-        c = vec4(M.tint.rgb, clamp((sd - 0.5) * px + 0.5, 0.0, 1.0));
+        // The cut is MSDF_CUT, not one half: stock strokes are about 1.3 times as wide as the
+        // half contour of the same page (docs/signs.md, "Letter weight"; fitted to a stock picture).
+        c = vec4(M.tint.rgb, clamp((sd - MSDF_CUT) * px + 0.5, 0.0, 1.0));
         base_a = 0.0;
         return c;
     } else if (kind == FX_SIGN) {
@@ -154,16 +160,36 @@ void main() {
             if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
         }
     }
-    // The depth pre-pass ends here: it needs the cut-out rule above and nothing else.
+    // Board sheets (text, images, frames) face the reader only; from behind the panel shows.
+    if ((M.k.x == FX_SIGN || M.k.x == FX_MSDF) && dot(i_nrm, i_rel) > 0.0) discard;
+    // Glass keeps every pixel: its base alpha is a specular map, not coverage.
+    // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
+    // on): a pane has an outer and an inner sheet, and each is seen from its own side only.
+#ifdef WTS_OLD
+    if (M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
+#else
+    // Glass is never in the opaque pass (its class is blended, or cut-out), and night-light quads
+    // are always blended (scene.rs), so the opaque variant holds no discard and keeps early depth.
+    if (PASS != 0u && M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
+#endif
+    // The depth pre-pass ends here: it needs the cut-out, board and glass rules above and nothing else.
     if (PASS == 4u) {
         o_color = vec4(0.0);
         return;
     }
-    // Glass keeps every pixel: its base alpha is a specular map, not coverage.
-    // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
-    // on): a pane has an outer and an inner sheet, and each is seen from its own side only.
-    if (M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
     if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
+#ifndef WTS_OLD
+    if (PASS == 2u && (M.m.y & MAT_LIGHT) != 0u) {
+        // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
+        // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
+        // Drawn at night only here; the wiki has `light.tex` on by day too. Unlit, so it
+        // leaves before the lighting (by day the culling pass does not emit these draws at all).
+        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0) * F.sun.w;
+        if (a < 0.02) discard;
+        o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
+        return;
+    }
+#endif
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
@@ -320,6 +346,7 @@ void main() {
         body += c.rgb * base_a * on * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
     }
     else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
+#ifdef WTS_OLD
     if ((M.m.y & MAT_LIGHT) != 0u) {
         // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
         // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
@@ -329,6 +356,7 @@ void main() {
         o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
         return;
     }
+#endif
     // Environment reflection (docs/materials.md section 3.4, from SCS Blender Tools (GPL-2.0-or-later)
     // eut2/std_passes/add_env.py, eut2/std_node_groups/add_env_ng.py, fresnel_legacy_ng.py and
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
