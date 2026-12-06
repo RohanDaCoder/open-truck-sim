@@ -93,6 +93,8 @@ pub struct Pose {
     /// Meters driven since it appeared (wheel spin).
     pub travelled: f32,
     pub speed: f32,
+    /// Standing or slowing for a red or yellow signal.
+    pub held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -113,11 +115,12 @@ struct Car {
     stop_wait: f32,
     stop_served: u32,
     still: f32,
+    held: bool,
     position: [f64; 3],
     forward: [f32; 3],
 }
 
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
+const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -543,12 +546,13 @@ impl Sim {
                 continue;
             }
             (c.position, c.forward) = at(g, c.edge, c.s);
+            c.held = holds_red;
             alive += 1;
             at_red += u32::from(holds_red);
             self.stats.behind_player += u64::from(by_player);
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed };
+            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held };
         }
         self.time += f64::from(dt);
         self.stats.steps += 1;

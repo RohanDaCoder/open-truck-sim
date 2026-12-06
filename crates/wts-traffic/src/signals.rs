@@ -250,8 +250,10 @@ fn head_lenses(vfs: &Vfs, pmd: &str) -> Result<(Vec<LocalLens>, usize)> {
             let center = g.iter().map(|&i| Vec3::from(piece.positions[i])).sum::<Vec3>() / g.len() as f32;
             let normal = g.iter().map(|&i| piece.normals.get(i).copied().map_or(Vec3::ZERO, Vec3::from)).sum::<Vec3>().normalize_or(Vec3::Z);
             let radius = g.iter().map(|&i| (Vec3::from(piece.positions[i]) - center).length()).fold(0.0, f32::max);
+            // The lens bulges: the lit disc goes at its foremost point, so no part of the lens pokes through it.
+            let bulge = g.iter().map(|&i| (Vec3::from(piece.positions[i]) - center).dot(normal)).fold(0.0, f32::max);
             if radius > 0.02 && radius < 0.4 {
-                discs.push((center, normal, radius));
+                discs.push((center + normal * bulge, normal, radius));
             }
         }
     }

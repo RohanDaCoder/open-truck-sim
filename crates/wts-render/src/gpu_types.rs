@@ -71,6 +71,8 @@ pub const MAT_BLEND: u32 = 2;
 pub const MAT_WATER: u32 = 4;
 /// Trees, bushes and grass: own draw distance, LOD scale and shadow range.
 pub const MAT_VEG: u32 = 8;
+/// A lit lamp: drawn in its tint colour as it is, no sun, shadow, fog or tone curve.
+pub const MAT_GLOW: u32 = 16;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
