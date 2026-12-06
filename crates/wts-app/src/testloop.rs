@@ -16,8 +16,10 @@ pub fn plan(graph: &Graph, file: &str, laps: usize) -> Result<(Vec<u32>, String)
         .filter_map(|p| {
             let a = p["position"].as_array()?;
             let f = p["facing"].as_array()?;
-            // A few metres ahead of the node, so the point lies on the piece's own road.
-            Some([a[0].as_f64()? + f[0].as_f64()? * 4.0, a[1].as_f64()?, a[2].as_f64()? + f[1].as_f64()? * 4.0])
+            // A few metres ahead of the node and half a lane to the right of the centre line, so the
+            // point lies on the lane of the piece's own road that runs the loop's way.
+            let (fx, fz) = (f[0].as_f64()?, f[1].as_f64()?);
+            Some([a[0].as_f64()? + fx * 4.0 - fz * 2.25, a[1].as_f64()?, a[2].as_f64()? + fz * 4.0 + fx * 2.25])
         })
         .collect();
     if poses.len() < 2 {
@@ -25,7 +27,8 @@ pub fn plan(graph: &Graph, file: &str, laps: usize) -> Result<(Vec<u32>, String)
     }
     let hits: Vec<wts_nav::query::Hit> = poses
         .iter()
-        .map(|p| graph.nearest_with(*p, 1.0, wts_nav::eflag::MAIN).with_context(|| format!("no lane at loop pose {p:?}")))
+        // Any lane: the loop is its own small network beside the city piece's street grid.
+        .map(|p| graph.nearest(*p, 1.0).with_context(|| format!("no lane at loop pose {p:?}")))
         .collect::<Result<_>>()?;
     let mut scratch = wts_nav::query::RouteScratch::default();
     let mut path = Vec::new();

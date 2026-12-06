@@ -47,7 +47,8 @@ fn in_sector(vfs: &Vfs, map: &str, name: &str, what: &str, sector: [i32; 2], cen
         Centre::Steepest => {
             let slope = |r: &([f64; 3], [f64; 3])| {
                 let run = (r.1[0] - r.0[0]).hypot(r.1[2] - r.0[2]);
-                if run < 20.0 { 0.0 } else { (r.1[1] - r.0[1]).abs() / run }
+                // The longest climb on one road item at a grade a truck road can have (ramps and stairs are steeper).
+                if run < 80.0 || (r.1[1] - r.0[1]).abs() / run > 0.12 { 0.0 } else { (r.1[1] - r.0[1]).abs() }
             };
             roads.iter().filter(|r| fits(&mid(r))).max_by(|a, b| slope(a).total_cmp(&slope(b))).map(mid)
         }
@@ -56,24 +57,54 @@ fn in_sector(vfs: &Vfs, map: &str, name: &str, what: &str, sector: [i32; 2], cen
     Ok(square(name, what, centre, size))
 }
 
-pub fn pieces(plan: &str, vfs: &Vfs, map: &str) -> Result<Vec<Piece>> {
-    Ok(match plan {
+/// The places to try for each slot of the plan, best first.
+pub fn pieces(plan: &str, vfs: &Vfs, map: &str) -> Result<Vec<Vec<Piece>>> {
+    let several = |name: &str, what: &str, sectors: &[[i32; 2]], centre: fn() -> Centre, size: f64, climb: bool| -> Vec<Piece> {
+        sectors
+            .iter()
+            .filter_map(|s| in_sector(vfs, map, name, what, *s, centre(), size).ok())
+            .map(|p| Piece { climb, ..p })
+            .collect()
+    };
+    let slots = match plan {
         // Step 1: one dense city block, whole sectors, moved to the map origin.
-        "block" => vec![Piece {
+        "block" => vec![vec![Piece {
             name: "la-block".into(),
             what: "dense city: Los Angeles centre, 2x2 sectors".into(),
             src: sectors(-27, 3, -26, 4),
             dst: Some([0.0, 0.0]),
             climb: false,
-        }],
+        }]],
         // The loop map. Squares are small so that one lap takes a few minutes.
         "loop" => vec![
-            square("la-city", "dense city block with an interchange: Los Angeles centre", [-103268.0, 17304.0], 1400.0),
-            in_sector(vfs, map, "desert", "open desert: Nevada, near Pioche", [-21, -2], Centre::Roads, 900.0)?,
-            square("oakland-signs", "many signs and traffic lights: Oakland centre", [-113111.0, -8335.0], 1200.0),
-            in_sector(vfs, map, "forest", "dense forest: redwoods near Eureka", [-30, -8], Centre::Roads, 900.0)?,
-            Piece { climb: true, ..in_sector(vfs, map, "grade", "steep grade: the sector with the most road over 5 %", [-21, -14], Centre::Steepest, 1000.0)? },
+            around("la-city", "dense city block with an interchange: Los Angeles centre", [-103268.0, 17304.0], 1000.0),
+            several("desert", "open desert: Nevada", &[[-21, -2], [-24, -2], [-23, -1], [-20, -3]], || Centre::Roads, 700.0, false),
+            around("oakland-signs", "many signs and traffic lights: Oakland centre", [-113111.0, -8335.0], 900.0),
+            several("forest", "dense forest: redwoods near Eureka", &[[-30, -7], [-30, -8], [-31, -7], [-30, -6], [-29, -7], [-30, -9]], || Centre::Roads, 700.0, false),
+            several(
+                "grade",
+                "steep grade: a sector high in `wts-testmap survey`",
+                &[[-21, -14], [-11, -2], [-26, -3], [-11, -1], [-20, -16], [-25, 5], [-24, -16]],
+                || Centre::Steepest,
+                900.0,
+                true,
+            ),
         ],
         other => bail!("unknown plan {other} (known: block, loop)"),
-    })
+    };
+    if let Some(i) = slots.iter().position(Vec::is_empty) {
+        bail!("plan {plan}: slot {} has no usable place", i + 1);
+    }
+    Ok(slots)
+}
+
+/// Squares at and around a point, growing, for a place where the first square has no road across.
+fn around(name: &str, what: &str, centre: [f64; 2], size: f64) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for grow in [0.0, 200.0, 400.0] {
+        for (dx, dz) in [(0.0, 0.0), (250.0, 0.0), (-250.0, 0.0), (0.0, 250.0), (0.0, -250.0)] {
+            out.push(square(name, what, [centre[0] + dx, centre[1] + dz], size + grow));
+        }
+    }
+    out
 }

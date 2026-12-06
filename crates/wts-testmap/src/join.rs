@@ -39,7 +39,7 @@ fn overlap(a: &Rect, b: &Rect, margin: f64) -> bool {
 }
 
 /// The way through a piece: the pair of open ends joined by its own roads that lie farthest apart.
-fn through(cut: &Cut) -> Vec<(End, End, f64)> {
+pub fn through(cut: &Cut) -> Vec<(End, End, f64)> {
     let mut road: HashMap<u64, (u64, u64, f64)> = HashMap::new();
     let mut prefab: HashMap<u64, Vec<u64>> = HashMap::new();
     for (e, i) in &cut.items {
@@ -47,7 +47,7 @@ fn through(cut: &Cut) -> Vec<(End, End, f64)> {
             continue;
         }
         match &i.data {
-            ItemData::Road(r) => {
+            ItemData::Road(r) if cut.drivable.contains(&i.header.uid) => {
                 road.insert(i.header.uid, (r.node0_uid, r.node1_uid, f64::from(r.length)));
             }
             ItemData::Prefab(p) => {
@@ -97,11 +97,11 @@ fn through(cut: &Cut) -> Vec<(End, End, f64)> {
             }
         }
     }
-    // Ways that cross a good part of the piece; all of them when none does.
+    // Only ways that cross a good part of the piece count, and on the grade piece only ones that climb or drop.
     let r = cut.piece.src;
     let need = 0.4 * (r[2] - r[0]).min(r[3] - r[1]);
-    let far: Vec<_> = found.iter().filter(|w| w.3 >= need).map(|w| (w.0, w.1, w.2)).collect();
-    if far.is_empty() { found.into_iter().map(|w| (w.0, w.1, w.2)).collect() } else { far }
+    let rise = if cut.piece.climb { 12.0 } else { 0.0 };
+    found.into_iter().filter(|w| w.3 >= need && (w.1.pos[1] - w.0.pos[1]).abs() >= rise).map(|w| (w.0, w.1, w.2)).collect()
 }
 
 fn shifted(e: &End, s: [f64; 3]) -> End {
@@ -282,6 +282,14 @@ pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Re
         return Ok(joined);
     }
 
+    if std::env::var_os("WTS_TESTMAP_SIGS").is_some() {
+        for cut in &cuts {
+            let mut pairs: Vec<String> = through(cut).iter().map(|w| format!("{:016x}>{:016x}", w.0.sig, w.1.sig)).collect();
+            pairs.sort();
+            pairs.dedup();
+            eprintln!("ways {} {pairs:?}", cut.piece.name);
+        }
+    }
     // The way through each piece.
     let mut ways = Vec::new();
     for cut in &cuts {
@@ -291,14 +299,15 @@ pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Re
         }
         ways.push(w);
     }
-    // Turning the same way at every piece brings the chain back round; take the shorter of the two ways.
-    let step = std::f64::consts::TAU / cuts.len() as f64;
-    let Layout { shifts, ends, mut gaps, closing, through_m } = [step, -step]
-        .into_iter()
-        .filter_map(|turn| layout(&cuts, &ways, turn))
-        .min_by(|a, b| a.total().total_cmp(&b.total()))
-        .context("no layout: a piece found no free place ahead of the one before it")?;
+    let Layout { shifts, ends, mut gaps, closing, through_m, crossed, unmatched } =
+        search(&cuts, &ways).context("no layout: a piece found no free place ahead of the one before it")?;
     joined.loop_length += through_m;
+    if crossed {
+        eprintln!("warning: the closing road crosses a piece; no clear curve was found");
+    }
+    if unmatched > 0 {
+        eprintln!("warning: {unmatched} joins link roads with different lane layouts; lanes will not meet there");
+    }
     gaps.push(closing);
 
     for (cut, shift) in cuts.into_iter().zip(&shifts) {
@@ -329,51 +338,100 @@ struct Layout {
     gaps: Vec<Vec<[f64; 3]>>,
     closing: Vec<[f64; 3]>,
     through_m: f64,
+    crossed: bool,
+    /// Joins whose two road ends have different lane layouts (their lanes do not meet).
+    unmatched: usize,
 }
 
 impl Layout {
     fn total(&self) -> f64 {
-        self.through_m + self.gaps.iter().map(|g| length(g)).sum::<f64>() + length(&self.closing)
+        // A closing road through a piece costs more than any detour.
+        self.through_m + self.gaps.iter().map(|g| length(g)).sum::<f64>() + length(&self.closing) + if self.crossed { 1.0e6 } else { 0.0 } + 1.0e5 * self.unmatched as f64
     }
 }
 
-fn angle_between(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs()
+type Way = (End, End, f64);
+
+/// How good a way through a piece is on its own, lower is better: it should cross the piece,
+/// start and end near the piece's edge, not wander, and on the grade piece climb.
+fn way_cost(cut: &Cut, w: &Way) -> f64 {
+    let r = cut.piece.src;
+    let size = (r[2] - r[0]).min(r[3] - r[1]);
+    let apart = (w.1.pos[0] - w.0.pos[0]).hypot(w.1.pos[2] - w.0.pos[2]);
+    let depth = |e: &End| (e.pos[0] - r[0]).min(r[2] - e.pos[0]).min(e.pos[2] - r[1]).min(r[3] - e.pos[2]).max(0.0);
+    let climb = if cut.piece.climb { ((w.1.pos[1] - w.0.pos[1]).abs() / 40.0).min(1.0) * 3.0 } else { 0.0 };
+    (w.2 / apart.max(1.0)).min(4.0) + 4.0 * (depth(&w.0) + depth(&w.1)) / size - (apart / size).min(1.0) - climb
 }
 
-/// Puts the pieces down one after another, each a short way ahead of the one before. At every
-/// piece the way through is the one that best turns the chain by `turn` radians.
-fn layout(cuts: &[Cut], ways: &[Vec<(End, End, f64)>], turn: f64) -> Option<Layout> {
+/// The shortest clear loop over the best few ways through each piece.
+fn search(cuts: &[Cut], ways: &[Vec<Way>]) -> Option<Layout> {
+    // The best two ways for each pair of lane layouts, so that joins can find ends that match.
+    const KEEP: usize = 8;
+    let best: Vec<Vec<Way>> = cuts
+        .iter()
+        .zip(ways)
+        .map(|(cut, w)| {
+            let mut w = w.clone();
+            w.sort_by(|a, b| way_cost(cut, a).total_cmp(&way_cost(cut, b)));
+            let mut seen: std::collections::HashMap<(u64, u64), usize> = std::collections::HashMap::new();
+            w.retain(|x| {
+                let n = seen.entry((x.0.sig, x.1.sig)).or_insert(0);
+                *n += 1;
+                *n <= 2
+            });
+            w.truncate(KEEP);
+            w
+        })
+        .collect();
+    let mut pick = vec![0usize; cuts.len()];
+    let mut found: Option<Layout> = None;
+    loop {
+        let chosen: Vec<Way> = pick.iter().enumerate().map(|(i, &k)| best[i][k]).collect();
+        if let Some(l) = layout(cuts, &chosen)
+            && found.as_ref().is_none_or(|f| l.total() < f.total())
+        {
+            found = Some(l);
+        }
+        // Next combination.
+        let mut i = 0;
+        loop {
+            if i == pick.len() {
+                return found;
+            }
+            pick[i] += 1;
+            if pick[i] < best[i].len() {
+                break;
+            }
+            pick[i] = 0;
+            i += 1;
+        }
+    }
+}
+
+/// Puts the pieces down one after another, each a short way ahead of the one before.
+fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
     let mut rects: Vec<Rect> = Vec::new();
-    let mut out = Layout { shifts: Vec::new(), ends: Vec::new(), gaps: Vec::new(), closing: Vec::new(), through_m: 0.0 };
-    let mut heading = 0.0;
+    let mut out = Layout { shifts: Vec::new(), ends: Vec::new(), gaps: Vec::new(), closing: Vec::new(), through_m: 0.0, crossed: false, unmatched: 0 };
     for (i, cut) in cuts.iter().enumerate() {
         let r = cut.piece.src;
-        let size = (r[2] - r[0]).min(r[3] - r[1]);
-        let apart = |w: &(End, End, f64)| (w.1.pos[0] - w.0.pos[0]).hypot(w.1.pos[2] - w.0.pos[2]);
-        let climb = |w: &(End, End, f64)| if cut.piece.climb { ((w.1.pos[1] - w.0.pos[1]).abs() / 40.0).min(1.0) * 3.0 } else { 0.0 };
+        let w = &ways[i];
+        out.through_m += w.2;
         if i == 0 {
-            let w = ways[0].iter().max_by(|a, b| (apart(a) / size + climb(a)).total_cmp(&(apart(b) / size + climb(b))))?;
             let shift = [quarter(-r[0]), 0.0, quarter(-r[1])];
             rects.push([0.0, 0.0, r[2] - r[0], r[3] - r[1]]);
             out.ends.push((shifted(&w.0, shift), shifted(&w.1, shift)));
             out.shifts.push(shift);
-            out.through_m += w.2;
-            heading = w.1.dir[1].atan2(w.1.dir[0]);
             continue;
         }
         let from = out.ends[i - 1].1;
-        let want = heading + turn * i as f64;
-        let want = [want.cos(), want.sin()];
-        let score = |w: &(End, End, f64)| angle_between(w.1.dir, want) + 0.5 * angle_between(from.dir, w.0.dir) - (apart(w) / size).min(1.0) - climb(w);
-        let mut order: Vec<&(End, End, f64)> = ways[i].iter().collect();
-        order.sort_by(|a, b| score(a).total_cmp(&score(b)));
+        let a = w.0;
         let mut placed = None;
-        'ways: for w in order.into_iter().take(12) {
-            let a = w.0;
-            for gap in [150.0, 220.0, 300.0, 450.0, 650.0, 900.0, 1300.0] {
+        // The next piece goes ahead of the way out and before its own way in; when the two face
+        // each other it is also set to one side, either side.
+        'gap: for gap in [90.0, 130.0, 180.0, 250.0, 350.0, 500.0, 700.0, 1000.0] {
+            for hand in [1.0, -1.0] {
                 let back = (-(from.dir[0] * a.dir[0] + from.dir[1] * a.dir[1])).max(0.0);
-                let side = [-from.dir[1] * turn.signum(), from.dir[0] * turn.signum()];
+                let side = [-from.dir[1] * hand, from.dir[0] * hand];
                 let target = [
                     from.pos[0] + (from.dir[0] + a.dir[0]) * gap + side[0] * gap * back,
                     from.pos[2] + (from.dir[1] + a.dir[1]) * gap + side[1] * gap * back,
@@ -389,24 +447,24 @@ fn layout(cuts: &[Cut], ways: &[Vec<(End, End, f64)>], turn: f64) -> Option<Layo
                 if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) {
                     continue;
                 }
-                placed = Some((shift, rect, points, *w));
-                break 'ways;
+                placed = Some((shift, rect, points));
+                break 'gap;
             }
         }
-        let (shift, rect, points, w) = placed?;
+        let (shift, rect, points) = placed?;
         rects.push(rect);
         out.ends.push((shifted(&w.0, shift), shifted(&w.1, shift)));
         out.gaps.push(points);
         out.shifts.push(shift);
-        out.through_m += w.2;
     }
     // Close the loop: the gentlest curve that stays clear of the pieces in between.
     let (last, first) = (out.ends[out.ends.len() - 1].1, out.ends[0].0);
     let others = &rects[1..rects.len().max(2) - 1];
     let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN)));
-    out.closing = [0.4, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2].into_iter().map(|h| curve(&last, &first, h)).find(|p| clear(p)).unwrap_or_else(|| {
-        eprintln!("warning: the closing road crosses a piece; no clear curve was found");
-        curve(&last, &first, 1.0)
-    });
+    let found = [0.4, 0.6, 0.8, 1.0, 1.3, 1.7].into_iter().map(|h| curve(&last, &first, h)).find(|p| clear(p));
+    out.crossed = found.is_none();
+    let n = ways.len();
+    out.unmatched = (0..n).filter(|&i| ways[i].1.sig != ways[(i + 1) % n].0.sig).count();
+    out.closing = found.unwrap_or_else(|| curve(&last, &first, 1.0));
     Some(out)
 }

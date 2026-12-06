@@ -227,7 +227,7 @@ impl Vfs {
         // Stable sort: equal priority keeps name order; reverse so later names win.
         archives.reverse();
         archives.sort_by_key(|a| -priority(&a.name));
-        // A map mod folder (`ots --mod DIR`, docs/testmap.md) sits in front of the archives.
+        // A map mod folder (`ots --map-mod DIR`, docs/testmap.md) sits in front of the archives.
         let dirs = std::env::var_os("OTS_MOD").map(|d| vec![PathBuf::from(d)]).unwrap_or_default();
         Ok(Vfs { skipped, dirs, archives })
     }

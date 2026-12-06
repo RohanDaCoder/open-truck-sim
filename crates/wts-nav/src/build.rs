@@ -211,7 +211,7 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
 
 /// The map folder with the most sector files (`usa` or `europe` in a stock install).
 pub fn map_name(vfs: &Vfs) -> Result<String> {
-    // A map mod names its map (`ots --mod DIR --map NAME`, docs/testmap.md).
+    // A map mod names its map (`ots --map-mod DIR --map NAME`, docs/testmap.md).
     if let Ok(map) = std::env::var("OTS_MAP") {
         return Ok(map);
     }

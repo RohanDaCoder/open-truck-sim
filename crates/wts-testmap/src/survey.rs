@@ -120,7 +120,5 @@ pub fn desc_for(stock: &rw_scsmap::files::Desc, x: i32, z: i32) -> rw_scsmap::fi
     let mut d = stock.clone();
     d.min_boundary = [to(f64::from(x) * SECTOR - 1500.0), to(f64::from(z) * SECTOR - 1500.0)];
     d.max_boundary = [to(f64::from(x + 1) * SECTOR + 1500.0), to(f64::from(z + 1) * SECTOR + 1500.0)];
-    return d;
-    #[allow(unreachable_code)]
-    stock.clone()
+    d
 }

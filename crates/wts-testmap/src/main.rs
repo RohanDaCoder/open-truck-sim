@@ -14,6 +14,7 @@ use rw_scsmap::items::{Item, ItemData};
 use rw_scsmap::{Header, Node};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 
 mod join;
@@ -51,6 +52,9 @@ pub struct End {
     pub pos: [f64; 3],
     /// Unit ground direction of travel along the road at this end.
     pub dir: [f64; 2],
+    /// Hash of the road look's lane layout (lane counts, offset, lane shifts). Two ends with the same
+    /// value have lanes that meet when a road joins them.
+    pub sig: u64,
 }
 
 /// A piece as cut out of the stock map, still at its stock position.
@@ -65,6 +69,8 @@ pub struct Cut {
     pub ins: Vec<End>,
     /// Road ends where a road leaves the piece.
     pub outs: Vec<End>,
+    /// Roads with a lane for road vehicles from their first node to their second (not rails or paths).
+    pub drivable: HashSet<u64>,
     pub report: PieceReport,
 }
 
@@ -167,10 +173,31 @@ fn main() -> Result<()> {
     }
     std::fs::create_dir_all(&map_dir)?;
 
+    let defs = WorldDefs::load(&vfs);
     let mut world = MapOut::default();
+    // Each slot of the plan lists places to try; a loop takes the first one a road crosses.
     let mut cuts = Vec::new();
-    for p in &pieces {
-        cuts.push(cut_piece(&vfs, &src_map, p, &mut world)?);
+    for slot in &pieces {
+        let mut taken = None;
+        // First choice: a place crossed by a plain two-lane road, the one lane layout every kind of
+        // country has, so the lanes of the joining roads meet the lanes at both ends.
+        for plain in [true, false] {
+            if taken.is_some() || (plain && plan_name != "loop") {
+                continue;
+            }
+            for p in slot {
+                let cut = cut_piece(&vfs, &defs, &src_map, p, &mut world)?;
+                let ok = plan_name != "loop" || join::through(&cut).iter().any(|w| !plain || (w.0.sig == PLAIN_SIG && w.1.sig == PLAIN_SIG));
+                if ok {
+                    if !plain && plan_name == "loop" {
+                        eprintln!("warning: piece {}: no place has a plain two-lane road across; lanes will not meet at its joins", p.name);
+                    }
+                    taken = Some(cut);
+                    break;
+                }
+            }
+        }
+        cuts.push(taken.with_context(|| format!("piece {}: none of its places has a road across", slot[0].name))?);
     }
     let joined = join::place_and_join(cuts, &mut world, plan_name == "loop")?;
     let written = write_map(&world, &map_dir)?;
@@ -194,6 +221,16 @@ fn main() -> Result<()> {
         written_sectors: written,
     };
     std::fs::write(out.join("testmap.json"), serde_json::to_string_pretty(&manifest)?)?;
+    // The same poses as a spots file for `ots parity` and `wts-baseline` (camera and mask as in bench/parity-spots.json).
+    let spots = serde_json::json!({
+        "map": name, "time": "13 0", "weather": "0", "size": "1920x1080", "radius": 1500,
+        "camera": { "back": 9.0, "up": 5.03, "yaw": 2.0, "pitch": 19.9, "fov": 55.0 },
+        "mask": [[0.35, 0.22, 0.65, 1.0], [0.862, 0.075, 1.0, 0.375], [0.81, 0.635, 1.0, 0.99], [0.0, 0.825, 0.107, 0.99], [0.40, 0.04, 0.60, 0.15]],
+        "spots": manifest.poses.iter().map(|p| serde_json::json!({
+            "id": p.name, "name": p.name, "kind": "test map piece", "pos": p.position, "forward": p.facing, "regions": {}
+        })).collect::<Vec<_>>(),
+    });
+    std::fs::write(out.join("spots.json"), serde_json::to_string_pretty(&spots)?)?;
 
     let kept: usize = manifest.pieces.iter().flat_map(|p| p.items_kept.values()).sum();
     let dropped: usize = manifest.pieces.iter().flat_map(|p| p.items_dropped.values()).sum();
@@ -257,7 +294,7 @@ pub fn node_dir(n: &Node) -> [f64; 2] {
 }
 
 /// Reads the stock sectors a piece touches and keeps what lies wholly inside its rectangle.
-fn cut_piece(vfs: &Vfs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut> {
+fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut> {
     let r = p.src;
     let inside = |q: [f64; 3]| q[0] >= r[0] && q[0] < r[2] && q[2] >= r[1] && q[2] < r[3];
     let (sx0, sz0) = ((r[0] / SECTOR).floor() as i32, (r[1] / SECTOR).floor() as i32);
@@ -343,6 +380,7 @@ fn cut_piece(vfs: &Vfs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut>
         vis_children: vis_children.into_iter().filter(|u| keep.contains(u)).collect(),
         ins: Vec::new(),
         outs: Vec::new(),
+        drivable: HashSet::new(),
         report: PieceReport::default(),
     };
     for (e, mut item) in all_items {
@@ -361,7 +399,12 @@ fn cut_piece(vfs: &Vfs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut>
             }
             ItemData::FarModel(f) => f.child_uids.retain(|u| keep.contains(u)),
             ItemData::VisibilityArea(v) => v.child_uids.retain(|u| keep.contains(u)),
-            ItemData::Road(road) if e == 0 => {
+            ItemData::Road(road)
+                if e == 0
+                    && defs.road_looks.get(&road.road_look.to_string()).is_some_and(|u| u.all("lanes_right").any(|l| l.starts_with("traffic_lane.road"))) =>
+            {
+                cut.drivable.insert(uid);
+                let sig = lane_sig(defs, &road.road_look.to_string());
                 // A road whose neighbour was cut off is an open end the loop can join.
                 if let (Some(a), Some(b)) = (all_nodes.get(&road.node0_uid), all_nodes.get(&road.node1_uid)) {
                     let (pa, pb) = (node_pos(a), node_pos(b));
@@ -371,10 +414,10 @@ fn cut_piece(vfs: &Vfs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut>
                         if d[0] * chord[0] + d[1] * chord[1] < 0.0 { [-d[0], -d[1]] } else { d }
                     };
                     if a.backward_item_uid != 0 && !keep.contains(&a.backward_item_uid) && a.forward_item_uid == uid {
-                        cut.ins.push(End { node: a.uid, road: uid, pos: pa, dir: along(a) });
+                        cut.ins.push(End { node: a.uid, road: uid, pos: pa, dir: along(a), sig });
                     }
                     if b.forward_item_uid != 0 && !keep.contains(&b.forward_item_uid) && b.backward_item_uid == uid {
-                        cut.outs.push(End { node: b.uid, road: uid, pos: pb, dir: along(b) });
+                        cut.outs.push(End { node: b.uid, road: uid, pos: pb, dir: along(b), sig });
                     }
                 }
             }
@@ -455,4 +498,32 @@ fn write_map(world: &MapOut, dir: &Path) -> Result<Vec<String>> {
         written.push(stem);
     }
     Ok(written)
+}
+
+/// The lane layout of a plain two-lane road: one lane each way, no centre offset, no lane shifts.
+pub const PLAIN_SIG: u64 = 1;
+
+/// Hash of what places a road look's lanes sideways: lanes each way, the centre offset and lane shifts.
+fn lane_sig(defs: &WorldDefs, look: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(u) = defs.road_looks.get(look) {
+        for key in ["lanes_left", "lanes_right"] {
+            u.all(key).count().hash(&mut h);
+        }
+        for key in ["road_offset", "lane_offsets_left", "lane_offsets_right"] {
+            for v in u.all(key) {
+                v.hash(&mut h);
+            }
+            0u8.hash(&mut h);
+        }
+    }
+    let plain = defs.road_looks.get(look).is_some_and(|u| {
+        u.all("lanes_left").count() == 1 && u.all("lanes_right").count() == 1 && ["road_offset", "lane_offsets_left", "lane_offsets_right"].iter().all(|k| u.all(k).next().is_none())
+    });
+    let sig = if plain { PLAIN_SIG } else { h.finish() | 2 };
+    if std::env::var_os("WTS_TESTMAP_SIGS").is_some() && let Some(u) = defs.road_looks.get(look) {
+        eprintln!("sig {sig:016x} {look} L{} R{} off {:?} shifts {:?} {:?}", u.all("lanes_left").count(), u.all("lanes_right").count(), u.all("road_offset").collect::<Vec<_>>(), u.all("lane_offsets_left").collect::<Vec<_>>(), u.all("lane_offsets_right").collect::<Vec<_>>());
+    }
+    sig
 }

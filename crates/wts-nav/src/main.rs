@@ -71,7 +71,9 @@ fn open(game: &Path, jobs: usize, force: bool) -> Result<(Graph, String)> {
 
 fn hit(g: &Graph, text: &str) -> Result<Hit> {
     let (p, height) = position(text)?;
-    g.nearest_with(p, if height { 1.0 } else { 0.0 }, wts_nav::eflag::MAIN).with_context(|| format!("no lane of the drivable network within 2 km of {text}"))
+    // WTS_NAV_ANY: any lane, for a map whose route is not on its largest network (the test map loop).
+    let need = if std::env::var_os("WTS_NAV_ANY").is_some() { 0 } else { wts_nav::eflag::MAIN };
+    g.nearest_with(p, if height { 1.0 } else { 0.0 }, need).with_context(|| format!("no lane of the drivable network within 2 km of {text}"))
 }
 
 /// Times the per-tick queries on positions spread over the whole graph.

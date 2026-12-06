@@ -84,7 +84,7 @@ pub fn floats(text: &str, n: usize, what: &str) -> Result<Vec<f64>> {
 
 impl Common {
     fn parse(args: &mut Vec<String>) -> Self {
-        if let Some(m) = take(args, "--mod") {
+        if let Some(m) = take(args, "--map-mod") {
             unsafe { std::env::set_var("OTS_MOD", m) }; // before any thread starts; a loose mod folder in front of the archives (docs/testmap.md)
         }
         let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
