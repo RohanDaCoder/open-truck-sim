@@ -83,8 +83,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     };
     let y0 = standing_height(&view0, start_pos, job.start.1).unwrap_or(start_pos[1]);
     let mut truck = Truck::new(spec.clone(), Tuning::default(), [start_pos[0], y0, start_pos[2]], job.start.1);
-    let tc = job.trailer_choice().unwrap_or_default();
-    let tr = TrailerSpec::load(&vfs, &tc).or_else(|_| TrailerSpec::load(&vfs, &TrailerChoice::default()))?;
+    let tc = job.trailer_choice().unwrap_or(TrailerChoice::ATS_DRY_VAN);
+    let tr = TrailerSpec::load(&vfs, &tc).or_else(|_| TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN))?;
     truck.attach_trailer(tr, job.cargo_kg);
     truck.set_steering_mode(SteeringMode::Absolute);
 
@@ -201,7 +201,7 @@ fn test_yard_arrival(company_name: &str, arrive_pos: [f64; 3], arrive_heading: [
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
     let y0 = standing_height(&view0, arrive_pos, arrive_heading).unwrap_or(arrive_pos[1]);
     let mut truck = Truck::new(spec.clone(), Tuning::default(), [arrive_pos[0], y0, arrive_pos[2]], arrive_heading);
-    let tr = TrailerSpec::load(&vfs, &TrailerChoice::default())?;
+    let tr = TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN)?;
     let tail_z = tr.body_max[2];
     truck.attach_trailer(tr, 8000.0);
     truck.set_steering_mode(SteeringMode::Absolute);

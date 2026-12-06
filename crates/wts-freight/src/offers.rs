@@ -80,24 +80,23 @@ pub fn is_unload(s: &Spot) -> bool {
     matches!(s.kind(), spot::UNLOAD_EASY | spot::UNLOAD_MEDIUM | spot::UNLOAD_HARD)
 }
 
-/// Flag bit set on secondary/out-of-yard unloading nodes (such as Bitumen's
-/// `0x60072` outside the fence). Preferred out when another unloading place exists.
-const SECONDARY_UNLOAD_FLAG: u32 = 0x40000;
-
-fn unload_indices(spots: &[Spot]) -> impl Iterator<Item = usize> + '_ {
-    let any_primary = spots.iter().any(|s| is_unload(s) && (s.flags & SECONDARY_UNLOAD_FLAG) == 0);
-    spots.iter().enumerate().filter(move |(_, s)| is_unload(s) && (!any_primary || (s.flags & SECONDARY_UNLOAD_FLAG) == 0)).map(|(i, _)| i)
-}
-
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
-/// places, the one with a lane nearest to a point [`APPROACH_M`] along its
-/// axis, in front of it or behind it, which is where a truck turns off the road to it.
+/// places, the one with a lane nearest to it or to a point [`APPROACH_M`] along
+/// its axis, in front of it or behind it, which is where a truck turns off the road to it.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
+    // A yard's second unloading place carries a number in bits 16 to 18 of its
+    // flag word (`Spot::group`; 672 of the 2186 ATS yards have such places).
+    // What the number means is not in a public source. At Barstow those places
+    // lie apart from the yard's own lot (Bitumen's is behind its fence, on
+    // another street), and taking them by lane distance sent every job to
+    // such a yard to the wrong place. So the places with the lowest number
+    // (0: none) are the ones a route leads to.
+    let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
     let mut best: Option<(Hit, Option<usize>)> = None;
-    for i in unload_indices(&site.spots) {
-        let s = &site.spots[i];
+    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group) {
         // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
-        for m in [-APPROACH_M, APPROACH_M] {
+        // The place itself as well: where a yard's gate lane passes nearer to the place than to either end of its axis (Barstow's Bitumen: 46 m against 54 m to a street behind the fence), the gate lane is the way in.
+        for m in [-APPROACH_M, 0.0, APPROACH_M] {
             if let Some(hit) = graph.nearest_with(before(s, m), 1.0, eflag::FROM_MAIN)
                 && best.is_none_or(|b| hit.distance < b.0.distance)
             {
@@ -166,27 +165,4 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
     out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn spot(flags: u32) -> Spot {
-        Spot { position: [0.0; 3], heading: [1.0, 0.0], flags }
-    }
-
-    #[test]
-    fn arrive_skips_secondary_unload_when_primary_exists() {
-        let spots = vec![spot(0x60072), spot(0xa2), spot(0x0001)];
-        let got: Vec<usize> = unload_indices(&spots).collect();
-        assert_eq!(got, vec![1]);
-    }
-
-    #[test]
-    fn arrive_falls_back_to_secondary_when_no_primary_exists() {
-        let spots = vec![spot(0x60072), spot(0x600f2)];
-        let got: Vec<usize> = unload_indices(&spots).collect();
-        assert_eq!(got, vec![0, 1]);
-    }
 }
