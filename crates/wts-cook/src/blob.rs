@@ -422,6 +422,22 @@ impl<'a> MaterialView<'a> {
         let me = *self;
         sec::<TextureSlot>(self.b, self.header.textures).iter().map(move |s| (me.text(s.name), s.path.hash, me.text(s.path)))
     }
+    /// The material as [`Material::parse`] gave it to the cooker: the same
+    /// effect, textures and attributes in the same order, so everything
+    /// derived from a parsed `.mat` (class, tint, base texture) comes out
+    /// the same from the cache.
+    pub fn to_material(&self, path: &str) -> Material {
+        let values: &[f32] = sec(self.b, self.header.values);
+        Material {
+            path: path.to_string(),
+            effect: self.effect().to_string(),
+            textures: self.textures().map(|(name, _, tobj)| (name.to_string(), tobj.to_string())).collect(),
+            attributes: sec::<Attribute>(self.b, self.header.attributes)
+                .iter()
+                .map(|a| (self.text(a.name).to_string(), values.get(a.first_value as usize..(a.first_value + a.value_count) as usize).unwrap_or(&[]).to_vec()))
+                .collect(),
+        }
+    }
     pub fn attribute(&self, key: &str) -> Option<&'a [f32]> {
         let values: &[f32] = sec(self.b, self.header.values);
         sec::<Attribute>(self.b, self.header.attributes)

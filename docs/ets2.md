@@ -1,0 +1,220 @@
+# ETS2 on cache version 3
+
+State on 2026-12-05. ETS2 cooks, loads and draws through the same code as ATS. The cook is
+complete and verified. The picture has the faults listed below; most are shared with ATS and
+show more in ETS2 because its cities are denser.
+
+Every command needs `--game <ETS2 folder> --map europe`. `ots fly` and `ots play` read the
+packed store (`--cook A:/dev/cache/wts-cook-ets2-v3`). `ots shot`, `build` and `bench` read the
+older loose cache (`--cache DIR`) and cook into it as they go, so give them a different folder.
+
+## Cook
+
+`wts-cook all --defs def/world --defs def/vehicle --cache A:/dev/cache/wts-cook-ets2-v3`, one
+run, on a PC that other sessions were using.
+
+| | |
+|---|---|
+| Cold cook | 140.1 s (models 30.0 s, materials 5.2 s, textures 102.8 s) |
+| Warm rerun | 4.3 s |
+| Size on disk | 23.3 GiB in 6 packs |
+| Archives | 116 mounted, 0 refused |
+| Definition files read | 104,117, naming 65,032 models, 1,575 materials, 63,249 textures |
+| Models | 64,986 cooked, 46 missing |
+| Materials | 67,055 cooked, 0 missing |
+| Textures | 111,918 cooked, 60 missing |
+| Failed | 0 |
+| Entries | 243,959 (215,325 unique blobs) |
+| Meshes | 12.18 GiB raw, 3.98 GiB stored |
+| Textures | 105.65 GiB raw, 19.26 GiB stored |
+| `wts-cook verify` | 243,959 entries, 0 bad, 135.5 GiB decoded in 16.3 s |
+
+Textures by cooked format:
+
+| Format | Entries |
+|---|---|
+| BC1 sRGB | 47,156 |
+| BC3 sRGB | 43,419 |
+| BC3 linear | 6,906 |
+| BC5 | 6,448 |
+| BC4 | 4,764 |
+| BC1 linear | 2,303 |
+| BGRA8 sRGB | 843 |
+| RGBA8 linear | 58 |
+| BGRA8 linear | 13 |
+| RG16 | 6 |
+| BC2 sRGB | 2 |
+
+Nothing was skipped. The 106 missing files are named by definition files and absent from the
+install:
+
+- 16 in `/vehicle/ai`, a folder this install does not have;
+- 47 truck and trailer parts of content that is not installed (19 Scania R 2016 paint jobs,
+  12 Tirsan SRI, 6 Tirsan SKS, 6 DAF XF paint jobs, 3 Scania R, 1 Renault T);
+- 4 in `/vehicle/share/models` and 4 single files (a bus driver, `/model`, `/vehicle/machine`,
+  a truck upgrade);
+- 35 where the folder exists and the file does not (9 textures, 26 models).
+
+## RG16 textures
+
+Six textures, all truck normal maps that SCS stores as two 16-bit channels (DXGI format 35,
+`R16G16_UNORM`). The cook keeps them bit for bit: 30 MiB of pixels, 19 MiB stored.
+
+| Texture | Size |
+|---|---|
+| `/vehicle/truck/daf_xf_euro6/carpaint_n.tobj` | 2048x1024 |
+| `/vehicle/truck/mercedes_actros_2014/carpaint_normal.tobj` | 2048x1024 |
+| `/vehicle/truck/iveco_hiway/carpaint_normal_16.tobj` | 1024x1024 |
+| `/vehicle/truck/iveco_hiway/chrom_normal_16.tobj` | 1024x512 |
+| `/vehicle/truck/mercedes_actros_2014/lights_normal.tobj` | 512x512 |
+| `/vehicle/truck/upgrade/doorhandle/mercedes_actros_2014/doorhandle_normal.tobj` | 256x256 |
+
+27 materials use them, every one through the `texture_nmap` slot, on 138 truck models. No map
+item places any of them. The ATS cache has no RG16 texture, so there was nothing to check there.
+
+What was checked: `ots play --truck-texture <tobj>` puts a texture on the stand-in truck body.
+With each of three RG16 maps (DAF at Calais, Actros at Berlin, Iveco at Roma) the body draws an
+even yellow, red and green both near one half and blue zero, with no stripes or noise. The path
+from store to decode to `R16G16_UNORM` upload to sampling is right.
+
+What could not be checked: whether normals are inverted or flat. The renderer has no normal
+mapping (no shader reads `texture_nmap`) and `ots play` draws the truck as boxes, so these six
+textures never reach the screen in normal use. Judge the green-channel direction when normal
+mapping lands, against a BC5 normal map on the same truck.
+
+## Smoke test
+
+`ots probe cities --map europe`: 1,020 sectors, 5,010,576 items, 1,024 lines, 11.3 s.
+
+`ots play` at Calais (`--at -30340.4,42.2,-5005.6 --truck daf.xf_euro6 --script --hidden
+--seconds 20`): starts in 5.81 s, 11 sector loads, 0 failed, 0 models and 0 textures missing
+from the store, 503 frames, 6.8 GiB peak RAM. Frame time (39.8 ms mean) was taken with the GPU
+shared and means nothing. The script check failed: the truck moved 59 m because the lane it
+starts on ends. That is the script, not ETS2.
+
+One ETS2 fault was fixed: truck chassis files that name only `detail_model` (DAF XF Euro 6)
+stopped `ots play` with "no model". The loader now accepts either name.
+
+## Pictures
+
+Fly-over shots at six cities, loose cache warm, 0 failed textures in each. Positions are pixel
+ranges in the 1920x1080 picture. None of these pictures is good.
+
+**Berlin**
+- Water is a flat pale cyan sheet (river, center left and right edge).
+- Sky shows through the ground at the bottom right corner, along the canal bend (x 230-330,
+  y 200-300) and by the river at the top left.
+- White gabled slabs with no windows, left edge (x 30-230, y 250-330) and right (x 1600, y 580).
+- A fan of salmon spikes in front of the palace (x 1100-1300, y 660-830).
+- Flat cream roofs with no texture detail, bottom center and bottom right.
+- Bright green strip along the road (x 430-770, y 430).
+- Rows of gray posts in the park (x 1250-1500, y 350-480).
+
+**London**
+- Sky shows between ground pieces across the whole picture, and as rectangles in the road at
+  the bottom (x 850-900 and x 1110-1200, y 960-1040).
+- Pink speckled roof on the viaduct, left (x 40-420, y 430-700).
+- Treatment basins are flat cyan (x 850-1150, y 640-740).
+- Bright green strip around the warehouse (x 1100-1440, y 530-720).
+- Black tree walls, upper left (x 230-900, y 270-330).
+
+**Roma**
+- Large sky-colored holes between ground pieces all around the interchange; ground pieces end
+  in straight edges and overlap.
+- Dark navy hedge bands on the hill (x 600-1350, y 130-240).
+- Flat bright green by the fuel station (x 1070-1500, y 700-760) and on the median
+  (x 860-900, y 400-500).
+
+**Stockholm**
+- A grass sheet with straight edges lies over the rail yard (x 410-1730, y 520-1000); tracks
+  run under it.
+- Small sky-colored patches on the ground across the industrial area and in the rails
+  (x 1210-1340, y 340-380).
+- Black tree blocks (x 1340-1550, y 470-520).
+
+**Istanbul**
+- A brown tiled sheet hangs over the blocks, center left (x 220-1080, y 290-440).
+- A row of flat building pictures stands over a hole (x 70-1900, y 560-700).
+- Sky shows through the ground (x 620-1480, y 490-600 and x 580-850, y 700-890).
+- Pink untextured patch inside the curved block (x 250-420, y 780-950).
+- Bright green strips on the road, right (x 1650-1800, y 740-1000).
+
+**Reykjavik**
+- The harbor has no water: sky color fills the center of the picture.
+- Checkerboard of dark, sand and grass squares on the hillside (x 1150-1900, y 330-900).
+- A long thin slab crosses the center (x 880-1080, y 500-1080).
+- White gabled slabs, left (x 90-470, y 220-640), center (x 680-1000, y 310-460) and right.
+- Gray mountain with white squares (x 750-1600, y 40-280).
+- Bright green strips on the road (x 640-800, y 700-830).
+
+A seventh shot (Athens) was taken and not judged.
+
+## Faults and causes
+
+| Fault | Cause | ETS2 only? | State |
+|---|---|---|---|
+| `ots play` stops on "no model" | Chassis names `detail_model` only | Yes | Fixed (`wts-drive/src/data.rs`) |
+| Bright green strips beside roads and on medians | Road templates and edges use `ter_trans_placeholder.tobj`, a stand-in the game swaps for the texture of the terrain next to the road. No code does the swap. | No. ATS has 128 such materials; ETS2 has 486 on 3,762 models (France, Germany, Italy, Baltic and Black Sea variants), so it shows on most roads. | Open. Needs a texture override per road side through world, stream and render. `plaintex users --path placeholder` lists them. |
+| Checkerboard terrain | Painted terrain takes one material per cell (`terrain::cell_materials`) with no blend between corners | No | Open; shows wherever the painting uses contrasting brushes, as in Iceland |
+| White slabs and plain roofs | Likely: layered effects (`eut2.dif.spec.mult.dif.spec.iamod...`, `...amod...`) draw their base layer only; at Reykjavik those effects carry 2,050 of 6,828 draws. Not proven per slab. | No | Open |
+| Water flat cyan or absent | No water shading; some water areas are not built | No | Open |
+| Sky through the ground | Terrain pieces missing or not joined (terrain profiles and prefab ground) | No | Open |
+| Black trees | Leaf materials drawn without their lighting | No | Open |
+| Cold `ots shot` reports failed textures | Two threads cooking one path shared a temp file name | No | Fixed (`wts-cook/src/cache.rs`) |
+| Three R8 ground textures draw gray | Single-channel texture shown as-is | Not checked on ATS | Open |
+| Fallback ground texture | `FALLBACK_GROUND` in `wts-world/src/build.rs` is an ATS path that ETS2 does not have | Yes | Open, small |
+| `shoulder_space_*` of road looks | Never read | No | Open |
+| Stockholm grass sheet, Istanbul tiled sheet, Berlin spikes, Reykjavik slab | Not found | Unknown | Open |
+
+Effects: the ETS2 cache has 488 material effects and the ATS cache 421. 159 effects (1,036
+materials) are in ETS2 only, most of them vehicle effects because the ETS2 cook includes
+`def/vehicle`. The ones the map uses: `eut2.decalshadow` (78 materials), `eut2.dif.tg0` (19),
+`eut2.dif.shadow.tg0` (18), `eut2.dif.flat` (8), `eut2.dif.weight.dif.tg0` (6),
+`eut2.unlit.tex` (5). The renderer treats every effect as a base texture, so none of these
+fails; none is drawn as the game draws it.
+
+## The 909 uncompressed textures
+
+909 textures are stored as plain pixels: 3,361 MiB of pixels, 406.9 MiB stored (1.7% of the
+cache).
+
+| Where | Count | Pixels | Stored |
+|---|---|---|---|
+| `/vehicle/truck` (paint jobs, flags, flake patterns) | 649 | 3,182 MiB | 314 MiB |
+| `/model/sign` | 208 | 165 MiB | 90 MiB |
+| `/vehicle/bus` | 15 | 1.4 MiB | 0.1 MiB |
+| `/material/custom` | 8 | 4.6 MiB | 0.6 MiB |
+| Other | 29 | 8 MiB | 2 MiB |
+
+840 are BGRA8 sRGB, 9 BGRA8 linear, 54 RGBA8 linear and 6 RG16. 459 have alpha at 255
+everywhere and 89 are gray. In the truck set, 74.6% of 4x4 blocks hold one color, which is why
+zstd already brings them to a tenth.
+
+Lossless routes, measured on all 909 at zstd 3 with `plaintex routes`. Every route decoded back
+to the same bytes.
+
+| Route | Stored | Change | Decode, one core |
+|---|---|---|---|
+| Pixels as today | 406.8 MiB | | 248 MiB/s |
+| One plane per channel | 384.8 MiB | -5.4% | |
+| Each pixel minus the one to its left | 360.2 MiB | -11.5% | 233 MiB/s |
+| Planes, median-edge predictor | 315.9 MiB | -22.4% | 81 MiB/s |
+| Same after subtracting green | 308.2 MiB | -24.2% | 75 MiB/s |
+
+A lossless route exists. The best one saves 99 MiB, 0.4% of the cache, and decodes at a third
+of the speed. Left-pixel delta saves 47 MiB at nearly the same decode speed and is the one to
+take if any. Neither is in the cook: another worker is changing material storage and a format
+change belongs with that. zstd 19 was not measured.
+
+## Left to do
+
+1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
+2. Second layers of the layered building effects; water; terrain holes. Shared with ATS.
+3. Normal mapping, then the RG16 direction check.
+4. ETS2 fallback ground path.
+5. A stock ETS2 picture at one spot to compare against, as Barstow is for ATS. None exists.
+6. Cook timing on a quiet PC.
+
+Tools: `cargo run --release -p wts-cook --example plaintex` (`list`, `routes`, `users`) and
+`--example effects` (`--other DIR`, `--model PMD`); `WTS_LIST_MATERIALS=1 ots build X Z R`
+prints every material in a scene.

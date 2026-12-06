@@ -10,8 +10,20 @@
 //!   named sources (`key:KeyW`, `pad:RightTrigger2`, `dev:wheel.steer`) to
 //!   actions, with dead zones and keyboard ramps.
 //! - With the `devices` feature (default): `winit` key events and `gilrs`
-//!   gamepads feed the mapper ([`devices`]). Steering wheels over raw HID are
-//!   not here; they plug in through [`AxisDevice`] with `dev:` sources.
+//!   gamepads feed the mapper ([`devices`]).
+//! - [`shaping`]: dead zone, sensitivity, non-linearity, inversion, pedal
+//!   calibration and rotation range as plain functions.
+//! - [`wheel`]: steering wheels, pedal sets and shifters behind a worker
+//!   thread ([`wheel::WheelRig`]), a simulated wheel and the axis log. With
+//!   the `wheel` feature (default) on Windows the devices come from
+//!   Windows.Gaming.Input. They feed the mapper through [`AxisDevice`] with
+//!   `dev:` sources.
+//! - [`ffb`]: device-independent force feedback effects, gains and the
+//!   fixed-rate scheduler with its fade to zero.
+//! - [`slot`]: the lock-free latest-value slot the worker and the frame
+//!   loop talk through.
+//!
+//! `docs/input.md` maps the stock game's input options onto these.
 //!
 //! The crate without default features has no dependencies besides `anyhow`,
 //! so the simulation can use the log types without pulling in a window
@@ -23,6 +35,12 @@ use anyhow::{Context, Result, bail, ensure};
 
 #[cfg(feature = "devices")]
 pub mod devices;
+pub mod ffb;
+pub mod shaping;
+pub mod slot;
+#[cfg(all(windows, feature = "wheel"))]
+mod wgi;
+pub mod wheel;
 
 /// One tick of driver input. `steer` is -1 (full left) to 1 (full right),
 /// pedals are 0 to 1. The three buttons are true for the one tick they were
@@ -175,6 +193,12 @@ pub enum Action {
     CameraNext,
     /// Toggles on press.
     ParkingBrake,
+    /// Combined pedals: one axis, throttle above the centre, brake below.
+    Pedals,
+    /// Analog clutch pedal. Reported in [`Extras`], not in [`Controls`].
+    Clutch,
+    /// An H-shifter slot: -1 reverse, 1 and up. Reported in [`Extras`].
+    Gear(i8),
 }
 
 impl Action {
@@ -189,7 +213,13 @@ impl Action {
             "gear_down" => Action::GearDown,
             "camera_next" => Action::CameraNext,
             "parking_brake" => Action::ParkingBrake,
-            _ => return None,
+            "pedals" => Action::Pedals,
+            "clutch" => Action::Clutch,
+            "gear_r" => Action::Gear(-1),
+            _ => match s.strip_prefix("gear_").and_then(|n| n.parse::<i8>().ok()) {
+                Some(n @ 1..=18) => Action::Gear(n),
+                _ => return None,
+            },
         })
     }
 }
@@ -210,7 +240,48 @@ pub struct Binding {
     pub action: Action,
     pub kind: SourceKind,
     pub source: String,
+    /// Steering: left and right swapped. Pedals and buttons: released and
+    /// pressed swapped.
     pub invert: bool,
+    /// The source reports 0 to 1 and 0.5 is its centre (a raw axis used for
+    /// steering or combined pedals).
+    pub centered: bool,
+}
+
+/// Shaping of `dev:` steering and pedals (wheels). Gamepad axes keep
+/// `deadzone.steer` and `deadzone.pedal`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelSettings {
+    /// Dead zone, non-linearity and sensitivity of the steering axis.
+    pub shape: shaping::AxisShape,
+    /// Degrees lock to lock that should be full lock; 0 uses the whole
+    /// rotation of the device.
+    pub rotation: f32,
+    /// Degrees lock to lock the device turns; 0 asks the device.
+    pub device_rotation: f32,
+    /// Dead zone of the pedals, after calibration.
+    pub pedal_deadzone: f32,
+    /// Raw value with the pedal released, then fully pressed.
+    pub throttle_range: (f32, f32),
+    pub brake_range: (f32, f32),
+    pub clutch_range: (f32, f32),
+}
+
+impl Default for WheelSettings {
+    fn default() -> Self {
+        WheelSettings { shape: shaping::AxisShape::default(), rotation: 0.0, device_rotation: 0.0, pedal_deadzone: 0.0, throttle_range: (0.0, 1.0), brake_range: (0.0, 1.0), clutch_range: (0.0, 1.0) }
+    }
+}
+
+/// What a wheel adds to [`Controls`]. `Controls` and the input log keep
+/// their layout; the truck side reads these next to them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Extras {
+    /// Clutch pedal, 0 released to 1 pressed.
+    pub clutch: f32,
+    /// H-shifter slot: `None` with no H-shifter connected, otherwise -1
+    /// reverse, 0 neutral, 1 and up.
+    pub h_gear: Option<i8>,
 }
 
 /// The parsed bindings file.
@@ -227,6 +298,10 @@ pub struct Bindings {
     pub key_steer_return: f32,
     /// Keyboard pedals: full travel per second.
     pub key_pedal_rate: f32,
+    /// Wheel and pedal shaping (`wheel.*`, `throttle.range` and so on).
+    pub wheel: WheelSettings,
+    /// Force feedback gains (`ffb.*`).
+    pub ffb: ffb::FfbGains,
 }
 
 /// The bindings used when the player has no file yet.
@@ -271,7 +346,7 @@ impl Default for Bindings {
 impl Bindings {
     /// Parses the text form (see [`DEFAULT_BINDINGS`]). `#` starts a comment.
     pub fn parse(text: &str) -> Result<Self> {
-        let mut b = Bindings { bindings: Vec::new(), deadzone_steer: 0.08, deadzone_pedal: 0.05, key_steer_rate: 1.2, key_steer_return: 2.5, key_pedal_rate: 3.0 };
+        let mut b = Bindings { bindings: Vec::new(), deadzone_steer: 0.08, deadzone_pedal: 0.05, key_steer_rate: 1.2, key_steer_return: 2.5, key_pedal_rate: 3.0, wheel: WheelSettings::default(), ffb: ffb::FfbGains::default() };
         for (n, raw) in text.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
@@ -286,15 +361,42 @@ impl Bindings {
                 "keyboard.steer_rate" => b.key_steer_rate = number()?.max(0.01),
                 "keyboard.steer_return" => b.key_steer_return = number()?.max(0.01),
                 "keyboard.pedal_rate" => b.key_pedal_rate = number()?.max(0.01),
+                "wheel.deadzone" => b.wheel.shape.dead_zone = number()?.clamp(0.0, 0.9),
+                "wheel.sensitivity" => b.wheel.shape.sensitivity = number()?.clamp(0.0, 10.0),
+                "wheel.nonlinearity" => b.wheel.shape.non_linearity = number()?.clamp(0.0, 10.0),
+                "wheel.rotation" => b.wheel.rotation = number()?.clamp(0.0, 7200.0),
+                "wheel.device_rotation" => b.wheel.device_rotation = number()?.clamp(0.0, 7200.0),
+                "wheel.pedal_deadzone" => b.wheel.pedal_deadzone = number()?.clamp(0.0, 0.9),
+                "throttle.range" | "brake.range" | "clutch.range" => {
+                    let mut ends = value.split_whitespace().map(str::parse::<f32>);
+                    let (Some(Ok(released)), Some(Ok(pressed)), None) = (ends.next(), ends.next(), ends.next()) else {
+                        bail!("bindings line {}: '{key}' takes two numbers: the raw value released, then pressed", n + 1);
+                    };
+                    *match key {
+                        "throttle.range" => &mut b.wheel.throttle_range,
+                        "brake.range" => &mut b.wheel.brake_range,
+                        _ => &mut b.wheel.clutch_range,
+                    } = (released, pressed);
+                }
+                "ffb.gain" => b.ffb.master = number()?.clamp(0.0, 1.0),
+                "ffb.centering_low" => b.ffb.centering_low = number()?.clamp(0.0, 1.0),
+                "ffb.centering_high" => b.ffb.centering_high = number()?.clamp(0.0, 1.0),
+                "ffb.spring" => b.ffb.spring = number()?.clamp(0.0, 1.0),
+                "ffb.damper" => b.ffb.damper = number()?.clamp(0.0, 1.0),
+                "ffb.road" => b.ffb.road = number()?.clamp(0.0, 1.0),
+                "ffb.engine" => b.ffb.engine = number()?.clamp(0.0, 1.0),
                 _ => {
                     let action = Action::parse(key).with_context(|| format!("bindings line {}: unknown action '{key}'", n + 1))?;
                     let mut words = value.split_whitespace();
                     let source = words.next().with_context(|| format!("bindings line {}: no source", n + 1))?;
-                    let invert = match words.next() {
-                        None => false,
-                        Some("invert") => true,
-                        Some(w) => bail!("bindings line {}: unknown option '{w}'", n + 1),
-                    };
+                    let (mut invert, mut centered) = (false, false);
+                    for w in words {
+                        match w {
+                            "invert" => invert = true,
+                            "centered" => centered = true,
+                            _ => bail!("bindings line {}: unknown option '{w}'", n + 1),
+                        }
+                    }
                     let (kind, name) = source.split_once(':').with_context(|| format!("bindings line {}: source '{source}' has no kind", n + 1))?;
                     let kind = match kind {
                         "key" => SourceKind::Key,
@@ -302,7 +404,7 @@ impl Bindings {
                         "dev" => SourceKind::Dev,
                         _ => bail!("bindings line {}: unknown source kind '{kind}'", n + 1),
                     };
-                    b.bindings.push(Binding { action, kind, source: name.to_string(), invert });
+                    b.bindings.push(Binding { action, kind, source: name.to_string(), invert, centered });
                 }
             }
         }
@@ -322,11 +424,6 @@ pub trait AxisDevice {
     fn poll(&mut self, sink: &mut dyn FnMut(SourceKind, &str, f32));
 }
 
-fn deadzone(v: f32, dz: f32) -> f32 {
-    let m = (v.abs() - dz).max(0.0) / (1.0 - dz);
-    m.min(1.0).copysign(v)
-}
-
 fn approach(v: f32, target: f32, step: f32) -> f32 {
     if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
 }
@@ -335,7 +432,8 @@ fn approach(v: f32, target: f32, step: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub struct InputMapper {
     bindings: Bindings,
-    /// Latest value of each binding's source.
+    /// Latest raw value of each binding's source. NaN: the source is absent
+    /// (its device is unplugged), and the binding is skipped.
     values: Vec<f32>,
     key_steer: f32,
     key_throttle: f32,
@@ -343,23 +441,44 @@ pub struct InputMapper {
     /// Button state at the previous sample: gear up, gear down, camera, parking.
     held: [bool; 4],
     parking: bool,
+    /// Rotation the connected wheel reports, degrees lock to lock; 0 unknown.
+    device_rotation: f32,
+    extras: Extras,
 }
 
 impl InputMapper {
     pub fn new(bindings: Bindings) -> Self {
-        let n = bindings.bindings.len();
-        InputMapper { bindings, values: vec![0.0; n], key_steer: 0.0, key_throttle: 0.0, key_brake: 0.0, held: [false; 4], parking: false }
+        // Keys start released; device sources start absent until a device reports them.
+        let values = bindings.bindings.iter().map(|b| if b.kind == SourceKind::Dev { f32::NAN } else { 0.0 }).collect();
+        InputMapper { bindings, values, key_steer: 0.0, key_throttle: 0.0, key_brake: 0.0, held: [false; 4], parking: false, device_rotation: 0.0, extras: Extras::default() }
     }
 
     pub fn bindings(&self) -> &Bindings {
         &self.bindings
     }
 
+    /// Adds the bindings of another text (for example
+    /// [`wheel::DEFAULT_WHEEL_BINDINGS`]) to a mapper that is already in
+    /// use. Only its `action = source` lines are taken; settings such as
+    /// dead zones stay as they are.
+    pub fn add_bindings(&mut self, text: &str) -> Result<()> {
+        for b in Bindings::parse(text)?.bindings {
+            self.values.push(if b.kind == SourceKind::Dev { f32::NAN } else { 0.0 });
+            self.bindings.bindings.push(b);
+        }
+        Ok(())
+    }
+
     /// Stores the latest value of a source (a key going down is 1, up is 0).
+    /// NaN marks the source absent. Does not allocate.
     pub fn set_source(&mut self, kind: SourceKind, name: &str, value: f32) {
+        if kind == SourceKind::Dev && name == wheel::SOURCE_WHEEL_ROTATION {
+            self.device_rotation = if value.is_finite() { value.max(0.0) } else { 0.0 };
+            return;
+        }
         for (b, v) in self.bindings.bindings.iter().zip(&mut self.values) {
             if b.kind == kind && b.source == name {
-                *v = if b.invert { -value } else { value };
+                *v = value;
             }
         }
     }
@@ -369,28 +488,62 @@ impl InputMapper {
         device.poll(&mut |kind, name, value| self.set_source(kind, name, value));
     }
 
+    /// Clutch and H-shifter as of the last [`sample`](InputMapper::sample).
+    pub fn extras(&self) -> Extras {
+        self.extras
+    }
+
     /// The controls for a tick of `dt` seconds. Does not allocate.
     pub fn sample(&mut self, dt: f32) -> Controls {
+        use shaping::{calibrate, centered, dead_zone, invert, invert_pedal, rotation, split_combined};
         let b = &self.bindings;
-        let (mut throttle, mut brake, mut steer) = (0.0f32, 0.0f32, 0.0f32);
+        let w = &b.wheel;
+        let device_rotation = if w.device_rotation > 0.0 { w.device_rotation } else { self.device_rotation };
+        let (mut throttle, mut brake, mut steer, mut clutch) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let (mut key_throttle, mut key_brake, mut key_steer) = (0.0f32, 0.0f32, 0.0f32);
         let mut down = [false; 4];
-        for (bind, &v) in b.bindings.iter().zip(&self.values) {
+        let mut h_gear = None;
+        for (bind, &raw) in b.bindings.iter().zip(&self.values) {
+            if raw.is_nan() {
+                continue;
+            }
             let key = bind.kind == SourceKind::Key;
+            let dev = bind.kind == SourceKind::Dev;
+            // A wheel's pedal is calibrated; a gamepad trigger only has its dead zone.
+            let pedal = |range: (f32, f32)| {
+                if dev { dead_zone(invert_pedal(calibrate(raw, range.0, range.1), bind.invert), w.pedal_deadzone) } else { dead_zone(invert_pedal(raw, bind.invert), b.deadzone_pedal) }
+            };
+            let bipolar = || invert(if bind.centered { centered(raw) } else { raw }, bind.invert);
+            let button = || invert_pedal(raw, bind.invert) > 0.5;
             match bind.action {
-                Action::Throttle if key => key_throttle = key_throttle.max(v),
-                Action::Brake if key => key_brake = key_brake.max(v),
-                Action::Throttle => throttle = throttle.max(deadzone(v, b.deadzone_pedal)),
-                Action::Brake => brake = brake.max(deadzone(v, b.deadzone_pedal)),
-                Action::Steer => steer += deadzone(v, b.deadzone_steer),
-                Action::SteerLeft => key_steer -= v.clamp(0.0, 1.0),
-                Action::SteerRight => key_steer += v.clamp(0.0, 1.0),
-                Action::GearUp => down[0] |= v > 0.5,
-                Action::GearDown => down[1] |= v > 0.5,
-                Action::CameraNext => down[2] |= v > 0.5,
-                Action::ParkingBrake => down[3] |= v > 0.5,
+                Action::Throttle if key => key_throttle = key_throttle.max(raw),
+                Action::Brake if key => key_brake = key_brake.max(raw),
+                Action::Throttle => throttle = throttle.max(pedal(w.throttle_range)),
+                Action::Brake => brake = brake.max(pedal(w.brake_range)),
+                Action::Clutch => clutch = clutch.max(pedal(w.clutch_range)),
+                Action::Steer if dev => steer += w.shape.apply(rotation(bipolar(), device_rotation, w.rotation)),
+                Action::Steer => steer += dead_zone(bipolar(), b.deadzone_steer),
+                Action::Pedals => {
+                    let (t, br) = split_combined(dead_zone(bipolar(), if dev { w.pedal_deadzone } else { b.deadzone_pedal }));
+                    throttle = throttle.max(t);
+                    brake = brake.max(br);
+                }
+                Action::SteerLeft => key_steer -= raw.clamp(0.0, 1.0),
+                Action::SteerRight => key_steer += raw.clamp(0.0, 1.0),
+                Action::GearUp => down[0] |= button(),
+                Action::GearDown => down[1] |= button(),
+                Action::CameraNext => down[2] |= button(),
+                Action::ParkingBrake => down[3] |= button(),
+                Action::Gear(n) => {
+                    if button() {
+                        h_gear = Some(n);
+                    } else if h_gear.is_none() {
+                        h_gear = Some(0);
+                    }
+                }
             }
         }
+        self.extras = Extras { clutch: clutch.clamp(0.0, 1.0), h_gear };
         self.key_throttle = approach(self.key_throttle, key_throttle.clamp(0.0, 1.0), b.key_pedal_rate * dt);
         self.key_brake = approach(self.key_brake, key_brake.clamp(0.0, 1.0), b.key_pedal_rate * dt);
         let target = key_steer.clamp(-1.0, 1.0);
@@ -448,8 +601,8 @@ mod tests {
         let b = m.sample(0.1);
         assert!(!b.gear_up && b.throttle > a.throttle);
         m.set_source(SourceKind::Pad, "LeftStickX", 0.05);
-        assert_eq!(deadzone(0.05, 0.08), 0.0);
-        assert!((deadzone(1.0, 0.08) - 1.0).abs() < 1e-6);
+        assert_eq!(shaping::dead_zone(0.05, 0.08), 0.0);
+        assert!((shaping::dead_zone(1.0, 0.08) - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -457,5 +610,41 @@ mod tests {
         assert!(Bindings::parse("fly = key:KeyF").is_err());
         assert!(Bindings::parse("steer = LeftStickX").is_err());
         assert!(Bindings::parse("steer = pad:LeftStickX invert").unwrap().bindings[0].invert);
+    }
+
+    #[test]
+    fn wheel_settings_parse_and_shape_dev_sources_only() {
+        let text = "steer = dev:wheel.steer\nsteer = pad:LeftStickX\nthrottle = dev:wheel.throttle invert\npedals = dev:joy1.a3 centered\nclutch = dev:wheel.clutch\n\
+                    wheel.deadzone = 0.1\nwheel.sensitivity = 2\nwheel.nonlinearity = 2\nwheel.device_rotation = 900\nwheel.rotation = 900\nwheel.pedal_deadzone = 0.2\n\
+                    clutch.range = 0.25 0.75\nffb.gain = 0.9\nffb.centering_low = 0.1\nffb.road = 3\n";
+        let b = Bindings::parse(text).unwrap();
+        assert_eq!(b.wheel.clutch_range, (0.25, 0.75));
+        assert_eq!((b.ffb.master, b.ffb.centering_low, b.ffb.road), (0.9, 0.1, 1.0));
+        assert!(b.bindings[3].centered && b.bindings[2].invert);
+        let mut m = InputMapper::new(b);
+        // Nothing connected: device sources are absent, not zero (an inverted pedal would read 1).
+        assert_eq!(m.sample(0.01), Controls::default());
+        assert_eq!(m.extras(), Extras::default());
+        m.set_source(SourceKind::Dev, "wheel.steer", 0.55);
+        m.set_source(SourceKind::Dev, "wheel.throttle", 0.4);
+        m.set_source(SourceKind::Dev, "wheel.clutch", 0.5);
+        let c = m.sample(0.01);
+        // 0.55 -> 0.5 (dead zone 0.1) -> 0.25 (non-linearity 2) -> 0.5 (sensitivity 2).
+        assert!((c.steer - 0.5).abs() < 1e-5, "{}", c.steer);
+        // Inverted: 0.6, then the pedal dead zone 0.2: 0.5.
+        assert!((c.throttle - 0.5).abs() < 1e-5, "{}", c.throttle);
+        assert!((m.extras().clutch - 0.375).abs() < 1e-5, "{}", m.extras().clutch);
+        // The gamepad stick keeps its own dead zone and no curve.
+        m.set_source(SourceKind::Dev, "wheel.steer", 0.0);
+        m.set_source(SourceKind::Pad, "LeftStickX", 0.54);
+        assert!((m.sample(0.01).steer - 0.5).abs() < 1e-5);
+        // Combined pedals on a raw axis: 0.1 raw is 0.8 below the centre.
+        m.set_source(SourceKind::Dev, "wheel.throttle", f32::NAN);
+        m.set_source(SourceKind::Dev, "joy1.a3", 0.1);
+        let c = m.sample(0.01);
+        assert!(c.throttle == 0.0 && (c.brake - 0.75).abs() < 1e-5, "{c:?}");
+        assert!(Bindings::parse("throttle.range = 0.2").is_err());
+        assert!(Bindings::parse("gear_19 = key:KeyG").is_err());
+        assert_eq!(Bindings::parse("gear_r = key:KeyG").unwrap().bindings[0].action, Action::Gear(-1));
     }
 }

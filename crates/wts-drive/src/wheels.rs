@@ -92,6 +92,8 @@ pub(crate) struct Wheel {
     /// Zero-crossing latch timer, seconds (5.4).
     pub latch: f32,
     pub abs_open: bool,
+    /// Brake input as this wheel's brake has it, 0..1: follows the gated pedal (`WheelInput::rise`).
+    pub pressure: f32,
     /// Road-wheel angle, radians, positive right.
     pub angle: f32,
 }
@@ -176,6 +178,8 @@ pub(crate) struct WheelInput {
     pub drive: (f32, f32, f32),
     /// Anti-slip brake request per wheel (5.7).
     pub extra: [f32; MAX_WHEELS],
+    /// Share of the gap a wheel's brake closes in a sub-step toward a higher input; 1 for no lag.
+    pub rise: f32,
 }
 
 /// ABS gates, one evaluation a step (5.7). `steer` is the steering value
@@ -292,7 +296,9 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let w = &mut wheels[i];
         let r = w.radius;
         let curve = 1.0 + (c.curve_peak - 1.0) / (1.0 + w.omega.abs() * RPM / c.curve_rpm);
-        let mut u_i = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
+        let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
+        w.pressure = if asked > w.pressure { w.pressure + inp.rise * (asked - w.pressure) } else { asked };
+        let mut u_i = w.pressure;
         if w.parking && inp.parking {
             u_i = 1.0;
         }
