@@ -5,13 +5,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-struct Rgba {
-    w: u32,
-    h: u32,
-    px: Vec<u8>,
+pub(crate) struct Rgba {
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+    pub(crate) px: Vec<u8>,
 }
 
-fn read(path: &Path) -> Result<Rgba> {
+pub(crate) fn read(path: &Path) -> Result<Rgba> {
     let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).with_context(|| path.display().to_string())?));
     let mut r = dec.read_info()?;
     let mut buf = vec![0; r.output_buffer_size().context("png size")?];
@@ -73,7 +73,7 @@ pub fn compare(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn srgb_to_linear(c: f64) -> f64 {
+pub(crate) fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
@@ -116,10 +116,13 @@ pub fn diff(args: &[String]) -> Result<()> {
     let mut out = vec![0u8; n * 4];
     let (mut any, mut over2, mut over8, mut over32, mut worst, mut sum) = (0u64, 0u64, 0u64, 0u64, 0u8, 0u64);
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    let mut worst_at = (0u32, 0u32);
     for i in 0..n {
         let d = (0..3).map(|c| ia.px[i * 4 + c].abs_diff(ib.px[i * 4 + c])).max().unwrap_or(0);
         sum += u64::from(d);
-        worst = worst.max(d);
+        if d > worst {
+            (worst, worst_at) = (d, (i as u32 % ia.w, i as u32 / ia.w));
+        }
         any += u64::from(d > 0);
         over2 += u64::from(d > 2);
         over8 += u64::from(d > 8);
@@ -139,13 +142,15 @@ pub fn diff(args: &[String]) -> Result<()> {
     }
     let pct = |v: u64| 100.0 * v as f64 / n as f64;
     println!(
-        "{a} vs {b}: {}x{}; pixels that differ {any} ({:.4}%), by more than 2: {over2} ({:.4}%), more than 8: {over8} ({:.4}%), more than 32: {over32} ({:.4}%); largest difference {worst}; mean {:.5}; box of differences over 2: {}",
+        "{a} vs {b}: {}x{}; pixels that differ {any} ({:.4}%), by more than 2: {over2} ({:.4}%), more than 8: {over8} ({:.4}%), more than 32: {over32} ({:.4}%); largest difference {worst} at {},{}; mean {:.5}; box of differences over 2: {}",
         ia.w,
         ia.h,
         pct(any),
         pct(over2),
         pct(over8),
         pct(over32),
+        worst_at.0,
+        worst_at.1,
         sum as f64 / n as f64,
         if over2 > 0 { format!("{x0},{y0}..{x1},{y1}") } else { "none".into() }
     );
@@ -198,7 +203,7 @@ fn box_mean(img: &Rgba, b: [u32; 4]) -> Result<[f64; 3]> {
 }
 
 /// Linear sRGB to CIE L*a*b* (D65).
-fn lab(c: [f64; 3]) -> [f64; 3] {
+pub(crate) fn lab(c: [f64; 3]) -> [f64; 3] {
     let x = (0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2]) / 0.95047;
     let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let z = (0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2]) / 1.08883;

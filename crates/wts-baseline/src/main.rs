@@ -10,7 +10,9 @@
 //! wts-baseline drive-mod --out MOD [--truck ..] [--chassis ..] [--engine ..] [--transmission ..]
 //! wts-baseline drive --runner RW-RUN.EXE --repo ROADWRIGHT --mod MOD --run-dir DIR --out DIR --label NAME
 //!                    --start x,y,z,fx,fz [--strip M] [--scripts a,b] [--set CVAR=VALUE]...   (see drive.rs)
+//! wts-baseline drive-compare [--label NAME]... [--all]   (how far our curves are from stock; see drive_compare.rs)
 //! wts-baseline drive-report [--stock DIR] [--ours DIR] [--doc FILE] [--repeat LABEL=LABEL]...
+//! wts-baseline shots --spots FILE --runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR --out DIR   (see shots.rs)
 //! ```
 //!
 //! How a spot is measured. `rw-run launch --bridge --preview MAP --start ...` puts the truck on
@@ -37,8 +39,10 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 mod drive;
+mod drive_compare;
 mod drive_report;
 mod script;
+mod shots;
 mod straights;
 
 /// The game install read when `--game` is not given.
@@ -109,6 +113,8 @@ fn main() -> Result<()> {
         "drive-mod" => drive::make_mod(args),
         "drive" => drive::drive(args),
         "drive-report" => drive_report::main(args),
+        "drive-compare" => drive_compare::main(args),
+        "shots" => shots::main(args),
         "straights" => {
             let game = take(&mut args, "--game").unwrap_or_else(|| GAME.into());
             let lat = take(&mut args, "--lat").map_or(Ok(0.5), |s| s.parse())?;

@@ -298,6 +298,14 @@ pub struct MaterialInfo {
     /// The base texture (`.tobj` path).
     pub texture: Option<String>,
     pub hidden: bool,
+    /// `FX_LEAVES`, `FX_GRASS` or `FX_DIF`: the formulas that need no second UV
+    /// set or vertex colour, which streamed meshes do not carry yet.
+    pub kind: u32,
+    /// The leaves mask (`texture_mask`, a `.tobj` path) of an `FX_LEAVES` material.
+    pub mask: Option<String>,
+    pub add_ambient: f32,
+    pub specular: [f32; 3],
+    pub shininess: f32,
 }
 
 /// Reads a material the way [`flatten`] does. `path` may carry a `#rrggbb`
@@ -306,19 +314,45 @@ pub struct MaterialInfo {
 pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
     let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
     match Mat::load(vfs, file) {
-        Ok(m) => {
-            let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
-            let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
-            let d = m.diffuse();
-            let class = match m.class() {
-                MaterialClass::AlphaTest => MAT_CUTOUT,
-                MaterialClass::Blend => MAT_BLEND,
-                MaterialClass::Water => MAT_WATER,
-                MaterialClass::Hidden | MaterialClass::Opaque => 0,
-            };
-            let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
-            MaterialInfo { flags: class | veg, tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]], texture: m.base_texture().map(str::to_string), hidden: matches!(m.class(), MaterialClass::Hidden) }
-        }
-        Err(_) => MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true },
+        Ok(m) => material_info_of(&m, hex),
+        Err(_) => MaterialInfo::hidden(),
+    }
+}
+
+impl MaterialInfo {
+    /// What a material that will not load becomes.
+    pub fn hidden() -> Self {
+        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 }
+    }
+}
+
+/// [`material_info`] of a material already in hand (a streamed load takes it
+/// from the cooked cache, not from the game archives). `hex` is the `rrggbb`
+/// of the name's suffix, if it has one.
+pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
+    let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
+    let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
+    let d = m.diffuse();
+    let class = match m.class() {
+        MaterialClass::AlphaTest => MAT_CUTOUT,
+        MaterialClass::Blend => MAT_BLEND,
+        MaterialClass::Water => MAT_WATER,
+        MaterialClass::Hidden | MaterialClass::Opaque => 0,
+    };
+    let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
+    // Light attributes and the leaves formula, as `shading` gives them to `flatten`.
+    let s = shading(m, &|_| None);
+    let kind = if s.kind >= FX_LEAVES { s.kind } else { FX_DIF };
+    let mask = if kind == FX_LEAVES { m.texture("texture_mask").map(str::to_string) } else { None };
+    MaterialInfo {
+        flags: class | veg,
+        tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
+        texture: m.base_texture().map(str::to_string),
+        hidden: matches!(m.class(), MaterialClass::Hidden),
+        kind,
+        mask,
+        add_ambient: s.add_ambient,
+        specular: s.specular,
+        shininess: s.shininess,
     }
 }

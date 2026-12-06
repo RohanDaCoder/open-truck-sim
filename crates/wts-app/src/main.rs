@@ -4,6 +4,7 @@
 //! ots probe cities                 every City item of the map, with its position
 //! ots probe near X Z R             item counts and prefabs within R metres
 //! ots probe ls DIR | cat PATH      the game's virtual file system
+//! ots probe model PATH.pmd        parts, variants, looks, materials and locators of one model
 //! ots probe extract PATH OUT       copy one game file out (for local test homes only)
 //! ots build X Z R                  load and build the world around a spot, print stats
 //! ots shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
@@ -36,6 +37,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 mod compare;
 mod fly;
 mod gputimes;
+mod parity;
 mod shot;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -131,6 +133,40 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let b = vfs.read(args.first().context("cat PATH")?)?;
             println!("{}", String::from_utf8_lossy(&b));
         }
+        "model" => {
+            // Parts, variants, looks, materials and locators of one model.
+            let vfs = Vfs::open(&c.game)?;
+            let pmd = args.first().context("model PATH.pmd")?.trim_start_matches('/');
+            let m = wts_formats::model::Model::load(&vfs, pmd)?;
+            let names = |v: &[u64]| v.iter().map(|t| wts_formats::token_text(*t)).collect::<Vec<_>>().join(" ");
+            println!("{pmd}: box {:?} .. {:?}, {} pieces, {} triangles", m.min, m.max, m.pieces.len(), m.pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>());
+            println!("parts: {}", names(&m.part_names));
+            println!("variants: {}", names(&m.desc.variants));
+            println!("looks: {}", names(&m.desc.looks));
+            for (v, row) in m.desc.visible.iter().enumerate() {
+                println!("  variant {} shows: {}", wts_formats::token_text(m.desc.variants[v]), row.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+            }
+            // The materials of one look (second argument; the first look without it), as the renderer reads them.
+            let look = args.get(1).map_or(0, |l| m.look_index(wts_formats::token(l)));
+            for (index, mat) in m.desc.materials.get(look).into_iter().flatten().enumerate() {
+                // Mean vertex colour of the pieces that use it (128 is neutral in the game's files).
+                let (mut sum, mut n) = ([0u64; 4], 0u64);
+                for c in m.pieces.iter().filter(|p| p.material as usize == index).flat_map(|p| &p.colors) {
+                    (0..4).for_each(|k| sum[k] += c[k] as u64);
+                    n += 1;
+                }
+                let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
+                print!("  vertex colour mean {mean:?} of {n};");
+                let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
+                match wts_formats::material::Material::load(&vfs, &path) {
+                    Ok(x) => println!("  material {path}: {} diffuse {:?} class {:?} base {}", x.effect, x.diffuse(), x.class(), x.base_texture().unwrap_or("-")),
+                    Err(e) => println!("  material {path}: {e:#}"),
+                }
+            }
+            for l in wts_formats::locator::load(&vfs, pmd)? {
+                println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
+            }
+        }
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).
             let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
@@ -191,6 +227,17 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 match &item.data {
                     ItemData::Prefab(pf) => {
                         println!("prefab {} variant {} parts {:?} semaphore profile {} origin {} flags {:#x}", pf.head.model, pf.head.variant, pf.head.additional_parts.iter().map(ToString::to_string).collect::<Vec<_>>(), pf.semaphore_profile, pf.head.origin_index, item.header.flags);
+                        // Corner model and ground strip of each node (what sidewalk.rs builds from).
+                        if let Some(wts_formats::map::files::DataPayload::Prefab(d)) = loaded.data.get(&item.header.uid) {
+                            println!("  look {}", d.look);
+                            for (i, u) in pf.head.node_uids.iter().enumerate() {
+                                let np = loaded.node_pos(*u).unwrap_or([0.0; 3]);
+                                let corner = d.corners.get(i).map_or(String::new(), |c| format!("{} variant {} look {}", c.model, c.variant, c.look));
+                                let ground = d.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
+                                let quads = d.quads.get(i).map_or(String::new(), |q| format!("{:?} grid {}x{} moved {}", q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.size_x, q.size_y, q.offsets.len()));
+                                println!("  node {i} at {:.1} {:.1} {:.1} | corner [{corner}] | ground {ground:.1} m {quads}", np[0], np[1], np[2]);
+                            }
+                        }
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
                     }
@@ -240,9 +287,13 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 let (fa, fb) = (fwd(a), fwd(b));
                 println!(
-                    "road {:016x} look {:10} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    "road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
                     item.header.uid,
                     road.road_look.to_string(),
+                    road.right_template_look,
+                    road.right_template_variant,
+                    road.left_template_look,
+                    road.left_template_variant,
                     road.length,
                     pa[0],
                     pa[1],
@@ -315,6 +366,19 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
         scene.triangle_count()
     );
     println!("cache {:?}", world.cache.stats());
+    if std::env::var_os("WTS_LIST_MATERIALS").is_some() {
+        // One row per material of the scene: draws, generated or model, what the renderer reads from it.
+        let mut uses = vec![(0usize, false); scene.materials.len()];
+        for d in &scene.draws {
+            uses[d.material as usize].0 += 1;
+            uses[d.material as usize].1 |= d.mesh >= scene.first_generated_mesh;
+        }
+        for (m, (n, generated)) in scene.materials.iter().zip(uses) {
+            let i = wts_render::scene::material_info(&world.vfs, m);
+            let effect = wts_formats::material::Material::load(&world.vfs, m.split('#').next().unwrap_or(m)).map_or_else(|e| format!("does not load: {e:#}"), |x| x.effect);
+            println!("material\t{n} draws\t{}\t{m}\t{effect}\ttexture {:?}\ttint {:?}\thidden {}", if generated { "generated" } else { "model" }, i.texture, i.tint, i.hidden);
+        }
+    }
     for m in s.missing.iter().take(40) {
         println!("missing {m}");
     }
@@ -347,6 +411,7 @@ fn main() -> Result<()> {
         "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
+        "parity" => parity::parity(&c, args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);

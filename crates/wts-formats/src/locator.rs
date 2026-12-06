@@ -1,0 +1,64 @@
+//! Locators of a `.pmg` (version 0x15): named attachment points with a
+//! position, a rotation and a scale, each owned by one part of the model.
+//!
+//! Source (public): mwl4's ConverterPIX, `structs/pmg_0x15.h`
+//! (`pmg_locator_t`: name token, position, scale, rotation as w x y z,
+//! hookup offset; 44 bytes) and `pmg_part_t` (name, piece count and first
+//! piece, locator count and first locator; 24 bytes).
+
+use anyhow::{Context, Result, ensure};
+
+use crate::vfs::Vfs;
+
+const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
+const PART: usize = 24;
+const LOCATOR: usize = 44;
+
+/// One attachment point, in the model's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Locator {
+    pub name: String,
+    pub position: [f32; 3],
+    /// Rotation as a quaternion (x, y, z, w).
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    /// The part that owns it (index into the model's parts).
+    pub part: usize,
+}
+
+fn u32_at(b: &[u8], at: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(b.get(at..at + 4).context("pmg cut short")?.try_into()?) as usize)
+}
+
+fn f32_at(b: &[u8], at: usize) -> Result<f32> {
+    Ok(f32::from_le_bytes(b.get(at..at + 4).context("pmg cut short")?.try_into()?))
+}
+
+/// Every locator of a `.pmg`, in file order.
+pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
+    ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
+    let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
+    let (part_off, off) = (u32_at(pmg, 0x4c)?, u32_at(pmg, 0x50)?);
+    let mut owner = vec![0usize; count];
+    for part in 0..part_count {
+        let p = part_off + part * PART;
+        let (n, first) = (u32_at(pmg, p + 16)?, u32_at(pmg, p + 20)?);
+        for o in owner.iter_mut().skip(first).take(n) {
+            *o = part;
+        }
+    }
+    let mut out = Vec::with_capacity(count);
+    for (i, &part) in owner.iter().enumerate() {
+        let o = off + i * LOCATOR;
+        let name = crate::token_text(u64::from_le_bytes(pmg.get(o..o + 8).context("pmg cut short")?.try_into()?));
+        let f = |k: usize| f32_at(pmg, o + 8 + 4 * k);
+        out.push(Locator { name, position: [f(0)?, f(1)?, f(2)?], scale: f(3)?, rotation: [f(5)?, f(6)?, f(7)?, f(4)?], part });
+    }
+    Ok(out)
+}
+
+/// Locators of the model at `pmd` (the `.pmg` next to it).
+pub fn load(vfs: &Vfs, pmd: &str) -> Result<Vec<Locator>> {
+    let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
+    parse(&vfs.read(&pmg).with_context(|| pmg.clone())?).with_context(|| pmg.clone())
+}
