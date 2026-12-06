@@ -247,3 +247,134 @@ from other sessions: PLAY PASS, frame mean 72.67 ms, 99th percentile 136.54 ms, 
 61.27 ms, overlay GPU mean 0.012 ms, overlay CPU 12.7 microseconds. Present mean was 6.14 ms in
 that run against 0.3 ms in the four above; present waits for the frame before it on the GPU, with
 or without the overlay, so this needs an on/off pair on a quiet PC before it is blamed on either.
+
+## Where it starts, and long drives
+
+Written 2026-12-05. Code: `crates/wts-app/src/start.rs` (city list, picker, settings file, start-up
+timer) and `crates/wts-app/src/play.rs` (start flow, F2, the long-drive script).
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `ots play` | Asks for a city in the terminal, then opens the window there. |
+| `ots play --city NAME` | Starts in that city. Case does not matter. A unique start of the name is enough (`las_v`). |
+| `ots play --at x,y,z` | Starts on the lane nearest to that map position. |
+| `ots play --spot barstow` | Starts at the fixed Barstow test spot. |
+| `ots play --game DIR --map europe --city berlin --truck daf.xf_euro6` | The same on ETS2. The default truck is an ATS truck, so name an ETS2 one. |
+| `ots play --city barstow --script --route-follow` | Drives itself along lanes for five minutes and prints PLAY PASS or PLAY FAIL. |
+
+`--city` with a name that matches nothing, or more than one city, stops with the list of names.
+The names are the game's own city tokens, so some are cut short (`burlingto_ia`).
+
+### The picker
+
+With no `--city`, `--at` or `--spot`, and not in `--script`, the terminal prints the city list in
+columns and waits. Type part of a name and press Enter. One match starts there. Several matches
+print those names and ask again. Enter on an empty line starts in the city used last time, or
+Barstow the first time. The filter runs when Enter is pressed, not on each key.
+
+The last city is kept in `settings.txt` in the `OpenTruckSim` folder of the user's local app data
+folder, one `last_city.<map>` line per map. `OTS_SETTINGS=FILE` moves it; the tests use that.
+Nothing is written to the repo or to the game's Documents profile.
+
+### Keys
+
+| Key | What it does |
+| --- | --- |
+| F2 | Moves the truck to the next city in the list. The title bar shows the city name. |
+| R | Puts the truck back on the nearest lane, facing along it. |
+
+After F2 the truck waits above the new spot until the sectors around it are drawn and the ground
+is solid, then it is set down. The terminal prints how long that took.
+
+### How the start lane is picked
+
+1. The city list comes from the map's City items. A city has several; the one with the largest
+   area is used, because the small ones are often signs out of town. The list is cached beside
+   the lane-graph cache. The first read of the ATS map took 15 s, later reads 0.7 s.
+2. Road lanes on main roads are searched in rings of 150 m around the city's position. A lane must
+   be 40 m or longer, and the spot is 15 m or more from its ends.
+3. A lane with a bridge, a roof or terrain above it is skipped (a ray upward from the spot).
+4. The truck is set at the highest ground under its length, so on a slope it does not start with
+   one end in the road.
+
+### The long drive
+
+`--route-follow` (only with `--script`) plans a route of 12 km or more to another city without a
+ferry, then follows it with lane changes. It tries up to 10 cities and takes the route whose point
+after the planned distance is farthest from the start. `--to CITY` picks the target, `--cruise MPH`
+the speed (65), `--seconds S` the length (300). Speed in bends is limited to 1.8 m/s² sideways,
+and braking for a bend to 1.6 m/s².
+
+The run fails when any of these is true: a frame was drawn with a needed sector missing; a frame
+waited for ground; a sector failed to load; the truck was more than 5 m off its lane; it drove
+less than half of cruise speed times the run length; it rolled over; private memory at the end was
+more than 1.25 times its value after the first minute.
+
+`--teleport-every S` is for tests: it does what F2 does every S seconds of a scripted run.
+
+### Measured 2026-12-05
+
+All numbers are under load: other sessions were building and using the GPU on the same PC.
+
+Launch to first drivable frame (process start to the first frame with every sector around the
+truck drawn and the ground solid):
+
+| City | Total | World around the start | Renderer | Program load | Lane graph | Archives | Definitions | Truck model |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| las_vegas | 2.09 s | 0.78 s | 0.47 s | 0.25 s | 0.16 s | 0.13 s | 0.10 s | 0.09 s |
+| seattle | 2.62 s | 1.37 s | | | | | | |
+| chicago | 4.80 s | 3.35 s | 0.63 s | | | | | |
+
+Loading the sectors around the start is the largest part and it grows with the city. Under heavier
+load the same three starts took 3.45 s, 4.54 s and 9.26 to 13.4 s. Creating the renderer varied
+from 0.47 to 3.5 s, and program load once took 5.74 s. A start through the picker (las_vegas) took
+2.0 s after Enter. `ots play` prints these parts on every start (`start-up parts:`).
+
+Five-minute drive, `ots play --city barstow --script --route-follow --hidden --mute`:
+
+| What | Value |
+| --- | --- |
+| Result | PLAY PASS, route to fresno, 20.5 km over 391 lanes |
+| Frames with a needed sector not drawn | 0 of 54,866 |
+| Frames that waited for ground | 0 |
+| Sector loads | 18, 0 failed |
+| Driven | 6,722 m, 5,927 m from the start, top speed 64.0 mph, upright at the end |
+| Worst distance from lane center | 4.76 m (during lane changes) |
+| Frame time | mean 5.46 ms, median 2.13, 99th percentile 45.49, 99.9th 73.48, worst 238.63 ms |
+| Worst frame, where | GPU 238.1 ms (GPU shared with other sessions) |
+| Streaming on the main thread | mean 0.002 ms, worst 1.348 ms |
+| Truck part of the frame | mean 0.007 ms, worst 0.201 ms |
+| Physics step | mean 30 µs, worst 587 µs |
+| Private memory | 16,998 MiB at the start, 17,672 after one minute, 19,997 at the end, highest 20,070 |
+| GPU memory | 9,352 to 9,751 MiB |
+
+Private memory rose by 2.3 GiB between 150 and 240 s, when sectors not loaded before arrived, and
+was flat the rest of the time. The run before the last merge of main gave the same shape (17,141
+to 19,298 MiB) with 72,369 frames, mean 4.13 ms.
+
+
+F2 path, `--teleport-every 15` for 75 s: PLAY PASS, 4 moves. From the key to drawn and solid:
+baton_rouge 8.52 s, beaumont 7.96 s, bellingham 8.53 s, bend 4.95 s. 55 sector loads, 0 failed.
+
+ETS2: `--city berl` starts in Berlin in 3.94 s and `--city calais` in 2.34 s.
+
+### What is not done
+
+- ETS2 is not drivable yet. The truck starts on a lane, then falls through the world within 10 to
+  15 s at Berlin, at Calais and at the spot in `docs/ets2.md`. The ground under the lanes ahead is
+  missing. The DAF is drawn as boxes, and 1,597 materials at Berlin are not in the store.
+- F2 was tested through `--teleport-every`, which runs the same code. The key itself was not
+  pressed in a visible window.
+- No run reached the edge of the map, so driving off the last sector is untested. Lane ends inside
+  the map were not tested on purpose either.
+- The picker filters on Enter, not on each key.
+- Private memory is 16 to 19 GiB with about 14 sectors loaded. It rises when sectors not seen
+  before arrive and does not fall when they leave.
+- The gearbox hunts between 1st and 2nd on an 11% grade at full throttle (2 to 5 mph). That is in
+  `wts-drive`.
+- Picture defects seen at the starts and on the drive: bright green strips along road edges and
+  sky-blue specks along the shoulder (Barstow to Fresno); a terrain sheet over one Chicago road,
+  holes in Chicago terrain and blocky trees; bushes on the road and a stretched barrier texture in
+  Las Vegas.
