@@ -16,7 +16,7 @@
 //! graph.
 //!
 //! Differences from the game's map, on purpose for now: top-down instead of
-//! the tilted 3D view; every road in the "discovered" color; prefabs drawn as
+//! the tilted 3D view; every road in the color of a road not driven yet; prefabs drawn as
 //! their lane curves, not as the filled shapes of their map points; no
 //! background picture, road numbers or icons.
 

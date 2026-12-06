@@ -58,62 +58,111 @@ parking brake, 1080 hazard, 1090 beacon, 1060 engine, 2401 / 2405 turn signals, 
 - How opaque the panels are (the script's colors are opaque, the game's panels are see-through):
   62% is measured from a stock picture.
 - Which edge of a needle picture `yref_pos` measures to: the near edge matches a stock picture.
-- Discovery state (grey roads until driven). Ours draws every road as discovered.
+- Discovery state (grey roads until driven). Ours draws every road as not driven yet.
+- How far a line break moves down in a text: the font's height above the base line fits a stock picture.
 
-## What `ots play` draws (2026-12-05)
+## What `ots play` draws (2026-12-05, second pass the same day)
 
 Code: `crates/wts-app/src/ui/` (`mod.rs` scripts, markup, fonts, icons; `adviser.rs` the two
 widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::overlay`.
 
 - GPS panel, bottom right: speed and unit, speed limit of the lane under the truck (the last
-  road's stays up on junction curves; mph rounded to 5 in ATS), clock (game time, starts Monday
-  10:00, twenty times real time), the mini-map and its zoom key (F5, three steps).
-- Tachometer, bottom left: rpm needle and dial (ends at the engine's limit), speed, gear, fuel bar
-  (always full: no fuel simulation). The lamp bar shows the parking brake lamp when it is on.
-- World map on M: every road, city names, the truck's arrow; drag to move, wheel or PageUp /
-  PageDown to zoom.
+  road's stays up on junction curves; mph rounded to 5 in ATS), the clock, the mini-map and its
+  zoom key (F5, three steps).
+- The clock is the world's clock (`daynight.rs`), so the hour and the light agree: `--time 23:00`
+  reads "Mon 11:00 pm", T and G move it, Y runs it, and the day name steps when it passes midnight.
+  Without `--time` the light is the fixed 13:00 frame and the clock stands at "Mon 1:00 pm".
+- The script is laid out with the time-to-destination row (1200) under the map. Without a route
+  stock hides that row and the map reaches the panel's bottom; ours does the same, and the zoom key
+  moves down with it. There is no route in free play, so the row stays blank as in stock. The
+  scripted `--route-follow` route is not passed to the overlay yet.
+- Mini-map: flat fill in the game's `road_color` (the color of a road not driven yet: there is no
+  profile), no outline, widths by `road_size_factor`, truck in the middle, heading up.
+- Tachometer, bottom left: rpm needle, a mark and a number every 500 rpm from 0 (the numbers 5, 10,
+  15, 20 are hundreds of rpm, as in stock; they are not a speed scale), speed, gear, fuel bar with
+  its pump icon (always full: no fuel simulation), turn-signal arrows and beam lamps from the
+  button templates (`/ui/template/button.sii`, `btn.adv_*`: `n_pml` unlit, `p_pml` lit). The low
+  beam lamp is lit while the lights are on (L); turn signals and high beam have no source and stay
+  unlit. The lamp bar shows the parking brake lamp when the brake is on.
+- A line break in a text moves down by the font's "max pixels above the line", and the last line
+  keeps the whole `vert_span`. That is measured on the two-line speed texts of a stock picture
+  (the script and the font file do not say it).
+- World map on M: every road, city names from `/def/city.sii` and every `/def/city.<dlc>.sii`, the
+  truck's arrow; drag to move, wheel or PageUp / PageDown to zoom.
 - Roads are one static GPU line set from the lane graph (2,002,996 segments, 45.8 MiB), with a
   range per sector, so a frame costs no CPU per road.
+- Key help (F1), top left, four lines: every key of `ots play`, the new ones included (H, L, T / G /
+  Y, F2, F4). A notice moves under the help when the two would touch.
+- `--no-hud` draws no overlay at all, for clean pictures (`OTS_HUD=0` does the same).
+  `OTS_HUD=map:EAST,SOUTH,SCALE` opens the world map moved that many metres from the truck at SCALE
+  metres per design unit; `OTS_HUD=all` also lights the parking brake lamp. Both are for pictures.
 - If the game's files do not load, the plain dashboard of `hud.rs` is drawn instead.
 
-Cost, 60 s scripted drive at Barstow, 1920x1080 frame, GPU shared with other jobs: overlay GPU
-mean 0.011 ms, CPU build 10 to 12 us a frame, 189 quads at most, nothing dropped. World map
-open: 0.077 ms.
+Cost, 60 s scripted drive at Barstow (`just drive-check`), 1920x1080 frame, GPU and CPU shared with
+other jobs: by day overlay GPU mean 0.0095 ms, CPU build 22.5 us a frame, 268 quads at most,
+nothing dropped; at night (`--time 23:00 --headlights`) 0.0077 ms and 30.8 us, 269 quads. The first
+pass measured 0.011 ms and 10 to 12 us on 189 quads; the build time moves with what else the PC is
+compiling, so only the quad count is a firm change (the indicators, the pump icon, the "0").
+World map open: 0.074 ms close in (12 m per unit), 0.98 ms with the whole country in view (150 m
+per unit: more than 40 runs of sectors, so the whole line set is drawn).
 
 ### Side by side with stock
 
-`out/ui/side_by_side.png`: stock left (`out/ingame/A_chase.png`), ours right
-(`out/ui/advisor_start.png`), both at the Barstow start. Differences, defects first:
+Stock on the left, ours on the right, GPS panel above the tachometer, both scaled to 1080p and
+doubled. Ours is parked at the same Barstow T-junction.
+
+- Day: `out/ui/advisor_day_side.png` (stock `out/ingame/A_chase.png`).
+- Night: `out/ui/advisor_night_side.png` (stock `A:/dev/wts-parity/daynight/stock-2300-interior.png`,
+  23:00, lights off; ours 23:00 with the lights on).
+- Driving, ours only: `out/ui/advisor_driving.png`. Parking brake lamp and key help, ours only:
+  `out/ui/advisor_lamps.png`. No overlay: `out/ui/no_hud.png`.
+
+No new stock capture was made: both stock pictures are the existing ones.
+
+What still differs, defects first. It is the same list by day and at night unless a line says so.
 
 GPS panel (bottom right)
-1. Mini-map, whole area: stock is a tilted 3D view; ours is flat, seen from straight above.
-2. Mini-map, roads: stock draws one thin line per road; ours draws every lane direction and
-   junction curve, two to three times as thick, so a junction reads as a grid of lines.
-3. Mini-map, colors: stock roads are grey (not driven yet) with one yellow line ahead of the
-   truck; ours are all the "driven" orange-yellow.
-4. Mini-map, top middle: stock has the interstate shield "15" and a photo-spot icon; ours has no
-   icons.
-5. Panel, top right: stock has the rest bar and "14 h"; ours is empty there.
+1. Mini-map, whole area: stock is a tilted view in perspective (roads lean toward the top middle
+   and get larger toward the bottom); ours is flat, seen from straight above. It needs a projection
+   in the overlay's line shader (`wts-render`).
+2. Mini-map, middle and bottom middle: stock paints the junction and the road the truck stands on
+   yellow (driven), as a filled shape; ours is grey everywhere (no discovery state, no prefab
+   shapes).
+3. Mini-map, bottom middle and bottom right: ours draws a junction's lane curves as bands, so side
+   streets show as a loop and stubs under the main road that stock does not draw there.
+4. Mini-map, top middle and right of the junction: stock has the interstate shield "15" and a
+   photo-spot icon; ours has no icons.
+5. Panel, top right: stock has the rest bar and hours ("14 h" by day, "1 h" at night); ours is
+   empty there (no fatigue).
 6. Above the panel: stock has the money and job bars; ours has none (other widgets, not built).
-7. Truck arrow: ours is larger and has a wider white rim.
-8. Clock, top middle: same place and font; ours reads 10:00, stock 10:01 (ours does not take the
-   game's time).
-9. Speed, limit sign "55", zoom key "F5" and magnifier: same place, size and font.
+7. Speed box, top left, by day: stock's box is clearly lighter than the panel; ours is hard to see
+   over a bright scene. At night the two match.
+8. Truck arrow, middle: stock's arrow and its halo are flattened by the tilt (the halo is an
+   ellipse); ours has a round halo and a taller arrow.
+9. Clock, top middle: same place and font. By day stock reads 10:01 and runs; ours stands at 1:00 pm
+   because the light is fixed without `--time`.
+10. Same in both: panel size and place, map rectangle, speed, unit, limit sign "55", zoom key "F5"
+    and magnifier, road color, the width of the five-lane road, the arrow's place.
 
 Tachometer (bottom left)
-1. Bottom row: stock has turn-signal arrows and fuel icons beside the fuel bar; ours has the bar
-   only.
-2. Dial ring and marks: stock's grey ring and marks are clearly visible; ours are faint.
-3. Needle: stock's engine is off (needle at the start of the dial); ours idles at 600 rpm, so the
-   needle sits at "5". The two cannot be compared in this pair.
-4. Dial numbers 5, 10, 15, 20, the speed, "mph" and "N": same place, size and font.
+1. Needle: stock's engine is off (needle at 0); ours idles near 600 rpm. The angle cannot be
+   compared in these pairs.
+2. Fuel bar, bottom middle: stock lights 6 of 11 marks (the tank's level); ours lights all.
+3. Low beam lamp, bottom left: lit green in our night picture; the stock picture has the lights
+   off, so the lit look has no stock picture to compare with.
+4. Same in both: ring, the five marks, numbers 0 to 20, speed, "mph", gear "N", turn arrows, beam
+   icons, pump icon.
+
+Lamp bar (right of the tachometer): the parking brake lamp is drawn; no stock picture has it on, so
+it is not compared.
 
 Ours also has the key help box at the top left, which stock does not.
 
-World map (`out/ui/world_map.png`), no stock picture taken: no terrain or country background, one
-color and width for every road, no shields, no route; city names sit at the middle of the city's
-map items, which is 4 km north of Barstow's streets; panning and zooming were not exercised by
-the scripted run.
+World map, ours only (`out/ui/world_map_near.png` at Barstow, 12 m per unit;
+`out/ui/world_map_far.png` moved 60 km east and 40 km north, 150 m per unit). No stock picture was
+taken. Defects: no terrain or country background; one grey and one width class for every road; no
+shields; no route; a city's name sits at the middle of its map items, which is 4 km north of
+Barstow's streets; in the far view names cover roads in the east where cities are dense.
 
 ### Cab gauges: not done
 

@@ -138,8 +138,9 @@ Everything is sized from the window's height (the unit is 1/900 of it), so the l
 at 1600x900 and 2560x1440. All text sits on dark panels (92% opaque), so it does not depend on
 what is behind it.
 
-`OTS_HUD=0` turns the overlay off. `OTS_HUD=all` starts with the frame-time readout on and keeps a
-test notice up, for pictures.
+`--no-hud` or `OTS_HUD=0` turns the overlay off (clean pictures). `OTS_HUD=all` starts with the
+frame-time readout on, keeps a test notice up and lights the parking brake lamp, for pictures.
+`OTS_HUD=map:EAST,SOUTH,SCALE` opens the world map moved from the truck (`docs/ui.md`).
 
 ### Posting a notice
 
