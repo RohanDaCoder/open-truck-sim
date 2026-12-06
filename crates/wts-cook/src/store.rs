@@ -149,6 +149,49 @@ pub fn read_plan(entries: &[IndexEntry], gap: u64, max_len: usize) -> Vec<ReadGr
     groups
 }
 
+/// What the runtime passes to [`read_plan`] ([`Store::read_many`]): blobs
+/// within 64 KiB of each other share a read of at most 4 MiB. The reads are
+/// buffered, so a read costs a system call and a copy; 64 KiB of gap copies in
+/// about the time one more call takes.
+pub const READ_GAP: u64 = 64 << 10;
+pub const READ_MAX: usize = 4 << 20;
+
+/// The buffer and the file handles one thread reads packs with
+/// ([`Store::read_many`]). Kept per thread like a [`Decoder`]: a handle of
+/// its own lets every thread read at once (Windows runs the reads of one
+/// plain handle one after another).
+#[derive(Default)]
+pub struct Reader {
+    /// 16-byte aligned, as blobs are in the packs.
+    buf: Vec<u128>,
+    files: Vec<(PathBuf, File)>,
+}
+
+impl Reader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn file(&mut self, path: PathBuf) -> Result<usize> {
+        if let Some(i) = self.files.iter().position(|f| f.0 == path) {
+            return Ok(i);
+        }
+        let file = File::open(&path).with_context(|| path.display().to_string())?;
+        self.files.push((path, file));
+        Ok(self.files.len() - 1)
+    }
+}
+
+#[cfg(windows)]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(f, buf, at)
+}
+
+#[cfg(not(windows))]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(f, buf, at)
+}
+
 /// Writes the index atomically (temporary file, then rename).
 pub fn write_index(cache: &Path, entries: &HashMap<String, IndexEntry>, pack_count: u32, complete: bool) -> Result<()> {
     wts_trace::span!("write_index");
@@ -240,6 +283,8 @@ pub struct Store {
     index: Mmap,
     packs: Vec<Option<Mmap>>,
     small: Option<Mmap>,
+    /// The cache folder, for the pack handles of [`Reader`]s.
+    cache: PathBuf,
 }
 
 /// Opens the cache whose index file is `index` (`<cache>/index.wtsi`).
@@ -290,7 +335,7 @@ impl Store {
             Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => Some(unsafe { Mmap::map(&f)? }),
             _ => None,
         };
-        Ok(Store { index: map, packs, small })
+        Ok(Store { index: map, packs, small, cache: cache.to_path_buf() })
     }
 
     pub fn header(&self) -> IndexHeader {
@@ -340,6 +385,69 @@ impl Store {
     pub fn blob<'a>(&'a self, e: &IndexEntry, dec: &'a mut Decoder) -> Result<&'a [u8]> {
         let stored = self.stored(e).with_context(|| format!("{}: no stored bytes", self.path(e)))?;
         wts_trace::load::mapped(if e.kind == KIND_TEXTURE { "store texture" } else { "store mesh" }, u64::from(e.pack), e.offset, stored, u64::from(e.raw_len), e.path_hash);
+        match e.codec {
+            CODEC_RAW => Ok(stored),
+            c => dec.decode(c, stored, e.raw_len as usize),
+        }
+    }
+
+    /// The stored bytes of every entry of `entries`, fetched with the grouped
+    /// reads of [`read_plan`] ([`READ_GAP`], [`READ_MAX`]) instead of one page
+    /// fault after another on the mappings. `each(i, stored)` gets entry `i`
+    /// of the list with its stored bytes, 16-byte aligned, valid for the
+    /// call; [`Store::decode`] turns them into the flat blob. Entries that
+    /// did not cook are left out. Returns the number of reads made. Blocks
+    /// on the reads: for jobs, never the main thread.
+    pub fn read_many(&self, entries: &[IndexEntry], reader: &mut Reader, mut each: impl FnMut(usize, &[u8])) -> Result<usize> {
+        let groups = read_plan(entries, READ_GAP, READ_MAX);
+        for g in &groups {
+            let kind = entries[g.items[0].0].kind;
+            let mut load = wts_trace::load::scope("pack read").values(u64::from(g.pack), g.offset, g.len as u64).text(|| match kind {
+                KIND_TEXTURE => "texture".into(),
+                KIND_MATERIAL => "material".into(),
+                _ => "model".into(),
+            });
+            load.set(3, g.items.len() as u64);
+            let file = reader.file(pack_path(&self.cache, g.pack))?;
+            let words = g.len.div_ceil(16);
+            if reader.buf.len() < words {
+                reader.buf.resize(words, 0);
+            }
+            let buf = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut reader.buf)[..g.len];
+            // The last read of a pack may reach past its end: it is rounded up to 4 KiB.
+            let mut got = 0;
+            while got < g.len {
+                match read_at(&reader.files[file].1, &mut buf[got..], g.offset + got as u64) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e).with_context(|| reader.files[file].0.display().to_string()),
+                }
+            }
+            drop(load);
+            for &(i, at) in &g.items {
+                let e = &entries[i];
+                let stored = buf.get(at..at + e.stored_len as usize).filter(|_| at + e.stored_len as usize <= got);
+                let stored = stored.with_context(|| format!("{}: pack {} ends before its blob", self.path(e), g.pack))?;
+                let name = match e.kind {
+                    KIND_TEXTURE => "store texture",
+                    KIND_MATERIAL => "store material",
+                    _ => "store mesh",
+                };
+                wts_trace::load::mapped(name, u64::from(e.pack), e.offset, stored, u64::from(e.raw_len), e.path_hash);
+                each(i, stored);
+            }
+        }
+        // One large blob must not keep every thread's buffer large for good.
+        if reader.buf.len() * 16 > 2 * READ_MAX {
+            reader.buf = Vec::new();
+        }
+        Ok(groups.len())
+    }
+
+    /// The flat blob of an entry from its stored bytes ([`Store::read_many`]):
+    /// the bytes themselves when it is stored raw, else decoded into `dec`.
+    pub fn decode<'a>(&self, e: &IndexEntry, stored: &'a [u8], dec: &'a mut Decoder) -> Result<&'a [u8]> {
         match e.codec {
             CODEC_RAW => Ok(stored),
             c => dec.decode(c, stored, e.raw_len as usize),
