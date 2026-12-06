@@ -336,6 +336,8 @@ pub(crate) const GROUND_DROP: f64 = 0.03;
 pub(crate) struct RoadIndex {
     /// Cell -> (x, z, surface height, half width) of each sample in it.
     cells: HashMap<(i32, i32), Vec<[f64; 4]>>,
+    /// Same samples with the number of the road they belong to, for [`RoadIndex::uncover`].
+    owners: HashMap<(i32, i32), Vec<([f64; 4], usize)>>,
 }
 
 impl RoadIndex {
@@ -345,14 +347,18 @@ impl RoadIndex {
     const REACH: f64 = 24.0;
     /// Ground higher than this above the road is a bank or a cliff and stays.
     const BAND: f64 = 1.5;
+    /// Ground over a carriageway and lower than this above it is a lid (see [`RoadIndex::uncover`]):
+    /// a truck is 4 m tall, so nothing drivable passes under it.
+    const LID: f64 = 4.5;
 
     /// Adds a road's centre line, sampled about every 4 m.
-    pub(crate) fn add(&mut self, a: &Node, b: &Node, length: f64, half: f64) {
+    pub(crate) fn add(&mut self, a: &Node, b: &Node, length: f64, half: f64, road: usize) {
         let n = (length / 4.0).ceil().max(1.0) as usize;
         for i in 0..=n {
             let (p, _) = hermite(a, b, i as f64 / n as f64);
             let cell = ((p.x / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32);
             self.cells.entry(cell).or_default().push([p.x, p.z, p.y, half]);
+            self.owners.entry(cell).or_default().push(([p.x, p.z, p.y, half], road));
         }
     }
 
@@ -385,6 +391,41 @@ impl RoadIndex {
                 self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + 0.3).powi(2) && (s[2] - w.y).abs() < 1.0))
             })
         })
+    }
+
+    /// Takes away ground that lies as a lid over another road: every triangle
+    /// with a point over a carriageway (inside its half width) and between
+    /// [`BAND`](Self::BAND) and [`LID`](Self::LID) above its surface. `own` is the road the
+    /// ground belongs to (`usize::MAX` for terrain items and patches); its own
+    /// banks stay. Our own rule, not a game rule: at Berlin (9716, -9800) a
+    /// side road's 80 m wide flat ground at 41.4 m covers an underpass ramp that
+    /// drops from 41.4 to 35.1 m, the truck rode up onto it and fell off the
+    /// far end. Nothing public says how the game keeps that ground off the
+    /// ramp. Ground more than 4.5 m above a road is left: it may be a tunnel's hill.
+    pub(crate) fn uncover(&self, mesh: &mut Built, own: usize) {
+        if self.owners.is_empty() {
+            return;
+        }
+        let anchor = mesh.anchor;
+        let lid = |w: DVec3| {
+            let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+            (-1..=1).any(|dx| {
+                (-1..=1).any(|dz| {
+                    self.owners.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|(s, road)| *road != own && (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < s[3] * s[3] && w.y > s[2] + Self::BAND && w.y < s[2] + Self::LID))
+                })
+            })
+        };
+        for b in mesh.batches.values_mut() {
+            let at = |i: u32| anchor + DVec3::from(b.pos[i as usize].map(f64::from));
+            let mut kept = Vec::with_capacity(b.idx.len());
+            for t in b.idx.chunks_exact(3) {
+                let (p, q, r) = (at(t[0]), at(t[1]), at(t[2]));
+                if ![p, q, r, (p + q) * 0.5, (q + r) * 0.5, (r + p) * 0.5, (p + q + r) / 3.0].into_iter().any(lid) {
+                    kept.extend_from_slice(t);
+                }
+            }
+            b.idx = kept;
+        }
     }
 
     /// Presses the ground of a terrain item or patch under nearby roads. Our
@@ -778,6 +819,10 @@ pub(crate) fn terrain_mat(defs: &WorldDefs, token: &str) -> String {
     defs.terrain_materials.get(token).and_then(|u| u.get("path")).map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
 }
 
+/// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn
+/// (railing building models, laid part by part; see `items.rs`).
+pub(crate) const ONLY_PARTS: u64 = u64::MAX;
+
 pub(crate) struct ModelWant {
     pub(crate) pmd: String,
     pub(crate) look: u64,
@@ -1103,10 +1148,17 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     };
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
-    for ((_, a, b, _), built) in roads.iter().zip(&road_builds) {
+    for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
         if let Some((.., half)) = built {
             let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
-            road_index.add(a, b, dpos(a).distance(dpos(b)), half);
+            road_index.add(a, b, dpos(a).distance(dpos(b)), half, road);
+        }
+    }
+    // A road's side ground does not lie as a lid over another road (see `RoadIndex::uncover`).
+    let mut road_builds = road_builds;
+    for (road, built) in road_builds.iter_mut().enumerate() {
+        if let Some((_, side, _)) = built {
+            road_index.uncover(side, road);
         }
     }
     let terrain_builds: Vec<Built> = {
@@ -1132,6 +1184,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         // Roads win over the ground of terrain items and patches (see `RoadIndex::press`).
         for mesh in &mut v {
             road_index.press(mesh);
+            road_index.uncover(mesh, usize::MAX);
         }
         v
     };
@@ -1230,7 +1283,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
         }
         for (si, s) in m.mesh.submeshes.iter().enumerate() {
             let part = s.part as usize;
-            if !(m.shows(variant, part) || extra.contains(&part)) {
+            if !((w.variant != ONLY_PARTS && m.shows(variant, part)) || extra.contains(&part)) {
                 continue;
             }
             let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
