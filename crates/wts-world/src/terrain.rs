@@ -203,6 +203,41 @@ pub fn split_tint(name: &str) -> (&str, Option<[u8; 3]>) {
     }
 }
 
+/// The six indices (0..=3 into `quad`) of the two up-facing triangles of one ground cell.
+/// `quad` is `[near-left, near-right, far-left, far-right]` as the strip builders lay it.
+///
+/// A cell whose vertices the author moved can be concave seen from above (a fan pulled to
+/// a point): split along the 1-2 diagonal, one triangle then lies outside the cell, so a
+/// sliver of the cell stays open and its neighbour is covered twice. Such a cell is split
+/// along 0-3 instead. Our own rule; the game's split is not in the public sources.
+pub fn quad_indices(quad: [glam::DVec3; 4]) -> [u32; 6] {
+    let up = |a: usize, b: usize, c: usize| (quad[b] - quad[a]).cross(quad[c] - quad[a]).y;
+    let (a, b) = (up(0, 1, 2), up(2, 1, 3));
+    if a * b >= 0.0 {
+        if a + b >= 0.0 { [0, 1, 2, 2, 1, 3] } else { [0, 2, 1, 1, 2, 3] }
+    } else if up(0, 1, 3) + up(0, 3, 2) >= 0.0 {
+        [0, 1, 3, 0, 3, 2]
+    } else {
+        [0, 3, 1, 0, 2, 3]
+    }
+}
+
+/// Key ([`vertex_key`]) of each cell of a stored quad grid, row-major, `size_x` cells a row:
+/// from one value per vertex ([`cell_materials`]) or one value per cell, whichever the grid
+/// holds. Empty when the grid has no size or too few values.
+pub fn grid_cells(quads: &QuadInfo) -> Vec<usize> {
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    if qx == 0 || qy == 0 {
+        Vec::new()
+    } else if quads.quads.len() >= (qx + 1) * (qy + 1) {
+        cell_materials(&quads.quads, qx, qy)
+    } else if quads.quads.len() >= qx * qy {
+        quads.quads[..qx * qy].iter().map(|q| vertex_key(*q)).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Key ([`vertex_key`]) of each cell of a `cols` x `rows` grid whose vertex
 /// grid (`(cols + 1) * (rows + 1)` values, row-major) is painted: the key
 /// most of the cell's four corners carry, the
@@ -224,6 +259,26 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_concave_cell_is_split_along_the_other_diagonal() {
+        use glam::DVec3;
+        let v = |x: f64, z: f64| DVec3::new(x, 0.0, z);
+        // Sum of the two triangles' areas, and whether both face up.
+        let cover = |q: [DVec3; 4]| {
+            let i = quad_indices(q);
+            let tri = |k: usize| (q[i[k + 1] as usize] - q[i[k] as usize]).cross(q[i[k + 2] as usize] - q[i[k] as usize]).y * 0.5;
+            (tri(0) + tri(3), tri(0) > 0.0 && tri(3) > 0.0)
+        };
+        let square = [v(0.0, 0.0), v(0.0, 1.0), v(1.0, 0.0), v(1.0, 1.0)];
+        assert_eq!(cover(square), (1.0, true));
+        // Corner 3 pulled inside triangle 0-1-2: the usual split would fold over itself.
+        let dart = [v(0.0, 0.0), v(0.0, 1.0), v(1.0, 0.0), v(0.25, 0.25)];
+        assert_eq!(cover(dart), (0.25, true));
+        // The same cell stored the other way round still faces up.
+        let flipped = [dart[1], dart[0], dart[3], dart[2]];
+        assert_eq!(cover(flipped), (0.25, true));
+    }
 
     #[test]
     fn split_tint_undoes_keyed() {

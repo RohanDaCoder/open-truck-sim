@@ -301,6 +301,81 @@ Pictures (outside the repo): `A:/dev/wts-parity/vegfix-after/crop-tree-before-af
 `crop-ground-before-after.png`, `interior-ba.png`, `chase-both.png`, `tree/ba.png` (still,
 lit and shadow term), `probe/two.png` (top view); before shots in `A:/dev/wts-parity/vegfix-before/`.
 
+## Surface pass (2026-12-06, branch `claude/zealous-mayer-a0fe0e`)
+
+Faults named from pictures at the two Barstow spots (`barstow`, and the drive spot at
+-95859, 12400 used in the pass above). Cause and state of each:
+
+1. **Yellow fields where stock has sand with scrub: fixed.** A quad grid stores its paint
+   either per vertex or per cell (`2o01a`: 6x6 with 36 values). Prefab corner ground and
+   outline ground read only the first kind, so every per-cell grid drew its first material,
+   `dirt_height`. `terrain::grid_cells` reads both.
+2. **Thin blue slivers in the fields and a 17 m quarter-circle hole: fixed.** Three causes.
+   Corner ground started past the kerb model and spaced its columns evenly, while the road
+   strip that shares its end row starts on the node and steps by the terrain profile; both
+   store the same fan vertex, so the rows parted by up to 1.5 m. Corner ground now starts on
+   the arc and uses the profile. A corner whose definition names no model (`sw1m` on `2o0bn`)
+   got no ground at all; it now gets outline ground. Road strips dropped moved vertices more
+   than `size + 30` m away; stock fans reach 84 m, so the limit is now the corner limit (400 m).
+3. **White fast-food building: fixed.** Two things were not read. A model item's extra parts
+   (`_dirks`, `_taco`, shop-front parts) were dropped, so brand roofs and signs were missing.
+   A `model_def` has a `color_variant` list (`name | part pattern : r,g,b | ...`); the map
+   item picks an entry in bits 8-15 of its flags, counted from one (measured: `_cofibreak`
+   has 5 and `adv_cofibreak` is entry 4 from zero, `_burger` has 2 and `burger` is entry 1).
+   Parts whose name matches a pattern are multiplied by the colour. The roof is now red, the
+   walls dark, the umbrellas red and white, as in stock.
+4. **Blue patch at the left planter and one past the fence on the right of `barstow`: not
+   fixed, cause found for the left one.** No surface lies on that ray. Two ground pieces meet
+   there with a 0.3 m height step (23.8 and 23.5 at -95828, 12530), and the camera looks
+   through the step. From above it is a thin dark line running west-south-west from the
+   corner planter.
+5. **Pale, thin cottonwood: not fixed.** Material `eut2.leaves.tsnmapcalc.shadow`, mask
+   loaded, vertex red 0.28 to 0.5. Not traced further.
+6. **Pale buildings with flat windows: not fixed.** `baked.*`, `building.*` and `window.*`
+   effects still draw their base texture only (`docs/materials.md`). Models with a baked
+   LOD also have one baked texture per colour variant (`_lod1_baked_N_dif`); we always draw
+   LOD 0, so those are not needed yet.
+
+Not fixed and outside this pass: the bright green strips and island at the drive spot
+(`ter_trans_placeholder.tobj` on prefab model pieces, as in the pass above); the pale
+junction surface there is the stock texture `asphalt_concrete` under a picture that is one
+stop brighter than the stock capture (+0.99 stops), not a blend fault.
+
+### Scores
+
+Same pictures of the game, same binary for both runs (warm cache).
+
+| Spot | dE before | dE after | buildings before | buildings after |
+|---|---|---|---|---|
+| `barstow` | 21.0 | 20.9 | 16.1 | 14.9 |
+| `desert_i15` | 13.6 | 13.6 | - | - |
+| `forest` | 18.9 | 18.9 | - | - |
+| `grade` | 15.6 | 15.5 | - | - |
+| `bridge` | 23.0 | 22.9 | 33.4 | 33.3 |
+| `tunnel` | 22.8 | 22.8 | 7.7 | 7.7 |
+| `interchange` | 18.0 | 18.0 | 6.1 | 6.1 |
+| `rest` | 16.4 | 16.4 | 11.4 | 11.4 |
+| `yard` | 22.5 | 22.5 | 15.5 | 15.5 |
+| `farmland` | 47.0 | 47.0 | - | - |
+| `main_street` | 41.1 | 41.5 | 11.7 | 14.2 |
+| `long_view` | 15.7 | 15.7 | - | - |
+| **mean** | 23.0 (22.967) | 23.0 (22.975) | | |
+
+`main_street` scores 0.4 worse and carries the mean up by 0.008. Its shop fronts now have
+their signs, awnings and wall colours (red brick, green boards), which is closer to stock by
+eye, but the spot is 2 stops darker than stock and darker walls sit further from the bright
+stock walls. The score should turn once the area lighting there is right (worklist row 1).
+After the ground fixes alone the mean was 22.9. Drive spot: 29.4 before, 28.9 after.
+
+### Tools added
+
+- `ots pick --spots FILE --out DIR --id SPOT --px "X,Y;X,Y"`: the surfaces on the ray
+  through a parity picture pixel, nearest first, with material, effect, textures and
+  vertex colour. Zero surfaces means a hole.
+- `ots probe tex PATH.tobj OUT.dds`: a game texture's top level as a DDS for a viewer.
+- `ots probe near` prints a model item's flags and extra parts.
+- `WTS_PROBE_CORNERS=1`: one line per prefab corner (arc, size, grid, moved count).
+
 ## Defects per spot
 
 Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,

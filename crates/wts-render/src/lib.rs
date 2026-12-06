@@ -216,6 +216,8 @@ struct Pipes {
     set_layout: vk::DescriptorSetLayout,
     cull: vk::Pipeline,
     sky: vk::Pipeline,
+    /// Lamp flares: additive quads, depth tested, after everything else.
+    flare: vk::Pipeline,
     shadow: vk::Pipeline,
     /// Depth only, for cut-out materials in the camera view.
     prepass: vk::Pipeline,
@@ -331,6 +333,11 @@ pub struct Renderer {
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
     map_lights: Box<[daylight::MapLight; gpu_types::MAX_LAMPS]>,
     map_light_n: u32,
+    /// Lights of the moving vehicles' lamps; see `set_vehicle_lights`. They take the first lamp slots.
+    vehicle_lights: [daylight::MapLight; gpu_types::MAX_VEHICLE_LIGHTS],
+    vehicle_light_n: u32,
+    /// Flare quads of the coming frames; see `set_flares`.
+    flares: Vec<daylight::Flare>,
     /// See `set_lamps`.
     lamps: [f32; 4],
     readback: Buf,
@@ -659,6 +666,9 @@ impl Renderer {
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
+            vehicle_lights: [daylight::MapLight::default(); gpu_types::MAX_VEHICLE_LIGHTS],
+            vehicle_light_n: 0,
+            flares: Vec::with_capacity(gpu_types::MAX_FLARES),
             lamps: [0.0; 4],
             readback,
             frame_ubo,
@@ -911,7 +921,10 @@ impl Renderer {
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
+        // Set for the flare pipeline alone: the blend adds, and nothing is pulled in depth.
+        let additive = std::cell::Cell::new(false);
         let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool, shadow: bool, compare: vk::CompareOp, color_write: bool| -> Result<vk::Pipeline> {
+            let additive = additive.get();
             let formats = [COLOR];
             let mut rendering = vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH);
             if !shadow {
@@ -919,7 +932,7 @@ impl Renderer {
             }
             // Reverse-Z: a positive bias means closer. Decals come toward the camera;
             // shadow casters go away from the sun.
-            let (bias, slope) = if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
+            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
@@ -938,8 +951,8 @@ impl Renderer {
                 .depth_compare_op(compare);
             let att = [vk::PipelineColorBlendAttachmentState::default()
                 .blend_enable(blend)
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .src_color_blend_factor(if additive { vk::BlendFactor::ONE } else { vk::BlendFactor::SRC_ALPHA })
+                .dst_color_blend_factor(if additive { vk::BlendFactor::ONE } else { vk::BlendFactor::ONE_MINUS_SRC_ALPHA })
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -976,6 +989,21 @@ impl Renderer {
             vk::CompareOp::GREATER_OR_EQUAL,
             true,
         )?;
+        let (flare_v, flare_f) = (shader(d, spv!("flare.vert"))?, shader(d, spv!("flare.frag"))?);
+        additive.set(true);
+        let flare = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(flare_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(flare_f).name(c"main"),
+            ],
+            false,
+            true,
+            true,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
+        additive.set(false);
         let shadow_f = shader(d, spv!("shadow.frag"))?;
         let (shadow, prepass) = {
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
@@ -1010,11 +1038,11 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f] {
+            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, cull, sky, flare, shadow, prepass, draw })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1974,6 +2002,13 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
+            if !self.flares.is_empty() {
+                // Lamp flares last: they add to whatever is behind them.
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.flare);
+                d.cmd_draw(cb, 6, self.flares.len() as u32, 0, 0);
+                binds.pipelines += 1;
+                binds.direct_draws += 1;
+            }
             d.cmd_end_rendering(cb);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 4);
             mark(7);
@@ -2020,10 +2055,20 @@ impl Renderer {
         let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
         let spots = self.spots;
         // Map lights burn only while lamps are on, so a day frame carries none.
-        let ml = &*self.map_lights;
-        let lamp_n = if day.night > 0.0 { self.map_light_n } else { 0 };
+        let vn = self.vehicle_light_n as usize;
+        let lamp_n = (vn + if day.night > 0.0 { self.map_light_n as usize } else { 0 }).min(gpu_types::MAX_LAMPS);
+        let (vl, mls) = (&self.vehicle_lights, &*self.map_lights);
+        let ml = |i: usize| if i < vn { &vl[i] } else { &mls[i - vn] };
         let v = &self.view;
+        // Flares: a quad whose texture is not on the GPU yet adds nothing.
+        let fl = &self.flares;
+        let flare = |i: usize| fl.get(i).filter(|f| self.tex.get(f.texture as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq));
         Frame {
+            flare_n: [fl.len() as u32, 0, 0, 0],
+            flare_pos: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [(f.position[0] - cam.position[0]) as f32, (f.position[1] - cam.position[1]) as f32, (f.position[2] - cam.position[2]) as f32, f.texture as f32])),
+            flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
+            flare_uv: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.uv)),
+            flare_col: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [f.color[0], f.color[1], f.color[2], f.pull])),
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_hi: [hx, hy, hz, 0.0],
@@ -2053,10 +2098,10 @@ impl Renderer {
             spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
             lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
             lamp_n: [lamp_n as u32, 0, 0, 0],
-            lamp_pos: std::array::from_fn(|i| { let l = &ml[i]; [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
-            lamp_col: std::array::from_fn(|i| [ml[i].color[0], ml[i].color[1], ml[i].color[2], ml[i].cos_outer]),
-            lamp_dir: std::array::from_fn(|i| [ml[i].dir.x, ml[i].dir.y, ml[i].dir.z, ml[i].cos_inner]),
-            lamp_amb: std::array::from_fn(|i| [ml[i].ambient[0], ml[i].ambient[1], ml[i].ambient[2], ml[i].cut]),
+            lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
+            lamp_col: std::array::from_fn(|i| [ml(i).color[0], ml(i).color[1], ml(i).color[2], ml(i).cos_outer]),
+            lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
+            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0], ml(i).ambient[1], ml(i).ambient[2], ml(i).cut]),
             // Filled by `mirror_frame` (mirrors.rs).
             mirror_n: [0; 4],
             mirror_view: [0.0; 4],
@@ -2088,12 +2133,33 @@ impl Renderer {
         }
     }
 
+    /// Sets the flare quads for the coming frames: at most `MAX_FLARES`, the caller picks.
+    pub fn set_flares(&mut self, flares: &[daylight::Flare]) {
+        self.flares.clear();
+        self.flares.extend_from_slice(&flares[..flares.len().min(gpu_types::MAX_FLARES)]);
+    }
+
+    /// Puts a flare texture on the GPU and returns its slot for [`daylight::Flare::texture`]
+    /// (`NO_TEXTURE` when there is no slot left). It stays for the life of the renderer.
+    pub fn flare_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
+        self.tex_acquire(key, tex, None)
+    }
+
     /// Sets the map lights (street lamps) for the coming frames: at most `MAX_LAMPS`, the
     /// caller picks the nearest. They light the picture only while lamps are on (night).
     pub fn set_map_lights(&mut self, lights: &[daylight::MapLight]) {
         let n = lights.len().min(gpu_types::MAX_LAMPS);
         self.map_lights[..n].copy_from_slice(&lights[..n]);
         self.map_light_n = n as u32;
+    }
+
+    /// Sets the lights of vehicle lamps (tail, brake, marker) for the coming frames: at most
+    /// `MAX_VEHICLE_LIGHTS`. They burn by day too. A negative `cut` marks the falloff as
+    /// inverse-square: `color` is then the light one metre away.
+    pub fn set_vehicle_lights(&mut self, lights: &[daylight::MapLight]) {
+        let n = lights.len().min(gpu_types::MAX_VEHICLE_LIGHTS);
+        self.vehicle_lights[..n].copy_from_slice(&lights[..n]);
+        self.vehicle_light_n = n as u32;
     }
 
     /// Points the sun: azimuth in degrees clockwise from north, elevation in degrees up.
@@ -2367,6 +2433,7 @@ impl Drop for Renderer {
             }
             d.destroy_pipeline(self.pipes.cull, None);
             d.destroy_pipeline(self.pipes.sky, None);
+            d.destroy_pipeline(self.pipes.flare, None);
             d.destroy_pipeline_layout(self.pipes.layout, None);
             d.destroy_descriptor_set_layout(self.pipes.set_layout, None);
         }

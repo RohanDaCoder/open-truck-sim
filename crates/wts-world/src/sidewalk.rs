@@ -62,7 +62,7 @@ use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
 /// taken as a broken record and left where it was. Metres.
-const MOVED_LIMIT: f64 = 400.0;
+pub(crate) const MOVED_LIMIT: f64 = 400.0;
 
 /// What this module adds to a scene.
 #[derive(Default)]
@@ -270,16 +270,26 @@ fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec
 /// `node`) replace the computed ones; in stock data they pull the outer row of
 /// a kerb corner into its centre, so the strip becomes a fan that fills the
 /// whole corner. Material per cell as for road terrain.
-fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo, node: DVec3, mats: &[String], out: &mut Built) {
+fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, quads: &QuadInfo, node: DVec3, mats: &[String], out: &mut Built) {
     let (Some(first), true) = (mats.first(), arc.len() >= 2) else { return };
     let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
     let along = arc.len() - 1;
-    let across = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
+    // Columns step out by the node's terrain profile, as on road strips and outline ground, so
+    // this grid's end rows meet the neighbouring strip's vertices. Until 2026-12-06 the columns
+    // were spaced evenly, which left sliver holes along those rows (Barstow `2o01a`).
+    let cross: Vec<(f64, f64)> = match sec.profile.map(|p| p.vertices(size as f32)) {
+        Some(v) if qx == 0 || v.len() == qx + 1 => v.into_iter().map(|(d, _)| (f64::from(d), f64::from(crate::terrain::height(sec.profile, sec.coef, d, size as f32)))).collect(),
+        _ => {
+            let n = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
+            (0..=n).map(|c| (size * c as f64 / n as f64, 0.0)).collect()
+        }
+    };
+    let across = cross.len() - 1;
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
     for (r, (p, d)) in arc.iter().enumerate() {
         let right = right_of(*d);
         for c in 0..=across {
-            let mut w = *p + right * (width + size * c as f64 / across as f64);
+            let mut w = *p + right * (width + cross[c].0) + DVec3::Y * cross[c].1;
             if along == qy
                 && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16)
             {
@@ -295,7 +305,10 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
             pts.push(w);
         }
     }
-    let cells = if qx > 0 && qy > 0 && along == qy { crate::terrain::cell_materials(&quads.quads, qx, qy) } else { Vec::new() };
+    // One value per vertex on some grids, one per cell on others (Barstow `2o01a`: 6x6 with 36
+    // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
+    // drew its first material: yellow dirt where the map paints sand with scrub.
+    let cells = if along == qy { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
         for c in 0..across {
             let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
@@ -309,12 +322,7 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
             }
-            // Both triangles facing up, whichever way the cell runs (same winding as build.rs strips).
-            if (quad[1] - quad[0]).cross(quad[2] - quad[0]).y >= 0.0 {
-                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-            } else {
-                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-            }
+            batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| base + i));
         }
     }
 }
@@ -375,15 +383,7 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
         }
     }
     // One value per vertex on painted grids, one per cell otherwise.
-    let cells: Vec<usize> = if !stored {
-        Vec::new()
-    } else if quads.quads.len() >= (qx + 1) * (qy + 1) {
-        crate::terrain::cell_materials(&quads.quads, qx, qy)
-    } else if quads.quads.len() >= qx * qy {
-        quads.quads[..qx * qy].iter().map(|q| crate::terrain::vertex_key(*q)).collect()
-    } else {
-        Vec::new()
-    };
+    let cells: Vec<usize> = if stored { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
         for c in 0..across {
             let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
@@ -397,11 +397,7 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
             }
-            if (quad[1] - quad[0]).cross(quad[2] - quad[0]).y >= 0.0 {
-                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-            } else {
-                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-            }
+            batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| base + i));
         }
     }
 }
@@ -534,6 +530,12 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 out.outline_strips += 1;
             }
         };
+        // A corner that cannot be placed still gets its node's ground, from the outline.
+        let skipped = |k: usize, why: &str| {
+            if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
+                eprintln!("corner {} node {k} model {}: not placed, {why}", w.p.head.model, w.data.corners[k].model);
+            }
+        };
         for (k, c) in w.data.corners.iter().enumerate().take(arms.len()) {
             let i = k;
             if c.model.0 == 0 && c.variant.0 == 0 {
@@ -545,12 +547,22 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 outline(i, k, out);
                 continue;
             };
-            let (Some(cpmd), Some(cppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
-            let Some(Some(cdesc)) = descs.get(cppd) else {
-                out.missing.insert(format!("ppd {cppd}"));
+            let (Some(cpmd), Some(cppd)) = (u.get("model_desc"), u.get("prefab_desc")) else {
+                skipped(k, "its definition names no model or descriptor");
+                outline(i, k, out);
                 continue;
             };
-            let (Some(c0), Some(c1)) = (cdesc.nodes.first(), cdesc.nodes.get(1)) else { continue };
+            let Some(Some(cdesc)) = descs.get(cppd) else {
+                out.missing.insert(format!("ppd {cppd}"));
+                skipped(k, "its descriptor does not load");
+                outline(i, k, out);
+                continue;
+            };
+            let (Some(c0), Some(c1)) = (cdesc.nodes.first(), cdesc.nodes.get(1)) else {
+                skipped(k, "its descriptor has fewer than two nodes");
+                outline(i, k, out);
+                continue;
+            };
             let (cp0, cp1) = (Vec3::from(c0.position).as_dvec3(), Vec3::from(c1.position).as_dvec3());
             let (cd0, cd1) = (Vec3::from(c0.direction).as_dvec3(), Vec3::from(c1.direction).as_dvec3());
             let arm = &arms[k];
@@ -583,6 +595,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 look: c.look.0,
                 variant: c.variant.0,
                 parts: Vec::new(),
+                tints: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;
@@ -600,8 +613,18 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // Rows: the stored grid's when it has one (moved vertices index it),
             // else about one per 4 m of arc.
             let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };
+            if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
+                eprintln!(
+                    "corner {} node {k} model {} | arc {:.1} {:.1} -> {:.1} {:.1} headings {:.2} {:.2} -> {:.2} {:.2} | width {width:.1} size {size:.1} slide {s:.1} far {} | grid {}x{} values {} moved {}",
+                    w.p.head.model, c.model, p0.x, p0.z, p1.x, p1.z, f0.x, f0.z, f1.x, f1.z, far.is_some(), quads.size_x, quads.size_y, quads.quads.len(), quads.offsets.len()
+                );
+            }
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
-            corner_ground(&arc_points(p0, f0, p1, f1, rows), width, size, quads, first_node, &mats, &mut built);
+            let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            // The grid starts on the arc itself, under the corner model: the road strip next to it
+            // starts its columns at the same point and both store the same fan vertex. Starting
+            // past the model (as until 2026-12-06) left a sliver hole along the shared row.
+            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
@@ -652,7 +675,7 @@ mod tests {
         let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
         let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
         let mut out = Built::new(crate::build::MeshClass::Sidewalk, DVec3::ZERO);
-        corner_ground(&arc, 1.0, 5.0, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
+        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0 }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
         let b = &out.batches["m"];
         assert_eq!(b.idx.len(), 12);
         // Inner vertices 1 m right of the arc, outer ones all on the moved point.

@@ -81,6 +81,11 @@ pub const ENV_NOFRESNEL: u32 = 2 << 24;
 pub const ENV_SCHLICK: u32 = 4 << 24;
 /// The reflection is multiplied by the vertex colour times 2 (`weight` effects, truckpaint).
 pub const ENV_WEIGHT: u32 = 8 << 24;
+/// A vehicle part: it reflects the vehicle environment (`env_vehicle` in `common.glsl`), and its glass is
+/// one-sided with a multiplying tint.
+pub const ENV_VEHICLE: u32 = 16 << 24;
+/// The material names a blurred reflection map (`fuzzy`, `soft`, `brushed`): no cloud shapes, a wide horizon.
+pub const ENV_SOFT: u32 = 32 << 24;
 
 /// `Material::k[1..4]` of a material that reflects the environment or is glass:
 /// `[env_factor as 3 bytes of 0..2 | flags, Fresnel bias and scale as 16 bits of 0..4 each,
@@ -180,6 +185,16 @@ pub struct Frame {
     pub mirror_uv: [[f32; 4]; MAX_MIRRORS],
     /// The view's part of the sheet, half a texel in: min xy, max zw.
     pub mirror_rect: [[f32; 4]; MAX_MIRRORS],
+    /// x: flares drawn this frame
+    pub flare_n: [u32; 4],
+    /// Flares (docs/day-night.md): xyz centre relative to the camera, w texture slot
+    pub flare_pos: [[f32; 4]; MAX_FLARES],
+    /// xy the quad's centre on the flare's plane, zw its half size, metres
+    pub flare_rect: [[f32; 4]; MAX_FLARES],
+    /// Texture coordinates at the quad's left bottom (xy) and right top (zw)
+    pub flare_uv: [[f32; 4]; MAX_FLARES],
+    /// rgb colour added at full texture, display units; w metres the quad is pulled towards the camera
+    pub flare_col: [[f32; 4]; MAX_FLARES],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
@@ -189,6 +204,10 @@ pub const MAT_MIRROR: u32 = 256;
 
 /// Map lights the shader takes per frame (the nearest ones).
 pub const MAX_LAMPS: usize = 64;
+/// Flare quads the frame takes (the nearest ones).
+pub const MAX_FLARES: usize = 256;
+/// Lamp slots the vehicles' own lamp lights may take.
+pub const MAX_VEHICLE_LIGHTS: usize = 16;
 
 impl Default for Frame {
     fn default() -> Self {
@@ -214,7 +233,8 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 10 + 16 * 8 + 16 * 2 + 64 * MAX_LAMPS + 32 + (128 + 80 + 64) * MAX_MIRRORS);
+        // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS);
     }
 
     #[test]

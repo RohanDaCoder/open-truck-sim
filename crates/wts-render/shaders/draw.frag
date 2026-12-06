@@ -51,8 +51,10 @@ const float GLOW_LUM = 0.6;
 const float GLOW_LIGHT = 0.6;
 // Dashboard backlight: display brightness of a full-white backlit texel, before the tone curve (fitted).
 const float GLOW_CAB = 1.0;
-// How much brighter than the ground under it a lamp head shines (fitted; stands in for the flare sprite).
-const float LAMP_HEAD = 30.0;
+// The same per unit of the material's `luminance_night` (fitted: the W900's gauges carry 10).
+const float GLOW_CAB_LUM = 0.35;
+// How much brighter than the ground under it a lamp head shines (fitted; the flare is drawn over it).
+const float LAMP_HEAD = 8.0;
 
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
@@ -134,6 +136,9 @@ void main() {
         }
     }
     // Glass keeps every pixel: its base alpha is a specular map, not coverage.
+    // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
+    // on): a pane has an outer and an inner sheet, and each is seen from its own side only.
+    if (M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
     if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
@@ -232,7 +237,10 @@ void main() {
         float cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
         // Full strength out to the cut range, then a smooth fade to nothing at the range.
         float cut = F.lamp_amb[i].w;
-        float fall = 1.0 - smoothstep(cut, F.lamp_pos[i].w, sqrt(d2));
+        float fall = 1.0 - smoothstep(abs(cut), F.lamp_pos[i].w, sqrt(d2));
+        // A vehicle lamp (negative cut range): the colour is the light one metre away, and it
+        // thins with the square of the distance, fading out over the range past the cut.
+        if (cut < 0.0) fall *= min(1.0 / max(d2, 0.01), 16.0);
         float nl = max(dot(n, Ll), 0.0);
         fall *= lamp_reach;
         vec3 lit = F.lamp_col[i].rgb * (cone * fall);
@@ -241,13 +249,17 @@ void main() {
 // The glowing part is as wide as the light is big: a metre for a tall street lamp, a
         // hand's width for a signal lamp.
         float head = clamp(cut * 0.12, 0.12, 1.0);
-        body += (F.lamp_col[i].rgb + F.lamp_amb[i].rgb) * ((1.0 - smoothstep(0.35 * head, head, sqrt(d2))) * LAMP_HEAD);
+        if (cut > 0.0) body += (F.lamp_col[i].rgb + F.lamp_amb[i].rgb) * ((1.0 - smoothstep(0.35 * head, head, sqrt(d2))) * LAMP_HEAD);
     }
     // Night glow (F.sun.w is 1 when lamps are on). `dif.lum` and `building.*`: the texture
     // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
     // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
     // mapping to light units is not known.
-    if ((M.m.y & MAT_CABGLOW) != 0u) body += c.rgb * base_a * (GLOW_CAB * F.lamps.x / F.sun_color.w);
+    if ((M.m.y & MAT_CABGLOW) != 0u) {
+        // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
+        float lum = float(M.m.y >> 16u);
+        body += c.rgb * base_a * ((lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) * F.lamps.x / F.sun_color.w);
+    }
     else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
     if ((M.m.y & MAT_LIGHT) != 0u) {
         // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
@@ -272,7 +284,9 @@ void main() {
             : (ek & ENV_SCHLICK) != 0u ? clamp(pow(1.0 - nv, 5.0) * (1.0 - fr.x) + fr.x, 0.0, 1.0)
             : clamp((1.0 - nv) * fr.y + fr.x, 0.0, 1.0);
         vec3 w = (ek & ENV_WEIGHT) != 0u ? vc2 : vec3(1.0);
-        shine += env_radiance(reflect(-V, n)) * ef * M.spec.rgb * base_a * w * fk * env_strength;
+        vec3 rd = reflect(-V, n);
+        vec3 env = (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
+        shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
     }
     // Lamps (docs/materials.md section 4.7, from SCS Blender Tools eut2/lamp/__init__.py,
     // eut2/std_node_groups/lampmask_mixer_ng.py and the wiki's lamp system page): the mask
@@ -299,8 +313,18 @@ void main() {
         float va2 = extras ? 2.0 * i_col.a : 1.0;
         float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
         vec3 refl = tonemap(shine);
+        float own = tint_a;
+        if ((M.k.y & ENV_VEHICLE) != 0u) {
+            // Vehicle glass: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
+            // 60% through and adds nothing of its own); `tint_opacity` is how much of the pane is
+            // the lit tint colour instead. BT's preview rule above paints the pane with its lit
+            // tint, which turned pale-tinted windshields white. The game's own blend is not
+            // public; this one is ours.
+            own = clamp(tint.a * va2, 0.0, 1.0);
+            tint_a = 1.0 - dot(tint.rgb, vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
+        }
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
-        col = min((refl + tint_a * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
+        col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
     }
     if ((M.m.y & MAT_LAMP) != 0u) col = M.tint.rgb;
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
@@ -321,5 +345,8 @@ void main() {
         vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
         col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
     }
+    // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
+    if (F.flags.y == 13u) col = tonemap(body);
+    if (F.flags.y == 14u) col = tonemap(shine);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
