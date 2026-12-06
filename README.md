@@ -77,7 +77,7 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 | | Saves | Not started |
 | | Mod loading | Not started |
 | | Two-player sessions | Not started |
-| **M5** | ETS2 content | Partly: the map draws, the truck falls through the ground on a city start |
+| **M5** | ETS2 content | Partly: scripted drives pass in London, Roma and Paris and fail in Berlin and Stockholm |
 | | ATS and ETS2 in one world | Not started |
 | | Community maps | Not started |
 | | Variable map scale | Not started |
