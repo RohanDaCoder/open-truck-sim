@@ -15,6 +15,9 @@ and `--example play_sound -- --check-all` on the local ATS and ETS2 installs tha
 - FMOD's own runtime is proprietary and cannot ship in a GPLv3 program.
 - Recommended path: play samples under our own rules now, and write our own reader of the
   event data in stages.
+- Update, same day: the first stages of that reader exist. `docs/audio-bank-format.md` lists what
+  is decoded (events, parameters, sample ranges, auto-pitch, crossfade and volume curves, loop
+  regions), how sure each field is, and what is still unknown.
 
 Each claim below carries a mark:
 
@@ -280,6 +283,57 @@ Examples:
 
 Not checked: nobody listened to the output critically, and no decoded sample was compared
 with FMOD's own decode of the same sample.
+
+## 7. Truck sound in `ots play`, and where the real events plug in
+
+Added 2026-12-05. `docs/play.md` (section Sound) has what plays today and the measurements.
+
+The parts, all in `crates/wts-audio/src`:
+
+- `truck_sound.rs`: `TruckSoundState`, the small `Copy` struct the game thread fills each
+  frame, and the trait `TruckSound` with `update(&mut Handle, &TruckSoundState, dt)`.
+- `truck_synth.rs`: `SynthTruck`, the implementation in use. Synthesized loops, and real
+  one-shots picked by sample name (`RealSamples::load`, on a loader thread).
+- `session.rs`: `Session`, what `ots play` holds. It opens the device, owns the `TruckSound`,
+  and handles mute, volume, the focus pause and the `--sound-wav` check.
+- `measure.rs`: the checks of a rendered run.
+- `device.rs`: `Output::timing` now counts callbacks, their mean and worst time, the longest
+  wait between two, and underruns.
+
+How the state maps to the parameters the game's events read (section 2):
+
+| `TruckSoundState` | Event parameter |
+|---|---|
+| `rpm` | `engine/rpm` |
+| `engine_load` | `engine/load` |
+| `engine_on` | `engine/play` |
+| `engine_brake` | `engine/brake` |
+| `turbo` | `turbo` |
+| `air_pressure` | `air_pressure` |
+| `speed` | `aero_speed`, `<surface>/speed` (both in km/h in the game; the state is m/s) |
+| `in_cab` | `cabin_out` (inverted) |
+| `surface` | which tire event plays: `asphalt`, `rumble`, `gravel`, `grass` |
+| `gear`, `brake`, `parking_brake`, `air_release`, `turn_signal`, `horn` | start `air_gear`, `air_brake`, the blinker and horn events |
+
+To plug in the implementation that plays the game's own events:
+
+1. Write a type (say `EventTruck`) that implements `TruckSound`. At start-up, off the game
+   thread, it reads the truck's `.soundref` files and banks through the event reader and
+   decodes the samples each event names.
+2. In `update` it evaluates each event's curves at the state's values and sends `play`, `set`
+   and `stop` for its voices through the `Handle`, the same way `SynthTruck` does. It keeps the
+   rules: no heap call, no lock, and a full queue is skipped until the next frame.
+3. In `Session::start`, the closure `make` builds the truck sound. Build `EventTruck` there
+   when the truck's events were read, and keep `SynthTruck` as the fallback when they were
+   not. Nothing in `ots play` changes.
+4. Run `ots play --script --hidden --mute --sound-wav FILE`. The pitch check assumes the
+   strongest frequency under 1.6 times the firing frequency is the firing frequency. Real
+   engine samples may be strongest at another engine order; if so, give `measure::analyze`
+   the order to look for.
+
+What the mixer still lacks for the real events: a filter per voice or per bus (the cab's
+low-pass is baked into loop copies for now), buses, streaming voices and 3D placement of the
+truck's sounds.
 
 ## Sources
 

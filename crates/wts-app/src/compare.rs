@@ -116,10 +116,13 @@ pub fn diff(args: &[String]) -> Result<()> {
     let mut out = vec![0u8; n * 4];
     let (mut any, mut over2, mut over8, mut over32, mut worst, mut sum) = (0u64, 0u64, 0u64, 0u64, 0u8, 0u64);
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    let mut worst_at = (0u32, 0u32);
     for i in 0..n {
         let d = (0..3).map(|c| ia.px[i * 4 + c].abs_diff(ib.px[i * 4 + c])).max().unwrap_or(0);
         sum += u64::from(d);
-        worst = worst.max(d);
+        if d > worst {
+            (worst, worst_at) = (d, (i as u32 % ia.w, i as u32 / ia.w));
+        }
         any += u64::from(d > 0);
         over2 += u64::from(d > 2);
         over8 += u64::from(d > 8);
@@ -139,13 +142,15 @@ pub fn diff(args: &[String]) -> Result<()> {
     }
     let pct = |v: u64| 100.0 * v as f64 / n as f64;
     println!(
-        "{a} vs {b}: {}x{}; pixels that differ {any} ({:.4}%), by more than 2: {over2} ({:.4}%), more than 8: {over8} ({:.4}%), more than 32: {over32} ({:.4}%); largest difference {worst}; mean {:.5}; box of differences over 2: {}",
+        "{a} vs {b}: {}x{}; pixels that differ {any} ({:.4}%), by more than 2: {over2} ({:.4}%), more than 8: {over8} ({:.4}%), more than 32: {over32} ({:.4}%); largest difference {worst} at {},{}; mean {:.5}; box of differences over 2: {}",
         ia.w,
         ia.h,
         pct(any),
         pct(over2),
         pct(over8),
         pct(over32),
+        worst_at.0,
+        worst_at.1,
         sum as f64 / n as f64,
         if over2 > 0 { format!("{x0},{y0}..{x1},{y1}") } else { "none".into() }
     );
