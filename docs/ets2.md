@@ -380,13 +380,15 @@ it and no ground item, so backdrop), 1,792 m2 at 6136, 49834 and 1,408 m2 at 671
 
 `ots play --game <ETS2> --map europe --cook <3002 store> --truck daf.xf_euro6 --script
 --cruise 30 --seconds 180 --hidden --mute --city <name>`, with `--route-follow` where marked.
-One run each, GPU shared with other sessions.
+One run each, GPU shared with other sessions. The three passing rows are from the branch after
+its last merge of main (prefab list order from main, 7e19aae); the failing rows and the Roma
+ground map are from before it.
 
 | City | Mode | Result | Driven | Worst off lane | Steps touching an obstacle |
 |---|---|---|---|---|---|
-| London | lane-follow | PLAY PASS | 843 m (a 168 m loop) | 0.70 m | 0 |
-| Roma | route-follow to Ancona | PLAY PASS | 1,789 m | 0.96 m | 0 |
-| Paris | route-follow to `laurent` | PLAY PASS | 1,967 m | 1.21 m | 0 |
+| London | lane-follow | PLAY PASS | 844 m (a 168 m loop) | 0.70 m | 0 |
+| Roma | route-follow to Ancona | PLAY PASS | 1,784 m | 0.96 m | 0 |
+| Paris | route-follow to `laurent` | PLAY PASS | 1,966 m | 1.11 m | 0 |
 | Berlin | route-follow to Winsen | PLAY FAIL: 5.05 m off the lane (limit 5.0) | 1,964 m | 5.05 m | 0 |
 | Berlin | route-follow to Dresden | PLAY FAIL: rolled over at 49 s | 596 m | 7.93 m | 406 |
 | Berlin | lane-follow | prints PLAY PASS, but stood against a wall from 30 s on | 226 m | 0.83 m | 9,282 |
@@ -401,13 +403,13 @@ missing from the store).
 
 The pictures are in `run/ets2drive/<city>N/chase.png` on the worker's checkout, not in the repo.
 
-**London** (`london7`, roundabout)
+**London** (`londonF`, roundabout)
 - Truck is drawn as boxes (x 850-1060, y 470-800).
 - Black band along the kerb on the left (x 0-1140, y 410-750) and the right (x 1510-1920,
   y 400-460).
 - Bare trees with black, jagged edges (x 0-520, y 0-400).
 
-**Roma** (`roma7`, motorway toward Ancona)
+**Roma** (`romaF`, motorway toward Ancona)
 - Sky-colored strip in the median left of the truck (x 0-900, y 400-890): no ground there.
 - Black top panels on both noise walls (x 0-1050, y 355-395 and x 1060-1920, y 355-470).
 - Gantry signs are blank green boards (x 900-1090, y 288-322) and black boards (x 710-840,
@@ -416,7 +418,7 @@ The pictures are in `run/ets2drive/<city>N/chase.png` on the worker's checkout, 
 - Bushes stand on the paved shoulder (x 1240-1320, y 520-630 and x 665-695, y 390-425).
 - Truck is drawn as boxes.
 
-**Paris** (`paris9`, ring road)
+**Paris** (`parisF`, ring road)
 - Sky-colored strips in the median (x 0-480, y 630-880 and x 730-830, y 445-500).
 - Bright green placeholder strip along the left road edge (x 340-860, y 430-1080).
 - A concrete barrier lies sunk into the left edge of the truck's lane (x 650-900, y 410-1080).
