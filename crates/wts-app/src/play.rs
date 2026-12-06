@@ -417,6 +417,19 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
     }
 }
 
+/// For `--fixed-step`: returns once the simulation has run every step issued so far, so the next frame's controls
+/// come from the same state in every run.
+fn sim_settled(sim: &Sim, issued: u64) {
+    loop {
+        let b = sim.state.lock().unwrap();
+        if b.done >= issued || b.reset.is_some() || b.quit {
+            return;
+        }
+        drop(b);
+        std::thread::yield_now();
+    }
+}
+
 // ---- collision from the streamed sectors -----------------------------------
 
 struct Ground {
@@ -832,6 +845,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
+    let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
+    if thread_report {
+        wts_trace::threads::begin();
+    }
+    let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
+    let overlap = !flag(&mut args, "--no-overlap"); // threads hook: off = wait for the GPU before the dashboard and present, as before
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
     let with_trailer = flag(&mut args, "--trailer");
@@ -1282,6 +1301,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut part_sum, mut part_max) = ([0.0f64; 6], [0.0f64; 6]);
     let mut last = standing(spawn, heading);
     let mut last_drawn = spawn;
+    let mut gpu_ms_shown = 0.0f64;
+    if thread_report {
+        print!("start-up, {}", wts_trace::threads::report().table(5));
+        wts_trace::threads::begin();
+    }
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
         let frame_start = Instant::now();
@@ -1294,6 +1318,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             max[i] = max[i].max(ms);
         };
         wts_trace::span!("play frame");
+        wts_trace::threads::section("play: events + input");
         if matches!(event_loop.pump_app_events(Some(Duration::ZERO), &mut app), PumpStatus::Exit(_)) {
             break;
         }
@@ -1319,6 +1344,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
         lap(0, &mut part_sum, &mut part_max);
+        wts_trace::threads::section("play: ground + collision view");
         // ---- the simulation: steps due, controls and ground in; the two latest states out
         // ---- F2: to the next city of the list that has a lane to stand on
         if (std::mem::take(&mut app.next_city) || time_s >= next_teleport) && !cities.is_empty() {
@@ -1355,6 +1381,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 skip_frame = true;
             }
         }
+        wts_trace::threads::section("play: sim exchange");
         let held = teaser.hold(ground_view.as_ref(), &spec, &rest, spawn[1]); // teaser hook: the truck stands where it was put
         let (mut prev, mut cur, done, tprev, tcur, coupled) = {
             wts_trace::span!("play sim exchange");
@@ -1391,6 +1418,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
         };
         sim.wake.notify_one();
+        if fixed_step {
+            sim_settled(&sim, issued);
+        }
         if let Some(h) = held {
             (prev, cur) = (h, h);
         }
@@ -1408,6 +1438,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
+        wts_trace::threads::section("play: sound state");
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
@@ -1428,6 +1459,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the pose to draw: between the two latest states
+        wts_trace::threads::section("play: truck, trailer, day, camera");
         let t = (1.0 + issued as f64 + acc_us as f64 / STEP_US as f64 - done as f64).clamp(0.0, 2.0);
         let (p0, p1) = (DVec3::from(prev.position), DVec3::from(cur.position));
         let pos = p0 + (p1 - p0) * t;
@@ -1501,19 +1533,33 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
+        wts_trace::threads::section("play: stream");
         f.stream(cam_pos, DVec3::new(f64::from(cur.velocity[0]), f64::from(cur.velocity[1]), f64::from(cur.velocity[2])), dt)?;
         lap(2, &mut part_sum, &mut part_max);
-        let times = f.renderer.render(traffic.as_mut().and_then(|t| t.camera()).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
+        wts_trace::threads::section("play: render");
+        // threads hook: the dashboard and the present are built while the GPU draws the frame (docs/threads.md)
+        f.renderer.render_submit(traffic.as_mut().and_then(|t| t.camera()).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
+        let early = if overlap { None } else { Some(f.renderer.render_finish()?) };
         lap(3, &mut part_sum, &mut part_max);
-        part_sum[4] += times.total_ms;
-        part_max[4] = part_max[4].max(times.total_ms);
-        hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, times.total_ms)?; // HUD hook (hud.rs)
+        wts_trace::threads::section("play: hud");
+        hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
+        wts_trace::threads::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
             presenter.resize(&f.renderer, s.width, s.height)?;
         }
         lap(5, &mut part_sum, &mut part_max);
+        wts_trace::threads::section("play: wait for the GPU");
+        let times = match early {
+            Some(t) => t,
+            None => f.renderer.render_finish()?,
+        };
+        lap(3, &mut part_sum, &mut part_max);
+        gpu_ms_shown = times.total_ms;
+        part_sum[4] += times.total_ms;
+        part_max[4] = part_max[4].max(times.total_ms);
+        wts_trace::threads::section("play: garbage, late check, title, log");
         f.empty_garbage();
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
@@ -1533,8 +1579,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         skip_frame = false;
         n += 1;
-        dt = took.max(1e-6);
+        dt = if fixed_step { 1.0 / 60.0 } else { took.max(1e-6) };
         time_s += dt;
+        wts_trace::threads::frame();
 
         // ---- between frames: the title four times a second, pictures
         if time_s >= next_title {
@@ -1592,6 +1639,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
+    if thread_report {
+        print!("{}", wts_trace::threads::report().table(5));
+    }
     sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
     // ---- the summary and the checks
@@ -1615,6 +1665,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("play: {time_s:.1} s, {n} frames in {wall_s:.1} s of wall clock; frame time mean {mean:.2} ms ({:.0} fps), median {:.2}, 99th percentile {:.2}, 99.9th {:.2}, worst {:.2} ms", 1000.0 / mean.max(1e-9), pick(0.5), pick(0.99), pick(0.999), sorted.last().copied().unwrap_or(0.0));
     for (i, name) in PARTS.iter().enumerate() {
         println!("  {name:<34} mean {:7.3} ms, worst {:8.3} ms", part_sum[i] / n.max(1) as f64, part_max[i]);
+    }
+    if fixed_step {
+        let bits = last.position.iter().map(|v| v.to_bits()).chain(last.orientation.iter().map(|v| u64::from(v.to_bits()))).chain([u64::from(last.speed.to_bits()), u64::from(last.rpm.to_bits())]);
+        println!("fixed step: {n} frames, {ticks} steps, state hash {:016x}", bits.fold(0xcbf29ce484222325u64, |h, b| (h ^ b).wrapping_mul(0x100000001b3)));
     }
     println!("window: {} frames presented, {} skipped (no free image), mode {}", presenter.presented, presenter.skipped, presenter.mode_name());
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
