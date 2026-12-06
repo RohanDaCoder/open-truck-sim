@@ -1,0 +1,13 @@
+//! Cargo jobs from the player's own game files (`docs/jobs.md`).
+//!
+//! - [`defs`]: cargoes, trailer definitions, companies and the economy values.
+//! - [`sites`]: the company yards of the map and their trailer places.
+//! - [`offers`]: the jobs a city's yards offer.
+//! - [`route`]: the route as a line for the map and the distance left on it.
+//! - [`delivery`]: the parking check and the stages of a delivery.
+
+pub mod defs;
+pub mod delivery;
+pub mod offers;
+pub mod route;
+pub mod sites;

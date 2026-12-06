@@ -91,6 +91,8 @@ mod collide_view; // collision hook
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
 pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
+#[path = "freight.rs"]
+pub(crate) mod freight; // freight hook 1 of 7 (freight.rs, docs/jobs.md): the cargo job behind --job N
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 
@@ -176,6 +178,9 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
+--job N    takes offer N of `ots jobs --city NAME [--seed S]` (default city barstow): starts at the source
+           company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
+           the destination's unloading place and uncoupled (H). With --script it drives itself. docs/jobs.md
 ";
 
 // ---- the truck's shape ----------------------------------------------------
@@ -843,6 +848,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let script = flag(&mut args, "--script");
     let route_follow = flag(&mut args, "--route-follow");
     let city_arg = take(&mut args, "--city");
+    let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 7: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
     // For tests: what F2 does, every so many seconds of a scripted run.
@@ -879,12 +885,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
-        60.0
+        if job_args.is_some() { 540.0 } else { 60.0 } // freight hook: a scripted job ends when it is delivered
     } else {
         f64::INFINITY
     });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
-    let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(if route_follow { 580 } else { 300 }));
+    let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(if route_follow || job_args.is_some() { 580 } else { 300 }));
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
@@ -918,7 +924,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => None,
     };
     let mut picker_s = 0.0;
-    if city.is_none() && at.is_none() && spot.is_none() && !script && !cities.is_empty() {
+    if city.is_none() && at.is_none() && spot.is_none() && !script && !cities.is_empty() && job_args.is_none() {
         let fallback = start::setting(&last_key).and_then(|name| cities.iter().position(|c| c.name == name)).or_else(|| cities.iter().position(|c| c.name == "barstow")).unwrap_or(0);
         let t = Instant::now();
         city = Some(start::pick(&cities, fallback));
@@ -1002,6 +1008,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
+    }
+    // Freight hook 3 of 7: the job's offer and route search; the truck starts with the loaded trailer in the source's pick-up place.
+    let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
+    let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
+    if let Some(j) = &job {
+        (lane, heading) = j.start;
     }
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
@@ -1345,7 +1357,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             view_mode = if view_mode == View::Chase { View::Interior } else { View::Chase };
         }
         if script {
-            controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)); // traffic hook: parked
+            controls = match job.as_mut().and_then(|j| j.drive(&graph, &last, &mut autopilot)) {
+                Some(c) => c, // freight hook 4 of 7: the scripted job drives yard, road, yard
+                None => autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)), // traffic hook: parked
+            };
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
         if cab.as_ref().is_some_and(|c| c.test_view) {
@@ -1424,7 +1439,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 waits += u64::from(b.reset.is_none() && settle.is_none());
             }
             // Trailer hook: T, and the scripted run's uncouple and couple once it stands (3 s and 1.5 s before the end).
-            b.hitch |= std::mem::take(&mut app.hitch) || (script && trailer_watch.due(time_s, seconds));
+            b.hitch |= std::mem::take(&mut app.hitch) || (script && job.is_none() && trailer_watch.due(time_s, seconds)) || job.as_mut().is_some_and(|j| j.take_hitch()); // freight hook 5 of 7: the scripted job uncouples once parked
             (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
         };
         sim.wake.notify_one();
@@ -1645,7 +1660,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // traffic hook 6 of 7
             skip_frame = true;
         }
-        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
+        // Freight hook 6 of 7: the job's progress, arrival, parking and result; its scripted pictures; the scripted run ends when delivered.
+        if let Some(j) = job.as_mut() {
+            if let Some(name) = j.frame(&f.jobs, &cur, &tcur, coupled, time_s, dt) {
+                hud.shot(&mut f.renderer)?;
+                save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
+                skip_frame = true;
+            }
+            if j.over(time_s) {
+                break;
+            }
+        }
+        let scripted_shot = script && job.is_none() && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
             let name = if script { ["chase.png", "interior.png", "chase-brake.png", "uncoupled.png"][shots_taken.min(3) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
             hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
@@ -1712,14 +1738,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(t) = traffic.as_mut() {
         t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
     }
+    if let Some(j) = &job {
+        j.report(&mut failures); // freight hook 7 of 7: the job's line of the summary
+    }
     if script {
         if up.y < 0.95 {
             failures.push(format!("the truck is not upright (up.y {:.3})", up.y));
         }
-        if worst_off > if route_follow { 5.0 } else { 3.0 } {
+        if worst_off > if route_follow || job.is_some() { 5.0 } else { 3.0 } {
             failures.push(format!("the truck got {worst_off:.1} m from the lane centre during the run"));
         }
-        if off_lane > 3.0 {
+        if off_lane > 3.0 && job.is_none() {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
         }
         if moved < 100.0 && traffic_park.is_none() {
@@ -1742,7 +1771,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if late_frames > 0 {
             failures.push(format!("{late_frames} checked frames had needed sectors not drawn"));
         }
-        if trailer.is_some() {
+        if trailer.is_some() && job.is_none() {
             trailer_watch.report(&last, &mut failures); // trailer hook
         }
         if !last.position.iter().all(|v| v.is_finite()) {
