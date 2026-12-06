@@ -180,7 +180,6 @@ pub struct Tuning {
     /// where 0 leaves 70, because the tire constants were fitted with 0. For the tire rework: `docs/bench-drive.md`,
     /// "Pass 3".
     pub kerb_balance: f32,
-    pub kerb_balance: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
 }
