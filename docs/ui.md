@@ -99,6 +99,18 @@ widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::o
   metres per design unit; `OTS_HUD=all` also lights the parking brake lamp. Both are for pictures.
 - If the game's files do not load, the plain dashboard of `hud.rs` is drawn instead.
 
+### 2026-12-06 — Advisor parity pass
+
+Code: `crates/wts-app/src/ui/adviser_parity.rs` (plus wiring in `adviser.rs`, `hud.rs`, `daynight.rs`).
+
+1. **Tachometer vs speedometer verification**: Stock screenshots (`A:/dev/wts-parity/trucklook3/stock-1300-chase.png`, `stock-2200-chase.png`) confirm that the bottom-left circular dial (`/ui/adviser_tachometer.sii`) IS a tachometer whose perimeter marks `0, 5, 10, 15, 20` represent **x100 RPM** (`0..2000 RPM` on the W900 ISX15 550), surrounding the digital `mph` speed and gear readout. It is not a speedometer.
+2. **Dial scale and `id: 2110` geometry**: `rpm_dial_scale` rounds non-500-multiple engine limits up to the next 500-RPM tick (`2000 -> 2000`, `2100..2500 -> 2500`, matching `id: 2180`'s `value: 25` template). `DialTickSpec::from_script` reads `id: 2110`'s `min`/`max` angles (`70..291 deg`), `xref_pos`/`yref_pos` (`3, -65`), and material instead of hardcoding tick angles/pivot.
+3. **Dial numbers alignment and color**: `dial_label_origin` vertically centers dial numbers using cap-height `font.ascent` rather than `vert_span`, and draws with the UI template's resolved `@@clr_txt@@` color instead of hardcoded `[236; 4]`.
+4. **Live Route Advisor clock**: `AdvisorClock` advances at map time scale (`20.0 / 3600.0` h/s in ATS, `19.0 / 3600.0` h/s in ETS2) when world lighting is fixed without `--time`, tracks midnight day rollovers in both directions, starts advancing immediately when `--time` is paired with explicit `--time-rate`, and `format_clock` adds a `1e-4` rounding guard plus 24-hour formatting (`Mon 13:00`) when `metric == true`.
+5. **Panel and speed-box opacity**: Measured `FF1E1E1E` backdrop opacity directly from stock GPS crops (`0.635..0.667`, mean `0.651` -> `MEASURED_PANEL_ALPHA = 166`) and updated `panel_color` so translucent sub-boxes (`9A595959` speed box in `adviser_gps.sii`) keep their script alpha (`154`) instead of being flattened by the backdrop alpha.
+
+Remaining differences in `A:/dev/wts-parity/gemini-advisor/compare-tach.png` and `compare-gps.png`: `"20"` on the dial sits ~2 px closer to the right arc than stock; the inner `tachometer_speed_gear_bg.mat` disk is slightly fainter over bright cab/pavement; fuel bar lights 11/11 vs stock 6/11; GPS panel still omits money/damage bars, rest/fatigue (`14 h`), and tilted yellow-driven mini-map.
+
 Cost, 60 s scripted drive at Barstow (`just drive-check`), 1920x1080 frame, GPU and CPU shared with
 other jobs: by day overlay GPU mean 0.0095 ms, CPU build 22.5 us a frame, 268 quads at most,
 nothing dropped; at night (`--time 23:00 --headlights`) 0.0077 ms and 30.8 us, 269 quads. The first
