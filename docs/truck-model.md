@@ -353,16 +353,19 @@ What is drawn (`crates/wts-app/src/gps.rs`, off with `OTS_GPS=0`):
   advisor's map uses: roads in the map style's road color, the job's route in the advisor's
   route color, `/material/ui/map/player.mat` in the middle, the truck's direction up. The
   zoom is the route advisor's close zoom.
-- The sign shows the limit of the road under the truck, in mph for ATS and km/h for ETS2.
+- The sign shows the limit of the last road under the truck (junction curves carry none), in
+  mph for ATS and km/h for ETS2. Its picture is a distance field (`ui.sdf.rfx`), which the CPU
+  painter now turns into a plain picture the way the overlay's shader shows it.
 - The picture is painted again only when the truck has moved 1.5 m, turned, or the limit or
   route segment changed, and at most four times a second.
-- Cost: 6.4 to 10.1 ms per repaint on the main thread, measured at Barstow with 4,375 strips
-  held and other sessions' jobs running. That breaks the rule that nothing blocks the main
+- Cost: 5.8 to 22.7 ms per repaint on the main thread (most 6 to 10), measured at Barstow with
+  4,375 strips held and other sessions' jobs running. That breaks the rule that nothing blocks the main
   thread. The dash paint has the same fault and worker `ots-firstframe` is moving it to a job;
   the GPS paint should move with it.
 
 Pictures: stock `A:/dev/wts-parity/look2-cab/barstow.game.png`, ours
-`A:/dev/wts-parity/look2-cab/ours/interior.png` and `gps.png` (the screen alone).
+`A:/dev/wts-parity/look2-cab/ours/interior.png` and `gps.png` (the screen alone); side by side
+`A:/dev/wts-parity/look2-previews/cab-stock-ours.jpg` and `gps-stock-ours.jpg`.
 
 Differences from stock, by position on the screen:
 
@@ -370,6 +373,8 @@ Differences from stock, by position on the screen:
    smaller). Ours is flat, top down. The files do not give the tilt or the camera height.
 2. Arrow: stock has it about three quarters of the way down, so more road ahead shows. Ours
    is in the middle.
+3. Middle: stock paints the junction ahead of the truck yellow. Ours draws a route line only
+   while a job has a route; the scripted drive has none, so the line is unchecked in a picture.
 3. Top right of the stock screen: small icons (a camera, the job's destination). Ours draws no
    icons.
 4. Roads: stock draws all roads in one gray, a little narrower than ours at this zoom.

@@ -102,6 +102,7 @@ pub struct Gps {
     /// What the last picture showed: place, heading, limit, route segment.
     last: Option<([f64; 2], f32, u32, Option<usize>)>,
     sent_at: f64,
+    looked_at: f64,
     pending: Option<std::sync::Arc<CookedTexture>>,
     dump: Option<String>,
 }
@@ -156,9 +157,27 @@ impl Gps {
             limit: 0,
             last: None,
             sent_at: f64::NEG_INFINITY,
+            looked_at: f64::NEG_INFINITY,
             pending: None,
             dump: std::env::var("OTS_DASH_DUMP").ok(),
         })
+    }
+
+    /// Called every frame, seated or not: keeps the limit of the last road under the truck.
+    /// Junction curves carry no limit, so the last road's stays up, as on the route advisor;
+    /// looking only while seated would miss the road the truck came from.
+    pub fn road(&mut self, graph: &Graph, st: &TruckState, now: f64) {
+        if now - self.looked_at < EVERY {
+            return;
+        }
+        self.looked_at = now;
+        if let Some(hit) = graph.nearest(st.position, 1.0).filter(|hit| hit.distance < 12.0) {
+            let e = &graph.edges[hit.edge as usize];
+            let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
+            if kph > 0.0 {
+                self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
+            }
+        }
     }
 
     /// Called every frame from the play loop; paints and uploads only when the picture changed.
@@ -172,14 +191,6 @@ impl Gps {
         }
         if now - self.sent_at < EVERY {
             return;
-        }
-        // Junction curves carry no limit: the last road's stays up, as on the route advisor.
-        if let Some(hit) = graph.nearest(st.position, 1.0).filter(|hit| hit.distance < 12.0) {
-            let e = &graph.edges[hit.edge as usize];
-            let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
-            if kph > 0.0 {
-                self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
-            }
         }
         let fwd = glam::Quat::from_array(st.orientation) * glam::Vec3::NEG_Z;
         let turn = heading_up(fwd.x, fwd.z);

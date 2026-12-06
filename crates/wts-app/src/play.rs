@@ -1673,6 +1673,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(d) = dash.as_mut().filter(|_| seated) {
             d.frame(&vfs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s); // dash screen hook
         }
+        if let Some(g) = gps_screen.as_mut() {
+            g.road(&graph, &cur, time_s);
+        }
         if let Some(g) = gps_screen.as_mut().filter(|_| seated) {
             g.frame(&vfs, &mut f.renderer, &graph, &cur, time_s); // GPS screen hook
         }
