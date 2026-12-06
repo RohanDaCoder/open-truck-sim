@@ -649,9 +649,11 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             if moved && c <= qx {
                 if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
                     let moved_to = a0 + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
-                    // Ignore wild records (a different encoding than measured).
-                    if moved_to.distance(w) < size + 30.0 {
+                    // A fan point can lie 80 m out (Barstow); only a broken record lands past the limit.
+                    if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
                         w = moved_to;
+                    } else if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
+                        eprintln!("strip moved vertex rejected: r {r} c {c} computed {:.1} {:.1} moved {:.1} {:.1} dist {:.1} size {size:.1}", w.x, w.z, moved_to.x, moved_to.z, moved_to.distance(w));
                     }
                 }
             }
@@ -661,14 +663,17 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             pts.push(w);
         }
     }
+    if std::env::var_os("WTS_PROBE_CORNERS").is_some() && pts.iter().any(|w| (w.x + 95930.4).abs() < 2.0 && (w.z - 12346.2).abs() < 2.0) {
+        eprintln!("strip near fan: along {along} across {across} grid {qx}x{qy} moved {} size {size:.1} inner {inner:.1} length {length:.1}", quads.offsets.len());
+        for o in &quads.offsets {
+            eprintln!("  moved r {} c {} -> {:.1} {:.1}", o.x, o.y, a0.x + f64::from(o.value.x), a0.z + f64::from(o.value.z));
+        }
+        for r in 0..=along {
+            eprintln!("  row {r}: {}", (0..=across).map(|c| { let w = pts[r * (across + 1) + c]; format!("({:.1} {:.1})", w.x, w.z) }).collect::<Vec<_>>().join(" "));
+        }
+    }
     // Material of each cell: majority of its corners on the stored grid.
-    let cells: Vec<usize> = if qx > 0 && qy > 0 && quads.quads.len() >= (qx + 1) * (qy + 1) {
-        terrain::cell_materials(&quads.quads, qx, qy)
-    } else if qx > 0 && qy > 0 && quads.quads.len() >= qx * qy {
-        quads.quads[..qx * qy].iter().map(|q| terrain::vertex_key(*q)).collect()
-    } else {
-        Vec::new()
-    };
+    let cells: Vec<usize> = terrain::grid_cells(quads);
     let cell_mat = |r: usize, c: usize| -> usize {
         if cells.is_empty() {
             return 0;
@@ -691,13 +696,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
             }
-            // Wind both sides consistently (up-facing).
-            let flip = (quad[1] - quad[0]).cross(quad[2] - quad[0]).y < 0.0;
-            if !flip {
-                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-            } else {
-                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-            }
+            batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
         }
     }
 }

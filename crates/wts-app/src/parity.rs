@@ -75,7 +75,7 @@ fn pixels(b: Box4, w: u32, h: u32) -> [u32; 4] {
 }
 
 /// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west).
-fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera> {
+pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera> {
     let get = |k: &str, d: f64| spot["camera"][k].as_f64().or_else(|| file["camera"][k].as_f64()).unwrap_or(d);
     let p: Vec<f64> = pose["position"].as_array().context("pose without position")?.iter().filter_map(Value::as_f64).collect();
     ensure!(p.len() == 3, "pose position");

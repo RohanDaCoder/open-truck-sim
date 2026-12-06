@@ -16,6 +16,7 @@
 //! ots diff3 A.png B.png CONTROL.png [T]   A-B differences that a control (A again, camera nudged) does not explain
 //! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
+//! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
@@ -43,6 +44,7 @@ mod gputimes;
 mod hud;
 mod maplights;
 mod parity;
+mod pick;
 mod shot;
 mod ui;
 mod logo;
@@ -707,6 +709,7 @@ fn main() -> Result<()> {
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
+        "pick" => pick::pick(&c, args),
         "worldmap" => worldmap::worldmap(args),
         "logo" => logo::logo(args),
         _ => {
