@@ -1,7 +1,8 @@
 # Parity defect census (2026-12-06)
 
 Ours against stock ATS at the twelve spots of `docs/parity-set.md` and at the Los Angeles and
-Oakland play starts. Engine: main at `d2cc6aa`, release build. No engine code was changed.
+Oakland play starts. Engine: main at `d2cc6aa`, release build; file and line references are for
+that commit. No engine code was changed.
 
 ## How it was made
 
