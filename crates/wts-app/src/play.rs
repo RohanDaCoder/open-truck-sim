@@ -806,6 +806,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
+        print!("{}", teaser::HELP); // teaser hook
         return Ok(());
     }
     os::raise_frame_thread();

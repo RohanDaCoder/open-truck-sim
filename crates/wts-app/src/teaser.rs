@@ -309,3 +309,11 @@ impl Teaser {
         Ok(self.cam >= self.cams.len())
     }
 }
+
+/// Printed by `ots play --help` after the driving flags.
+pub(super) const HELP: &str = "\
+scripted stills with a truck from the other game (docs/teaser.md):
+  --truck-from DIR --truck NAME [--truck-preset def/vehicle/truck_desktop/NAME.sii] [--paint r,g,b]
+  --stand x,z,heading | x,y,z,heading | x,z,lane   --cam dist,azimuth,height,fov[,aim_up[,aim_ahead]]
+  --cam-abs x,y,z,yaw,pitch_down,fov   --frame WxH --ss N --settle S --steer DEG --still DIR --still-name NAME
+";
