@@ -419,10 +419,14 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     drop(material);
     let Finished { materials, textures: texture_count, texture_bytes, effects } = mats.finish(vfs, jobs, &mut notes);
 
+    // Mirrors hook (mirrors.rs): the glass faces, for the mirror views.
+    let cooked_meshes: Vec<&CookedMesh> = cooked.iter().flatten().map(|c| &*c.mesh).collect();
+    let mirror_glass = super::mirrors::find(&cooked_meshes, &materials, &locators, placed.iter().filter(|p| p.wheel.is_none()).map(|p| (p.mesh, p.pos, p.rot, p.when == When::Inside, &p.draws[..])));
+
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0, mirror_glass };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -434,7 +438,8 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         let basis = Mat3::from_quat(p.rot);
         let i = chunk.instance(p.pos.to_array(), basis.to_cols_array_2d());
         for &(submesh, material) in &p.draws {
-            draws += usize::from(chunk.draw_extras(p.mesh, submesh, i, material, p.extras));
+            let at = out.mirror_glass.instance(&mut chunk, i, material, p.when == When::Inside, p.pos, basis); // mirrors hook: the seat model's glass on its own instance
+            draws += usize::from(chunk.draw_extras(p.mesh, submesh, at, material, p.extras));
         }
         match (p.wheel, p.when) {
             _ if p.steering => out.steering_wheel = Some((i as usize, p.pos, basis)),
@@ -591,8 +596,13 @@ impl Materials {
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
         materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
+        // Mirrors hook (mirrors.rs): mirror glass shows the mirror view, not its placeholder texture.
+        let mirror = super::mirrors::kind_of(info.texture.as_deref()).filter(|_| !info.hidden && super::mirrors::enabled());
+        if let (Some(kind), Some(m)) = (mirror, materials.last_mut()) {
+            (m.flags, m.shading.k) = (wts_render::gpu_types::MAT_MIRROR, [kind, 0, 0]);
+        }
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
-        texture_of.push(if info.hidden { None } else { info.texture });
+        texture_of.push(if info.hidden || mirror.is_some() { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
         materials.len() as u32 - 1
     }

@@ -163,7 +163,29 @@ pub struct Frame {
     pub lamp_dir: [[f32; 4]; MAX_LAMPS],
     /// rgb colour sent all round, at any surface angle; w cut range: full strength out to it (m)
     pub lamp_amb: [[f32; 4]; MAX_LAMPS],
+    /// Mirror views (`mirrors.rs`). x: views, y: texture slot of the picture sheet, z: commands per mirror bucket, w: bit v = view v is drawn this frame
+    pub mirror_n: [u32; 4],
+    /// x: draw distance in metres, y: smallest radius drawn (px)
+    pub mirror_view: [f32; 4],
+    /// Relative to the main camera, to each view's clip space.
+    pub mirror_vp: [[[f32; 4]; 4]; MAX_MIRRORS],
+    pub mirror_inv_vp: [[[f32; 4]; 4]; MAX_MIRRORS],
+    /// Five frustum planes per view.
+    pub mirror_planes: [[f32; 4]; 5 * MAX_MIRRORS],
+    /// xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
+    pub mirror_eye: [[f32; 4]; MAX_MIRRORS],
+    /// xyz: centre of the mirror glass relative to the main camera; w: 0 main mirror, 1 wide-angle
+    pub mirror_face: [[f32; 4]; MAX_MIRRORS],
+    /// Mesh UV to the picture sheet: xy scale, zw offset.
+    pub mirror_uv: [[f32; 4]; MAX_MIRRORS],
+    /// The view's part of the sheet, half a texel in: min xy, max zw.
+    pub mirror_rect: [[f32; 4]; MAX_MIRRORS],
 }
+
+/// Mirror views drawn per frame at most (matches common.glsl).
+pub const MAX_MIRRORS: usize = 4;
+/// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = wide-angle mirror.
+pub const MAT_MIRROR: u32 = 256;
 
 /// Map lights the shader takes per frame (the nearest ones).
 pub const MAX_LAMPS: usize = 64;
@@ -192,7 +214,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 32 + (128 + 80 + 64) * MAX_MIRRORS);
     }
 
     #[test]
