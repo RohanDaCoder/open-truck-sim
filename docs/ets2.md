@@ -591,7 +591,43 @@ No picture was taken at the fixed wall spot (25917, -48505).
    only on the Barstow drive check.
 6. Sector build time with the railing models loaded was not measured.
 7. Route-follow runs hold about 18 GiB of private memory from the start.
-8. The ETS2 truck is not drawn in chase pictures.
+8. (Fixed in pass 3.) The ETS2 truck was not drawn in chase pictures.
+
+## Drivability pass 3 (2026-12-06)
+
+Worker `ets2drive3`, branch `ots-ets2drive3`. Of the four jobs: two fixed, one fixed in effect with the cause only partly known, one is map data.
+
+1. **The ETS2 truck was not drawn: two key names and a missing preset.** ETS2 chassis and cabin units name the model `detail_model`, not `model`, so no chassis or cabin part existed and nothing was placed (0 instances, 0 draws). The DAF's `data.sii` also lists cabin and interior as required slots with no defaults. `truck_model::load` now reads `detail_model`, and with no cabin default and no `--truck-preset` it loads the game's showroom truck `def/vehicle/truck_desktop/<truck>.sii` (the file `--truck-preset` takes, docs/teaser.md). The ETS2 cab calls the seat spot `interior1` and the wheel `swheel`; both are aliased to `interior` and `steering_w`. At Berlin: 35 parts, 40 instances, 92 draws; chase and cab views show the truck (`run/ets2drive3/a/chase.view.png`, `interior.view.png`). Defect still visible: `doorstep` finds no locator on this cab, so the step is not drawn.
+2. **Berlin to Dresden, thrown 1.3 m up at 9716, -9756: the truck's upper body corners.** The body contact casts from each of eight box corners, from 1.5 m above the corner, 2.2 m down. For the four top corners that start is under any slab less than 1.5 m over the roof. The underpass lid of pass 2 (side ground at 41.4 m, edge at z -9756, 5.4 m over the ramp) is such a slab: the cast hit its top face, read the roof corner as sunk 1 m into ground and pushed the truck up. `ground_scan` (new `wts-app` example, a downward ray grid over `wts_drive::collision`) found no surface at the wheels higher than 36.1 m, which ruled out the road. `wheels::body_ground` now casts the top corners from 0.3 m above and 1.0 m down. The truck follows the ramp and does not touch the ground. The run then goes 1,340 m and stops somewhere else (open item 1).
+3. **Stockholm to Gavle, pier at 24551, -48462: a bridge-bottom cap over a ramp.** Curve `2k000` (`un_generic_bridge_bottom_01.pmd`) holds pier caps 21 m wide and 15.66 m deep (`start2`, `end2`; `model_parts` example lists the part boxes) and the item scales it 0.55, so the cap hangs 8.6 m below the deck at 19.8 m, to 11.2 m: 2 m above terrain and 1 m over the ramp lane (10.2 m) the route uses under the bridge. `ground_scan` shows no ground there, so the stop came from the obstacle built from the cap's walls. The map's real supports are separate pillar models. Whether the game scales the cap's depth is in no public source I found. Rule taken (ours): curve models under `/bridge/` named `*_bottom_*` get their own mesh class `Decor` and no obstacle; they are still drawn, so the cap still hangs in the picture. Builder version 17. The truck drives 2,020 m with 0 obstacle contacts. Picture from before the rule: `run/ets2drive3/gavle/chase-brake.view.png` (cap with blue outline over the lane).
+4. **Berlin lane-follow at 10302, -9988: the map data does not mark the closure.** Lanes both sides (558853 and 558854 east; 559378 and 559381 west) are in the main network, joined by prefab `ch_4200s` curves 0 to 3. The two roads' item flags differ only in bit 28, which is set on ordinary open roads elsewhere in Berlin; node and curve flags show nothing. The SCS wiki's road properties list "No AI vehicles", "GPS Avoid" and "Show in UI map" but no closure flag; no public map-format page found names one. Left as is: lane-follow into the tree wall fails.
+
+### Scripted drives (final binary, own sector cache, 180 s at cruise 30, one run each)
+
+| City | Mode | Result | Driven | Worst off lane | Obstacle steps |
+|---|---|---|---|---|---|
+| Berlin | route-follow to Winsen | PLAY PASS | 1,979 m | 2.24 m | 0 |
+| Berlin | route-follow to Dresden | PLAY FAIL: stood under throttle 33.9 s from 136 s at 9649.2, 44.0, -9135.8 (also memory growth and sectors not drawn, cold cache) | 1,342 m | 4.21 m | 2,739 |
+| Berlin | lane-follow | PLAY FAIL: stood 147.4 s from 22.6 s at 10302.3, -9987.8 (map closure) | 226 m | 0.83 m | 9,263 |
+| Stockholm | route-follow to Gavle | PLAY FAIL only on memory growth 13,174 to 16,878 MiB | 2,020 m | 2.24 m | 0 |
+| London | lane-follow | PLAY PASS | 844 m | 0.70 m | 0 |
+| Roma | route-follow to Ancona | PLAY PASS | about 1,780 m | 0.96 m | 0 |
+| Paris | route-follow to `laurent` | PLAY FAIL only on memory growth 8,020 to 10,230 MiB | 1,966 m | 1.21 m | 0 |
+| Wien | route-follow | PLAY PASS | 2,121 m | 2.24 m | 0 |
+| Amsterdam | route-follow | PLAY PASS | 1,788 m | 2.75 m | 0 |
+| Warszawa | route-follow | PLAY PASS | 2,130 m | 1.23 m | 0 |
+| Prague | route-follow | PLAY PASS | 1,960 m | 2.24 m | 0 |
+| Munchen | route-follow | PLAY PASS | 2,133 m | 2.24 m | 0 |
+
+Seven PASS, five FAIL (two of them only the memory check). The memory failures were not rerun: the builder version bump made every sector cache cold in the new cache folder, so sectors were built during the runs. Not confirmed as the cause. `just drive-check "--vsync"` after the merge of main: PLAY PASS.
+
+### Still open
+
+1. Berlin to Dresden stands at 9649.2, 44.0, -9135.8 at the mouth of a roofed hall (prefab `ger_hw3_r2_merge_double`): hard hit (22.8 mph), 2,739 contact steps, but the collision-lines picture (`run/ets2drive3/dresden2/chase-brake.view.png`) shows no outline near the truck. Source not found.
+2. Bridge-bottom caps are drawn hanging over the ramp.
+3. The Berlin closure exists only in scenery.
+4. `doorstep` has no locator on the ETS2 DAF cab; `interior2` was not checked.
+5. The ground change and the builder version were not compared on ATS pictures.
 
 ## Left to do
 
