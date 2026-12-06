@@ -1,7 +1,8 @@
 #version 460
 #include "common.glsl"
 // 0 opaque, 1 cut-out (alpha test), 2 blended (decals, glass), 3 cut-out after a
-// depth pre-pass (the depth test is "equal", so nothing is discarded here).
+// depth pre-pass (the depth test is "equal", so nothing is discarded here), 4 that
+// pre-pass itself (the cut-out discard rule, then nothing).
 layout(constant_id = 0) const uint PASS = 0u;
 #ifdef WTS_EARLY
 // The opaque pass has no discard (see main), so depth is tested and written before shading.
@@ -150,7 +151,7 @@ void main() {
     // and our behaviour spec of the stock frame). Plants fade out over the last fifth of
     // their draw distance through a screen dither; the stock dither changes every frame
     // and is smoothed by its temporal pass, ours is fixed.
-    if (PASS == 1u) {
+    if (PASS == 1u || PASS == 4u) {
         // Sign images are cut at half alpha: their soft edges would otherwise draw as a dark rim.
         if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
         if ((M.m.y & MAT_VEG) != 0u) {
@@ -171,6 +172,11 @@ void main() {
     // are always blended (scene.rs), so the opaque variant holds no discard and keeps early depth.
     if (PASS != 0u && M.k.x == FX_GLASS && (M.k.y & ENV_VEHICLE) != 0u && dot(i_nrm, i_rel) > 0.0) discard;
 #endif
+    // The depth pre-pass ends here: it needs the cut-out, board and glass rules above and nothing else.
+    if (PASS == 4u) {
+        o_color = vec4(0.0);
+        return;
+    }
     if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
 #ifndef WTS_OLD
     if (PASS == 2u && (M.m.y & MAT_LIGHT) != 0u) {

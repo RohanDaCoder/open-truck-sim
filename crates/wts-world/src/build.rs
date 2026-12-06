@@ -268,10 +268,12 @@ pub enum MeshClass {
     Item = 3,
     /// Sidewalks, kerbs, shoulders, prefab corner ground.
     Sidewalk = 4,
+    /// Curve models that only dress a bridge and hold no obstacle of their own (bridge bottoms, see items.rs).
+    Decor = 5,
 }
 
 impl MeshClass {
-    pub const ALL: [MeshClass; 5] = [MeshClass::Road, MeshClass::Terrain, MeshClass::Patch, MeshClass::Item, MeshClass::Sidewalk];
+    pub const ALL: [MeshClass; 6] = [MeshClass::Road, MeshClass::Terrain, MeshClass::Patch, MeshClass::Item, MeshClass::Sidewalk, MeshClass::Decor];
 
     pub fn from_u8(v: u8) -> Self {
         Self::ALL.get(v as usize).copied().unwrap_or_default()

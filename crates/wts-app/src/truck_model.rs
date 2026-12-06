@@ -216,10 +216,19 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let fallback = |slot: &str| data.all("fallback").filter_map(|f| f.split_once('|')).find(|(s, _)| *s == slot).map(|(_, file)| file.to_string());
     let mut set = Set { base: base.clone(), order: Vec::new(), units: HashMap::new() };
     // A preset fills its slots before any of its units' own defaults are followed.
-    for first in &extra.first {
+    // ETS2 trucks list required slots (cabin, interior...) with no defaults: with no preset chosen, the
+    // game's own showroom truck (`def/vehicle/truck_desktop/<truck>.sii`, docs/teaser.md) fills them.
+    let auto_first: Vec<String> = if extra.first.is_empty() && data.all("defaults").all(|d| !d.contains("/cabin/")) {
+        let file = format!("def/vehicle/truck_desktop/{}.sii", spec.truck.replace('.', "_"));
+        units(vfs, &file).iter().filter_map(|u| u.get("data_path")).map(|p| p.trim().trim_matches('"').trim_start_matches('/').to_string()).filter(|p| !p.ends_with("/data.sii")).collect()
+    } else {
+        Vec::new()
+    };
+    let firsts: &[String] = if extra.first.is_empty() { &auto_first } else { &extra.first };
+    for first in firsts {
         set.take(vfs, first, 99);
     }
-    for first in &extra.first {
+    for first in firsts {
         let slot = slot_of(first, &base);
         let defaults: Vec<String> = set.units.get(&slot).map_or_else(Vec::new, |(_, u)| u.all("defaults").map(str::to_string).collect());
         for d in &defaults {
@@ -256,9 +265,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         };
         let (variant, look) = (key("variant", "default"), key("look", "default"));
         match (u.kind.as_str(), slot.as_str()) {
-            ("accessory_chassis_data", _) => add("model", variant, look, Place::Truck, When::Always),
+            ("accessory_chassis_data", _) => add(if u.get("model").is_some() { "model" } else { "detail_model" }, variant, look, Place::Truck, When::Always), // ETS2 names it `detail_model`
             ("accessory_cabin_data", _) => {
-                add("model", variant, look, Place::Truck, When::Outside);
+                add(if u.get("model").is_some() { "model" } else { "detail_model" }, variant, look, Place::Truck, When::Outside);
                 if u.get("windows_model").is_some() {
                     notes.push(format!("{source}: windows_model not drawn (animated)"));
                 }
@@ -414,6 +423,14 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                         if matches!(place, Place::Locator(n) if n == "r_bumper") {
                             // The bumper carries its own rear plate locator; the chassis one sits inside it.
                             locators.entry(format!("r_bumper:{}", l.name)).or_insert((pos + rot * lp, (rot * lr).normalize()));
+                        }
+                    }
+                    // ETS2 cabs number the seat spot (`interior1`, `interior2`) and call the wheel `swheel`.
+                    for (plain, other) in [("interior", "interior1"), ("steering_w", "swheel")] {
+                        if !locators.contains_key(plain)
+                            && let Some(&at) = locators.get(other)
+                        {
+                            locators.insert(plain.to_string(), at);
                         }
                     }
                     if *place == Place::Truck && wheel_at.is_empty() {

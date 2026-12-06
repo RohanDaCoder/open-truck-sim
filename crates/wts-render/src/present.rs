@@ -29,7 +29,9 @@ pub struct Presenter {
     cb: vk::CommandBuffer,
     fence: vk::Fence,
     acquired: vk::Semaphore,
-    drawn: vk::Semaphore,
+    /// Signalled when an image is ready to present: one per swapchain image, because presenting
+    /// holds the semaphore until that image is acquired again.
+    drawn: Vec<vk::Semaphore>,
     /// The command buffer has been submitted and its fence not waited for yet.
     in_flight: bool,
     /// Frames queued for the window, and frames skipped (no free image, or a stale swapchain).
@@ -68,11 +70,10 @@ impl Presenter {
             [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE].into_iter().find(|m| modes.contains(m)).unwrap_or(vk::PresentModeKHR::FIFO)
         };
         let d = &ctx.device;
-        let (cb, fence, acquired, drawn) = unsafe {
+        let (cb, fence, acquired) = unsafe {
             (
                 d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0],
                 d.create_fence(&vk::FenceCreateInfo::default(), None)?,
-                d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
                 d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
             )
         };
@@ -89,7 +90,7 @@ impl Presenter {
             cb,
             fence,
             acquired,
-            drawn,
+            drawn: Vec::new(),
             in_flight: false,
             presented: 0,
             skipped: 0,
@@ -159,6 +160,9 @@ impl Presenter {
             unsafe { self.swapchains.destroy_swapchain(old, None) };
         }
         self.images = unsafe { self.swapchains.get_swapchain_images(self.swapchain)? };
+        while self.drawn.len() < self.images.len() {
+            self.drawn.push(unsafe { ctx.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? });
+        }
         for &image in &self.images {
             let info = vk::ImageViewCreateInfo::default()
                 .image(image)
@@ -219,7 +223,11 @@ impl Presenter {
         unsafe {
             d.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
             d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-            image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, none, write);
+            // The image is ours only once the acquire semaphore is passed, and the submit waits for it
+            // at the blit stage. A layout change with no source stage is free to run before that wait;
+            // naming the blit stage as its source puts it after.
+            let acquired = (vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::NONE);
+            image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, acquired, write);
             let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
             let region = [vk::ImageBlit2::default()
                 .src_subresource(layers)
@@ -250,11 +258,11 @@ impl Presenter {
             d.end_command_buffer(cb)?;
             d.reset_fences(&[self.fence])?;
             let wait = [vk::SemaphoreSubmitInfo::default().semaphore(self.acquired).stage_mask(vk::PipelineStageFlags2::BLIT)];
-            let signal = [vk::SemaphoreSubmitInfo::default().semaphore(self.drawn).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let signal = [vk::SemaphoreSubmitInfo::default().semaphore(self.drawn[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
             let cbs = [vk::CommandBufferSubmitInfo::default().command_buffer(cb)];
             d.queue_submit2(r.ctx.queue, &[vk::SubmitInfo2::default().wait_semaphore_infos(&wait).command_buffer_infos(&cbs).signal_semaphore_infos(&signal)], self.fence)?;
             self.in_flight = true;
-            let (swapchains, indices, waits) = ([self.swapchain], [index], [self.drawn]);
+            let (swapchains, indices, waits) = ([self.swapchain], [index], [self.drawn[index as usize]]);
             match self.swapchains.queue_present(r.ctx.queue, &vk::PresentInfoKHR::default().wait_semaphores(&waits).swapchains(&swapchains).image_indices(&indices)) {
                 Ok(suboptimal) => {
                     self.presented += 1;
@@ -274,7 +282,9 @@ impl Presenter {
             self.in_flight = false;
             d.destroy_fence(self.fence, None);
             d.destroy_semaphore(self.acquired, None);
-            d.destroy_semaphore(self.drawn, None);
+            for s in self.drawn.drain(..) {
+                d.destroy_semaphore(s, None);
+            }
             d.free_command_buffers(r.ctx.pool, &[self.cb]);
             for view in self.views.drain(..) {
                 d.destroy_image_view(view, None);
