@@ -17,6 +17,7 @@
 //! for the signed-distance-field textures is our own.
 
 pub mod adviser;
+pub mod adviser_parity;
 pub mod map;
 pub mod route;
 
