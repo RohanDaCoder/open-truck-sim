@@ -100,7 +100,29 @@ pub struct Piece {
     /// Second and third UV sets; empty when the piece has fewer sets.
     pub uv1: Vec<[f32; 2]>,
     pub uv2: Vec<[f32; 2]>,
+    /// Skinned pieces: up to four skeleton bones per vertex and their weights (0 to 255,
+    /// summing to 255). Empty when the piece has no skin streams.
+    pub bone_index: Vec<[u8; 4]>,
+    pub bone_weight: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
+}
+
+/// One bone of a skinned model's skeleton (ConverterPIX `pmg_0x15.h`, `pmg_bone_data_t`,
+/// 200 bytes: name, bind matrix and its inverse, then the bind pose relative to the parent
+/// as stretch, rotation, translation, scale and the sign of the determinant, parent index).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bone {
+    pub name: String,
+    /// As stored, sixteen floats (see `skin` tests for the convention found in the files).
+    pub matrix: [f32; 16],
+    pub matrix_inverse: [f32; 16],
+    /// Bind pose relative to the parent: rotation (x, y, z, w), translation, scale.
+    pub rotation: [f32; 4],
+    pub translation: [f32; 3],
+    pub scale: [f32; 3],
+    pub sign: f32,
+    /// `None` for a root (stored as 255 or as the bone's own index).
+    pub parent: Option<usize>,
 }
 
 /// A model ready to cook: pieces of every part, with per-variant visibility.
@@ -110,6 +132,8 @@ pub struct Model {
     pub pieces: Vec<Piece>,
     pub part_names: Vec<u64>,
     pub desc: Descriptor,
+    /// The skeleton; empty for a rigid model.
+    pub bones: Vec<Bone>,
     pub min: [f32; 3],
     pub max: [f32; 3],
 }
@@ -123,6 +147,31 @@ fn is_collision_part(name: u64) -> bool {
 const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
 const PMG_PART: usize = 24;
 const PMG_PIECE: usize = 100;
+const PMG_BONE: usize = 200;
+
+/// The skeleton of a `.pmg` (empty for a rigid model).
+pub fn skeleton(pmg: &[u8]) -> Result<Vec<Bone>> {
+    ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
+    let (count, off) = (u32_at(pmg, 0x0c)? as usize, u32_at(pmg, 0x48)? as usize);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = off + i * PMG_BONE;
+        let fs = |at: usize, n: usize| (0..n).map(|k| f32_at(pmg, o + at + 4 * k)).collect::<Result<Vec<f32>>>();
+        let r = fs(152, 4)?;
+        let parent = *pmg.get(o + 196).ok_or_else(|| anyhow!("bone {i} cut short"))? as usize;
+        out.push(Bone {
+            name: crate::token_text(u64_at(pmg, o)?),
+            matrix: fs(8, 16)?.try_into().unwrap(),
+            matrix_inverse: fs(72, 16)?.try_into().unwrap(),
+            rotation: [r[1], r[2], r[3], r[0]],
+            translation: f32x3(pmg, o + 168)?,
+            scale: f32x3(pmg, o + 180)?,
+            sign: f32_at(pmg, o + 192)?,
+            parent: (parent != i && parent < count).then_some(parent),
+        });
+    }
+    Ok(out)
+}
 
 impl Model {
     /// Parses a `.pmg` (version 0x15) with its descriptor.
@@ -141,6 +190,7 @@ impl Model {
             desc,
             min: f32x3(pmg, 0x30)?,
             max: f32x3(pmg, 0x3c)?,
+            bones: skeleton(pmg)?,
             ..Default::default()
         };
         let mut piece_part = vec![0usize; piece_count];
@@ -193,6 +243,15 @@ impl Model {
                     let c = streams[3] as usize + v * stride;
                     if let Some(c) = pmg.get(c..c + 4) {
                         piece.colors.push([c[0], c[1], c[2], c[3]]);
+                    }
+                }
+                // Skin streams 6 and 7: four bone indexes and four weights, one byte each, low byte
+                // first (ConverterPIX `model.cpp`, `loadModel0x15`).
+                if streams[6] >= 0 && streams[7] >= 0 {
+                    let (bi, bw) = (streams[6] as usize + v * stride, streams[7] as usize + v * stride);
+                    if let (Some(i), Some(w)) = (pmg.get(bi..bi + 4), pmg.get(bw..bw + 4)) {
+                        piece.bone_index.push([i[0], i[1], i[2], i[3]]);
+                        piece.bone_weight.push([w[0], w[1], w[2], w[3]]);
                     }
                 }
             }

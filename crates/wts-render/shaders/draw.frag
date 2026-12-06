@@ -40,9 +40,17 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
     return 1.0;
 }
 
+// Metres a sun-grazing leaf card's shadow lookup is lifted towards the sun (a look choice,
+// not measured from the stock frame).
+const float LEAF_LIFT = 4.0;
+
 // Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
-const float GLOW_LUM = 1.0;
-const float GLOW_LIGHT = 1.0;
+const float GLOW_LUM = 0.6;
+const float GLOW_LIGHT = 0.6;
+// Dashboard backlight: display brightness of a full-white backlit texel, before the tone curve (fitted).
+const float GLOW_CAB = 1.0;
+// How much brighter than the ground under it a lamp head shines (fitted; stands in for the flare sprite).
+const float LAMP_HEAD = 30.0;
 
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
@@ -133,6 +141,7 @@ void main() {
     // effects with no `spec` part.
     vec3 spec_c = M.spec.rgb * base_a;
     float add_amb = M.tint.a;
+    float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
     if (M.k.x == FX_LEAVES) {
         // Leaves (behaviour spec of the stock frame): mask green weights the highlight,
@@ -141,6 +150,13 @@ void main() {
         if (M.m.z == 0xFFFFFFFFu) mask = vec4(0.0, 1.0, 0.0, 1.0);
         spec_c = M.spec.rgb * mask.g;
         add_amb = 2.0 * mask.r;
+        // A leaf card that lies almost along the sun's rays cannot be resolved by the shadow
+        // map: every point on a line along the rays reads the same texel, so the leaves just
+        // above it draw long streaks down the card. Such a card takes its shadow from a point
+        // lifted towards the sun past its own twig instead (LEAF_LIFT).
+        // The card's own plane comes from screen derivatives: tree vertex normals are
+        // rounded over the crown and say nothing about how the card lies.
+        graze = smoothstep(0.25, 0.7, abs(dot(normalize(cross(dFdx(i_rel), dFdy(i_rel))), L)));
         float k = pow(0.5 + 0.5 * dot(n, L), 4.0);
         vec3 Fv = normalize(mix(vec3(0.0, 1.0, 0.0), L, k));
         float w = mask.r != 0.0 ? 1.0 - 0.75 * (1.0 - clamp((dist - 50.0) / 400.0, 0.0, 1.0)) : 1.0;
@@ -150,6 +166,7 @@ void main() {
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
+    if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_rel + L * LEAF_LIFT, n, false), sh, graze);
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
     // by screen-space occlusion, which we do not have yet (taken as 1).
@@ -190,11 +207,41 @@ void main() {
         body += F.spot_col[s].rgb * w * c.rgb * ds;
         shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0);
     }
+    // Map lights (docs/day-night.md): the nearest street lamps and other `light_source`
+    // units of the map, at night only (the count is 0 by day). Colour, range, cut range
+    // and the two cone angles are the game's own numbers; how they combine is ours: full
+    // strength out to the cut range, then a fade to nothing at the range; the cone fades from the inner to the outer angle.
+    // No shadows. Geometry within a metre of the light (the lamp head) shines by itself.
+    // There are no shadows from these lights, so a lamp over the truck would light the cab's
+    // inside through its roof. Surfaces within arm's reach of the camera take none of it: that
+    // keeps the cab dark from the driver's seat, as in the stock picture.
+    float lamp_reach = smoothstep(1.2, 2.6, dist);
+    for (uint i = 0u; i < F.lamp_n.x; ++i) {
+        vec3 to = F.lamp_pos[i].xyz - i_rel;
+        float d2 = dot(to, to), r2 = F.lamp_pos[i].w * F.lamp_pos[i].w;
+        if (d2 >= r2) continue;
+        vec3 Ll = to * inversesqrt(max(d2, 1e-6));
+        float co = F.lamp_col[i].w;
+        float cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
+        // Full strength out to the cut range, then a smooth fade to nothing at the range.
+        float cut = F.lamp_amb[i].w;
+        float fall = 1.0 - smoothstep(cut, F.lamp_pos[i].w, sqrt(d2));
+        float nl = max(dot(n, Ll), 0.0);
+        fall *= lamp_reach;
+        vec3 lit = F.lamp_col[i].rgb * (cone * fall);
+        body += c.rgb * (lit * nl + F.lamp_amb[i].rgb * fall);
+        shine += lit * spec_c * pow(clamp(dot(n, normalize(Ll + V)), 0.0, 1.0), M.spec.a) * min(10.0 * nl, 1.0);
+// The glowing part is as wide as the light is big: a metre for a tall street lamp, a
+        // hand's width for a signal lamp.
+        float head = clamp(cut * 0.12, 0.12, 1.0);
+        body += (F.lamp_col[i].rgb + F.lamp_amb[i].rgb) * ((1.0 - smoothstep(0.35 * head, head, sqrt(d2))) * LAMP_HEAD);
+    }
     // Night glow (F.sun.w is 1 when lamps are on). `dif.lum` and `building.*`: the texture
     // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
     // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
     // mapping to light units is not known.
-    if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
+    if ((M.m.y & MAT_CABGLOW) != 0u) body += c.rgb * base_a * (GLOW_CAB * F.lamps.x / F.sun_color.w);
+    else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
     if ((M.m.y & MAT_LIGHT) != 0u) {
         // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
         // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.

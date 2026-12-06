@@ -62,3 +62,21 @@ pub fn load(vfs: &Vfs, pmd: &str) -> Result<Vec<Locator>> {
     let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
     parse(&vfs.read(&pmg).with_context(|| pmg.clone())?).with_context(|| pmg.clone())
 }
+
+/// The hookup name of each locator, in file order (`None` where it has none).
+/// A hookup names a unit under `/unit/hookup/` (a light source, a flare, a
+/// particle emitter). Same public source as above: `pmg_locator_t` ends with
+/// an `i32` offset into the file's string pool (-1 = none), and the header
+/// holds the pool's offset at 0x58 and its size at 0x5c.
+pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
+    ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
+    let (count, off) = (u32_at(pmg, 0x14)?, u32_at(pmg, 0x50)?);
+    let (pool, pool_size) = (u32_at(pmg, 0x58)?, u32_at(pmg, 0x5c)?);
+    let pool = pmg.get(pool..pool + pool_size).context("pmg cut short")?;
+    (0..count)
+        .map(|i| {
+            let at = u32_at(pmg, off + i * LOCATOR + 40)?;
+            Ok(pool.get(at..).map(|s| String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned()).filter(|s| !s.is_empty()))
+        })
+        .collect()
+}

@@ -160,13 +160,16 @@ impl Set {
     fn take(&mut self, vfs: &Vfs, path: &str, depth: u32) {
         let path = path.trim_start_matches('/');
         let slot = slot_of(path, &self.base);
-        if slot.is_empty() || self.units.contains_key(&slot) || depth > 16 {
+        if slot.is_empty() || self.units.contains_key(&slot) || (depth > 16 && depth != 99) {
             return;
         }
         let Some(unit) = units(vfs, path).into_iter().find(|u| u.kind.starts_with("accessory_")) else { return };
         let defaults: Vec<String> = unit.all("defaults").map(str::to_string).collect();
         self.order.push(slot.clone());
         self.units.insert(slot, (path.to_string(), unit));
+        if depth == 99 {
+            return; // a preset's unit: its defaults are followed once every preset slot is filled
+        }
         for d in &defaults {
             self.take(vfs, d, depth + 1);
         }
@@ -193,14 +196,36 @@ struct Placed {
     steering: bool,
 }
 
+/// What a caller fixes ahead of the truck's own defaults (teaser.rs).
+#[derive(Default)]
+pub(super) struct Extra {
+    /// The files come from another game than the world.
+    pub foreign: bool,
+    /// Definition files taken before the chassis and the truck's defaults: a dealer or desktop preset.
+    pub first: Vec<String>,
+    /// The paint colour, in place of the paint job's `base_color`.
+    pub paint: Option<Vec3>,
+}
+
 /// Reads and cooks the truck `spec` was loaded from. `chassis` is the chosen
 /// chassis file stem (the truck's fallback chassis when `None`).
-pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&str>, rest_compression: &[f32]) -> Result<TruckDraw> {
+pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&str>, rest_compression: &[f32], extra: &Extra) -> Result<TruckDraw> {
     let t0 = Instant::now();
     let base = format!("def/vehicle/truck/{}", spec.truck);
     let data = units(vfs, &format!("{base}/data.sii")).into_iter().find(|u| u.kind == "accessory_truck_data").with_context(|| format!("{base}/data.sii: no accessory_truck_data"))?;
     let fallback = |slot: &str| data.all("fallback").filter_map(|f| f.split_once('|')).find(|(s, _)| *s == slot).map(|(_, file)| file.to_string());
     let mut set = Set { base: base.clone(), order: Vec::new(), units: HashMap::new() };
+    // A preset fills its slots before any of its units' own defaults are followed.
+    for first in &extra.first {
+        set.take(vfs, first, 99);
+    }
+    for first in &extra.first {
+        let slot = slot_of(first, &base);
+        let defaults: Vec<String> = set.units.get(&slot).map_or_else(Vec::new, |(_, u)| u.all("defaults").map(str::to_string).collect());
+        for d in &defaults {
+            set.take(vfs, d, 1);
+        }
+    }
     let chassis_file = match chassis {
         Some(c) => format!("{c}.sii"),
         None => fallback("chassis").context("no chassis chosen and no fallback chassis")?,
@@ -243,9 +268,6 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             ("accessory_interior_data", _) => {
                 add("model", variant.clone(), look.clone(), Place::Locator("interior".into()), When::Inside);
                 add("ext_model", key("ext_variant", &variant), key("ext_look", &look), Place::Locator("ext_interior".into()), When::Outside);
-                if u.get("animated_model").is_some() {
-                    notes.push(format!("{source}: animated_model not drawn (skinned: steering column, sticks, pedals)"));
-                }
                 head = Some(source.clone());
             }
             ("accessory_paint_job_data", _) => {
@@ -270,6 +292,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             }
         }
     }
+    paint = extra.paint.unwrap_or(paint);
     if parts.is_empty() {
         bail!("{base}: no part with a model");
     }
@@ -294,6 +317,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
 
     // ---- materials: the world's reading of the file, plus the paint colour
     let mut mats = Materials::new(paint);
+    mats.foreign = extra.foreign;
     let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
 
     // ---- placing: chassis and cabin first, then whatever finds its locator
@@ -347,7 +371,13 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                 place => {
                     let at = match place {
                         Place::Truck => Some((Vec3::ZERO, Quat::IDENTITY)),
-                        Place::Locator(name) => locators.get(name).copied(),
+                        // ETS2 cabs name some locators after the cab type (`mirror_s`, `doorhndl_s`, `f_logo_s`):
+                        // once the exact name had its chance, a short suffix is accepted.
+                        Place::Locator(name) => locators.get(name).copied().or_else(|| {
+                            let mut close: Vec<&String> = locators.keys().filter(|k| pass >= 2 && k.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| !r.is_empty() && r.len() <= 3 && !r.contains('_'))).collect();
+                            close.sort();
+                            close.first().map(|k| locators[*k])
+                        }),
                         Place::Wheels(_) => None,
                     };
                     let Some((pos, rot)) = at else {
@@ -392,7 +422,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
+    let mut out = TruckDraw { chunk: None, wheels: Vec::new(), outside: Vec::new(), inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::ZERO, fov: 0.0, pitch_down: 0.0 };
     for (n, a) in spec.axles.iter().enumerate() {
         for side in 0..2 {
             let (center, _) = wheel_at.get(n * 2 + side).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
@@ -415,6 +445,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
     }
 
+    // Cab instruments hook (cab_anim.rs): the interior's animated model, cut by bone, in the same chunk.
+    out.cab = set.units.get("interior").and_then(|(_, u)| super::cab_anim::load(vfs, jobs, u, locators.get("interior").copied(), paint, &mut chunk));
+
     // ---- the driver's head: the interior model's origin, moved by the camera's head_offset
     let camera_name = data.get("interior_camera").map_or("", str::trim).to_string();
     let (mut offset, mut fov_h, mut pitch) = (Vec3::ZERO, 70.0f32, 0.0f32);
@@ -430,12 +463,15 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     }
     match locators.get("interior") {
         Some(&(p, r)) => out.eye = p + r * offset,
-        None => bail!("no 'interior' locator on the cabin: {}", head.unwrap_or_default()),
+        None => notes.push(format!("no 'interior' locator on the cabin ({}): the seat view has no place", head.unwrap_or_default())),
     }
     // `camera_fov` is taken as the horizontal angle of a 4:3 picture (the
     // chase camera's 70 matched the game at 55 vertical at the compare spot).
     out.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees();
     out.pitch_down = -pitch;
+    if let Some(c) = &out.cab {
+        c.test_camera(&mut out.eye, &mut out.fov, &mut out.pitch_down); // cab instruments hook: OTS_CAB_TEST close-up camera
+    }
 
     println!(
         "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
@@ -465,6 +501,8 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
 /// reading of each file plus what paint, glass, reflections and lamps need.
 pub(super) struct Materials {
     paint: Vec3,
+    /// The files come from another game than the world (teaser.rs): texture keys must not meet the world's.
+    pub(super) foreign: bool,
     materials: Vec<SharedMaterial>,
     material_at: HashMap<String, u32>,
     texture_of: Vec<Option<String>>,
@@ -485,7 +523,7 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
@@ -500,7 +538,10 @@ impl Materials {
         let effect = file.as_ref().map_or_else(|| "(unreadable)".into(), |m| m.effect.clone());
         let has = |part: &str| effect.split('.').any(|p| p == part);
         let (glass, painted, lamp) = (has("glass"), has("truckpaint"), has("lamp"));
-        let tint = if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        // The dash computer and GPS screens bind a placeholder picture ("DASHBOARD", "GPS") that the
+        // game paints its live UI over. Until that UI is drawn they are dark screens (docs/truck-model.md).
+        let screen = info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj") || t.ends_with("/truck/share/gps.tobj"));
+        let tint = if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
         // What the effect needs beyond `dif.spec` (docs/materials.md sections 3.4, 4.7, 4.17,
         // 4.18 and 4.19; names and attributes from SCS Blender Tools `eut2/*/__init__.py`
         // and the SCS modding wiki's "Supported shaders" page).
@@ -549,7 +590,7 @@ impl Materials {
         *effects.entry(effect).or_default() += 1;
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
@@ -558,7 +599,7 @@ impl Materials {
 
     /// Reads every texture on the jobs and hands the materials over.
     pub(super) fn finish(self, vfs: &Vfs, jobs: &Jobs, notes: &mut Vec<String>) -> Finished {
-        let Materials { mut materials, texture_of, mask_of, effects, .. } = self;
+        let Materials { mut materials, texture_of, mask_of, effects, foreign, .. } = self;
         let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).flatten().cloned().collect();
         tobjs.sort();
         tobjs.dedup();
@@ -569,7 +610,7 @@ impl Materials {
             match t {
                 Ok(t) => {
                     texture_bytes += t.bytes();
-                    textures.insert(path, SharedTexture { key: path_hash(path), tex: Arc::new(t) });
+                    textures.insert(path, SharedTexture { key: if foreign { path_hash(&format!("/play/other-game{path}")) } else { path_hash(path) }, tex: Arc::new(t) });
                 }
                 Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
             }

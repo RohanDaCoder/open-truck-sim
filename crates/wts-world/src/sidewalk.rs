@@ -1,4 +1,4 @@
-//! Sidewalks, kerbs and shoulders along roads, and the corner pieces (with the
+//! Sidewalks, kerbs and sholders along roads, and the corner pieces (with the
 //! ground beyond them) around prefab nodes.
 //!
 //! Where the data comes from:
@@ -19,15 +19,17 @@
 //! - **Prefab node terrain.** `node_terrain[i].terrain_size` and `quads[i]`
 //!   of the same payload give a terrain grid that starts at the corner's
 //!   outer edge and goes outward, rows following the corner. Its moved
-//!   vertices (`quads[i].offsets`, relative to prefab node `i`) pull the outer
-//!   row of a kerb corner into the arc's centre, so it fills the corner.
-//! - **Order of the payload arrays.** `corners`, `node_terrain` and `quads`
-//!   follow the prefab descriptor's node order, not the item's `node_uids`
-//!   order (the two differ when `origin_index` is not 0). Measured on stock
-//!   ETS2 data around Roma and London: of 188 nodes where the orders differ,
-//!   the stored grid has one row per outline segment for 187 by descriptor
-//!   index and for 76 by item index. `corners` is assumed to follow the same
-//!   order as the two arrays beside it.
+//!   vertices (`quads[i].offsets`) pull the outer row of a kerb corner into the
+//!   arc's centre, so it fills the corner, or far out to meet the ground of
+//!   the roads around.
+//! - **Node numbering.** `i` in these lists is the node's number in the prefab
+//!   descriptor, not its place in the item's node list (the two differ when the
+//!   item's `origin_index` is not 0), and moved vertices are relative to the
+//!   item's first node. Measured 2026-12-05 on 21 Barstow prefabs: read this
+//!   way 1,168 of 1,642 moved vertices lie within 5 m of the strip we compute
+//!   and 1,586 within the strip's size plus 15 m; read per map node, whole
+//!   strips sat on the far side of the road. Grid rows agree: a node's
+//!   `size_y` is its descriptor outline's point count minus one.
 //!
 //! Sources (public): the SCS modding wiki "Map format" pages for the item
 //! and payload fields (as parsed by Roadwright's `rw_scsmap`), and the game's
@@ -57,6 +59,10 @@ use wts_jobs::Jobs;
 
 use crate::build::{Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
+
+/// A moved terrain vertex further than this from where the strip would put it is
+/// taken as a broken record and left where it was. Metres.
+const MOVED_LIMIT: f64 = 400.0;
 
 /// What this module adds to a scene.
 #[derive(Default)]
@@ -260,7 +266,7 @@ fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec
 
 /// The ground right of a corner: a grid whose rows follow `arc` and whose
 /// columns run `width .. width + size` to the right of it, flat. Vertices the
-/// author moved (`quads.offsets`, world axes relative to the prefab node
+/// author moved (`quads.offsets`, world axes relative to the item's first node,
 /// `node`) replace the computed ones; in stock data they pull the outer row of
 /// a kerb corner into its centre, so the strip becomes a fan that fills the
 /// whole corner. Material per cell as for road terrain.
@@ -278,8 +284,8 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
                 && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16)
             {
                 let moved = node + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
-                // Ignore records that land far off (a different encoding).
-                if moved.distance(w) < size + 40.0 {
+                // A fan's far point can lie well over 50 m out; only a broken record lands further.
+                if moved.distance(w) < MOVED_LIMIT {
                     w = moved;
                 }
             }
@@ -330,7 +336,7 @@ pub(crate) fn outline_away(points: &[DVec3], j: usize, up: DVec3) -> DVec3 {
 /// outward normal) and whose columns step outward along each point's normal by
 /// the terrain profile's column widths, `size` metres in all, at the profile's
 /// heights. Vertices the author moved (`quads.offsets`, world axes relative to
-/// the prefab node `node`) replace the computed ones.
+/// the item's first node `node`) replace the computed ones.
 ///
 /// Sources: the outline is the descriptor's terrain point list (see
 /// `ppd::TerrainPoint` for the public layout sources); size, profile and grid
@@ -357,8 +363,8 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
             let mut w = *p + *n * f64::from(d) + DVec3::Y * f64::from(h);
             if stored && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16) {
                 let moved = node + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
-                // Ignore records that land far off (a different encoding).
-                if moved.distance(w) < size + 40.0 {
+                // A fan's far point can lie well over 50 m out; only a broken record lands further.
+                if moved.distance(w) < MOVED_LIMIT {
                     w = moved;
                 }
             }
@@ -498,15 +504,16 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         let at = dpos(w.node) - rot * Vec3::from(origin.position).as_dvec3();
         let parts: Vec<u64> = w.p.head.additional_parts.iter().map(|t| t.0).collect();
         let arms = arms(desc, models.get(&w.pmd).and_then(Option::as_ref), w.p.head.variant.0, &parts);
-        // Map node i -> descriptor node: the nearest one in the world.
-        let local = |i: usize| -> Option<usize> {
-            let p = dpos(map.node(*w.p.head.node_uids.get(i)?)?);
-            arms.iter().enumerate().map(|(k, a)| (k, (at + rot * a.pos).distance_squared(p))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
-        };
+        // The item's per-node lists (corners, node terrain, quads, profiles) are in the
+        // descriptor's node order, and moved vertices are relative to the item's first node
+        // (see the module doc). Until 2026-12-05 list entry i was built at map node i, which
+        // is another node whenever `origin_index` is not 0: the strip then sat on the wrong
+        // side and its moved vertices were thrown away as too far off.
+        let first_node = dpos(w.node);
         // Ground of a node without a corner model, from the descriptor's outline (see `outline_ground`).
         let variant = models.get(&w.pmd).and_then(Option::as_ref).map_or(0, |m| m.variant_index(w.p.head.variant.0));
         let outline = |i: usize, k: usize, out: &mut Ground| {
-            let (Some(t), Some(quads), Some(n)) = (w.data.node_terrain.get(k), w.data.quads.get(k), desc.nodes.get(k)) else { return };
+            let (Some(t), Some(quads), Some(n)) = (w.data.node_terrain.get(i), w.data.quads.get(i), desc.nodes.get(k)) else { return };
             let size = t.terrain_size.to_f64();
             let Some(points) = n.terrain_points.get(variant).or(n.terrain_points.first()) else { return };
             if size <= 0.1 || points.len() < 2 {
@@ -520,18 +527,15 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             let mats = crate::terrain::keyed(&mats, &quads.colors);
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
-            let node = w.p.head.node_uids.get(i).and_then(|u| map.node(*u)).map_or(line[0].0, dpos);
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
-            outline_ground(&line, size, Section { profile: profile.as_ref(), coef }, quads, node, &mats, &mut built);
+            outline_ground(&line, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.outline_strips += 1;
             }
         };
-        for i in 0..w.p.head.node_uids.len() {
-            let Some(k) = local(i) else { continue };
-            // The payload's per-node arrays follow the descriptor's node order (module doc).
-            let Some(c) = w.data.corners.get(k) else { continue };
+        for (k, c) in w.data.corners.iter().enumerate().take(arms.len()) {
+            let i = k;
             if c.model.0 == 0 && c.variant.0 == 0 {
                 outline(i, k, out);
                 continue;
@@ -583,8 +587,8 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             });
             out.corners += 1;
             // Ground beyond the corner.
-            let size = w.data.node_terrain.get(k).map_or(0.0, |t| t.terrain_size.to_f64());
-            let Some(quads) = w.data.quads.get(k) else { continue };
+            let size = w.data.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
+            let Some(quads) = w.data.quads.get(i) else { continue };
             if size <= 0.1 {
                 continue;
             }
@@ -596,9 +600,8 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // Rows: the stored grid's when it has one (moved vertices index it),
             // else about one per 4 m of arc.
             let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };
-            let node = w.p.head.node_uids.get(i).and_then(|u| map.node(*u)).map_or(p0, dpos);
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
-            corner_ground(&arc_points(p0, f0, p1, f1, rows), width, size, quads, node, &mats, &mut built);
+            corner_ground(&arc_points(p0, f0, p1, f1, rows), width, size, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;

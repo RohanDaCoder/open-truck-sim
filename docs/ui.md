@@ -58,73 +58,334 @@ parking brake, 1080 hazard, 1090 beacon, 1060 engine, 2401 / 2405 turn signals, 
 - How opaque the panels are (the script's colors are opaque, the game's panels are see-through):
   62% is measured from a stock picture.
 - Which edge of a needle picture `yref_pos` measures to: the near edge matches a stock picture.
-- Discovery state (grey roads until driven). Ours draws every road as discovered.
+- Discovery state (grey roads until driven). Ours draws every road as not driven yet.
+- How far a line break moves down in a text: the font's height above the base line fits a stock picture.
 
-## What `ots play` draws (2026-12-05)
+## What `ots play` draws (2026-12-05, second pass the same day)
 
 Code: `crates/wts-app/src/ui/` (`mod.rs` scripts, markup, fonts, icons; `adviser.rs` the two
 widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::overlay`.
 
 - GPS panel, bottom right: speed and unit, speed limit of the lane under the truck (the last
-  road's stays up on junction curves; mph rounded to 5 in ATS), clock (game time, starts Monday
-  10:00, twenty times real time), the mini-map and its zoom key (F5, three steps).
-- Tachometer, bottom left: rpm needle and dial (ends at the engine's limit), speed, gear, fuel bar
-  (always full: no fuel simulation). The lamp bar shows the parking brake lamp when it is on.
-- World map on M: every road, city names, the truck's arrow; drag to move, wheel or PageUp /
-  PageDown to zoom.
+  road's stays up on junction curves; mph rounded to 5 in ATS), the clock, the mini-map and its
+  zoom key (F5, three steps).
+- The clock is the world's clock (`daynight.rs`), so the hour and the light agree: `--time 23:00`
+  reads "Mon 11:00 pm", T and G move it, Y runs it, and the day name steps when it passes midnight.
+  Without `--time` the light is the fixed 13:00 frame and the clock stands at "Mon 1:00 pm".
+- The script is laid out with the time-to-destination row (1200) under the map. Without a route
+  stock hides that row and the map reaches the panel's bottom; ours does the same, and the zoom key
+  moves down with it. There is no route in free play, so the row stays blank as in stock. The
+  scripted `--route-follow` route is not passed to the overlay yet.
+- Mini-map: flat fill in the game's `road_color` (the color of a road not driven yet: there is no
+  profile), no outline, widths by `road_size_factor`, truck in the middle, heading up.
+- Tachometer, bottom left: rpm needle, a mark and a number every 500 rpm from 0 (the numbers 5, 10,
+  15, 20 are hundreds of rpm, as in stock; they are not a speed scale), speed, gear, fuel bar with
+  its pump icon (always full: no fuel simulation), turn-signal arrows and beam lamps from the
+  button templates (`/ui/template/button.sii`, `btn.adv_*`: `n_pml` unlit, `p_pml` lit). The low
+  beam lamp is lit while the lights are on (L); turn signals and high beam have no source and stay
+  unlit. The lamp bar shows the parking brake lamp when the brake is on.
+- A line break in a text moves down by the font's "max pixels above the line", and the last line
+  keeps the whole `vert_span`. That is measured on the two-line speed texts of a stock picture
+  (the script and the font file do not say it).
+- World map on M: every road, city names from `/def/city.sii` and every `/def/city.<dlc>.sii`, the
+  truck's arrow; drag to move, wheel or PageUp / PageDown to zoom.
 - Roads are one static GPU line set from the lane graph (2,002,996 segments, 45.8 MiB), with a
   range per sector, so a frame costs no CPU per road.
+- Key help (F1), top left, four lines: every key of `ots play`, the new ones included (H, L, T / G /
+  Y, F2, F4). A notice moves under the help when the two would touch.
+- `--no-hud` draws no overlay at all, for clean pictures (`OTS_HUD=0` does the same).
+  `OTS_HUD=map:EAST,SOUTH,SCALE` opens the world map moved that many metres from the truck at SCALE
+  metres per design unit; `OTS_HUD=all` also lights the parking brake lamp. Both are for pictures.
 - If the game's files do not load, the plain dashboard of `hud.rs` is drawn instead.
 
-Cost, 60 s scripted drive at Barstow, 1920x1080 frame, GPU shared with other jobs: overlay GPU
-mean 0.011 ms, CPU build 10 to 12 us a frame, 189 quads at most, nothing dropped. World map
-open: 0.077 ms.
+Cost, 60 s scripted drive at Barstow (`just drive-check`), 1920x1080 frame, GPU and CPU shared with
+other jobs: by day overlay GPU mean 0.0095 ms, CPU build 22.5 us a frame, 268 quads at most,
+nothing dropped; at night (`--time 23:00 --headlights`) 0.0077 ms and 30.8 us, 269 quads. The first
+pass measured 0.011 ms and 10 to 12 us on 189 quads; the build time moves with what else the PC is
+compiling, so only the quad count is a firm change (the indicators, the pump icon, the "0").
+World map open: 0.074 ms close in (12 m per unit), 0.98 ms with the whole country in view (150 m
+per unit: more than 40 runs of sectors, so the whole line set is drawn).
 
 ### Side by side with stock
 
-`out/ui/side_by_side.png`: stock left (`out/ingame/A_chase.png`), ours right
-(`out/ui/advisor_start.png`), both at the Barstow start. Differences, defects first:
+Stock on the left, ours on the right, GPS panel above the tachometer, both scaled to 1080p and
+doubled. Ours is parked at the same Barstow T-junction.
+
+- Day: `out/ui/advisor_day_side.png` (stock `out/ingame/A_chase.png`).
+- Night: `out/ui/advisor_night_side.png` (stock `A:/dev/wts-parity/daynight/stock-2300-interior.png`,
+  23:00, lights off; ours 23:00 with the lights on).
+- Driving, ours only: `out/ui/advisor_driving.png`. Parking brake lamp and key help, ours only:
+  `out/ui/advisor_lamps.png`. No overlay: `out/ui/no_hud.png`.
+
+No new stock capture was made: both stock pictures are the existing ones.
+
+What still differs, defects first. It is the same list by day and at night unless a line says so.
 
 GPS panel (bottom right)
-1. Mini-map, whole area: stock is a tilted 3D view; ours is flat, seen from straight above.
-2. Mini-map, roads: stock draws one thin line per road; ours draws every lane direction and
-   junction curve, two to three times as thick, so a junction reads as a grid of lines.
-3. Mini-map, colors: stock roads are grey (not driven yet) with one yellow line ahead of the
-   truck; ours are all the "driven" orange-yellow.
-4. Mini-map, top middle: stock has the interstate shield "15" and a photo-spot icon; ours has no
-   icons.
-5. Panel, top right: stock has the rest bar and "14 h"; ours is empty there.
+1. Mini-map, whole area: stock is a tilted view in perspective (roads lean toward the top middle
+   and get larger toward the bottom); ours is flat, seen from straight above. It needs a projection
+   in the overlay's line shader (`wts-render`).
+2. Mini-map, middle and bottom middle: stock paints the junction and the road the truck stands on
+   yellow (driven), as a filled shape; ours is grey everywhere (no discovery state, no prefab
+   shapes).
+3. Mini-map, bottom middle and bottom right: ours draws a junction's lane curves as bands, so side
+   streets show as a loop and stubs under the main road that stock does not draw there.
+4. Mini-map, top middle and right of the junction: stock has the interstate shield "15" and a
+   photo-spot icon; ours has no icons.
+5. Panel, top right: stock has the rest bar and hours ("14 h" by day, "1 h" at night); ours is
+   empty there (no fatigue).
 6. Above the panel: stock has the money and job bars; ours has none (other widgets, not built).
-7. Truck arrow: ours is larger and has a wider white rim.
-8. Clock, top middle: same place and font; ours reads 10:00, stock 10:01 (ours does not take the
-   game's time).
-9. Speed, limit sign "55", zoom key "F5" and magnifier: same place, size and font.
+7. Speed box, top left, by day: stock's box is clearly lighter than the panel; ours is hard to see
+   over a bright scene. At night the two match.
+8. Truck arrow, middle: stock's arrow and its halo are flattened by the tilt (the halo is an
+   ellipse); ours has a round halo and a taller arrow.
+9. Clock, top middle: same place and font. By day stock reads 10:01 and runs; ours stands at 1:00 pm
+   because the light is fixed without `--time`.
+10. Same in both: panel size and place, map rectangle, speed, unit, limit sign "55", zoom key "F5"
+    and magnifier, road color, the width of the five-lane road, the arrow's place.
 
 Tachometer (bottom left)
-1. Bottom row: stock has turn-signal arrows and fuel icons beside the fuel bar; ours has the bar
-   only.
-2. Dial ring and marks: stock's grey ring and marks are clearly visible; ours are faint.
-3. Needle: stock's engine is off (needle at the start of the dial); ours idles at 600 rpm, so the
-   needle sits at "5". The two cannot be compared in this pair.
-4. Dial numbers 5, 10, 15, 20, the speed, "mph" and "N": same place, size and font.
+1. Needle: stock's engine is off (needle at 0); ours idles near 600 rpm. The angle cannot be
+   compared in these pairs.
+2. Fuel bar, bottom middle: stock lights 6 of 11 marks (the tank's level); ours lights all.
+3. Low beam lamp, bottom left: lit green in our night picture; the stock picture has the lights
+   off, so the lit look has no stock picture to compare with.
+4. Same in both: ring, the five marks, numbers 0 to 20, speed, "mph", gear "N", turn arrows, beam
+   icons, pump icon.
+
+Lamp bar (right of the tachometer): the parking brake lamp is drawn; no stock picture has it on, so
+it is not compared.
 
 Ours also has the key help box at the top left, which stock does not.
 
-World map (`out/ui/world_map.png`), no stock picture taken: no terrain or country background, one
-color and width for every road, no shields, no route; city names sit at the middle of the city's
-map items, which is 4 km north of Barstow's streets; panning and zooming were not exercised by
-the scripted run.
+World map, ours only (`out/ui/world_map_near.png` at Barstow, 12 m per unit;
+`out/ui/world_map_far.png` moved 60 km east and 40 km north, 150 m per unit). No stock picture was
+taken. Defects: no terrain or country background; one grey and one width class for every road; no
+shields; no route; a city's name sits at the middle of its map items, which is 4 km north of
+Barstow's streets; in the far view names cover roads in the east where cities are dense.
 
-### Cab gauges: not done
+### Cab gauges
 
-The needles and lamps of the cab are bones of the interior's `animated_model`, moved by `.pma`
-clips named in `/def/vehicle/truck/<truck>/interior/animations.sui` (`oil_pressure_anim` with its
-`_min` and `_max`, `blinker_anim`, `parking_stick_anim` and so on). The engine does not read
-skinned models or `.pma` clips yet (`truck_model.rs` notes the model as not drawn), so the cab
-shows empty gauge holes. That reader and a skinned draw path come first.
+Done 2026-12-05 for the speedometer, tachometer, brake gauge and parking brake; the other dials
+show fixed placeholders. See "Cab instruments" in `docs/truck-model.md`.
 
 ## Sources
 
 - SCS modding wiki, "Documentation/Engine/Units" (SII syntax) and "Documentation/Engine/Game data".
 - The header comments of the game's own `.font` files (the glyph table columns).
 - `def/map_data.sii` comments (what each color is for).
+
+## `ots worldmap`: both games on one picture (2026-12-05)
+
+`crates/wts-app/src/worldmap.rs`. A CPU picture, off the frame loop, from the two lane-graph
+caches (`wts-nav build` must have run for each game), the City items, `/def/city*.sii`,
+`/def/country*.sii`, the road color of `/def/map_data.sii` and the letters of `/font/normal.font`
+(every glyph, sampled on the CPU from the distance-field atlases).
+
+```
+ots worldmap --out run/teaser/worldmap_geo_7680.png                                   # 7680 x 3479
+ots worldmap --out run/teaser/worldmap_geo_reddit_3840x2160.png --width 3840 --height 2160
+ots worldmap --layout side --out run/teaser/worldmap_side_7680.png                    # 7680 x 4896
+ots worldmap --layout side --out run/teaser/worldmap_side_reddit_3840x2160.png --width 3840 --height 2160
+```
+
+Other flags: `--ats DIR`, `--ets2 DIR`, `--proj conic` (geo layout on a Lambert cone centered on
+40 W, not looked at yet), `--caption-at FX,FY`, `--no-caption`, `--fit-report` (error of every
+reference city). Each run writes its report beside the picture as `.txt`.
+
+Layout `geo` places each game by latitude and longitude. Each game's map is fitted as a Lambert
+conformal conic projection with one searched tangent parallel plus a scale, turn and shift solved
+by least squares from reference cities (48 for ATS, 80 for ETS2; coordinates in the source file):
+
+| Grid | Tangent parallel | Scale | Turn | Cities | Error rms | Worst |
+|---|---|---|---|---|---|---|
+| ATS | 39.00 N | 1:19.70 | +0.25 deg | 48 | 21.0 mi | 60.4 mi (San Antonio) |
+| ETS2 main | 51.75 N | 1:19.69 | +0.29 deg | 67 | 12.2 mi | 29.3 mi (Bucuresti) |
+| ETS2 United Kingdom | same cone | 1:14.74 | -0.17 deg | 8 | 3.7 mi | 5.2 mi (Newcastle) |
+| ETS2 Iceland | same cone | 1:19.18 | +0.57 deg | 5 | 10.6 mi | 17.4 mi (Reykjavik) |
+
+Errors are real miles: how far the game puts a city from where the fit expects it. The United
+Kingdom would be 105 mi rms off on the main grid, which is why it has its own; Iceland would be
+17 mi off, so its own grid changes little.
+
+Layout `side` draws both maps in game metres at one scale (48.0 m a pixel at 7680 wide) with an
+ocean gap of a fifth of the wider map.
+
+Counts on the owner's installs: ATS 162,990 road items, 65,783 junction prefabs, 15,654 km of
+road centerline, 290 cities, 21 of 21 states in the files have a city. ETS2 142,532 road items,
+54,579 junction prefabs, 12,734 km, 344 cities, 124 ferry and train links, 34 of 36 countries
+have a city; Spain and Portugal are defined but have no city on this install's map and stay
+blank. Render time at 7680 wide: 2.8 s in all (load 0.4 s, roads 1.4 s, land and borders 0.3 s,
+png 0.5 s).
+
+What the data does not hold, and what the picture does about it:
+- No coastline and no border lines are in the files we read. Land is a tint that reaches about
+  65 real miles (geo) from the nearest road; a border is drawn where the nearest road changes
+  country or state. Both are right where a road crosses and approximate elsewhere.
+- Road class is our guess from lanes, divider and speed limit (highway, main, local), not the
+  game's own map class.
+
+Faults seen in the pictures (positions in `worldmap_geo_reddit_3840x2160.png`):
+1. Two thirds of the geo picture is empty ocean (x 1050-2350); the maps are small in it.
+2. Ferry and train links are straight dashed chords and cross land: Iceland to Denmark and
+   Scotland (x 2530-3100, y 540-850), the Baltic fan (x 3150-3500, y 700-900), Adriatic and
+   Aegean (x 3200-3500, y 1150-1500).
+3. Land edge is a rounded halo, not a coast: the Baltic, Adriatic and English Channel are partly
+   filled; unroaded areas inland show as water holes (Nevada x 420, y 1420; Utah x 1080, y 1130
+   in the 7680 picture's crop; northern Sweden).
+4. Borders wander between roads (US state lines are not straight).
+5. Country and state names sit under the roads and are partly covered (Deutschland, Österreich,
+   Italia, Colorado, Arizona). Not written at all where too wide: Bosna i Hercegovina, España,
+   Lëtzebuerg, Црна Гора (7680); also Magyarország, Nederland, Slovenija (3840).
+6. City names with no free place, dot only: Duisburg, Manchester (7680); plus Beaumont,
+   Cernavodă, Eindhoven, Kassel, Oakland, Osnabrück, Пирдоп (3840). Names overlap roads
+   everywhere; in the Ruhr and Benelux they crowd each other.
+7. Highway, main and local roads differ little in the picture: most roads read as one bright
+   weight.
+8. Country names are in the game's native spelling and script (Ελληνική Δημοκρατία, България);
+   city names likewise.
+9. No road numbers, no stock background picture, no scale bar, no graticule labels.
+
+### Sea links between the two games and a routed trip (2026-12-05)
+
+`worldmap.rs` holds four sea links of our own (neither game has them), each an ATS port city
+and an ETS2 port city: New Orleans - Brest (3,912 nautical miles on the globe), Galveston -
+Southampton (4,192), Port Fourchon - Reykjavik (3,298), Houston - Le Havre (4,271). They are
+drawn as dashed great circles (straight lines in the side layout) with a ring on each port.
+
+`--route FROM,TO` (an ATS and an ETS2 city token; default `los_angeles,berlin`; `--no-route`
+turns it off) plans a trip across them: a lane-graph route to each ATS port, one from each ETS2
+port, and the link with the least real distance (road at each game's scale plus the sea) wins.
+It is drawn in the color of the game's navigation line. Default trip: Los Angeles to Houston,
+135.7 km of game road (84 mi), Houston - Le Havre by sea, Le Havre to Berlin 62.5 km (39 mi);
+the eight road routes take 86 ms in all.
+
+This is a planner and a picture only. `ots play` cannot board these links: it loads one game's
+world, and a port is the city's place, not a harbor item.
+
+Faults: the Houston and Galveston great circles leave over land (Louisiana and Arkansas, x
+1040-1250, y 2350-2900 in the 7680 geo picture) and arrive across southern England and Brittany;
+the trip line is thin beside the roads at 3840; the caption line of the trip is the smallest
+text on the picture.
+
+### Coastlines from Natural Earth (2026-12-05)
+
+The games' files hold no coast, so the picture reads one from outside them: Natural Earth 1:10m
+land and lake polygons (public domain, naturalearthdata.com; GeoJSON from
+`github.com/nvkelso/natural-earth-vector`, files `ne_10m_land.geojson` and
+`ne_10m_lakes.geojson`). They are not game data and are not in the repo; `--coast DIR` says where
+they are (default `A:/dev/cache/natural-earth`), `--no-coast` or a missing file falls back to the
+road reach alone and the report says so. 6,837 land and 1,090 lake polygons (lakes under a fifth
+of a degree across are left out) cost 0.2 s at 7680 wide; the whole picture takes 2.7 s.
+
+How it is drawn: real land with no game roads near it is a dim shade, game land (the lighter
+shade, within the road reach) stops at the coast, lakes are cut out, and the coast gets a thin
+line. A road that sits off the coast keeps a sleeve of land about 5 pixels wide. In the geo
+layout the coast is placed by latitude and longitude. In the side layout each game's fitted
+projection carries the coast into its own map (the United Kingdom, Ireland and Iceland through
+their own zones) and fades out across the half of the gap that faces the other game.
+
+This replaces fault 3 above (no more filled Baltic, Adriatic or Channel) and makes fault 2 mostly
+right: ferry lines now cross open water. Faults seen with the coast on (positions in the
+3840 x 2160 pictures):
+1. Geo: three sea links cross land. Houston - Le Havre and Galveston - Southampton run over the
+   eastern US and Newfoundland (x 900-1750, y 950-1650); Port Fourchon - Reykjavik crosses
+   Labrador and the tip of Greenland (x 1500-2000, y 650-1100). They are great circles between
+   city positions, not shipping lanes.
+2. Geo: where the fit is off, roads sit in the sea in a sleeve of land: the Louisiana coast south
+   of New Orleans (x 900-940, y 1680-1710), the Norwegian coast (x 3100-3300, y 380-700), Greek
+   islands (x 3450-3560, y 1400-1530).
+3. Side: Ireland is drawn through the United Kingdom's zone and has no roads; North Africa shows
+   under Europe (y 1900-2160) and Mexico and Canada around the US as dim land, so the two maps
+   no longer read as two separate sheets.
+4. Side: the coast fades to water in the gap (x 1800-1950); Greenland is cut off there.
+5. Small lakes in Canada and Finland show as specks of coast line (geo x 300-1100, y 150-700).
+6. The game compresses seas (the Channel, the Kattegat), so in the side layout Great Britain
+   sits closer to France than its coast shape suggests; coast lines of the two zones do not
+   overlap in the picture but the gap between them is not to scale.
+
+### Poster look (2026-12-05)
+
+`--poster` draws the same data with fewer, heavier marks so the picture still reads when shown
+small: highways 1.4 times wider with a soft light around them, local roads fainter, names only
+for the 24 largest cities of each game plus the trip's ends and the sea-link ports (at twice the
+size), small dots for the other cities, no country or state names, a title almost twice as
+large, a thicker trip line with a glow, larger port rings, fainter borders and grid, and no
+lakes under 0.6 degrees. 2.6 s at 3840 x 2160.
+
+```
+ots worldmap --poster --out run/teaser/worldmap_poster_3840x2160.png --width 3840 --height 2160
+ots worldmap --poster --out run/teaser/worldmap_poster_7680.png
+```
+
+Faults seen (positions in the 3840 x 2160 picture):
+1. The trip and two sea links still cross the eastern US and Newfoundland (x 800-1750,
+   y 950-1650); the Reykjavik link crosses Labrador and the tip of Greenland.
+2. Houston and Galveston port rings touch (x 795-810, y 1690-1700) and Galveston has no name;
+   nine other large cities have a dot and no name where names would collide (Amsterdam,
+   Brussel, București, Colorado Springs, Fort Worth, Kansas City, Oklahoma City,
+   Санкт-Петербург, София).
+3. In the Ruhr, Benelux and the US Midwest the highway glow merges into one bright patch
+   (x 3050-3250, y 950-1100; x 750-950, y 1250-1450).
+4. The maps still fill under half of the width; the Atlantic takes the middle third.
+5. In-game ferry lines are faint next to the heavier roads (Iceland to Denmark, the Baltic).
+6. The caption's trip line gives road distance in game miles (84 mi, 39 mi) next to real
+   nautical miles, which reads as a mismatch.
+
+### Designs: maps close together, large type (2026-12-05)
+
+The owner found the geo poster's text too small and the two lands too far apart. `--design`
+draws a whole look instead: both maps side by side at one in-game scale with a gap of 6% of the
+wider map, poster-weight roads, names for the 9 largest cities of each game plus the trip's ends
+and the ports at three times the old size, and a band of type across the bottom quarter (title
+165 px tall at 3840 x 2160, three figures on the right). Height defaults to 16:9.
+
+```
+ots worldmap --design close --out run/teaser/design_close_3840x2160.png --width 3840   # dark map with coast
+ots worldmap --design night --out run/teaser/design_night_3840x2160.png --width 3840   # roads as lights on black, no land
+ots worldmap --design paper --out run/teaser/design_paper_3840x2160.png --width 3840   # light map, dark roads, red trip
+```
+
+Land with no game roads now fades out 2.5 to 6 road-reaches from the maps in every side-by-side
+picture, so the two sheets do not meet in a seam. 1.8 to 2.3 s each.
+
+Faults seen (positions in the 3840 x 2160 pictures):
+1. A faint vertical edge remains between the two maps' faded land at x 1900-1930, y 100-750
+   (close and paper).
+2. City names sit on roads and on the trip line: Houston, Le Havre, Berlin, Los Angeles and
+   Phoenix cover part of the red line; London and Southampton sit over the Channel ferries.
+3. Galveston's name sits directly under Houston's and reads as one label (x 1550-1790, y 1130-1250).
+4. Night: Great Britain and northern Scandinavia nearly vanish, because they have few roads we
+   class as highways; in-game ferry lines are barely visible.
+5. Paper: highway knots in the Ruhr, Benelux and around Dallas clot into black patches.
+6. Names are in the game's own spelling (Санкт-Петербург, București, Wien, Roma).
+7. The trip line of the caption still mixes game miles of road with real nautical miles.
+8. The maps are not placed by geography here: Europe sits level with the US and Iceland floats
+   above the gap.
+
+### Logo, icon and typeface (2026-12-05)
+
+`ots logo --out DIR` (`crates/wts-app/src/logo.rs`) draws the project's mark by code: a map pin
+with a road running to the horizon inside its head, amber on near-black. The shapes are defined
+once in a unit square and written as SVG (`ots_icon.svg`, `ots_mark.svg`) and as PNGs sampled
+4 x 4 per pixel (icon at 1024, 256, 64 and 32; the bare mark at 1024 with alpha; a lockup with
+the name on dark and on light). Nothing in it comes from the games.
+
+The typeface is Barlow and Barlow Condensed (The Barlow Project Authors, SIL Open Font License
+1.1; files and license in `crates/wts-app/assets/fonts/`), drawn after California road signs
+and plates, rasterized with `fontdue`. The designs use it for the band and for city names; a
+name with letters the face lacks (Cyrillic) falls back to the game's font.
+
+The band of every `--design` now reads: icon, OPEN TRUCK SIM, "ETS2 and ATS together in one
+world, on a new engine", "Better performance. More features.", and an IN PROGRESS NOW tag. The
+road count, city count and trip text are gone from the picture (they stay in the report file).
+
+Faults seen (positions in `design_close_3840x2160.png`):
+1. The right half of the band is empty apart from the tag (x 2300-3200, y 1700-2100).
+2. Санкт-Петербург is set in the game's font, lighter and wider than the other names (x 2950-3370, y 520-560).
+3. City names still cover the trip line at Houston, Le Havre, Berlin and Phoenix, and Hamburg
+   touches Berlin (x 2500-2720, y 800-900).
+4. The descenders of the claim line come within 20 px of the line under it (x 520-2290, y 1960-1990).
+5. At 32 px the road in the icon is a pale wedge; the dashes do not show.
+6. Paper: the tag and claim use a darker amber than the icon beside them.
+7. The lockup SVGs hold the mark only; the name is not in them as outlines.

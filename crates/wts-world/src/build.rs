@@ -807,6 +807,8 @@ pub(crate) struct Gathered {
     pub(crate) builds: Vec<Built>,
     pub(crate) stats: Stats,
     pub(crate) missing: HashSet<String>,
+    /// The small plants of a sector build (see `detail.rs`); empty for a whole-area build.
+    pub(crate) detail: crate::detail::DetailSet,
 }
 
 /// Box of a cooked model (`min`, `max`), by `.pmd` path.
@@ -1123,6 +1125,17 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         stats.vegetation += plants;
         mesh
     });
+    // A streamed sector keeps the list of its plants; the app draws the ones near the camera.
+    let detail = match region {
+        Region::Sector { x0, z0 } => {
+            wts_trace::zone!("world detail vegetation");
+            let defs = crate::detail::DetailDefs::load(vfs);
+            let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
+            crate::detail::sector_plants(vfs, &defs, ground, &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
+        }
+        _ => Default::default(),
+    };
+    clock.mark(&mut stage_ms, "detail");
     stats.stage_ms = stage_ms;
     stats.roads = road_builds.iter().flatten().count();
     stats.terrain_strips = terrains.len();
@@ -1147,7 +1160,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .filter(|(b, name)| !b.is_empty() && keep(name))
         .map(|(b, _)| b)
         .collect();
-    Gathered { wants, builds, stats, missing }
+    Gathered { wants, builds, stats, missing, detail }
 }
 
 /// Builds the scene for `area` from loaded sectors.
@@ -1160,7 +1173,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Load
 pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area, plant_cap: usize) -> Scene {
     wts_trace::zone!("world build");
     let ground = crate::sidewalk::GroundDefs::load(vfs);
-    let Gathered { wants, builds, stats, mut missing } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)), plant_cap, &PieceMemo::default());
+    let Gathered { wants, builds, stats, mut missing, .. } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)), plant_cap, &PieceMemo::default());
     let mut scene = Scene { stats, ..Default::default() };
     // Every model once, cooked or read from the cache, in parallel.
     let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
