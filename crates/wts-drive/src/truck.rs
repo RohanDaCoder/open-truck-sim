@@ -81,23 +81,30 @@ pub enum SteeringMode {
 /// means the spec does not cover it at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
-    /// Share of `tank_size` on board. 6.7 gives 0.832 kg a liter `[code]`; the fill is ours.
+    /// Share of `tank_size` on board. 6.7 gives 0.832 kg a liter `[code]`. 0.72 is the bench truck's
+    /// fill as the mass spec reads it from stock's parked spring travel (`mass-and-centre` 5, `[measured]`).
     pub fuel_fraction: f32,
     /// `g_truck_stability`. 6.7, section 9 row 19 `[inferred]`: default 0.5.
     pub truck_stability: f32,
     /// `g_suspension_stiffness`. 6.2 `[code]`: default 1.
     pub suspension_stiffness: f32,
-    /// Ground friction, longitudinal and lateral: static, then kinetic. 5.2, section 9 row 10
-    /// `[inferred]` gives 0.9 and 0.75. The longitudinal pair is fitted: 0.8 kinetic is stock's
-    /// deceleration at the end of a stop with every wheel locked (`brake_full`, `abs-0`); 0.57 static
-    /// is where the rear wheels start to lock as they do in stock's cold stops (`brake_full` and
-    /// `brake_half`, `default-cold-a` and `default-cold-b`).
+    /// Ground friction, longitudinal then lateral: static (`pt_static_friction`), then kinetic
+    /// (`pt_dynamic_friction`). The compiled defaults every paved `game_substance` of
+    /// `/material/material.db` uses (`tire-slip` 1 `[code]`, `[data]`): 0.9 and 0.85, 0.75 and 0.79.
     pub mu_static: [f32; 2],
     pub mu_kinetic: [f32; 2],
-    /// Longitudinal static friction of the steered wheels. Fitted: in stock's full stop the front
-    /// wheels never slip more than 2 % while each rear wheel locks every 0.27 s (wheel speeds of
-    /// `brake_full`, recorded with `drive --wheels`); 1.1 keeps ours from locking the fronts.
-    pub mu_static_steered: f32,
+    /// The one tuning value for a stock behavior the specs do not explain (`tire-slip` 7 and 8.1):
+    /// a stock tire that rolls carries 1.2 to 1.4 times its spring load along the wheel without
+    /// breaking away, and breaks away by 1.7, while a sliding tire follows the law as read (0.9 static).
+    /// Up to this ratio of bristle force over load a tire that has not broken away is treated as having
+    /// no longitudinal slip (its bristle is a plain spring); past it the tire slides by the spec's law
+    /// until its bristle carries less than the kinetic coefficient. At or under the static coefficient
+    /// (0.9) it is off and the tire is the spec's alone. 0 (off) is the default: solved as 5.4 writes
+    /// them, the spec's equations already keep a braked wheel rolling at 1.3 to 1.4 times its load
+    /// (the bristle damping in the wheel's own equation lets the deflection pass the friction curve),
+    /// and 1.2 to 1.7 here leaves 100 to 101 rows of 336 outside where off leaves 96
+    /// (`docs/bench-drive.md`, "Pass 4").
+    pub rolling_hold: f32,
     /// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
     pub crr_ratio: f32,
     /// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
@@ -140,13 +147,6 @@ pub struct Tuning {
     /// Share of the brake torque lost at the top brake temperature. The spec's 0.5 (5.6): the stops
     /// made on hot brakes (`brake_half` of `default-r2` and `brake-intensity-0.5`) match with it.
     pub brake_fade: f32,
-    /// Brake warming over the data file's rate (5.6: road speed times the pedal). Fitted: 1.3 puts the
-    /// half stop made right after a cold full stop on stock's curve (`brake_half`, `default-cold-a`),
-    /// with ABS and without (`abs-0`).
-    pub brake_heat: f32,
-    /// Longitudinal slip-speed friction over the spec's 0.1 (5.3). Fitted: 0.6 gives the slope of
-    /// stock's deceleration against speed with every wheel locked (`brake_full`, `abs-0`).
-    pub tire_viscous: f32,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -171,15 +171,8 @@ pub struct Tuning {
     pub trailer_stability: f32,
     /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
     pub anti_slip: bool,
-    /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin is not a body of its own here, so it changes nothing yet.
+    /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin's own springs are not simulated, so it changes nothing yet.
     pub cabin_suspension_stiffness: f32,
-    /// Where the centre of mass sits along the chassis: 0 at the model origin (6.7), 1 at the point
-    /// where the axles carry their `kerb_weight[]` at rest. 0 is the spec's. Stock's spring travel
-    /// says 1 (every wheel of the parked W900 sits 3 to 5 mm into its spring; at 0 the front would
-    /// sit 10 mm out and the rear 35 mm in), but 1 alone leaves 107 rows of 336 outside tolerance
-    /// where 0 leaves 70, because the tire constants were fitted with 0. For the tire rework: `docs/bench-drive.md`,
-    /// "Pass 3".
-    pub kerb_balance: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
 }
@@ -187,12 +180,12 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Tuning {
-            fuel_fraction: 0.5,
+            fuel_fraction: 0.72,
             truck_stability: 0.5,
             suspension_stiffness: 1.0,
-            mu_static: [0.57, 0.9],
-            mu_kinetic: [0.8, 0.75],
-            mu_static_steered: 1.1,
+            mu_static: [0.9, 0.85],
+            mu_kinetic: [0.75, 0.79],
+            rolling_hold: 0.0,
             crr_ratio: 1.0,
             wetness: 0.0,
             ambient_c: 20.0,
@@ -208,8 +201,6 @@ impl Default for Tuning {
             brake_torque: 1.0,
             brake_rise: 0.0,
             brake_fade: 0.5,
-            brake_heat: 1.3,
-            tire_viscous: 0.6,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -224,7 +215,6 @@ impl Default for Tuning {
             anti_slip: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
-            kerb_balance: 0.0,
         }
     }
 }
@@ -255,7 +245,10 @@ enum Phase {
 /// Constants worked out once from the spec and the tuning.
 #[derive(Debug, Clone, Copy)]
 struct Consts {
+    /// Chassis body: kerb weights plus fuel. This is what rests on the wheel springs.
     mass: f32,
+    /// The cabin's mass: moved by the chassis along and across it, not carried by the wheel springs.
+    cabin: f32,
     com: Vec3,
     inv_inertia: Vec3,
     drag: f32,
@@ -414,17 +407,24 @@ impl Truck {
         let ph = spec.physics;
         let e = &spec.engine;
 
-        // Mass and inertia, 6.7. The cabin is not a body of its own here, so
-        // its mass rides on the chassis (ours; 6.6 makes it a sprung body).
+        // Mass, centre of mass and inertia of the chassis body (behavior spec `mass-and-centre`
+        // 2 to 4, which replaces 6.7's centre of mass): the kerb weights plus fuel in whole 2 kg,
+        // the centre of mass where the axles carry exactly their kerb weights, at height
+        // `cog_height / 2` at the default stability setting. The cabin's mass is not part of it.
         let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
-        let fuel = if e.electric { 0.0 } else { spec.tank_liters * tuning.fuel_fraction * 0.832 };
-        let mass = spec.mass_kg + fuel + ph.cabin_mass;
+        let fuel = if e.electric { 0.0 } else { (spec.tank_liters * tuning.fuel_fraction.clamp(0.0, 1.0) * 0.832 / 2.0).round() * 2.0 };
+        let mass = spec.mass_kg + fuel;
         let t = tuning.truck_stability;
         let cog = spec.cog_height * (0.5 - k_cls * (t - 0.5));
+        let z_cg = spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0);
         let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
         let span = spec.axles.last().map_or(0.0, |x| x.z) - spec.axles.first().map_or(0.0, |x| x.z);
         let len = 1.5 * span;
-        let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
+        let inertia = Vec3::new(
+            mass / 12.0 * (len * len + 1.0) + mass * a * a + mass * z_cg * z_cg,
+            mass / 12.0 * (len * len + 6.25) + mass * z_cg * z_cg,
+            mass / 12.0 * 7.25 + mass * a * a,
+        );
 
         // Engine table, 3.1: one sample every 100 rev/min, scaled by the drivetrain loss.
         let last_point = e.curve.last().map_or(0.0, |p| p.0);
@@ -468,7 +468,8 @@ impl Truck {
         let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let c = Consts {
             mass,
-            com: Vec3::new(0.0, cog, tuning.kerb_balance * spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0)),
+            cabin: ph.cabin_mass.max(0.0),
+            com: Vec3::new(0.0, cog, z_cg),
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
             drag: spec.air_resistance.unwrap_or(ph.air_resistance),
             t_max: e.torque_nm,
@@ -486,10 +487,10 @@ impl Truck {
             wheel: WheelConsts {
                 stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
                 damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
-                viscous: [0.1 * ph.slip[0] * weather * tuning.tire_viscous, 0.1 * ph.slip[1] * weather],
+                viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
                 mu_k: tuning.mu_kinetic.map(|m| m * grip),
                 mu_s: tuning.mu_static.map(|m| m * grip),
-                mu_s_steered: tuning.mu_static_steered * grip,
+                rolling_hold: tuning.rolling_hold * grip,
                 rolling,
                 crr_ratio: tuning.crr_ratio,
                 wheel_viscous,
@@ -750,7 +751,7 @@ impl Truck {
 
     /// Chassis mass with fuel and cabin, kg.
     pub fn mass(&self) -> f32 {
-        self.c.mass
+        self.c.mass + self.c.cabin
     }
 
     /// The steering value in use, -1 left to 1 right (section 7): what the mode made of the command.
@@ -880,7 +881,7 @@ impl Truck {
     /// The gear the automatic pulls away in from rest (see `Tuning::start_accel`).
     fn start_gear(&self) -> i32 {
         let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
-        let mass = self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass);
+        let mass = self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass);
         let per_ratio = self.c.t_max * self.c.final_drive / radius / mass;
         let mut gear = 1;
         for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
@@ -1026,7 +1027,7 @@ impl Truck {
             // drive force against grade, rolling loss and drag (terms `[inferred]`).
             let force = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, 1.0, self.engine_omega) * self.ratio(n) * self.c.final_drive / radius;
             // The mass pulled is the truck's and the trailer's (ours: the spec gives the test no formula).
-            if force > (self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
+            if force > (self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
                 target = self.search(n, n_max, 0.3, f, grade, speed);
             }
         } else if rpm < down && n >= 2 && !self.launching && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
@@ -1335,8 +1336,9 @@ impl Truck {
         // Brake temperature (5.6).
         let ph = &self.spec.physics;
         let ambient = self.tuning.ambient_c;
-        // 5.6: road speed times the pedal, for all wheels alike; `brake_heat` is the fitted rate.
-        let rubbing = self.tuning.brake_heat * pose.linvel.dot(pose.fwd).abs() * pedal;
+        // 5.6 and `brake-torque` 3: road speed times the brake level before the ABS gates, for all
+        // wheels alike, at the data file's rate (4 degrees a metre at full pedal).
+        let rubbing = pose.linvel.dot(pose.fwd).abs() * pedal;
         self.brake_temp = (self.brake_temp + H * (rubbing * ph.brake_friction_warming_rate - (self.brake_temp - ambient) * ph.brake_cooling_rate))
             .clamp(ambient, ph.max_brake_temperature.max(ambient));
 
@@ -1352,15 +1354,24 @@ impl Truck {
             self.body_touched = true;
         }
 
-        // 8. Velocity, then pose, explicitly (2.3).
-        self.linvel = linvel + acc.force * (H / c.mass);
+        // 8. Velocity, then pose, explicitly (2.3). The cabin (`mass-and-centre` 5) is a second
+        // body whose weight its own springs carry without pushing back on the chassis, so it
+        // does not load the wheel springs, but the chassis has to move it along and across
+        // through the cabin joint. Ours, in place of the cabin body and joint: along its up axis
+        // the chassis moves its own mass, in the other two directions its mass plus the cabin's,
+        // with the cabin's weight down a slope added. The pull acts at the chassis centre of
+        // mass (the joint's place in the chassis was not read), so it adds no pitch or yaw torque.
+        let f_up = up * acc.force.dot(up);
+        let cabin_g = Vec3::new(0.0, -c.cabin * G, 0.0);
+        let f_flat = acc.force - f_up + cabin_g - up * cabin_g.dot(up);
+        self.linvel = linvel + f_up * (H / c.mass) + f_flat * (H / (c.mass + c.cabin));
         let local = rot.inverse() * acc.torque;
         self.angvel = angvel + rot * (local * c.inv_inertia) * H;
         // The trailer's own forces, then the fifth wheel on both bodies'
         // velocities, before either pose moves (8.3).
         if let Some(t) = self.trailer.as_mut() {
             t.substep(&self.frame_origin, view, pedal, input.parking_brake);
-            let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / c.mass, inv_inertia: c.inv_inertia };
+            let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / (c.mass + c.cabin), inv_mass_up: 1.0 / c.mass - 1.0 / (c.mass + c.cabin), inv_inertia: c.inv_inertia };
             let mut b = t.body();
             trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);
             (self.linvel, self.angvel) = (a.linvel, a.angvel);

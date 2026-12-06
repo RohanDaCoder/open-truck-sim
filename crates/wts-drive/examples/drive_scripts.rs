@@ -79,9 +79,8 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "brake_torque" => tuning.brake_torque = value,
         "brake_rise" => tuning.brake_rise = value,
         "brake_fade" => tuning.brake_fade = value,
-        "brake_heat" => tuning.brake_heat = value,
-        "tire_viscous" => tuning.tire_viscous = value,
-        "mu_static_steered" => tuning.mu_static_steered = value,
+        "rolling_hold" => tuning.rolling_hold = value,
+        "fuel_fraction" => tuning.fuel_fraction = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
         "start_accel" => tuning.start_accel = value,
@@ -90,7 +89,6 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "rolling_radius" => tuning.rolling_radius = value,
         "ambient_c" => tuning.ambient_c = value,
         "steer_sensitivity" => tuning.steer_sensitivity = value,
-        "kerb_balance" => tuning.kerb_balance = value,
         _ => return false,
     }
     true

@@ -36,11 +36,20 @@ pub(crate) struct Body {
     /// Centre of mass, physics frame.
     pub com_w: Vec3,
     pub inv_mass: f32,
+    /// Added to the inverse mass along the body's up axis: for a truck that moves its cabin
+    /// along and across but does not carry it (`Truck::substep`, step 8). 0 for a plain body.
+    pub inv_mass_up: f32,
     /// Inverse inertia about the body's own axes.
     pub inv_inertia: Vec3,
 }
 
 impl Body {
+    /// Inverse mass applied to a physics-frame impulse.
+    fn inv_m(&self, p: Vec3) -> Vec3 {
+        let up = self.rot * Vec3::Y;
+        p * self.inv_mass + up * (p.dot(up) * self.inv_mass_up)
+    }
+
     /// Inverse inertia applied to a physics-frame vector.
     fn inv_i(&self, v: Vec3) -> Vec3 {
         self.rot * ((self.rot.inverse() * v) * self.inv_inertia)
@@ -79,7 +88,7 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
     let gap = (b.com_w + rb) - (a.com_w + ra);
     let bias = gap * (PIVOT_PULL / H);
     // The pivot's effective inverse mass, column by column.
-    let k = |e: Vec3| e * (a.inv_mass + b.inv_mass) + a.inv_i(ra.cross(e)).cross(ra) + b.inv_i(rb.cross(e)).cross(rb);
+    let k = |e: Vec3| a.inv_m(e) + b.inv_m(e) +a.inv_i(ra.cross(e)).cross(ra) + b.inv_i(rb.cross(e)).cross(rb);
     let (c0, c1, c2) = (k(Vec3::X), k(Vec3::Y), k(Vec3::Z));
     let det = c0.dot(c1.cross(c2));
     let turns = angles(a.rot, b.rot);
@@ -90,9 +99,9 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
         let dv = (b.linvel + b.angvel.cross(rb)) - (a.linvel + a.angvel.cross(ra));
         let rhs = -(dv + bias);
         let p = Vec3::new(rhs.dot(c1.cross(c2)), c0.dot(rhs.cross(c2)), c0.dot(c1.cross(rhs))) / det;
-        a.linvel -= p * a.inv_mass;
+        a.linvel -= a.inv_m(p);
         a.angvel -= a.inv_i(ra.cross(p));
-        b.linvel += p * b.inv_mass;
+        b.linvel += b.inv_m(p);
         b.angvel += b.inv_i(rb.cross(p));
         // Hard stops.
         for (i, &(angle, axis)) in turns.iter().enumerate() {
@@ -302,7 +311,7 @@ impl Trailer {
     }
 
     pub fn body(&self) -> Body {
-        Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.com, inv_mass: 1.0 / self.mass, inv_inertia: self.inv_inertia }
+        Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.com, inv_mass: 1.0 / self.mass, inv_mass_up: 0.0, inv_inertia: self.inv_inertia }
     }
 
     /// Moves the pose with the velocities the joint left (2.3).
