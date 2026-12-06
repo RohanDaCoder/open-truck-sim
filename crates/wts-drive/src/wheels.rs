@@ -454,10 +454,13 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
 /// in the physics frame.
 pub(crate) fn body_ground(points: &[Vec3; 8], frame_origin: &[f64; 3], pos: Vec3, rot: Quat, view: &CollisionView) -> [Option<(Vec3, Vec3)>; 8] {
     let mut ground = [None; 8];
+    let upright = (rot * Vec3::Y).y > 0.5;
     for (i, (g, p)) in ground.iter_mut().zip(points).enumerate() {
-        // The upper corners look from only 0.3 m above: a slab or deck 1 m over the roof (an
-        // underpass ramp under side ground, Berlin 9716, -9756) is no ground the corner is sunk in.
-        let (head, reach) = if i < 4 { (1.5, 2.2) } else { (0.3, 1.0) };
+        // The upper corners of an upright body look from only 0.3 m above: a slab or deck 1 m over the
+        // roof (an underpass ramp under side ground, Berlin 9716, -9756) is no ground the corner is sunk
+        // in. Once the body leans past 60 degrees the roof can meet the ground, so they look from as far
+        // up as the lower corners and a deeply sunk corner still finds the surface.
+        let (head, reach) = if i < 4 || !upright { (1.5, 2.2) } else { (0.3, 1.0) };
         let at = pos + rot * *p + Vec3::Y * head;
         let from = [0, 1, 2].map(|k| frame_origin[k] + f64::from(at.to_array()[k]));
         *g = view.cast(from, [0.0, -1.0, 0.0], reach).map(|h| (at - Vec3::Y * h.distance, Vec3::from(h.normal)));

@@ -249,14 +249,41 @@ fn bend_curve(
     let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
     // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
     let curve = CurveRec::from_nodes(a, b);
-    let mut params_of: HashMap<(u32, u32), u32> = HashMap::new();
+    // Height offsets of the item (`height_offsets`, `initial_height_offset` in the map's curve item): the
+    // mapper's heights along the curve, on top of the curve's own. Read as a line through evenly spaced
+    // points, the first value one step in and the last at the curve's end (ours: at Duisburg -13541, -6076
+    // a 10 m wall's 21 values are the curve's own rise of up to 0.87 m with the sign turned, the last one 0,
+    // so the wall top lies level under the road it holds; without them it stood 0.8 m over the lanes). The
+    // lists do not follow our copy count (a list can be older than the item's length), so they are not
+    // tied to copies.
+    let heights = &sub.height_offsets;
+    let profiled = heights.iter().chain([&sub.initial_height_offset]).any(|h| h.abs() > 1e-4);
+    let height_at = |t: f64| -> f64 {
+        let x = t.clamp(0.0, 1.0) * heights.len() as f64;
+        let i = (x.floor() as usize).min(heights.len().saturating_sub(1));
+        let before = if i == 0 { sub.initial_height_offset } else { heights[i - 1] };
+        let after = heights.get(i).copied().unwrap_or(before);
+        f64::from(before) + f64::from(after - before) * (x - i as f64)
+    };
+    let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
     let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
     let mut k = 0usize;
     while k < copies {
         let (show, chosen) = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
         let mut put = |part: Option<u64>, at: usize, (lo, hi): (f32, f32)| {
-            let params = *params_of.entry((lo.to_bits(), hi.to_bits())).or_insert_with(|| {
-                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off: sub.start_offset, end_off: sub.end_offset, cover, curve, ..Default::default() })
+            let params = *params_of.entry((lo.to_bits(), hi.to_bits(), if profiled { at as u32 } else { 0 })).or_insert_with(|| {
+                // The up offset is linear along the whole curve, so a copy with its own heights gets its own
+                // line: through the profile at the copy's two ends, carried out to the curve's ends.
+                let (mut start_off, mut end_off) = (sub.start_offset, sub.end_offset);
+                if profiled {
+                    let t0 = at as f64 / copies as f64;
+                    let t1 = (t0 + cover).min(1.0);
+                    let (y0, y1) = (height_at(t0), height_at(t1));
+                    let slope = if t1 > t0 { (y1 - y0) / (t1 - t0) } else { 0.0 };
+                    start_off[1] += (y0 - slope * t0) as f32;
+                    end_off[1] += (y0 + slope * (1.0 - t0)) as f32;
+                }
+                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off, end_off, cover, curve, ..Default::default() })
             });
             for (i, piece) in model.pieces.iter().enumerate() {
                 let name = model.part_names[piece.part];
