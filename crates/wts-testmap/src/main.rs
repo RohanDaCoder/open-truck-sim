@@ -3,7 +3,7 @@
 //! road. Nothing it writes belongs in git.
 //!
 //! wts-testmap build --out DIR [--game DIR] [--src-map usa] [--name otstest] [--plan block|loop]
-//! wts-testmap survey [--top N]      stock sectors ranked by metres of road steeper than 5 %
+//! wts-testmap survey [--top N] [--fuel]      stock sectors ranked by metres of road steeper than 5 %
 //! wts-testmap where X Z             how one stock sector's items sit in its square
 //!
 //! File layouts come from `rw-scsmap` (community map-docs wiki, see that crate).
@@ -148,7 +148,8 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("survey") => {
             let top = take(&mut args, "--top").and_then(|t| t.parse().ok()).unwrap_or(20);
-            return survey::survey(&Vfs::open(&game)?, &src_map, top);
+            let by_fuel = args.iter().any(|a| a == "--fuel");
+            return survey::survey(&Vfs::open(&game)?, &src_map, top, by_fuel);
         }
         Some("quads") => {
             let f = |i: usize| -> Result<f64> { Ok(args.get(i).context("quads X Z R")?.parse()?) };

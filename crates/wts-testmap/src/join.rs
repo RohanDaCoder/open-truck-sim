@@ -453,7 +453,7 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
                 let to = shifted(&a, shift);
                 let points = curve(&from, &to, 0.4);
                 // The two pieces it joins are left out: its ends lie just inside them.
-                if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) {
+                if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) || inside_joined(&points, &[rects[i - 1], rect]) {
                     continue;
                 }
                 placed = Some((shift, rect, points));
@@ -469,13 +469,38 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
     // Close the loop: the gentlest curve that stays clear of the pieces in between.
     let (last, first) = (out.ends[out.ends.len() - 1].1, out.ends[0].0);
     let others = &rects[1..rects.len().max(2) - 1];
-    let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN)));
-    let found = [0.4, 0.6, 0.8, 1.0, 1.3, 1.7].into_iter().map(|h| curve(&last, &first, h)).find(|p| clear(p));
+    let joined = [rects[rects.len() - 1], rects[0]];
+    let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) && !inside_joined(points, &joined);
+    // Of the clear curves, the shortest whose tightest bend a truck takes at speed (100 m); when
+    // none has one, the curve with the widest tightest bend.
+    let cands: Vec<Vec<[f64; 3]>> = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.15, 1.3, 1.5, 1.7, 2.0, 2.2, 2.6, 3.0]
+        .into_iter()
+        .map(|h| curve(&last, &first, h))
+        .filter(|p| clear(p))
+        .collect();
+    let found = cands
+        .iter()
+        .filter(|p| min_radius(p) >= 100.0)
+        .min_by_key(|p| p.len())
+        .or_else(|| cands.iter().max_by(|a, b| min_radius(a).total_cmp(&min_radius(b))))
+        .cloned();
     out.crossed = found.is_none();
     let n = ways.len();
     out.unmatched = (0..n).filter(|&i| ways[i].1.sig != ways[(i + 1) % n].0.sig).count();
     out.closing = found.unwrap_or_else(|| curve(&last, &first, 1.0));
     Some(out)
+}
+
+/// How far from its two ends a joining road may run inside the pieces it joins, in metres. Its
+/// ends are road ends of those pieces and lie a road item's length inside their squares.
+const END_ZONE: f64 = 150.0;
+
+/// True when a joining road runs through one of the two pieces it joins away from its own ends:
+/// there it would cross that piece's roads and buildings.
+fn inside_joined(points: &[[f64; 3]], joined: &[Rect; 2]) -> bool {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let far = |p: &[f64; 3], e: &[f64; 3]| (p[0] - e[0]).hypot(p[2] - e[2]) > END_ZONE;
+    points.iter().any(|p| far(p, &first) && far(p, &last) && joined.iter().any(|r| hits(r, [p[0], p[2]], 0.0)))
 }
 
 /// Half the width of the strip kept clear along a joining road, in metres.

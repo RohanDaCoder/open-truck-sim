@@ -710,6 +710,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     fb.x,
                     fb.z
                 );
+                println!("  edges rr {} rl {} lr {} ll {} flags {:08x}", road.right_edge_right, road.right_edge_left, road.left_edge_right, road.left_edge_left, item.header.flags);
                 if let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) {
                     println!("  seed {} profiles {} x{} / {} x{} spheres {:?}", d.random_seed, road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, d.vegetation_spheres.iter().map(|s| (s.center.x, s.center.z, s.radius, s.kind)).collect::<Vec<_>>());
                     for (name, s) in [("right", &d.right), ("left", &d.left)] {

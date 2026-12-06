@@ -14,6 +14,7 @@ struct Row {
     road_m: f64,
     prefabs: usize,
     signs: usize,
+    fuel: usize,
 }
 
 fn row(vfs: &Vfs, map: &str, file: &str) -> Option<Row> {
@@ -21,7 +22,7 @@ fn row(vfs: &Vfs, map: &str, file: &str) -> Option<Row> {
     let s = Sector::parse(&vfs.read(&format!("map/{map}/{file}")).ok()?).ok()?;
     let pos: HashMap<u64, [f64; 3]> =
         s.nodes.iter().map(|n| (n.uid, [n.position[0].to_f64(), n.position[1].to_f64(), n.position[2].to_f64()])).collect();
-    let mut r = Row { stem: stem.to_string(), steep_m: 0.0, climb_m: 0.0, road_m: 0.0, prefabs: 0, signs: 0 };
+    let mut r = Row { stem: stem.to_string(), steep_m: 0.0, climb_m: 0.0, road_m: 0.0, prefabs: 0, signs: 0, fuel: 0 };
     for i in &s.items {
         match &i.data {
             ItemData::Road(road) => {
@@ -39,13 +40,14 @@ fn row(vfs: &Vfs, map: &str, file: &str) -> Option<Row> {
             }
             ItemData::Prefab(_) => r.prefabs += 1,
             ItemData::Sign(_) => r.signs += 1,
+            ItemData::FuelPump(_) => r.fuel += 1,
             _ => {}
         }
     }
     Some(r)
 }
 
-pub fn survey(vfs: &Vfs, map: &str, top: usize) -> Result<()> {
+pub fn survey(vfs: &Vfs, map: &str, top: usize, by_fuel: bool) -> Result<()> {
     let (files, _) = vfs.list(&format!("map/{map}"));
     let files: Vec<&String> = files.iter().filter(|f| f.ends_with(".base")).collect();
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
@@ -57,9 +59,14 @@ pub fn survey(vfs: &Vfs, map: &str, top: usize) -> Result<()> {
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     rows.sort_by(|a, b| b.steep_m.total_cmp(&a.steep_m));
-    println!("sector,road_m_over_5pct,climb_m,road_m,prefabs,signs");
+    if by_fuel {
+        // Truck stops outside towns: sectors with fuel pumps, fewest prefabs first.
+        rows.retain(|r| r.fuel > 0);
+        rows.sort_by_key(|r| r.prefabs);
+    }
+    println!("sector,road_m_over_5pct,climb_m,road_m,prefabs,signs,fuel_pumps");
     for r in rows.iter().take(top) {
-        println!("{},{:.0},{:.0},{:.0},{},{}", r.stem, r.steep_m, r.climb_m, r.road_m, r.prefabs, r.signs);
+        println!("{},{:.0},{:.0},{:.0},{},{},{}", r.stem, r.steep_m, r.climb_m, r.road_m, r.prefabs, r.signs, r.fuel);
     }
     Ok(())
 }
