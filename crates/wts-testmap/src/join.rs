@@ -223,6 +223,11 @@ fn connect(world: &mut MapOut, ids: &mut Ids, a: &End, b: &End, points: &[[f64; 
             d.right_edge_overrides.clear();
             d.left_variant_overrides.clear();
             d.right_variant_overrides.clear();
+            // Hand-moved terrain vertices too: on a copy they stand up as walls beside the road.
+            for side in [&mut d.left, &mut d.right] {
+                side.terrain.offsets.clear();
+                side.terrain.normals.clear();
+            }
             world.data.insert(road_ids[k], DataPayload::Road(d));
         }
         world.items.push((0, item));
@@ -323,6 +328,8 @@ pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Re
             bail!("a one-piece loop needs two different road ends");
         }
         joined.connector_roads += connect(world, &mut ids, &from, &to, points)?;
+        eprintln!("joining road {i}: {:.0} m, tightest bend radius {:.0} m", length(points), min_radius(points));
+
         joined.loop_length += length(points);
     }
     for (i, rep) in joined.reports.iter_mut().enumerate() {
@@ -537,4 +544,17 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
         world.layer.remove(uid);
     }
     gone.len()
+}
+
+/// The smallest radius of the circle through three neighbouring points, in metres.
+fn min_radius(points: &[[f64; 3]]) -> f64 {
+    points
+        .windows(3)
+        .map(|w| {
+            let (a, b, c) = ([w[0][0], w[0][2]], [w[1][0], w[1][2]], [w[2][0], w[2][2]]);
+            let (ab, bc, ca) = ((b[0] - a[0]).hypot(b[1] - a[1]), (c[0] - b[0]).hypot(c[1] - b[1]), (a[0] - c[0]).hypot(a[1] - c[1]));
+            let area2 = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+            if area2 < 1e-9 { f64::INFINITY } else { ab * bc * ca / (2.0 * area2) }
+        })
+        .fold(f64::INFINITY, f64::min)
 }
