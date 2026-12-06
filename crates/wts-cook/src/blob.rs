@@ -18,11 +18,11 @@ use wts_formats::model::Model;
 use wts_formats::texture::Format;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::mesh::{CookedMesh, GpuMeshlet, MeshInput, Submesh, Vertex, cook_mesh};
+use crate::mesh::{CookedMesh, GpuMeshlet, MeshInput, PieceExtra, Submesh, Vertex, VertexExtra, cook_mesh_ex};
 use crate::texture::CookedTexture;
 
 /// Bumped when a blob layout changes.
-pub const BLOB_VERSION: u32 = 1;
+pub const BLOB_VERSION: u32 = 2;
 pub const MESH_MAGIC: [u8; 4] = *b"WCMS";
 pub const TEXTURE_MAGIC: [u8; 4] = *b"WCTX";
 pub const MATERIAL_MAGIC: [u8; 4] = *b"WCMT";
@@ -127,6 +127,10 @@ pub struct MeshHeader {
     pub strings: Sec,
     pub material_slots: u32,
     pub part_count: u32,
+    /// One [`VertexExtra`] per vertex (colour, UV sets 1 and 2), or empty when
+    /// the model has neither. Written after every other section, so the mesh
+    /// codec carries it in the part it copies.
+    pub extras: Sec,
 }
 
 /// The model metadata a mesh blob carries next to the geometry.
@@ -184,6 +188,7 @@ pub fn mesh_blob(mesh: &CookedMesh, meta: &ModelMeta) -> Vec<u8> {
         strings: f.sec(&strings.0),
         material_slots: slots as u32,
         part_count: parts as u32,
+        extras: f.sec(if mesh.extras.len() == mesh.vertices.len() { &mesh.extras } else { &[] }),
     };
     f.finish(&h)
 }
@@ -198,7 +203,9 @@ pub fn cook_model_blob(path: &str, pmd: &[u8], pmg: &[u8]) -> anyhow::Result<Vec
         .iter()
         .map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices })
         .collect();
-    let mesh = cook_mesh(&inputs);
+    // Vertex colour and UV sets 1 and 2 go with the mesh, as `Cache::model` cooks them.
+    let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+    let mesh = cook_mesh_ex(&inputs, &extras);
     let meta = ModelMeta {
         looks: model.desc.looks.clone(),
         variants: model.desc.variants.clone(),
@@ -207,7 +214,6 @@ pub fn cook_model_blob(path: &str, pmd: &[u8], pmg: &[u8]) -> anyhow::Result<Vec
         materials: model.desc.materials.iter().map(|row| row.iter().map(|m| resolve_material(path, m)).collect()).collect(),
     };
     Ok(mesh_blob(&mesh, &meta))
-
 }
 
 /// A mesh blob read in place.
@@ -240,6 +246,10 @@ impl<'a> MeshView<'a> {
     }
     pub fn submeshes(&self) -> &'a [Submesh] {
         sec(self.b, self.header.submeshes)
+    }
+    /// Empty, or one per vertex.
+    pub fn extras(&self) -> &'a [VertexExtra] {
+        sec(self.b, self.header.extras)
     }
     pub fn looks(&self) -> &'a [u64] {
         sec(self.b, self.header.looks)
@@ -411,6 +421,22 @@ impl<'a> MaterialView<'a> {
     pub fn textures(&self) -> impl Iterator<Item = (&'a str, u64, &'a str)> + 'a {
         let me = *self;
         sec::<TextureSlot>(self.b, self.header.textures).iter().map(move |s| (me.text(s.name), s.path.hash, me.text(s.path)))
+    }
+    /// The material as [`Material::parse`] gave it to the cooker: the same
+    /// effect, textures and attributes in the same order, so everything
+    /// derived from a parsed `.mat` (class, tint, base texture) comes out
+    /// the same from the cache.
+    pub fn to_material(&self, path: &str) -> Material {
+        let values: &[f32] = sec(self.b, self.header.values);
+        Material {
+            path: path.to_string(),
+            effect: self.effect().to_string(),
+            textures: self.textures().map(|(name, _, tobj)| (name.to_string(), tobj.to_string())).collect(),
+            attributes: sec::<Attribute>(self.b, self.header.attributes)
+                .iter()
+                .map(|a| (self.text(a.name).to_string(), values.get(a.first_value as usize..(a.first_value + a.value_count) as usize).unwrap_or(&[]).to_vec()))
+                .collect(),
+        }
     }
     pub fn attribute(&self, key: &str) -> Option<&'a [f32]> {
         let values: &[f32] = sec(self.b, self.header.values);

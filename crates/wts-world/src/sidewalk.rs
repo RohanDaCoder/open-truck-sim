@@ -48,7 +48,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Built, Region, ground_uv, Instance, ModelWant, Side, basis, bend_template, dpos, dquat, terrain_mat};
+use crate::build::{Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// What this module adds to a scene.
@@ -61,6 +61,8 @@ pub(crate) struct Ground {
     pub edges: usize,
     pub corners: usize,
     pub corner_strips: usize,
+    /// Node grounds built from the descriptor outline (nodes without a corner model).
+    pub outline_strips: usize,
 }
 
 fn token(s: &str) -> u64 {
@@ -293,6 +295,90 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
     }
 }
 
+/// The level direction a prefab node's ground runs in at outline point `j`: the
+/// outline's tangent crossed with the point's stored normal, which is the
+/// surface's up vector (SCS Blender Tools writes it as the terrain point's
+/// normal in the PIP "TerrainPoints" section). Measured on stock descriptors:
+/// that side always faces away from the prefab's own road.
+pub(crate) fn outline_away(points: &[DVec3], j: usize, up: DVec3) -> DVec3 {
+    let tangent = points[(j + 1).min(points.len() - 1)] - points[j.saturating_sub(1)];
+    let away = tangent.cross(up);
+    DVec3::new(away.x, 0.0, away.z).try_normalize().unwrap_or(DVec3::X)
+}
+
+/// The ground of a prefab node that has no corner model: a grid whose rows are
+/// the points of the node's outline in the prefab descriptor
+/// (`ppd::TerrainPoint`, already in world space here as position and level
+/// outward normal) and whose columns step outward along each point's normal by
+/// the terrain profile's column widths, `size` metres in all, at the profile's
+/// heights. Vertices the author moved (`quads.offsets`, world axes relative to
+/// the prefab node `node`) replace the computed ones.
+///
+/// Sources: the outline is the descriptor's terrain point list (see
+/// `ppd::TerrainPoint` for the public layout sources); size, profile and grid
+/// are the prefab item's node terrain fields of the SCS modding wiki's map
+/// format pages. That the grid's rows are the outline points was measured on
+/// the stock maps: every stored grid has `size_y` = points - 1 and `size_x` =
+/// the profile's column count for the size (Roma: 10 points and 130 m give
+/// 12x9, 11 points and 3 m give 3x10).
+pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section, quads: &QuadInfo, node: DVec3, mats: &[String], out: &mut Built) {
+    let (Some(first), true) = (mats.first(), outline.len() >= 2 && size > 0.1) else { return };
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    let cross: Vec<(f32, f32)> = match sec.profile {
+        Some(p) => p.vertices(size as f32).into_iter().map(|(d, _)| (d, crate::terrain::height(Some(p), sec.coef, d, size as f32))).collect(),
+        None => {
+            let n = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
+            (0..=n).map(|c| (size as f32 * c as f32 / n as f32, 0.0)).collect()
+        }
+    };
+    let (along, across) = (outline.len() - 1, cross.len() - 1);
+    let stored = qx == across && qy == along;
+    let mut pts = Vec::with_capacity((along + 1) * (across + 1));
+    for (r, (p, n)) in outline.iter().enumerate() {
+        for (c, &(d, h)) in cross.iter().enumerate() {
+            let mut w = *p + *n * f64::from(d) + DVec3::Y * f64::from(h);
+            if stored && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16) {
+                let moved = node + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                // Ignore records that land far off (a different encoding).
+                if moved.distance(w) < size + 40.0 {
+                    w = moved;
+                }
+            }
+            pts.push(w);
+        }
+    }
+    // One value per vertex on painted grids, one per cell otherwise.
+    let cells: Vec<usize> = if !stored {
+        Vec::new()
+    } else if quads.quads.len() >= (qx + 1) * (qy + 1) {
+        crate::terrain::cell_materials(&quads.quads, qx, qy)
+    } else if quads.quads.len() >= qx * qy {
+        quads.quads[..qx * qy].iter().map(|q| crate::terrain::vertex_key(*q)).collect()
+    } else {
+        Vec::new()
+    };
+    for r in 0..along {
+        for c in 0..across {
+            let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
+            let batch = out.batches.entry(m.clone()).or_default();
+            let base = batch.pos.len() as u32;
+            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
+            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
+            let n = if n.y < 0.0 { -n } else { n };
+            for w in quad {
+                batch.pos.push((w - out.anchor).as_vec3().to_array());
+                batch.nrm.push(n.as_vec3().to_array());
+                batch.uv.push(ground_uv(out.anchor, w));
+            }
+            if (quad[1] - quad[0]).cross(quad[2] - quad[0]).y >= 0.0 {
+                batch.idx.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+            } else {
+                batch.idx.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+            }
+        }
+    }
+}
+
 /// Width of a corner model at its first node: how far its shown pieces reach
 /// to the right within half a metre of the node.
 fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
@@ -346,7 +432,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             continue;
         }
         let Some(DataPayload::Prefab(data)) = map.data.get(&item.header.uid) else { continue };
-        if data.corners.iter().all(|c| c.model.0 == 0 && c.variant.0 == 0) {
+        if data.corners.iter().all(|c| c.model.0 == 0 && c.variant.0 == 0) && data.node_terrain.iter().all(|t| t.terrain_size.to_f64() <= 0.1) {
             continue;
         }
         let Some(u) = defs.prefabs.get(&p.head.model.to_string()) else { continue };
@@ -396,13 +482,42 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let p = dpos(map.node(*w.p.head.node_uids.get(i)?)?);
             arms.iter().enumerate().map(|(k, a)| (k, (at + rot * a.pos).distance_squared(p))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
         };
-        for (i, c) in w.data.corners.iter().enumerate() {
+        // Ground of a node without a corner model, from the descriptor's outline (see `outline_ground`).
+        let variant = models.get(&w.pmd).and_then(Option::as_ref).map_or(0, |m| m.variant_index(w.p.head.variant.0));
+        let outline = |i: usize, k: usize, out: &mut Ground| {
+            let (Some(t), Some(quads), Some(n)) = (w.data.node_terrain.get(i), w.data.quads.get(i), desc.nodes.get(k)) else { return };
+            let size = t.terrain_size.to_f64();
+            let Some(points) = n.terrain_points.get(variant).or(n.terrain_points.first()) else { return };
+            if size <= 0.1 || points.len() < 2 {
+                return;
+            }
+            // The stored normal is the surface's up vector. The ground runs away from the prefab
+            // along the outline's tangent crossed with it (measured: on every descriptor looked at
+            // that side faces away from the prefab's own road).
+            let world: Vec<DVec3> = points.iter().map(|p| at + rot * Vec3::from(p.position).as_dvec3()).collect();
+            let line: Vec<(DVec3, DVec3)> = (0..world.len()).map(|j| (world[j], outline_away(&world, j, rot * Vec3::from(points[j].normal).as_dvec3()))).collect();
+            let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats = crate::terrain::keyed(&mats, &quads.colors);
+            let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            let node = w.p.head.node_uids.get(i).and_then(|u| map.node(*u)).map_or(line[0].0, dpos);
+            let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
+            outline_ground(&line, size, Section { profile: profile.as_ref(), coef }, quads, node, &mats, &mut built);
+            if !built.is_empty() {
+                out.builds.push(built);
+                out.outline_strips += 1;
+            }
+        };
+        for (i, c) in w.data.corners.iter().enumerate().take(w.p.head.node_uids.len()) {
+            let Some(k) = local(i) else { continue };
             if c.model.0 == 0 && c.variant.0 == 0 {
+                outline(i, k, out);
                 continue;
             }
-            let Some(k) = local(i) else { continue };
             let u = if c.model.0 != 0 { corner_defs.get(&c.model.to_string()) } else { listed_corner(w.def, k, c.variant.0, c.look.0, corner_defs, &models) };
-            let Some(u) = u else { continue };
+            let Some(u) = u else {
+                outline(i, k, out);
+                continue;
+            };
             let (Some(cpmd), Some(cppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
             let Some(Some(cdesc)) = descs.get(cppd) else {
                 out.missing.insert(format!("ppd {cppd}"));
@@ -472,6 +587,17 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_ground_runs_away_from_the_prefab() {
+        // Measured on an ETS2 fuel station: the road runs along x at z = -13.75. One outline
+        // runs towards +x at z = -2.2 and its ground lies on +z; the other runs towards -x at
+        // z = -112 and its ground lies on -z.
+        let near = [DVec3::new(-5.0, 0.0, -2.2), DVec3::new(5.0, 0.0, -2.2)];
+        assert!(outline_away(&near, 0, DVec3::Y).distance(DVec3::Z) < 1e-9);
+        let far = [DVec3::new(20.4, 0.0, -112.1), DVec3::new(-19.1, 0.0, -112.1), DVec3::new(-22.7, 0.0, -111.9)];
+        assert!(outline_away(&far, 1, DVec3::Y).z < -0.99);
+    }
 
     #[test]
     fn quarter_arc_stays_on_its_circle() {

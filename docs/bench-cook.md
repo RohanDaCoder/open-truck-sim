@@ -113,7 +113,7 @@ about 205 ms to 12 ms. The texture rows of this run are too noisy to rank (the o
 grouped textures at 297 ms against 401 ms per blob on the plain cache).
 
 The number still includes and leaves out what round 1 lists. The grouped read plan lives in
-`wts-cook` (`store::read_plan`) and the bench; the engine's own loader does not use it yet.
+`wts-cook` (`store::read_plan`) and the bench; the engine's loader uses it since 2026-12-05 for materials, models and textures (`Store::read_many`; numbers in `docs/bench-load.md`).
 
 ### Exact textures
 

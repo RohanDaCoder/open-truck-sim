@@ -1,0 +1,651 @@
+//! The truck sound that works today: synthesized loops driven by the truck's
+//! state, with a few real one-shot samples from the player's install where a
+//! sample can be picked by its name alone.
+//!
+//! Nothing in this file comes from the game. The loops are sums of sine waves
+//! and filtered noise made at start-up:
+//!
+//! | Layer | What it is | Follows |
+//! |---|---|---|
+//! | engine, light load | firing frequency and 9 soft overtones | rpm (pitch), load (level down) |
+//! | engine, full load | 40 strong overtones | rpm, load (level up): the brightness |
+//! | idle roughness | one pulse per firing, each cylinder and each firing a little different | strongest at idle, fades by 1,100 rev/min |
+//! | turbo whine | a 2 kHz whistle with a slow beat and hiss | boost (pitch and level) |
+//! | exhaust brake | 30 flat overtones of the firing frequency | `engine_brake`, rpm |
+//! | tires | band noise 120 Hz to 1.8 kHz | speed, surface |
+//! | wind | low noise | speed squared |
+//! | horn, blinker, gear clunk, air hiss, parking brake | short synthesized sounds | their events |
+//!
+//! The engine fires `cylinders / 2` times per turn (four-stroke), so the
+//! loops are made at [`REF_RPM`] where every partial is a whole number of Hz
+//! and a one-second loop has no seam. Playing a loop at pitch `rpm / REF_RPM`
+//! puts its firing frequency where the engine's is.
+//!
+//! In the cab every loop is swapped for a low-passed, quieter copy (the
+//! mixer has no filters yet, so the copies are made at start-up; their
+//! corner moves with the pitch). The swap is a 0.12 s crossfade.
+//!
+//! Real samples ([`RealSamples`]) are decoded on a loader thread and replace
+//! the synthesized one-shots from the moment they arrive.
+
+use std::sync::{Arc, OnceLock};
+
+use crate::decode;
+use crate::fsb5::{Fsb5, bank_fsb5};
+use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
+use crate::truck_sound::{Surface, TruckSound, TruckSoundState, TurnSignal};
+
+/// Frames per second of every synthesized sound.
+pub const RATE: u32 = 48_000;
+/// Engine speed the engine loops are made at: 20 turns a second.
+pub const REF_RPM: f32 = 1200.0;
+/// Blinker period, seconds (about 85 flashes a minute).
+pub const BLINK_SECONDS: f32 = 0.7;
+
+const MPH: f32 = 2.236_936;
+
+/// A deterministic stream of numbers in 0..1, so the loops are the same every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// -1..1.
+    fn signed(&mut self) -> f32 {
+        self.next() * 2.0 - 1.0
+    }
+}
+
+/// A second-order filter (the "Audio EQ Cookbook" forms).
+#[derive(Clone, Copy)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+}
+
+impl Biquad {
+    fn lowpass(hz: f32, q: f32) -> Biquad {
+        let w = std::f32::consts::TAU * hz / RATE as f32;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Biquad { b: [(1.0 - cos) * 0.5 / a0, (1.0 - cos) / a0, (1.0 - cos) * 0.5 / a0], a: [-2.0 * cos / a0, (1.0 - alpha) / a0] }
+    }
+
+    fn highpass(hz: f32, q: f32) -> Biquad {
+        let w = std::f32::consts::TAU * hz / RATE as f32;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Biquad { b: [(1.0 + cos) * 0.5 / a0, -(1.0 + cos) / a0, (1.0 + cos) * 0.5 / a0], a: [-2.0 * cos / a0, (1.0 - alpha) / a0] }
+    }
+
+    /// Filters `x` in place. With `looped` the filter first runs once over the
+    /// whole of `x` to settle, so the result still loops without a seam.
+    fn run(&self, x: &mut [f32], looped: bool) {
+        let (mut z1, mut z2) = (0.0f32, 0.0f32);
+        let mut step = |s: f32| {
+            let y = self.b[0] * s + z1;
+            z1 = self.b[1] * s - self.a[0] * y + z2;
+            z2 = self.b[2] * s - self.a[1] * y;
+            y
+        };
+        if looped {
+            for s in x.iter() {
+                step(*s);
+            }
+        }
+        for s in x.iter_mut() {
+            *s = step(*s);
+        }
+    }
+}
+
+fn normalize(data: &mut [f32], peak: f32) {
+    let top = data.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-9);
+    for s in data {
+        *s *= peak / top;
+    }
+}
+
+fn sound(data: Vec<f32>) -> Arc<Sound> {
+    Arc::new(Sound::new(RATE, 1, data))
+}
+
+/// `seconds` of sine waves at whole-number frequencies: it loops without a
+/// seam. `partials` are (Hz, amplitude, phase in turns).
+fn sines(partials: &[(u32, f32, f32)], seconds: u32) -> Vec<f32> {
+    let mut data = vec![0.0f32; (RATE * seconds) as usize];
+    for &(hz, amp, phase) in partials {
+        let w = std::f64::consts::TAU * f64::from(hz) / f64::from(RATE);
+        let p = f64::from(phase) * std::f64::consts::TAU;
+        for (i, s) in data.iter_mut().enumerate() {
+            *s += amp * (w * i as f64 + p).sin() as f32;
+        }
+    }
+    data
+}
+
+/// `seconds` of white noise through `filters`, with its end faded into its
+/// start (equal power, 50 ms) so that it loops.
+fn noise_loop(rng: &mut Rng, seconds: f32, filters: &[Biquad]) -> Vec<f32> {
+    let len = (RATE as f32 * seconds) as usize;
+    let fade = RATE as usize / 20;
+    let mut x: Vec<f32> = (0..len + fade).map(|_| rng.signed()).collect();
+    for f in filters {
+        f.run(&mut x, false);
+    }
+    // The first 50 ms also hold the filters' start-up; they are faded in.
+    for i in 0..fade {
+        let t = i as f32 / fade as f32;
+        x[i] = x[i] * t.sqrt() + x[len + i] * (1.0 - t).sqrt();
+    }
+    x.truncate(len);
+    x
+}
+
+/// A low-passed copy of a loop.
+fn muffled(loop_: &Arc<Sound>, hz: f32) -> Arc<Sound> {
+    let mut data = loop_.data.to_vec();
+    Biquad::lowpass(hz, 0.7).run(&mut data, true);
+    sound(data)
+}
+
+// Indices into `SynthBank::loops`: outside copy, then the cab's copy.
+const LOW: usize = 0;
+const HIGH: usize = 2;
+const ROUGH: usize = 4;
+const JAKE: usize = 6;
+const TIRE: usize = 8;
+const WIND: usize = 10;
+const TURBO: usize = 12;
+const LOOPS: usize = 13;
+
+/// Every synthesized sound. Made once, shared by every [`SynthTruck`].
+pub struct SynthBank {
+    pub cylinders: u32,
+    loops: [Arc<Sound>; LOOPS],
+    clunk: Arc<Sound>,
+    hiss: Arc<Sound>,
+    parking: Arc<Sound>,
+    blinker: Arc<Sound>,
+    horn: Arc<Sound>,
+}
+
+impl SynthBank {
+    /// Firings per engine turn of a four-stroke engine.
+    pub fn firings_per_turn(cylinders: u32) -> f32 {
+        cylinders.max(1) as f32 * 0.5
+    }
+
+    /// Builds the loops for an engine of `cylinders` (6 for the trucks' inline sixes).
+    pub fn new(cylinders: u32) -> SynthBank {
+        let cylinders = cylinders.clamp(1, 16);
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        // At 1200 rev/min: 20 turns a second, half that per cylinder.
+        let fire = 10 * cylinders;
+
+        // Light load: the firing note and soft overtones.
+        let low: Vec<_> = (1..=10u32).map(|n| (fire * n, 1.0 / (n * n) as f32, rng.next())).collect();
+        // Full load: many strong overtones, and a little between them.
+        let mut high: Vec<_> = (1..=40u32).map(|n| (fire * n, 1.0 / (n as f32).powf(1.1) * if n == 1 { 1.6 } else { 1.0 }, rng.next())).collect();
+        high.extend((1..=5u32).map(|n| (fire * n + fire / 2, 0.05, rng.next())));
+        // Exhaust brake: a flat, harsh row of overtones.
+        let jake: Vec<_> = (1..=30u32).map(|n| (fire * n, 1.0 / (n as f32).powf(0.6) * if n == 1 { 1.5 } else { 1.0 }, rng.next())).collect();
+        let mut low = sines(&low, 1);
+        let mut high = sines(&high, 1);
+        let mut jake = sines(&jake, 1);
+        normalize(&mut low, 0.5);
+        normalize(&mut high, 0.5);
+        normalize(&mut jake, 0.5);
+
+        // Idle roughness: four seconds of firings. Each cylinder has its own
+        // strength and each firing varies a little more, which is what puts
+        // energy between the firing overtones and makes an idle lumpy.
+        let rough = {
+            let seconds = 4u32;
+            let len = (RATE * seconds) as usize;
+            let mut data = vec![0.0f32; len];
+            let per_cylinder: Vec<f32> = (0..cylinders).map(|_| 1.0 + 0.22 * rng.signed()).collect();
+            let ring = std::f32::consts::TAU * (fire * 2) as f32 / RATE as f32;
+            let pulse = RATE as usize * 3 / 100;
+            for k in 0..fire * seconds {
+                let amp = per_cylinder[(k % cylinders) as usize] * (1.0 + 0.3 * rng.signed());
+                let at = (u64::from(k) * u64::from(RATE) / u64::from(fire)) as usize;
+                for j in 0..pulse {
+                    let t = j as f32;
+                    data[(at + j) % len] += amp * (-t / (0.006 * RATE as f32)).exp() * (ring * t).sin();
+                }
+            }
+            normalize(&mut data, 0.5);
+            data
+        };
+
+        // Turbo: a whistle with a 13 Hz beat, and hiss above 3 kHz.
+        let turbo = {
+            let mut data = sines(&[(2000, 1.0, 0.0), (2013, 0.3, 0.3), (4000, 0.25, 0.6)], 1);
+            let hiss = noise_loop(&mut rng, 1.0, &[Biquad::highpass(3000.0, 0.7)]);
+            for (s, h) in data.iter_mut().zip(&hiss) {
+                *s += 0.35 * h;
+            }
+            normalize(&mut data, 0.5);
+            data
+        };
+        let mut tire = noise_loop(&mut rng, 3.0, &[Biquad::highpass(120.0, 0.7), Biquad::lowpass(1800.0, 0.7)]);
+        normalize(&mut tire, 0.5);
+        let mut wind = noise_loop(&mut rng, 4.0, &[Biquad::highpass(60.0, 0.7), Biquad::lowpass(900.0, 0.5), Biquad::lowpass(2500.0, 0.7)]);
+        normalize(&mut wind, 0.5);
+
+        let (low, high, rough, jake, tire, wind) = (sound(low), sound(high), sound(rough), sound(jake), sound(tire), sound(wind));
+        let loops = [
+            low.clone(),
+            muffled(&low, 500.0),
+            high.clone(),
+            muffled(&high, 500.0),
+            rough.clone(),
+            muffled(&rough, 500.0),
+            jake.clone(),
+            muffled(&jake, 500.0),
+            tire.clone(),
+            muffled(&tire, 400.0),
+            wind.clone(),
+            muffled(&wind, 600.0),
+            sound(turbo),
+        ];
+
+        // One-shots.
+        let burst = |rng: &mut Rng, seconds: f32, decay: f32, hz: f32| -> Vec<f32> {
+            let mut x: Vec<f32> = (0..(RATE as f32 * seconds) as usize).map(|_| rng.signed()).collect();
+            Biquad::highpass(hz, 0.7).run(&mut x, false);
+            for (i, s) in x.iter_mut().enumerate() {
+                let t = i as f32 / RATE as f32;
+                *s *= (t / 0.004).min(1.0) * (-t / decay).exp() * ((seconds - t) / 0.02).clamp(0.0, 1.0);
+            }
+            x
+        };
+        let thump = |rng: &mut Rng, seconds: f32| -> Vec<f32> {
+            let mut x: Vec<f32> = (0..(RATE as f32 * seconds) as usize)
+                .map(|i| {
+                    let t = i as f32 / RATE as f32;
+                    (std::f32::consts::TAU * 95.0 * t).sin() * (-t / 0.03).exp() + 0.4 * rng.signed() * (-t / 0.004).exp()
+                })
+                .collect();
+            Biquad::lowpass(1800.0, 0.7).run(&mut x, false);
+            x
+        };
+        let mut clunk = thump(&mut rng, 0.16);
+        normalize(&mut clunk, 0.5);
+        let mut hiss = burst(&mut rng, 0.45, 0.11, 2500.0);
+        normalize(&mut hiss, 0.5);
+        // Parking brake: the valve's clunk, then a longer rush of air.
+        let mut parking = burst(&mut rng, 0.9, 0.25, 1800.0);
+        normalize(&mut parking, 0.4);
+        for (p, c) in parking.iter_mut().zip(&clunk) {
+            *p += c;
+        }
+        normalize(&mut parking, 0.5);
+        // Blinker: a tick, and a lower tock half a period later.
+        let blinker = {
+            let mut data = vec![0.0f32; (RATE as f32 * BLINK_SECONDS) as usize];
+            for (at, hz) in [(0usize, 2400.0f32), (data.len() / 2, 1700.0)] {
+                for j in 0..RATE as usize / 50 {
+                    let t = j as f32 / RATE as f32;
+                    data[at + j] += (std::f32::consts::TAU * hz * t).sin() * (-t / 0.0015).exp();
+                }
+            }
+            normalize(&mut data, 0.5);
+            data
+        };
+        // Horn: two notes a major third apart, each with 12 overtones.
+        let horn = {
+            let mut partials = Vec::new();
+            for base in [311u32, 392] {
+                partials.extend((1..=12u32).map(|n| (base * n, 1.0 / (n as f32).powf(0.8), rng.next())));
+            }
+            let mut data = sines(&partials, 1);
+            normalize(&mut data, 0.5);
+            data
+        };
+        SynthBank { cylinders, loops, clunk: sound(clunk), hiss: sound(hiss), parking: sound(parking), blinker: sound(blinker), horn: sound(horn) }
+    }
+}
+
+/// A real sample and the gain that brings its peak to the level the
+/// synthesized one-shot it replaces has.
+pub type Sample = (Arc<Sound>, f32);
+
+/// One-shot samples decoded from the player's own install at run time. Any
+/// of them may be missing; the synthesized sound plays then.
+#[derive(Default)]
+pub struct RealSamples {
+    /// `air_brake_1` .. `air_brake_7` of `sound/truck/effects.bank`.
+    pub air: Vec<Sample>,
+    /// `gear_air_1` .. `gear_air_3` of the same bank.
+    pub gear: Vec<Sample>,
+    /// `handbrake_1` of the truck's own bank.
+    pub parking: Option<Sample>,
+    /// `blinker_on` and `blinker_off` of `sound/truck/interior_blinkers.bank`, laid into one loop.
+    pub blinker: Option<Sample>,
+    /// The first sample named `*horn*` in the bank `sound/truck/default/horn_default.soundref` points at.
+    pub horn: Option<Sample>,
+    /// One line for the log: what was found where.
+    pub summary: String,
+}
+
+/// Every named sample of a bank that `want` accepts, decoded.
+fn bank_samples(bank: &[u8], want: &dyn Fn(&str) -> bool) -> Vec<(String, Sound)> {
+    let mut out = Vec::new();
+    for range in bank_fsb5(bank).unwrap_or_default() {
+        let image = &bank[range];
+        let Ok(fsb) = Fsb5::parse(image) else { continue };
+        for (k, s) in fsb.samples.iter().enumerate() {
+            let Some(name) = s.name.as_deref() else { continue };
+            if want(name) {
+                if let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
+                    out.push((name.to_string(), sound));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The first channel of a sound.
+fn mono(s: &Sound) -> Vec<f32> {
+    s.data.iter().step_by(s.channels as usize).copied().collect()
+}
+
+fn leveled(s: Sound, peak: f32) -> Sample {
+    let top = s.data.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-4);
+    (Arc::new(s), (peak / top).min(4.0))
+}
+
+impl RealSamples {
+    /// Reads and decodes what can be found. `read` returns a file of the
+    /// game's archives by path (no leading slash), or `None`. `truck_bank` is
+    /// the truck's own bank, for example `sound/truck/kenworth_w900.bank`.
+    /// Slow (file reads, Vorbis decoding): call it on a loader thread.
+    pub fn load(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str) -> RealSamples {
+        let mut r = RealSamples::default();
+        let mut found: Vec<String> = Vec::new();
+        let mut missing: Vec<&str> = Vec::new();
+        if let Some(bank) = read("sound/truck/effects.bank") {
+            let numbered = |name: &str, stem: &str, max: u32| name.strip_prefix(stem).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=max).contains(&n));
+            r.air = bank_samples(&bank, &|n| numbered(n, "air_brake_", 7)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
+            r.gear = bank_samples(&bank, &|n| numbered(n, "gear_air_", 3)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
+        }
+        for (list, name) in [(&r.air, "air release"), (&r.gear, "gear change")] {
+            if list.is_empty() {
+                missing.push(name);
+            } else {
+                found.push(format!("{name} ({} samples, effects.bank)", list.len()));
+            }
+        }
+        match read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == "handbrake_1").pop()) {
+            Some((_, s)) => {
+                r.parking = Some(leveled(s, 0.5));
+                found.push(format!("parking brake (handbrake_1, {})", truck_bank.rsplit('/').next().unwrap_or(truck_bank)));
+            }
+            None => missing.push("parking brake"),
+        }
+        let ticks = read("sound/truck/interior_blinkers.bank").map(|b| bank_samples(&b, &|n| n == "blinker_on" || n == "blinker_off")).unwrap_or_default();
+        match (ticks.iter().find(|t| t.0 == "blinker_on"), ticks.iter().find(|t| t.0 == "blinker_off")) {
+            (Some((_, on)), Some((_, off))) if on.rate == off.rate => {
+                let mut data = vec![0.0f32; (on.rate as f32 * BLINK_SECONDS) as usize];
+                let half = data.len() / 2;
+                for (at, tick) in [(0, mono(on)), (half, mono(off))] {
+                    for (d, s) in data[at..at + half].iter_mut().zip(&tick) {
+                        *d += s;
+                    }
+                }
+                r.blinker = Some(leveled(Sound::new(on.rate, 1, data), 0.5));
+                found.push("turn signal (blinker_on, blinker_off, interior_blinkers.bank)".into());
+            }
+            _ => missing.push("turn signal"),
+        }
+        // The horn's bank is named by its .soundref: source="/path.bank#event".
+        let horn_bank = read("sound/truck/default/horn_default.soundref").and_then(|b| {
+            let text = String::from_utf8_lossy(&b).into_owned();
+            let rest = text.split("source=\"").nth(1)?;
+            Some(rest.split(['#', '"']).next()?.trim_start_matches('/').to_string())
+        });
+        match horn_bank.as_deref().and_then(|p| Some((p, read(p)?))).and_then(|(p, b)| Some((p, bank_samples(&b, &|n| n.contains("horn")).into_iter().next()?))) {
+            Some((path, (name, s))) => {
+                r.horn = Some(leveled(s, 0.5));
+                found.push(format!("horn ({name}, {})", path.rsplit('/').next().unwrap_or(path)));
+            }
+            None => missing.push("horn"),
+        }
+        r.summary = format!("real samples: {}; synthesized instead: {}", if found.is_empty() { "none".into() } else { found.join(", ") }, if missing.is_empty() { "nothing".into() } else { missing.join(", ") });
+        r
+    }
+}
+
+/// How many one-shots played from real samples and from the synthesizer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ShotCounts {
+    pub real: u32,
+    pub synth: u32,
+}
+
+/// The synthesized truck. See the module text for what each layer follows.
+pub struct SynthTruck {
+    bank: Arc<SynthBank>,
+    real: Arc<OnceLock<RealSamples>>,
+    voices: Option<[VoiceId; LOOPS]>,
+    sent: [(f32, f32); LOOPS],
+    blinker: Option<VoiceId>,
+    horn: Option<VoiceId>,
+    /// Followers of the state: engine load, cab (0 outside, 1 inside), turbo speed.
+    load: f32,
+    cab: f32,
+    spool: f32,
+    started: bool,
+    last_gear: i32,
+    last_parking: bool,
+    /// Highest brake pressure since the pedal went down, and seconds since the last hiss.
+    brake_peak: f32,
+    since_hiss: f32,
+    variant: usize,
+    pub shots: ShotCounts,
+}
+
+impl SynthTruck {
+    /// `real` is filled by a loader thread whenever it is done (or never).
+    pub fn new(bank: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> SynthTruck {
+        SynthTruck {
+            bank,
+            real,
+            voices: None,
+            sent: [(-1.0, -1.0); LOOPS],
+            blinker: None,
+            horn: None,
+            load: 0.0,
+            cab: 0.0,
+            spool: 0.0,
+            started: false,
+            last_gear: 0,
+            last_parking: false,
+            brake_peak: 0.0,
+            since_hiss: 10.0,
+            variant: 0,
+            shots: ShotCounts::default(),
+        }
+    }
+
+    /// A level that differs between the cab and outside.
+    fn seat(&self, outside: f32, inside: f32) -> f32 {
+        outside + (inside - outside) * self.cab
+    }
+
+    fn shot(&mut self, audio: &mut Handle, real: Option<Sample>, synth: &Arc<Sound>, gain: f32) {
+        let (sound, level) = match &real {
+            Some((s, g)) => {
+                self.shots.real += 1;
+                (s, *g)
+            }
+            None => {
+                self.shots.synth += 1;
+                (synth, 1.0)
+            }
+        };
+        audio.play(sound, VoiceParams { gain: gain * level, ..VoiceParams::default() }, false);
+    }
+
+    fn air_hiss(&mut self, audio: &mut Handle, gain: f32) {
+        self.variant = self.variant.wrapping_add(1);
+        let real = self.real.get().and_then(|r| if r.air.is_empty() { None } else { Some(r.air[self.variant % r.air.len()].clone()) });
+        let hiss = self.bank.hiss.clone();
+        self.shot(audio, real, &hiss, gain * self.seat(1.0, 0.45));
+        self.since_hiss = 0.0;
+    }
+}
+
+impl TruckSound for SynthTruck {
+    fn name(&self) -> &'static str {
+        "synth"
+    }
+
+    fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32) {
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
+        let toward = |tau: f32| 1.0 - (-dt / tau).exp();
+        let rpm = if s.rpm.is_finite() { s.rpm.clamp(0.0, 4000.0) } else { 0.0 };
+        let load_now = s.engine_load.clamp(0.0, 1.0);
+        let cab_now = f32::from(u8::from(s.in_cab));
+        if !self.started {
+            self.started = true;
+            (self.load, self.cab) = (load_now, cab_now);
+            (self.last_gear, self.last_parking) = (s.gear, s.parking_brake);
+        }
+        // The pedal moves faster than an engine's sound does.
+        self.load += (load_now - self.load) * toward(0.15);
+        self.cab += (cab_now - self.cab) * toward(0.12);
+        let boost = if s.turbo >= 0.0 { s.turbo.min(1.0) } else { self.load * ((rpm - 900.0) / 800.0).clamp(0.0, 1.0) };
+        self.spool += (boost - self.spool) * toward(if boost > self.spool { 0.7 } else { 0.35 });
+        self.since_hiss += dt;
+
+        // ---- the loops
+        let running = if s.engine_on { (rpm / 300.0).min(1.0) } else { 0.0 };
+        let pitch = (rpm / REF_RPM).max(0.05);
+        // Louder as it turns faster.
+        let level = (0.35 + 0.65 * rpm / 2000.0).min(1.2) * running;
+        let mph = s.speed.abs() * MPH;
+        let (tire_level, tire_pitch) = match s.surface {
+            Surface::Asphalt => (1.0, 1.0),
+            Surface::Gravel => (1.6, 0.75),
+            Surface::Grass => (0.7, 0.6),
+            Surface::Rumble => (2.2, 0.5),
+        };
+        let jake = s.engine_brake.clamp(0.0, 1.0) * ((rpm - 800.0) / 400.0).clamp(0.0, 1.0) * running;
+        // (gain outside, gain in the cab, pitch) per layer.
+        let layers = [
+            (LOW, 0.55 * level * (1.0 - 0.6 * self.load), 0.85, pitch),
+            (HIGH, 0.75 * level * self.load, 0.85, pitch),
+            (ROUGH, 0.30 * running * ((1100.0 - rpm) / 450.0).clamp(0.12, 1.0) * (1.0 - 0.5 * self.load), 0.85, pitch),
+            (JAKE, 0.7 * jake, 0.8, pitch),
+            (TIRE, 0.3 * (mph / 65.0).min(1.5) * tire_level, 0.6, (0.6 + mph / 100.0) * tire_pitch),
+            (WIND, 0.25 * (mph / 70.0).powi(2).min(1.5), 0.5, 0.8 + mph / 150.0),
+        ];
+        let mut want = [(0.0f32, 1.0f32); LOOPS];
+        for (at, gain, cab_level, pitch) in layers {
+            want[at] = (gain * (1.0 - self.cab), pitch);
+            want[at + 1] = (gain * cab_level * self.cab, pitch);
+        }
+        want[TURBO] = (0.10 * self.spool * self.spool * running * self.seat(1.0, 0.35), 0.5 + 1.5 * self.spool * (rpm / 1800.0).min(1.3));
+        let params = |(gain, pitch): (f32, f32)| VoiceParams { gain, pitch, ..VoiceParams::default() };
+        match self.voices {
+            None => {
+                // All or nothing: the loops start together or the next update tries again.
+                if audio.free_voices() >= LOOPS + 8 {
+                    let mut ids = [None; LOOPS];
+                    for (k, id) in ids.iter_mut().enumerate() {
+                        *id = audio.play(&self.bank.loops[k], params(want[k]), true);
+                    }
+                    if ids.iter().all(Option::is_some) {
+                        self.voices = Some(ids.map(|id| id.expect("checked")));
+                        self.sent = want;
+                    } else {
+                        for id in ids.into_iter().flatten() {
+                            audio.stop(id, 0.0).ok();
+                        }
+                    }
+                }
+            }
+            Some(ids) => {
+                for k in 0..LOOPS {
+                    if want[k] != self.sent[k] && audio.set(ids[k], params(want[k])).is_ok() {
+                        self.sent[k] = want[k];
+                    }
+                }
+            }
+        }
+
+        // ---- events
+        if s.gear != self.last_gear {
+            self.last_gear = s.gear;
+            self.variant = self.variant.wrapping_add(1);
+            let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
+            let clunk = self.bank.clunk.clone();
+            self.shot(audio, real, &clunk, 0.5 * self.seat(0.6, 1.0));
+        }
+        if s.parking_brake != self.last_parking {
+            self.last_parking = s.parking_brake;
+            let real = self.real.get().and_then(|r| r.parking.clone());
+            let parking = self.bank.parking.clone();
+            self.shot(audio, real, &parking, 0.7 * self.seat(0.5, 1.0));
+        }
+        // The service brake lets its air go when the pedal comes up.
+        let brake = s.brake.clamp(0.0, 1.0);
+        self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
+        let released = brake <= 0.05 && self.brake_peak >= 0.25;
+        if (released || s.air_release) && self.since_hiss > 0.4 {
+            let gain = if s.air_release { 0.8 } else { 0.35 + 0.45 * self.brake_peak };
+            self.air_hiss(audio, gain * s.air_pressure.clamp(0.0, 1.0));
+        }
+        if brake <= 0.05 {
+            self.brake_peak = 0.0;
+        }
+
+        // ---- held sounds
+        let blink_gain = self.seat(0.05, 0.5);
+        match (s.turn_signal != TurnSignal::Off, self.blinker) {
+            (true, None) => {
+                let (sound, level) = self.real.get().and_then(|r| r.blinker.clone()).unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
+                self.blinker = audio.play(&sound, VoiceParams { gain: blink_gain * level, ..VoiceParams::default() }, true);
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.01).ok();
+                self.blinker = None;
+            }
+            _ => {}
+        }
+        match (s.horn, self.horn) {
+            (true, None) => {
+                let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
+                self.horn = audio.play(&sound, VoiceParams { gain: 0.8 * level * self.seat(1.0, 0.5), ..VoiceParams::default() }, true);
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.06).ok();
+                self.horn = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn report(&self) -> String {
+        format!("one-shots played: {} from real samples, {} synthesized", self.shots.real, self.shots.synth)
+    }
+
+    fn stop(&mut self, audio: &mut Handle) {
+        for id in self.voices.take().into_iter().flatten().chain(self.blinker.take()).chain(self.horn.take()) {
+            audio.stop(id, 0.05).ok();
+        }
+        self.sent = [(-1.0, -1.0); LOOPS];
+    }
+}

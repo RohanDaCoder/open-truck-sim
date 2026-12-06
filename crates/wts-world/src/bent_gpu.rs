@@ -81,6 +81,10 @@ pub struct GpuBentGroup {
     pub center: [f32; 3],
     /// Every bent vertex of the group is within this of `center`.
     pub radius: f32,
+    /// The package draw this group stands for (into `SectorPackage::draws`). Groups come in
+    /// that order, so a renderer can keep the package's draw order: where two coplanar
+    /// layers tie in depth, the later draw wins, the same one as on the CPU path.
+    pub draw: u32,
 }
 
 /// The copies of one piece in one group.
@@ -167,7 +171,7 @@ impl SectorPackage {
         let mut reach_first: Vec<usize> = Vec::new();
         // Pieces of the group being walked: piece, copies, next list entry.
         let mut used: Vec<(u32, u32, u32)> = Vec::new();
-        for d in &self.draws {
+        for (di, d) in self.draws.iter().enumerate() {
             let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else { continue };
             let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else { continue };
             if !out.on_gpu[mi] {
@@ -214,8 +218,15 @@ impl SectorPackage {
                     r.mid.distance(mid) + r.reach + cross(&b.params[s.params as usize], &info[s.piece as usize])
                 })
                 .fold(0.0f32, f32::max);
+            // The sphere the CPU path measures from the bent vertices, when the package
+            // carries it: the same LOD steps and size cut at the same distances. Without
+            // it, the hull's sphere (larger: finer LODs further out than the CPU path).
+            let (center, radius) = match b.bounds.get(d.submesh as usize) {
+                Some(s) => ((DVec3::from(b.anchor) - origin).as_vec3() + Vec3::new(s[0], s[1], s[2]), s[3]),
+                None => (Vec3::from(m.center) + mid, radius + 0.01),
+            };
             let group = out.groups.len() as u32;
-            out.groups.push(GpuBentGroup { mesh, material: d.material, center: (Vec3::from(m.center) + mid).to_array(), radius: radius + 0.01 });
+            out.groups.push(GpuBentGroup { mesh, material: d.material, center: center.to_array(), radius, draw: di as u32 });
             // LOD steps of the whole submesh, the rule of `BentMesh::expand`:
             // a LOD is kept while it is at least a fifth smaller than the one before.
             let size = |l: usize| -> u64 { used.iter().map(|u| (&info[u.0 as usize], u.1)).map(|(p, n)| u64::from(p.lods[l.min(p.lod_count as usize - 1)].index_count) * u64::from(n)).sum() };
@@ -420,8 +431,9 @@ mod tests {
         let n = segments.len() as u32;
         let mut pkg = SectorPackage::default();
         pkg.origin = origin;
-        pkg.meshes = vec![StoredMesh::Bent(BentMesh { anchor, params, segments, submeshes: vec![n] })];
         pkg.pieces = vec![Arc::new(piece())];
+        let mesh = BentMesh { anchor, params, segments, submeshes: vec![n], bounds: Vec::new() };
+        pkg.meshes = vec![StoredMesh::Bent(BentMesh { bounds: mesh.measure(&pkg.pieces), ..mesh })];
         pkg.materials = vec!["/m.mat".into()];
         pkg.instances = vec![SectorInstance { local: [2000.0, 0.0, 2000.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }];
         pkg.draws = vec![SectorDraw { mesh: 0, submesh: 0, instance: 0, material: 0 }];
@@ -464,9 +476,15 @@ mod tests {
             // 32-bit against 64-bit, 2.3 km from the mesh center: a fifth of a millimetre at most.
             assert!(worst < 3e-4, "position off by {worst} m (kind {})", p.kind);
             assert!(worst_n < 1e-4, "normal off by {worst_n}");
-            // The group's sphere holds every bent vertex, and is not wildly larger than the curve.
-            assert!(far <= f64::from(group.radius), "{far} > {}", group.radius);
-            assert!(group.radius < 80.0, "{}", group.radius);
+            // The group's sphere is the one `expand` measures (the CPU path's draw sphere:
+            // instance at the anchor plus the submesh's middle), so it holds every vertex
+            // of the 32-bit bend to within the difference of the two bends.
+            let mut cpu = CookedMesh::default();
+            pkg.decode_mesh(0, &mut cpu);
+            let s = cpu.submeshes[0];
+            let at = (DVec3::new(-102_000.0, 0.0, 14_000.0) - DVec3::from(pkg.origin)).as_vec3() + Vec3::from(s.center);
+            assert_eq!((group.center, group.radius), (at.to_array(), s.radius));
+            assert!(far <= f64::from(group.radius) + 3e-4, "{far} > {}", group.radius);
         }
     }
 

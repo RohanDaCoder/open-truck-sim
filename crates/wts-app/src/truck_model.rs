@@ -33,7 +33,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use glam::{Mat3, Quat, Vec3};
 use wts_cook::blob::{path_hash, resolve_material};
-use wts_cook::mesh::{MeshInput, PieceExtra, cook_mesh_ex};
+use wts_cook::mesh::{MeshInput, PieceExtra, Vertex, cook_mesh_ex};
 use wts_cook::{CookedMesh, CookedTexture};
 use wts_drive::TruckSpec;
 use wts_formats::defs::units;
@@ -43,8 +43,9 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::scene::material_info;
-use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedTexture};
+use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::scene::{effect_kind, material_info};
+use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
 use super::{TruckDraw, WheelDraw};
 
@@ -89,6 +90,8 @@ struct Cooked {
     materials: Vec<Vec<String>>,
     locators: Vec<Locator>,
     triangles: usize,
+    /// Vertices of the mesh when its extras follow them, else 0.
+    extras: u32,
 }
 
 fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
@@ -97,10 +100,20 @@ fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
     let model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
     let inputs: Vec<MeshInput<'_>> = model.pieces.iter().map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices }).collect();
     let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
-    let mesh = cook_mesh_ex(&inputs, &extras);
+    let mut mesh = cook_mesh_ex(&inputs, &extras);
+    // The vertex extras (colour, UV sets 1 and 2) go after the vertices in the same array,
+    // word for word, the way `wts_render::scene::assemble` lays out a world mesh; the draws
+    // then carry the vertex count as the extras offset (`SharedChunk::draw_extras`).
+    let mut extra_offset = 0;
+    if !mesh.vertices.is_empty() && mesh.extras.len() == mesh.vertices.len() {
+        extra_offset = mesh.vertices.len() as u32;
+        let e = std::mem::take(&mut mesh.extras);
+        mesh.vertices.extend(e.iter().map(|x| Vertex { pos: [f32::from_bits(u32::from_le_bytes(x.color)), x.uv1[0], x.uv1[1]], normal: x.uv2[0].to_bits(), uv: [x.uv2[1], f32::from_bits(x.spare)] }));
+    }
     let abs = format!("/{}", pmd.trim_start_matches('/'));
     Ok(Cooked {
         triangles: model.pieces.iter().map(|p| p.indices.len() / 3).sum(),
+        extras: extra_offset,
         mesh: Arc::new(mesh),
         looks: model.desc.looks.clone(),
         variants: model.desc.variants.clone(),
@@ -167,6 +180,8 @@ fn frame(l: &Locator) -> (Vec3, Quat) {
 /// One model at one place: the chunk instance and its draws.
 struct Placed {
     mesh: u32,
+    /// The mesh's extras offset (`Cooked::extras`).
+    extras: u32,
     pos: Vec3,
     rot: Quat,
     when: When,
@@ -281,18 +296,69 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let mut materials: Vec<SharedMaterial> = Vec::new();
     let mut material_at: HashMap<String, u32> = HashMap::new();
     let mut texture_of: Vec<Option<String>> = Vec::new();
+    // The second layer of each material (`oclu`, lamp mask), a `.tobj` path.
+    let mut mask_of: Vec<Option<String>> = Vec::new();
     let mut effects: BTreeMap<String, u32> = BTreeMap::new();
     let mut material = |path: &str| -> u32 {
         if let Some(i) = material_at.get(path) {
             return *i;
         }
         let info = material_info(vfs, path);
-        let effect = Material::load(vfs, path).map(|m| m.effect).unwrap_or_else(|_| "(unreadable)".into());
-        let painted = effect.contains("truckpaint");
+        let file = Material::load(vfs, path).ok();
+        let effect = file.as_ref().map_or_else(|| "(unreadable)".into(), |m| m.effect.clone());
+        let has = |part: &str| effect.split('.').any(|p| p == part);
+        let (glass, painted, lamp) = (has("glass"), has("truckpaint"), has("lamp"));
         let tint = if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        // What the effect needs beyond `dif.spec` (docs/materials.md sections 3.4, 4.7, 4.17,
+        // 4.18 and 4.19; names and attributes from SCS Blender Tools `eut2/*/__init__.py`
+        // and the SCS modding wiki's "Supported shaders" page).
+        let attr = |keys: &[&str]| keys.iter().find_map(|k| file.as_ref().and_then(|m| m.attribute(k)));
+        let three = |keys: &[&str], d: [f32; 3]| attr(keys).filter(|v| v.len() >= 3).map_or(d, |v| [v[0], v[1], v[2]]);
+        let one = |keys: &[&str], d: f32| attr(keys).and_then(|v| v.first().copied()).unwrap_or(d);
+        let (base_kind, slots) = effect_kind(&effect);
+        let (kind, second) = if glass {
+            (FX_GLASS, None)
+        } else if painted {
+            (FX_PAINT, None)
+        } else if lamp {
+            (FX_LAMP, Some("texture_mask"))
+        } else if base_kind == FX_OCLU {
+            (FX_OCLU, Some(slots[0]))
+        } else {
+            (FX_DIF, None)
+        };
+        let mut k = [0u32; 3];
+        if glass || painted || effect.contains(".add.env") {
+            let mut flags = ENV_ON;
+            if has("nofresnel") {
+                flags |= ENV_NOFRESNEL;
+            }
+            if glass || painted {
+                flags |= ENV_SCHLICK;
+            }
+            if painted || has("weight") {
+                flags |= ENV_WEIGHT;
+            }
+            let mut env = three(&["env_factor"], [1.0; 3]);
+            let mut fresnel = attr(&["fresnel"]).filter(|v| v.len() >= 2).map_or([0.2, 0.9], |v| [v[0], v[1]]);
+            if glass {
+                env = env.map(|e| e * 0.5);
+                fresnel[0] = attr(&["fresnel"]).and_then(|v| v.first().copied()).unwrap_or(0.07);
+            }
+            if painted {
+                fresnel[0] = 0.025;
+            }
+            let t = three(&["glass_tint_color", "tint"], [1.0; 3]);
+            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], one(&["glass_tint_opacity", "tint_opacity"], 0.0)]);
+        }
+        // Glass, paint and lamps have a highlight though their names carry no `spec` part.
+        let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
+        let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
         *effects.entry(effect).or_default() += 1;
-        let key = path_hash(&if painted { format!("{path}#paint{paint:?}") } else { path.to_string() });
-        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading: Default::default() });
+        // The truck's own copy: the same file in a streamed sector is read without these extras.
+        let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
+        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading });
+        mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
         materials.len() as u32 - 1
@@ -339,7 +405,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                             // Front wheel parts go on the axles the chassis names `wheel_f_*`.
                             let is_front = locators.iter().any(|(n, l)| n.starts_with("wheel_f_") && (l.0.z - a.z).abs() < 0.02);
                             if is_front == *front {
-                                placed.push(Placed { mesh, pos, rot, when: When::Always, draws: draws_of(side, &mut material), wheel: Some(wheel), steering: false });
+                                placed.push(Placed { mesh, extras: c.extras, pos, rot, when: When::Always, draws: draws_of(side, &mut material), wheel: Some(wheel), steering: false });
                                 triangles[0] += c.triangles / 2;
                             }
                             wheel += 1;
@@ -370,7 +436,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                             }
                         }
                     }
-                    placed.push(Placed { mesh, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
+                    placed.push(Placed { mesh, extras: c.extras, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
                     triangles[which] += c.triangles;
                 }
             }
@@ -390,7 +456,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     drop(material);
 
     // ---- textures, read on the jobs
-    let mut tobjs: Vec<String> = texture_of.iter().flatten().cloned().collect();
+    let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).flatten().cloned().collect();
     tobjs.sort();
     tobjs.dedup();
     let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| texture(vfs, t));
@@ -405,8 +471,13 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
         }
     }
-    for (m, t) in materials.iter_mut().zip(&texture_of) {
+    for ((m, t), mask) in materials.iter_mut().zip(&texture_of).zip(&mask_of) {
         m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
+        m.shading.layers[0] = mask.as_deref().and_then(|t| textures.get(t)).cloned();
+        // An `oclu` material whose occlusion map will not load draws its base alone.
+        if m.shading.layers[0].is_none() && m.shading.kind == FX_OCLU {
+            m.shading.kind = FX_DIF;
+        }
     }
 
     // ---- the chunk
@@ -424,7 +495,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         let basis = Mat3::from_quat(p.rot);
         let i = chunk.instance(p.pos.to_array(), basis.to_cols_array_2d());
         for &(submesh, material) in &p.draws {
-            draws += usize::from(chunk.draw(p.mesh, submesh, i, material));
+            draws += usize::from(chunk.draw_extras(p.mesh, submesh, i, material, p.extras));
         }
         match (p.wheel, p.when) {
             _ if p.steering => out.steering_wheel = Some((i as usize, p.pos, basis)),

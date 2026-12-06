@@ -123,6 +123,7 @@ Keyboard                         Gamepad
   P             parking brake
   R             reset: back on the nearest lane
   F12           save a picture to the shots folder
+  L             lights: parking lights and low beam
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
@@ -412,6 +413,8 @@ struct App {
     quit: bool,
     reset: bool,
     shot: bool,
+    /// Parking lights and low beam (key L).
+    lights: bool,
     resized: bool,
 }
 
@@ -440,6 +443,8 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
+                        PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
                 }
@@ -611,6 +616,7 @@ fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2
 pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
+        print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
         return Ok(());
     }
     os::raise_frame_thread();
@@ -626,11 +632,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         bail!("--view takes 0..4");
     }
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
+    let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if script { 60.0 } else { f64::INFINITY });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
     let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(300));
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-v3".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
@@ -664,13 +671,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     ground.world.set_known(builder.sectors());
     let loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
     let assets = Arc::new(Assets {
-        vfs: vfs.clone(),
         store: Store::open(&store_index)?,
         materials: Mutex::new(Default::default()),
-        textures: Mutex::new(Default::default()),
-        models: Mutex::new(Default::default()),
+        textures: Default::default(),
+        models: Default::default(),
         missing_models: AtomicU32::new(0),
         missing_textures: AtomicU32::new(0),
+        missing_materials: AtomicU32::new(0),
         // Play draws the CPU-bent meshes: its collision reads the same data.
         gpu_bend: false,
         generated: Default::default(),
@@ -695,6 +702,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     };
     let (lane, heading, lane_distance) = lane_pose(&graph, spot_pos, wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?;
+
+    // ---- sound hook 3 of 4: the device (the game goes on without one), the truck's sound, the sample loader thread.
+    // Every stock truck engine is a six; the cylinder count is not in the game's data.
+    let mut sound = {
+        let vfs = vfs.clone();
+        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
+    };
+    let peak_torque = spec.engine.torque_nm.max(1.0);
 
     let view = ViewDistance::from_step(view_step);
     let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
@@ -742,7 +757,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, shot: false, resized: false };
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -751,6 +766,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let (hwnd, hinstance) = window_handles(app.window.as_ref().context("the window did not open")?)?;
     let mut presenter = Presenter::new(&f.renderer, hwnd, hinstance, size.0, size.1, vsync)?;
+    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game); // HUD hook (hud.rs): the dashboard overlay
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
         Err(e) => {
@@ -937,6 +953,24 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
+        // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
+        sound.frame(
+            &wts_audio::truck_sound::TruckSoundState {
+                rpm: cur.rpm,
+                throttle: cur.throttle,
+                engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
+                speed: cur.speed,
+                gear: cur.gear,
+                shifting: cur.flags & 1 != 0,
+                brake: cur.brake,
+                parking_brake: cur.flags & 2 != 0,
+                in_cab: view_mode == View::Interior,
+                ..Default::default()
+            },
+            app.window.as_ref().is_some_and(Window::has_focus),
+            dt as f32,
+        );
+
         lap(1, &mut part_sum, &mut part_max);
         // ---- the pose to draw: between the two latest states
         let t = (1.0 + issued as f64 + acc_us as f64 / STEP_US as f64 - done as f64).clamp(0.0, 2.0);
@@ -944,6 +978,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let pos = p0 + (p1 - p0) * t;
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
+        let lights = f32::from(u8::from(app.lights));
+        f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -988,7 +1024,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
-        if app.resized || !presenter.present(&f.renderer)? {
+        hud.frame(&mut f.renderer, presenter.extent(), &cur, dt, times.total_ms)?; // HUD hook (hud.rs)
+        if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
             presenter.resize(&f.renderer, s.width, s.height)?;
@@ -1032,15 +1069,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off);
             skip_frame = true;
         }
-        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65));
+        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
-            let name = if script { ["chase.png", "interior.png"][shots_taken.min(1) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
+            let name = if script { ["chase.png", "interior.png", "chase-brake.png"][shots_taken.min(2) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
+            hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
             shots_taken += 1;
             skip_frame = true;
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
+    sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
     // ---- the summary and the checks
     let (ticks, tick_mean_us, tick_max_us) = {
@@ -1067,7 +1106,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("window: {} frames presented, {} skipped (no free image), mode {}", presenter.presented, presenter.skipped, presenter.mode_name());
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
-    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed));
+    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
     let mut failures: Vec<String> = Vec::new();
     if script {
@@ -1099,6 +1138,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(if shots_taken > 0 { 1500 } else { 0 }));
     let Flight { mut renderer, jobs, .. } = f;
     renderer.remove_dynamic();
+    hud.finish(&mut renderer); // HUD hook (hud.rs)
     presenter.destroy(&renderer);
     drop(renderer);
     drop(app);
