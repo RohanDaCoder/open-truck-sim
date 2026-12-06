@@ -151,3 +151,16 @@ In the cab picture of the drive check (`run/coord-shots/interior.png`):
    mipmaps for the atlases (they have one level, so far boards shimmer).
 7. Not checked: night, rain, anywhere outside Barstow, ETS2, and the signs along the scripted
    route one by one (they are counted, not looked at).
+
+## The cooked store must hold the sign materials (2026-12-06 fix)
+
+`ots play` and `ots fly` take materials only from the cooked store. The store was cooked from
+`def/world` alone, and no model names a board's atlas, frame or font page, so in a streamed run
+every board material was hidden ("materials not in the store 160" at Barstow) and the boards'
+text, shields, logos and frames were not drawn there. `ots shot` and `ots parity` read the
+archives, which is why the comparison pictures above showed them.
+
+`wts-cook all` now also scans `def/sign` and `font/sign` (a `.font` names its pages on unquoted
+`image:` lines). On an existing store the run only adds what is new: 1985 materials and 1979
+textures, 12 MiB, 2.5 s for ATS. With that store the drive check prints 0 for all three counts.
+One name stays missing because the game does not ship it: `/material/sign/atlas/sign_t_offset_2.mat`.

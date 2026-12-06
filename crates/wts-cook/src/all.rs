@@ -211,6 +211,22 @@ fn quoted(text: &str, mut each: impl FnMut(&str)) {
     }
 }
 
+/// The definition folders a map needs: the world's models, and the sign
+/// boards' atlases, frames and fonts (`wts-world/src/signs.rs` draws them, and
+/// no model names their materials).
+pub const MAP_ROOTS: [&str; 3] = ["def/world", "def/sign", "font/sign"];
+
+/// The page materials of a `.font` file: its `image:` lines name them
+/// unquoted (`image:/font/sign/big_0.mat, 256, 128, ...`), as the comment
+/// header of the game's own font files lays out.
+fn font_pages(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split('#').next()?.trim().strip_prefix("image:")?.split(',').next().map(|p| p.trim().to_ascii_lowercase()))
+        .filter(|p| p.starts_with('/') && p.ends_with(".mat"))
+        .map(|p| normalize(&p))
+        .collect()
+}
+
 pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
     wts_trace::zone!("cook enumerate");
     let mut files = Vec::new();
@@ -226,7 +242,11 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
             let mut paths = Vec::new();
             let mut relative = 0;
             if let Ok(bytes) = vfs.read(f) {
-                quoted(&String::from_utf8_lossy(&bytes), |s| {
+                let text = String::from_utf8_lossy(&bytes);
+                if f.ends_with(".font") {
+                    paths.extend(font_pages(&text));
+                }
+                quoted(&text, |s| {
                     let low = s.to_ascii_lowercase();
                     if low.ends_with(".pmd") || low.ends_with(".mat") || low.ends_with(".tobj") {
                         if low.starts_with('/') { paths.push(normalize(&low)) } else { relative += 1 }
@@ -675,7 +695,7 @@ fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, mi
 
 /// Cooks everything the map definitions under `def/world` can reach.
 pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
-    cook_all_roots(vfs, opts, &["def/world".to_string()], progress)
+    cook_all_roots(vfs, opts, &MAP_ROOTS.map(str::to_string), progress)
 }
 
 /// [`cook_all`] over several definition folders (`def/vehicle` adds trucks,
@@ -894,6 +914,12 @@ pub fn texture_formats(store: &store::Store) -> BTreeMap<(String, bool, String),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_pages_are_named() {
+        let text = "# image:/drop/a.mat, 1, 1\nvert_span:50\nimage:/Font/Sign/big_0.mat,  256,  128, 0.9\nimage:rel.mat, 1\nx41, 0, 0";
+        assert_eq!(font_pages(text), ["/font/sign/big_0.mat"]);
+    }
 
     #[test]
     fn quoted_strings() {
