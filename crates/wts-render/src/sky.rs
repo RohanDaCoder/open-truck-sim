@@ -113,11 +113,43 @@ impl SkyCache {
         r.sky_texture(texture_key(path), &cooked)
     }
 
-    /// Resolves a [`SkySample`] into a [`SkyState`] ready for [`Renderer::set_sky`].
+    /// The archive paths of `s` that are not loaded yet: for a job to read with [`SkyCache::decode`].
+    pub fn missing<'a>(&self, s: &'a SkySample) -> impl Iterator<Item = &'a str> + use<'_, 'a> {
+        [&s.tex_a, &s.tex_b, &s.stars_tex].into_iter().filter_map(|p| p.as_deref()).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty() && !self.slots.contains_key(*p))
+    }
+
+    /// Reads and decodes one sky picture. Touches no renderer: safe on a job.
+    pub fn decode(vfs: &Vfs, path: &str, max_dim: u32) -> Result<Arc<CookedTexture>> {
+        Ok(Arc::new(as_it_is(&vfs.texture(path, max_dim.max(512))?)))
+    }
+
+    /// Hands a picture read by [`SkyCache::decode`] to the renderer (a failed read leaves the
+    /// path without a picture, as [`SkyCache::resolve`] does).
+    pub fn put(&mut self, r: &mut Renderer, path: &str, tex: Result<Arc<CookedTexture>>) {
+        let id = tex.and_then(|t| r.sky_texture(texture_key(path), &t)).unwrap_or_else(|e| {
+            eprintln!("sky: {path}: {e:#}");
+            NO_TEXTURE
+        });
+        self.slots.insert(path.to_string(), id);
+    }
+
+    pub fn max_dim(&self) -> u32 {
+        self.max_dim
+    }
+
+    /// Resolves a [`SkySample`] into a [`SkyState`] ready for [`Renderer::set_sky`]. Reads
+    /// what is not loaded yet on the calling thread.
     pub fn resolve(&mut self, vfs: &Vfs, r: &mut Renderer, s: &SkySample) -> SkyState {
-        let tex_a = self.slot(vfs, r, s.tex_a.as_deref());
-        let tex_b = self.slot(vfs, r, s.tex_b.as_deref());
-        let stars_tex = self.slot(vfs, r, s.stars_tex.as_deref());
+        for p in [&s.tex_a, &s.tex_b, &s.stars_tex] {
+            self.slot(vfs, r, p.as_deref());
+        }
+        self.state(s)
+    }
+
+    /// [`SkyCache::resolve`] without reading: a picture that is not loaded yet is left out.
+    pub fn state(&self, s: &SkySample) -> SkyState {
+        let id = |p: &Option<String>| p.as_deref().and_then(|p| self.slots.get(p.trim_start_matches('/')).copied()).unwrap_or(NO_TEXTURE);
+        let (tex_a, tex_b, stars_tex) = (id(&s.tex_a), id(&s.tex_b), id(&s.stars_tex));
         SkyState {
             tex_a,
             tex_b,
