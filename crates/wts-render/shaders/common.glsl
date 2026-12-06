@@ -42,6 +42,7 @@ const uint MAT_LIGHT = 32u;
 const uint MAT_CABGLOW = 128u; // glow that follows the vehicle light switch (dashboard backlight)
 const uint MAT_GLOW_ON = 512u; // with MAT_CABGLOW: glows whatever the light switch says (screens, `backlight_with_lights: false`)
 const uint MAT_LAMP = 64u;
+const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on walls): drawn a little toward the camera (view_clip_mat)
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
@@ -194,6 +195,18 @@ vec4 view_clip(vec3 rel) {
     if (pc.bucket >= MIRROR_BUCKET) return F.mirror_vp[mirror_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
+}
+
+// Clip position of a vertex of material `mat`. Decals lie in the plane of the surface under them,
+// so their depth ties with it and the draw order picks the winner. The `decal` flavor (SCS Blender
+// Tools `eut2/*` presets with a DEPTH type; docs/road-paint.md) is drawn "after opaque geometry in
+// the same spot": here the vertex is moved toward the eye by DECAL_PULL of its distance, which
+// moves it in depth only (the screen position stays). Camera views only. The same shift in the
+// depth pre-pass and the colour pass, so the equal test of the cut-out pass still holds.
+const float DECAL_PULL = 6.0e-4;
+vec4 view_clip_mat(vec3 rel, uint mat) {
+    if ((mats[mat & 0x7FFFFFFFu].m.y & MAT_DECAL) != 0u && pc.bucket < SHADOW_BUCKET) rel *= 1.0 - DECAL_PULL;
+    return view_clip(rel);
 }
 
 // What a piece of mirror glass shows: the picture of the nearest mirror view of its kind

@@ -47,7 +47,7 @@ void main() {
             o_nrm[lid] = bn;
             o_uv[lid] = uv;
             o_mat[lid] = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
-            gl_MeshVerticesEXT[lid].gl_Position = view_clip(rel);
+            gl_MeshVerticesEXT[lid].gl_Position = view_clip_mat(rel, d.a.y);
         }
         for (uint t = lid; t < tc * n; t += 64u) {
             uint p = mtris[d.b.z + m.m.y + t % tc];
@@ -71,7 +71,7 @@ void main() {
         o_nrm[k] = B * nrm;
         o_uv[k] = uv;
         o_mat[k] = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
-        gl_MeshVerticesEXT[k].gl_Position = view_clip(rel);
+        gl_MeshVerticesEXT[k].gl_Position = view_clip_mat(rel, d.a.y);
     }
     for (uint t = lid; t < tc; t += 64u) {
         uint p = mtris[d.b.z + m.m.y + t];
