@@ -21,7 +21,7 @@ ots play --spot barstow --script --hidden --mute --vram-report
 | Allocator line | `gpu-allocator`'s own report: bytes handed out, bytes held from the driver, block count, unused bytes inside blocks. |
 | Sparse pages | Memory bound to the mesh arrays, one driver allocation per 32 MiB page (`Ctx::sparse_bytes`). These do not pass through the allocator. |
 | Scene arrays | Per array: memory behind it, bytes in use by live meshes, address range, most memory held at once, and the time `vkAllocateMemory` and `vkQueueBindSparse` took on the main thread. |
-| Meshes | Count and bytes; how many have one user; bytes of the vertex colour and second UV rows; size classes; meshes whose bytes are the same under two keys (duplicate uploads). |
+| Meshes | Count and bytes; how many have one user; bytes of the vertex color and second UV rows; size classes; meshes whose bytes are the same under two keys (duplicate uploads). |
 | Textures | Count and bytes on the GPU against the full chain; by format; by first mip on the GPU; by the size of that mip; the streaming budget and how many steps the streamer is over it. |
 | Driver heaps | `VK_EXT_memory_budget`: per heap, what the driver counts for this process and the budget it gives it. This includes the swapchain, pipelines and the driver's own tables. |
 
@@ -68,7 +68,7 @@ at start. Memory is bound in 32 MiB pages as meshes are placed.
   2.7 ms in all at Barstow, worst call 0.8 ms.
 - Every 256 frames a sweep finds pages no live mesh touches. A page goes back to the driver when it
   was unused at two sweeps in a row; each array keeps two unused pages for the next arrivals. The
-  memory is freed after a submit that ran after the unbind has finished.
+  memory is freed after a submit that ran after the unbind has finished, on a thread of its own.
 - Growing past the reserve only extends the free list. Nothing is copied, where a whole buffer
   copied itself into one twice the size.
 - A device without sparse buffers, or `WTS_NO_SPARSE=1`, gets the old whole buffers. The same
@@ -99,7 +99,7 @@ Three `ots play` at Barstow now hold 17.1 GiB by the driver's count, against 29.
 
 | Item | MiB (Barstow / Los Angeles) | Why it stays |
 |---|---:|---|
-| Meshes in use | 3,463.5 / 4,998.6 | Content. 23,401 meshes at Barstow, 21,815 of them used by one sector. Duplicate uploads are not the cause: 44 sets of meshes have the same bytes under two keys, 90 extra copies, 1.5 MiB. Vertex colour and second UV rows are 234.3 MiB. Smaller meshes (terrain density, 24-byte vertices) are the lever, as `docs/process.md` already says. |
+| Meshes in use | 3,463.5 / 4,998.6 | Content. 23,401 meshes at Barstow, 21,815 of them used by one sector. Duplicate uploads are not the cause: 44 sets of meshes have the same bytes under two keys, 90 extra copies, 1.5 MiB. Vertex color and second UV rows are 234.3 MiB. Smaller meshes (terrain density, 24-byte vertices) are the lever, as `docs/process.md` already says. |
 | Page slack of the mesh arrays | 280.4 / 217.3 | A page is 32 MiB and each array has a front and a back region. |
 | Scene tables | 721.0 | Draw slots 256.0 (117.6 in use), instances 125.0 (60.5 in use), indirect commands 336.0 (7 buckets x 24 bytes x 2 M draw slots), materials 4.0. The cull shader clears and walks the draw array up to its capacity, and writes commands at bucket offsets that depend on the capacity, so these cannot be bound page by page without changing the shader. Sizing them to the 1 M slots in use would save about 360 MiB and would copy the arrays on the first overflow. Not done. |
 | Textures | 876.2 / 302.5 | Already streamed by distance (`Renderer::stream_textures`): full size within 400 m, one mip less per doubling, against a 1,024 MiB budget at view step 2. 2,437 streamed textures hold 39% of their full chains at Barstow (867.9 of 2,218.0). Three truck textures are pinned at full size (3.7 MiB). |
@@ -111,8 +111,10 @@ Three `ots play` at Barstow now hold 17.1 GiB by the driver's count, against 29.
 
 ### Frame time, old and new back to back in one queue job
 
-`run/…` is not kept; the command is `spira-tool heavy --gpu -- bash jobs/run.sh pair …`, six
-60 s Barstow drives alternating old (446ac6a plus the report) and new.
+Six 60 s Barstow drives in one `spira-tool heavy --gpu` job, alternating old (446ac6a plus the
+report) and new. The new build here is the one before page frees moved to their own thread; a
+drive at one spot frees no page, so that change does not touch this path. A rerun on the final
+build is owed (timings were on hold when it was finished).
 
 | Run | Mean ms | Median | 99th | 99.9th | Worst | Start-up s |
 |---|---:|---:|---:|---:|---:|---:|
@@ -153,9 +155,41 @@ No whole-to-sparse pair is bit-identical, and neither is any whole-to-whole pair
 inside the spread of the old layout at all four pictures. The 590,892 is one whole-buffer run whose
 picture was taken with textures still arriving; the other three runs agree within 1,555 pixels.
 
-LOS_ANGELES_STILLS
+Los Angeles, two spots with two cameras each. First set, two runs each way:
 
-What still differs between any two runs is a few dozen to a few hundred pixels on edges where two
+| Picture | whole 1 : whole 2 | sparse 1 : sparse 2 | whole : sparse, closest pair | whole : sparse, farthest pair |
+|---|---:|---:|---:|---:|
+| spot 1, camera 1 | 157 (2) | 23 (1) | 0 (0) | 172 (2) |
+| spot 1, camera 2 | 239 (9) | 234 (9) | 14 (1) | 225 (9) |
+| spot 2, camera 1 | 6,392 (129) | 66,866 (129) | 144 (20) | 66,902 (129) |
+| spot 2, camera 2 | 33 (27) | 20 (1) | 825 (98) | 876 (98) |
+
+One whole-to-sparse pair is bit-identical (spot 1, camera 1). Spot 2, camera 2 looked like an
+effect of the change: both whole runs agreed, both sparse runs agreed, and the two groups differed
+in about 825 pixels. The pixels are white road paint lying in the same plane as the sidewalk
+under it, at the left edge of the frame (box 0,504 to 472,593): the paint line covers the gray
+band in one group and stops at it in the other.
+
+Second set at spot 2, three runs each way, to see whether that split follows the layout:
+
+| Picture | Result |
+|---|---|
+| spot 2, camera 2 | whole 2, whole 3 and sparse 2 are bit-identical. Sparse 1 and sparse 3 are bit-identical. The two groups differ in 10 pixels by 1 level. The 825-pixel split did not come back. |
+| spot 2, camera 1 | whole 2 : whole 3 differ in 6,422 pixels (129). whole 3 : sparse 3 differ in 194 (60), whole 3 : sparse 2 in 827 (39). |
+
+Whole 1 and sparse 1 of the second set were taken with textures still arriving (frame time 183 ms
+and 19 ms on a busy GPU) and differ from everything in over a million pixels at camera 1; whole 1
+does at camera 2 as well. They are left out above.
+
+The road-paint difference is not caused by the change. It shows up between two whole-buffer runs
+(6,392 and 6,422 pixels at camera 1), and a whole and a sparse run can agree to the bit. Likely
+cause, not traced in the code: paint and the surface under it have the same depth, so the one
+drawn first wins, and the draw order follows the order in which sectors finish loading, which
+differs from run to run. That is
+a defect of the renderer at stock settings and it is open: coplanar paint needs a depth bias or
+a fixed draw order.
+
+What else differs between any two runs is a few dozen to a few hundred pixels on edges where two
 surfaces meet in one plane (curb against sidewalk, chain-link fence against what is behind it).
 
 ### Other
@@ -164,8 +198,19 @@ surfaces meet in one plane (curb against sidewalk, chain-link fence against what
   Two messages appear with and without the change: a present semaphore signalled twice
   (`VUID-vkQueueSubmit2-semaphore-03868`, four times) and three images with their views left at
   exit (`VUID-vkDestroyDevice-device-05137`).
-- City hops (`--teleport-every 10`), which empty and refill the arrays: HOP_RESULT
-- `just drive-check` on the branch after merging main: DRIVE_CHECK
+- City hops (`--teleport-every 10`), which empty and refill the arrays: PLAY PASS
+  in all runs, four or five cities each. The mesh arrays peak at 5,247.9 MiB and end at 2,143.9;
+  about 340 pages (10.9 GiB in all) went back to the driver and were taken again. The whole-buffer
+  runs hold 9,160 to 9,220 MiB throughout. With `vkFreeMemory` on the main thread it took 343 to
+  455 ms in a run, 1.2 ms a page, and 59 ms in one frame, so it now runs on its own thread
+  (`SparseQueue::freer`). Worst frame with frees still on the main thread, two a frame: whole 47.6
+  and 114.0 ms, sparse 49.9, 177.9 and 27.8 ms (the 177.9 was in present, not in the frees). The
+  hop run on the final build is owed: timings were on hold. `vkAllocateMemory` is still on the main
+  thread: 0.3 ms a page, worst 4.8 ms.
+- `just drive-check` on the branch after merging main (7a1f1cb), with `--vsync --vram-report`: PLAY PASS;
+  total live 5,501.9 MiB, driver count 5,760.3 MiB (the mirror targets of main add 3.0 MiB to render
+  targets and the driver counts about 44 MiB more than before the merge). Frame time 6.94 ms mean
+  is the 144 Hz cap, not a measurement.
 
 ## Not done
 

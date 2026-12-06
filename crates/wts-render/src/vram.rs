@@ -181,7 +181,7 @@ impl Renderer {
             let copies = by_content.values().filter(|g| g.0 > 1).fold((0u32, 0u32, 0u64), |a, g| (a.0 + 1, a.1 + g.0 - 1, a.2 + u64::from(g.0 - 1) * g.1));
             let _ = writeln!(
                 s,
-                "  meshes: {} in {:.1} (with one user {} in {:.1}); vertex colour and second UV rows {:.1} of it in {} meshes; arrays owned by a chunk outright {:.1}",
+                "  meshes: {} in {:.1} (with one user {} in {:.1}); vertex color and second UV rows {:.1} of it in {} meshes; arrays owned by a chunk outright {:.1}",
                 all.0,
                 mib(all.1),
                 one_user.0,
