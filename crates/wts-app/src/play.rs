@@ -1312,7 +1312,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
         }
-        odometer += (DVec3::from(cur.position) - DVec3::from(last_drawn)).length();
+        // A move to another place is not driving.
+        let step = (DVec3::from(cur.position) - DVec3::from(last_drawn)).length();
+        odometer += if step < 50.0 { step } else { 0.0 };
         last_drawn = cur.position;
         if script {
             worst_off = worst_off.max(autopilot.off);
