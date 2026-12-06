@@ -353,7 +353,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
-        let shading = SharedShading { kind, mask: None, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
         *effects.entry(effect).or_default() += 1;
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
@@ -473,9 +473,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     }
     for ((m, t), mask) in materials.iter_mut().zip(&texture_of).zip(&mask_of) {
         m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
-        m.shading.mask = mask.as_deref().and_then(|t| textures.get(t)).cloned();
+        m.shading.layers[0] = mask.as_deref().and_then(|t| textures.get(t)).cloned();
         // An `oclu` material whose occlusion map will not load draws its base alone.
-        if m.shading.mask.is_none() && m.shading.kind == FX_OCLU {
+        if m.shading.layers[0].is_none() && m.shading.kind == FX_OCLU {
             m.shading.kind = FX_DIF;
         }
     }

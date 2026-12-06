@@ -12,6 +12,8 @@
 //! ots shot --at x,y,z --look yaw,pitch [--size WxH] [--fov deg] [--radius m] [--out png]
 //! ots bench [shot opts] [--frames N]
 //! ots compare GAME.png OURS.png OUT.png   side by side, game left
+//! ots diff A.png B.png [OUT.png [x,y,w,h]]   pixel differences of two same-sized pictures
+//! ots diff3 A.png B.png CONTROL.png [T]   A-B differences that a control (A again, camera nudged) does not explain
 //! ots fly [--route FILE] [--speed X] [--view 0..4] [--log FILE] [--shots DIR] [--bus]
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
@@ -37,6 +39,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 mod compare;
 mod fly;
 mod gputimes;
+mod hud;
 mod parity;
 mod shot;
 
@@ -537,6 +540,7 @@ fn main() -> Result<()> {
         "compare" => compare::compare(&args),
         "fly" => fly::fly(&c, args),
         "diff" => compare::diff(&args),
+        "diff3" => compare::diff3(&args),
         "play" => fly::play::play(&c, args),
         "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),

@@ -89,6 +89,8 @@ is known.
 - A fix needs: where the red comes from. Candidates are the vertex color stream of the
   `lvcol` effect and a part or look choice tied to `var1`. Check with `WTS_DEBUG=7` on this
   building and a dump of its looks and variants.
+- 2026-12-05, later: `WTS_DEBUG=7` shows neutral vertex colour (0.5) on the walls and roof, so the
+  colour stream is ruled out. What is left is the part or look choice. See `docs/parity-streamed.md`.
 
 ## 4c. Faded lane markings: not measured
 

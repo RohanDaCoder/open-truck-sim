@@ -35,15 +35,27 @@ use crate::{A_DRAW, A_INDEX, A_INST, A_MAT, A_MESHLET, A_MTRI, A_MVERT, A_VERT, 
 
 /// The geometry arrays of a mesh, in upload order.
 pub(crate) const MESH_ARENAS: [usize; 5] = [A_VERT, A_INDEX, A_MESHLET, A_MVERT, A_MTRI];
+/// Upload parts of a mesh: its five arrays, then the vertex extras (see [`mesh_part`]).
+pub(crate) const MESH_PARTS: usize = 6;
 /// Meshes below this size are placed from the end of the arrays (see `Ranges::alloc_back`).
 const SMALL_MESH_BYTES: u64 = 4 << 20;
 /// A texture is full size while its nearest sector is closer than this, metres.
 /// Each doubling of the distance from half of it on drops one mip.
 const FULL_MIPS_M: f32 = 400.0;
-/// The most levels the budget may drop everywhere.
-const MAX_BIAS: u32 = 6;
+/// The most steps the budget may take (see `mip_level`).
+const MAX_BIAS: u32 = 8;
+/// Budget steps that pull the full-size distance in (400, 200, 100, 50 m)
+/// before any level is dropped next to the camera.
+const NEAR_STEPS: u32 = 3;
 /// A texture is made coarser only when it would still be coarser this much closer.
 const COARSEN_MARGIN: f32 = 0.75;
+/// Measuring only: env `WTS_TEX_MARGIN` replaces [`COARSEN_MARGIN`]. At 1 a texture's first mip
+/// depends on the camera position alone, not on what was loaded before, so two runs that
+/// streamed in a different order show the same textures.
+fn coarsen_margin() -> f32 {
+    static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_TEX_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(COARSEN_MARGIN))
+}
 /// Texture changes started per evaluation.
 const RESTREAMS_PER_PASS: u32 = 8;
 /// With more than this waiting for upload, textures are not made coarser (sectors go first).
@@ -88,14 +100,14 @@ pub struct SharedMaterial {
     pub shading: SharedShading,
 }
 
-/// The part of `scene::Shading` a streamed material carries: the formulas that
-/// need no second UV set or vertex colour (`FX_DIF`, `FX_LEAVES`, `FX_GRASS`),
-/// the leaves mask and the light attributes.
+/// `scene::Shading` with keyed textures: the effect's formula, its second and
+/// third texture layer and the light attributes. Built from the same
+/// [`crate::scene::MaterialInfo`] as the static scene's materials.
 #[derive(Clone)]
 pub struct SharedShading {
+    /// `FX_*`, already settled with [`crate::scene::MaterialInfo::settled_kind`].
     pub kind: u32,
-    /// The second layer: the leaves mask, or for a moving object the `oclu` or lamp mask (UV 1).
-    pub mask: Option<SharedTexture>,
+    pub layers: [Option<SharedTexture>; 2],
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -105,7 +117,7 @@ pub struct SharedShading {
 
 impl Default for SharedShading {
     fn default() -> Self {
-        SharedShading { kind: crate::gpu_types::FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 }
 
@@ -211,7 +223,10 @@ impl SharedChunk {
     pub fn draw(&mut self, mesh: u32, submesh: u32, instance: u32, material: u32) -> bool {
         let Some(mat) = self.materials.get(material as usize) else { return false };
         let (hidden, veg) = (mat.hidden, mat.flags & MAT_VEG != 0);
-        let Some(s) = self.meshes.get(mesh as usize).and_then(|m| m.data.mesh().submeshes.get(submesh as usize)).copied() else { return false };
+        let Some(data) = self.meshes.get(mesh as usize).map(|m| m.data.mesh()) else { return false };
+        let Some(s) = data.submeshes.get(submesh as usize).copied() else { return false };
+        // Vertex extras sit this many elements after their vertex (see `mesh_part`); 0 = none.
+        let extras = extras_offset(data);
         let f = self.flat_mut();
         if instance as usize >= f.instances.len() {
             return false;
@@ -224,7 +239,7 @@ impl SharedChunk {
             f.vegetation_draws += 1;
         }
         // a[3] holds the chunk's mesh number until the draw is copied to the GPU.
-        let mut item = DrawItem { a: [instance, material, s.vertex_base, mesh], b: [0, 0, 0, s.lod_count.max(1)], sphere: [s.center[0], s.center[1], s.center[2], s.radius], ..Default::default() };
+        let mut item = DrawItem { a: [instance, material, s.vertex_base, mesh], b: [0, 0, 0, s.lod_count.max(1) | extras << 3], sphere: [s.center[0], s.center[1], s.center[2], s.radius], ..Default::default() };
         for (l, lod) in s.lods.iter().enumerate().take(4) {
             item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
             item.lod_error[l] = lod.error;
@@ -356,8 +371,8 @@ pub(crate) struct MatEntry {
     pub element: u32,
     /// Texture slot it holds a reference to, or `NO_TEXTURE`.
     pub tex: u32,
-    /// The same for the leaves mask.
-    pub mask: u32,
+    /// The same for the second and third layer.
+    pub layers: [u32; 2],
     pub value: Material,
     pub seq: u64,
 }
@@ -374,14 +389,25 @@ pub(crate) struct Outgoing {
     pub mats: Vec<u32>,
 }
 
+/// Upload part `part` of a mesh: `MESH_ARENAS` in order, then (part 5) the
+/// vertex extras, which go into the vertex array right after the vertices.
 pub(crate) fn mesh_part(m: &CookedMesh, part: usize) -> &[u8] {
     match part {
         0 => bytemuck::cast_slice(&m.vertices),
         1 => bytemuck::cast_slice(&m.indices),
         2 => bytemuck::cast_slice(&m.meshlets),
         3 => bytemuck::cast_slice(&m.meshlet_vertices),
-        _ => bytemuck::cast_slice(&m.meshlet_triangles),
+        4 => bytemuck::cast_slice(&m.meshlet_triangles),
+        _ if extras_offset(m) != 0 => bytemuck::cast_slice(&m.extras),
+        _ => &[],
     }
+}
+
+/// How many vertex-array elements after a vertex its extra sits (the mesh's
+/// vertex count), or 0 when the mesh has no extras. The same layout as
+/// `scene::assemble`; `DrawItem.b[3]` carries it shifted left by 3.
+pub(crate) fn extras_offset(m: &CookedMesh) -> u32 {
+    if !m.vertices.is_empty() && m.extras.len() == m.vertices.len() && m.vertices.len() < 1 << 28 { m.vertices.len() as u32 } else { 0 }
 }
 
 /// The coarsest first mip a texture may be cut down to: its top stays at least 32 texels.
@@ -398,10 +424,15 @@ pub(crate) fn mip_bytes(t: &CookedTexture, base: u32) -> u64 {
     t.mips.iter().skip(base as usize).map(|m| m.len() as u64).sum()
 }
 
-/// First mip wanted at `dist` metres with `bias` levels dropped everywhere.
+/// First mip wanted at `dist` metres with the budget `bias` steps over. Each of
+/// the first `NEAR_STEPS` steps halves the full-size distance (one level less
+/// beyond it, the nearest sectors stay sharp); every further step drops one
+/// level everywhere.
 fn mip_level(dist: f32, bias: u32) -> u32 {
-    let l = if dist < FULL_MIPS_M { 0 } else { (dist / (FULL_MIPS_M * 0.5)).log2().floor() as u32 };
-    l + bias
+    let near = bias.min(NEAR_STEPS);
+    let full = FULL_MIPS_M / (1u32 << near) as f32;
+    let l = if dist < full { 0 } else { (dist / (full * 0.5)).log2().floor() as u32 };
+    l + (bias - near)
 }
 
 enum Step {
@@ -514,7 +545,7 @@ impl Renderer {
             return Ok((slot, e.ranges.map(|r| r.0)));
         }
         let mesh = m.data.mesh();
-        let counts = [mesh.vertices.len(), mesh.indices.len(), mesh.meshlets.len(), mesh.meshlet_vertices.len(), mesh.meshlet_triangles.len()];
+        let counts = [mesh.vertices.len() + extras_offset(mesh) as usize, mesh.indices.len(), mesh.meshlets.len(), mesh.meshlet_vertices.len(), mesh.meshlet_triangles.len()];
         let bytes: u64 = (0..5).map(|i| counts[i] as u64 * ELEM[MESH_ARENAS[i]]).sum();
         let back = bytes < SMALL_MESH_BYTES;
         let reserve = self.config.reserve.unwrap_or_default().as_array();
@@ -574,23 +605,26 @@ impl Renderer {
             Some(t) => self.tex_acquire(t.key, &t.tex, Some(level))?,
             None => NO_TEXTURE,
         };
-        let mask = match &m.shading.mask {
-            Some(t) => match self.tex_acquire(t.key, &t.tex, Some(level)) {
-                Ok(s) => s,
+        let mut layers = [NO_TEXTURE; 2];
+        for l in 0..2 {
+            let Some(t) = &m.shading.layers[l] else { continue };
+            match self.tex_acquire(t.key, &t.tex, Some(level)) {
+                Ok(s) => layers[l] = s,
                 Err(e) => {
-                    if tex != NO_TEXTURE {
-                        self.tex_release(tex);
+                    for t in [tex, layers[0]] {
+                        if t != NO_TEXTURE {
+                            self.tex_release(t);
+                        }
                     }
                     return Err(e);
                 }
-            },
-            None => NO_TEXTURE,
-        };
+            }
+        }
         let reserve = self.config.reserve.unwrap_or_default().as_array();
         let element = match self.alloc_range_at(A_MAT, 1, reserve[A_MAT], false) {
             Ok(e) => e,
             Err(e) => {
-                for t in [tex, mask] {
+                for t in [tex, layers[0], layers[1]] {
                     if t != NO_TEXTURE {
                         self.tex_release(t);
                     }
@@ -602,16 +636,15 @@ impl Renderer {
             self.mats.push(None);
             self.mats.len() as u32 - 1
         });
-        // The base texture and the leaves mask: the other extra layers of scene.rs need the
-        // second UV set and the vertex colour, which streamed meshes do not carry yet.
+        // The same record `scene::assemble` writes for the static scene.
         let s = &m.shading;
         let value = Material {
-            m: [tex, m.flags, mask, NO_TEXTURE],
+            m: [tex, m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
-            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess],
+            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
         };
-        self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, mask, value, seq: self.next_seq });
+        self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, layers, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, ELEM[A_MAT], JobKind::Mat { slot });
         Ok((slot, element))
@@ -629,7 +662,7 @@ impl Renderer {
             self.cancel_jobs(|j| matches!(&j.kind, JobKind::Mat { slot: s } if *s == slot));
         }
         self.arenas[A_MAT].ranges.free(e.element, 1);
-        for t in [e.tex, e.mask] {
+        for t in [e.tex, e.layers[0], e.layers[1]] {
             if t != NO_TEXTURE {
                 self.tex_release(t);
             }
@@ -779,7 +812,7 @@ impl Renderer {
             let d = if moving == Some(slot as u32) { 0.0 } else { sector.ground_distance(cam) as f32 };
             for &m in &c.mats {
                 let entry = self.mats[m as usize].as_ref().unwrap();
-                for t in [entry.tex, entry.mask] {
+                for t in [entry.tex, entry.layers[0], entry.layers[1]] {
                     if t != NO_TEXTURE {
                         let e = self.tex[t as usize].as_mut().unwrap();
                         e.dist = e.dist.min(d);
@@ -811,7 +844,7 @@ impl Renderer {
             let target = if want < e.base {
                 want
             } else {
-                let far = mip_level(e.dist * COARSEN_MARGIN, bias).min(e.max_base);
+                let far = mip_level(e.dist * coarsen_margin(), bias).min(e.max_base);
                 if far <= e.base || busy {
                     continue;
                 }
@@ -855,6 +888,11 @@ mod tests {
         assert_eq!(mip_level(400.0, 0), 1);
         assert_eq!(mip_level(800.0, 0), 2);
         assert_eq!(mip_level(3200.0, 1), 5);
+        // The first budget steps leave the nearest sectors at full size.
+        assert_eq!(mip_level(150.0, 1), 0);
+        assert_eq!(mip_level(300.0, 1), 1);
+        assert_eq!(mip_level(40.0, 3), 0);
+        assert_eq!(mip_level(40.0, 4), 1);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub mod present;
 pub mod ctx;
 pub mod gpu_types;
 pub mod occlusion;
+pub mod overlay;
 pub mod scene;
 pub mod shared;
 pub mod timing;
@@ -1518,16 +1519,18 @@ impl Renderer {
                     let e = self.meshes[*slot as usize].as_ref().unwrap();
                     let mesh = e.data.mesh();
                     loop {
-                        if *part as usize == shared::MESH_ARENAS.len() {
+                        if *part as usize == shared::MESH_PARTS {
                             break true;
                         }
-                        let a = shared::MESH_ARENAS[*part as usize];
+                        // The last part is the vertex extras, which follow the vertices in their array.
+                        let (range, skip) = if *part as usize == shared::MESH_ARENAS.len() { (0, mesh.vertices.len() as u64) } else { (*part as usize, 0) };
+                        let a = shared::MESH_ARENAS[range];
                         let bytes = shared::mesh_part(mesh, *part as usize);
                         let elem = ELEM[a];
                         let n = (budget.saturating_sub(used) / elem * elem).min(bytes.len() as u64 - *done);
                         if n > 0 {
                             self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
-                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(e.ranges[*part as usize].0) * elem + *done).size(n)];
+                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset((u64::from(e.ranges[range].0) + skip) * elem + *done).size(n)];
                             unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[a].buf.buf, &region) };
                             *done += n;
                             used += n;
