@@ -349,18 +349,31 @@ impl TrailerDraw {
 pub(super) struct Hitch {
     spec: TrailerSpec,
     cargo_kg: f32,
+    initial_orientation: Option<[f32; 4]>,
     coupled: bool,
     parked: TrailerState,
 }
 
 impl Hitch {
     pub fn new(spec: TrailerSpec, cargo_kg: f32) -> Hitch {
-        Hitch { spec, cargo_kg, coupled: false, parked: TrailerState::default() }
+        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default() }
     }
 
-    /// After a start or a reset: the trailer coupled, in line behind the truck.
+    /// Sets the starting world orientation (xyzw quaternion) for road starts so a
+    /// trailer spawned at a bend follows the lane behind the tractor.
+    pub fn with_initial_orientation(mut self, orientation: Option<[f32; 4]>) -> Hitch {
+        self.initial_orientation = orientation;
+        self
+    }
+
+    /// After a start or a reset: the trailer coupled, behind the truck (aligned
+    /// with the lane when `initial_orientation` is set).
     pub fn start(&mut self, truck: &mut Truck) -> TrailerState {
-        truck.attach_trailer(self.spec.clone(), self.cargo_kg);
+        if let Some(q) = self.initial_orientation {
+            truck.attach_trailer_turned(self.spec.clone(), self.cargo_kg, q);
+        } else {
+            truck.attach_trailer(self.spec.clone(), self.cargo_kg);
+        }
         self.coupled = true;
         self.parked = truck.trailer_state().unwrap_or_default();
         self.parked
@@ -529,4 +542,153 @@ pub(super) fn setup(vfs: &Vfs, jobs: &Jobs, truck: &wts_drive::TruckSpec, cargo_
     }
     let draw = load(vfs, jobs, &spec, choice, &rest, truck.fifth_wheel[2])?;
     Ok((draw, Hitch::new(spec, cargo_kg)))
+}
+
+fn edge_point_at(graph: &wts_nav::Graph, edge: u32, s: f32) -> ([f64; 3], [f64; 2]) {
+    let e = &graph.edges[edge as usize];
+    let o = graph.origin(e.sector);
+    let pts = graph.local_points(edge);
+    let mut left = s.clamp(0.0, e.length);
+    let mut last_dir = [0.0, -1.0];
+    let mut last_pt = pts.first().copied().unwrap_or([0.0; 3]);
+    for w in pts.windows(2) {
+        let dx = f64::from(w[1][0] - w[0][0]);
+        let dy = f64::from(w[1][1] - w[0][1]);
+        let dz = f64::from(w[1][2] - w[0][2]);
+        let len = (dx * dx + dy * dy + dz * dz).sqrt();
+        if len <= 1e-6 {
+            continue;
+        }
+        let dir = [dx / dx.hypot(dz).max(1e-6), dz / dx.hypot(dz).max(1e-6)];
+        if f64::from(left) <= len {
+            let t = f64::from(left) / len;
+            return ([o[0] + f64::from(w[0][0]) + dx * t, f64::from(w[0][1]) + dy * t, o[1] + f64::from(w[0][2]) + dz * t], dir);
+        }
+        left -= len as f32;
+        last_dir = dir;
+        last_pt = w[1];
+    }
+    ([o[0] + f64::from(last_pt[0]), f64::from(last_pt[1]), o[1] + f64::from(last_pt[2])], last_dir)
+}
+
+fn edge_predecessor(graph: &wts_nav::Graph, edge: u32) -> Option<u32> {
+    let cur = &graph.edges[edge as usize];
+    let cs = &graph.sectors[cur.sector as usize];
+    let (_, cur_start_dir) = edge_point_at(graph, edge, 0.0);
+    let mut best: Option<(f64, u32)> = None;
+    for s in &graph.sectors {
+        if (s.x - cs.x).abs() > 1 || (s.z - cs.z).abs() > 1 {
+            continue;
+        }
+        for p in s.edge_start..s.edge_start + s.edge_count {
+            let pe = &graph.edges[p as usize];
+            if pe.flags & wts_nav::eflag::MAIN == 0 || pe.point_count < 2 {
+                continue;
+            }
+            if !graph.successors(p).iter().any(|&v| wts_nav::link::kind(v) == wts_nav::link::CONTINUE && wts_nav::link::edge(v) == edge) {
+                continue;
+            }
+            let (_, p_end_dir) = edge_point_at(graph, p, pe.length);
+            let align = p_end_dir[0] * cur_start_dir[0] + p_end_dir[1] * cur_start_dir[1];
+            if best.is_none_or(|(b, _)| align > b) {
+                best = Some((align, p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Computes a safe initial trailer orientation (`xyzw` quaternion) aligned with
+/// the lane behind the tractor so a trailer spawned on a bend does not swing
+/// across an adjacent lane. Returns `None` if no nearby lane fits or if
+/// articulation would exceed 25 degrees.
+pub(super) fn lane_start_orientation(graph: &wts_nav::Graph, start: [f64; 3], truck_heading: [f64; 2], fifth_wheel_z: f32, axle_span: f32) -> Option<[f32; 4]> {
+    let hit = graph.nearest_with(start, 1.0, wts_nav::eflag::MAIN)?;
+    if hit.distance >= 2.0 {
+        return None;
+    }
+    let mut edge = hit.edge;
+    let mut cur_s = hit.s;
+    let mut rem = fifth_wheel_z + axle_span;
+    let mut rear = None;
+    for _ in 0..8 {
+        if cur_s >= rem {
+            rear = Some(edge_point_at(graph, edge, cur_s - rem).0);
+            break;
+        }
+        rem -= cur_s;
+        let Some(prev) = edge_predecessor(graph, edge) else { break };
+        edge = prev;
+        cur_s = graph.edges[prev as usize].length;
+    }
+    let rear = rear?;
+    let fifth_x = start[0] - truck_heading[0] * f64::from(fifth_wheel_z);
+    let fifth_z = start[2] - truck_heading[1] * f64::from(fifth_wheel_z);
+    let (dx, dz) = (fifth_x - rear[0], fifth_z - rear[2]);
+    let len = dx.hypot(dz);
+    if len <= 1.0 {
+        return None;
+    }
+    let dir = [dx / len, dz / len];
+    if dir[0] * truck_heading[0] + dir[1] * truck_heading[1] <= 25.0_f64.to_radians().cos() {
+        return None;
+    }
+    let yaw = (-dir[0] as f32).atan2(-dir[1] as f32);
+    Some(Quat::from_rotation_y(yaw).to_array())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wts_nav::{Cell, Edge, Graph, SectorInfo, eflag, kind, link};
+
+    fn bend_graph() -> Graph {
+        // Predecessor lane (edge 0) runs North (-Z) from (0, 0, 20) to (0, 0, 0).
+        // Curved ramp (edge 1) turns 15 deg West-North-West from (0, 0, 0) to (-5.18, 0, -19.32).
+        let angle = 15.0_f32.to_radians();
+        let p0 = [0.0f32, 0.0, 20.0];
+        let p1 = [0.0f32, 0.0, 0.0];
+        let p2 = [-20.0 * angle.sin(), 0.0, -20.0 * angle.cos()];
+        let segs = vec![
+            wts_nav::Seg { a: p0, b: p1, edge: 0, s0: 0.0 },
+            wts_nav::Seg { a: p1, b: p2, edge: 1, s0: 0.0 },
+        ];
+        // 16-slot open-addressed cell hash table matching wts_nav::build::cell_slot.
+        let mut cells = vec![Cell { key: 0, start: 0, count: 0 }; 16];
+        for key in [0u64, u64::from((-1i32) as u32), (u64::from((-1i32) as u32) << 32) | u64::from((-1i32) as u32)] {
+            let mut slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
+            while cells[slot].count != 0 {
+                slot = (slot + 1) & 15;
+            }
+            cells[slot] = Cell { key, start: 0, count: 2 };
+        }
+        Graph {
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }],
+            edges: vec![
+                Edge { first_point: 0, succ_start: 0, length: 20.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 1, kind: kind::ROAD, speed_kph: 80, semaphore: -1, truck_kph: 80, country: 0, reserved: [0; 2] },
+                Edge { first_point: 2, succ_start: 1, length: 20.0, item: 1, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 80, semaphore: -1, truck_kph: 80, country: 0, reserved: [0; 2] },
+            ],
+            succ: vec![1 | (link::CONTINUE << link::SHIFT)],
+            points: vec![p0, p1, p1, p2],
+            cells,
+            segs,
+            ..Graph::default()
+        }
+    }
+
+    #[test]
+    fn curved_start_aligns_trailer_behind_tractor() {
+        let g = bend_graph();
+        let angle = 15.0_f64.to_radians();
+        let start = [-2.0 * angle.sin(), 0.0, -2.0 * angle.cos()];
+        let heading = [-angle.sin(), -angle.cos()];
+        let q = lane_start_orientation(&g, start, heading, 3.25, 10.5).expect("expected orientation");
+        let fwd = Quat::from_array(q) * Vec3::NEG_Z;
+        // Trailer should point closer to edge 0's North (-Z) than the tractor's 15-deg turn.
+        assert!(fwd.x.abs() < angle.sin() as f32 * 0.5, "fwd={fwd:?}");
+        assert!(fwd.z < -0.98, "fwd={fwd:?}");
+        // An unaligned heading 40 deg off lane returns None instead of over-articulating.
+        let bad = (40.0_f64).to_radians();
+        assert!(lane_start_orientation(&g, start, [-bad.sin(), -bad.cos()], 3.25, 10.5).is_none());
+    }
 }
