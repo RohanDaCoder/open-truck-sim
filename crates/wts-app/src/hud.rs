@@ -314,7 +314,7 @@ impl Inner {
         let fuel_w = o.text_width(SMALL, fuel);
         o.text(SMALL, right - fuel_w, y, DIM, fuel);
 
-        // ---- the notice line, top centre
+        // ---- the notice line, top centre: the next one is taken here, drawn below
         self.notice_left -= dt;
         if self.notice_left <= 0.0 {
             if self.test {
@@ -330,15 +330,8 @@ impl Inner {
                 3.5
             };
         }
-        if self.notice_left > 0.0 {
-            let fade = (self.notice_left / 0.4).clamp(0.0, 1.0) as f32;
-            let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (f32::from(c[3]) * fade) as u8];
-            let tw = o.text_width(MEDIUM, self.notice.as_str());
-            let (bw, bh) = (tw + 2.0 * m, medium + px(12.0));
-            let bx = ((w - bw) * 0.5).round();
-            o.rect(bx, pad, bw, bh, alpha(PANEL));
-            o.text(MEDIUM, bx + m, pad + px(6.0), alpha(TEXT), self.notice.as_str());
-        }
+        // Right and bottom edge of the frame-time readout, for the notice to keep clear of.
+        let mut readout = (0.0f32, 0.0f32);
 
         // ---- the frame-time readout, top left: refreshed four times a second
         self.acc_ms += dt * 1e3;
@@ -367,6 +360,18 @@ impl Inner {
                 o.text_right(SMALL, x, ty, TEXT, buf.as_str());
             }
             o.text(SMALL, x, ty, DIM, " ms");
+            readout = (pad + labels + 5.0 * cell + 2.0 * m, pad + small + px(12.0));
+        }
+        if self.notice_left > 0.0 {
+            let fade = (self.notice_left / 0.4).clamp(0.0, 1.0) as f32;
+            let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (f32::from(c[3]) * fade) as u8];
+            let tw = o.text_width(MEDIUM, self.notice.as_str());
+            let (bw, bh) = (tw + 2.0 * m, medium + px(12.0));
+            let bx = ((w - bw) * 0.5).round();
+            // Under the frame-time readout when the two would touch.
+            let by = if bx < readout.0 + px(8.0) { readout.1 + px(8.0) } else { pad };
+            o.rect(bx, by, bw, bh, alpha(PANEL));
+            o.text(MEDIUM, bx + m, by + px(6.0), alpha(TEXT), self.notice.as_str());
         }
 
         // ---- the key help, bottom left: one line when it fits beside the dashboard

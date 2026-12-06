@@ -46,6 +46,7 @@ Rules:
 | `../defects-barstow.md` | Picture defects at the Barstow junction: three fixed, one is the stock look, the rest written down. | 2026-12-05 |
 | `../ets2.md` | ETS2 on cache version 3: cook numbers, RG16 textures, six city pictures, faults and causes. | 2026-12-05 |
 | `../truck-model.md` | The game's own truck model in `ots play`: what is read, what is drawn, what is missing. | 2026-12-05 |
+| `../play.md` | `ots play` dashboard and the 2D overlay pass: API, cost under load, picture defects. | 2026-12-05 |
 | `../audio.md` | What sound the games store, what open code reads, what blocks the rest, and what `wts-audio` does. | 2026-12-05 |
 | `../input.md` | Wheels, pedals, shifters and force feedback: stock options mapped onto ours, and the measurements still owed. Simulated device only. | 2026-12-05 |
 | `../tech-plan.md` | The engine's technical plan. | 2026-12-05 |
