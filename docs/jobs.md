@@ -155,3 +155,43 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 - Results: job 9 (American Lines) delivers, backed in, PLAY PASS. Job 33 seed 3 (to SellGoods)
   and job 37 seed 2 (Elegrid) do not: the script stands against yard objects near the start and
   gives up. Obstacles are only detected as a stall (then Recover); there is no sensing.
+
+## Pass 3 (2026-12-06): dropdecks, yards with a second place
+
+- Dropdeck: its chassis model names its wheel places `wheel_d_<n>` (small wheels) and the loader
+  took `wheel_r_<n>` only. Both are read now; the wheel parts come from the `d_*` folders of
+  `/def/vehicle/trailer_wheel/`. Definition, model and coupling height were not the gap (kingpin
+  1.0 m up, as on the flatbed). The lowboy loads the same way.
+- The flatbed family's chassis file states a box of z -8.0 to 10.6 m around vertices of -6.4 to
+  8.2 m. The trailer's ground points, its collision box and the tail used for "parked" came from
+  that box. `TrailerSpec::load` takes the vertices' extent where the header is over a metre off.
+  The dry van's box is within 0.8 m and is left as it is.
+- A yard's second place: 672 of the 2186 ATS yards have unloading places with a number 1 to 6 in
+  bits 16 to 18 of the flag word (`Spot::group`). Its meaning is not in a public source. At
+  Barstow those places lie apart from the yard's lot (Bitumen's is behind its fence on another
+  street), and `arrive` took whichever place had the nearest lane, so every job to such a yard
+  was routed to the wrong place and never parked. `arrive` now takes the places with the lowest
+  number, and looks for the lane at the place itself as well as 34 m along its axis either way.
+  `ots jobs --city NAME --spots` prints the place a route to each yard ends at.
+- Scripted gear presses were lost when the window drew faster than the simulation steps (most
+  frames above 60 fps): backing stayed in a forward gear and the run gave up 16.7 m short.
+  `play.rs` keeps a press until the simulation takes it.
+- `OTS_JOB_MPH` sets the scripted run's road speed (default 30 mph) so an offer over about 4 km
+  fits a 10-minute run.
+- Results, all `ots play --job N --script`:
+  - Dropdeck, seed 1 job 9 (Bitumen to American Lines, 1.99 km): Delivered, tail 0.70 m along the
+    axis, 0.13 m beside it, 3.4 degrees off, PLAY PASS (three runs, two builds).
+  - Second place, job 11 (Bitumen to Coastline Mining, 6.59 km, dropdeck, `OTS_JOB_MPH=42` and
+    `37`): the route ends at the yard's own place and the truck arrives (6542 m, 444 s and
+    476 s); backing then stands against a yard object at -98121.7, 9814.5 (overlap 1.34 m) and
+    gives up. Not delivered.
+  - Second place, jobs 1 and 2 (American Lines to Bitumen) and job 33 (Eddy's to Bitumen): the
+    route is right (1.95 km to the 0xa2 place) and none arrives. Jobs 1 and 2 stop at
+    -96247, 12107 on the eastbound lane 205096, where the ground steps from 21.9 m to 23.6 m
+    between two overlapping road pieces; with `OTS_COLLIDE=0` one run climbed it and arrived, then
+    drove up onto something while turning to back in (-95882.6, 13135.8, not upright). Job 33
+    stands against something 31 m from Eddy's pick-up place (-96666.7, 11875.8); seed 34 job 45
+    (SellGoods to Bitumen) 36 m from SellGoods' (-95656.6, 13141.4); jobs from or to Elegrid stop
+    at its gate (-95881, 13390).
+- What blocks a second-yard delivery is the yard driving, not the route: the Leave and Back legs
+  steer a fixed pattern and do not see obstacles, which the collision world now stops.
