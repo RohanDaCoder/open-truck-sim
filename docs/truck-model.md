@@ -102,8 +102,9 @@ brakes.
 ## Compared with the stock game (2026-12-05)
 
 Stock pictures: `A:/dev/wts-parity/set/barstow.game.png` (chase view) and the interior shot from
-the M0 runs. The stock profile's W900 has a red paint job, a different cab and a black interior,
-so color and cab shape are not comparable. Differences by position, worst first:
+the M0 runs. The stock truck is red and is not a W900: it is the game's preview truck, a
+Peterbilt (found 2026-12-06, see "Third pass"). Color and cab shape are not comparable.
+Differences by position, worst first:
 
 Chase view, from behind:
 1. Sleeper back wall: stock shows a glossy clear coat with streaked reflections of the scene;
@@ -199,12 +200,123 @@ positions are approximate):
 
 Only the W900 was run. Other trucks use the same clip names and go through the same code, untested.
 
+## Third pass (2026-12-06): steering wheel, cab at night, what black paint does
+
+Stock pictures for this pass were taken new through `rw-runner` at the Barstow parity spot
+(`wts-baseline shots`, which now takes `--press NAME` and `--also CAM[:STEER]` for more pictures
+per spot). Ours are stills of the truck parked at the same pose (`ots play --stand ... --cam ...
+--cam seat`; `--cam seat` is new and gives the driver's view). All of them are in
+`A:/dev/wts-parity/trucklook3/`.
+
+The stock truck in every compare picture is a Peterbilt, not a W900: its steering wheel carries
+the Peterbilt badge. `rw-runner --preview` always gives the game's preview truck, and
+`ots play --truck peterbilt.389` stops with "no wheel locator set with 3 axles". So the two sides
+show different trucks, and ours was painted red (`--paint 0.5,0.02,0.02`) to compare paint with
+paint. The stock paint's own color is not known.
+
+### Faults, causes, what changed
+
+| Fault | Cause | Now |
+| --- | --- | --- |
+| Steering wheel lay flat, face to the floor (seat view) | The wheel model was hung on the interior model's `steering_w` locator and turned about that locator's Z. The wheel's disc lies across its own Y, and the locator's Y points down and back, so the face looked at the floor and the turn tumbled it. The animated model has a `steering_w` bone with no triangles on it, whose Y points up the column at the driver | The wheel rides that bone (`Cab::steering_wheel`), after the column's tilt and reach clips, and turns about the bone's Y. `OTS_CAB_TEST=steer=X` holds it at an input for pictures |
+| Speedometer and tachometer missing from the night seat picture | The flat wheel covered them | Both show |
+| Cab black from the seat at night | Street-lamp light was cut to nothing within 2.6 m of the camera, because the lamps cast no shadows and would light the cab through its roof. The stock cab under a lamp is lit evenly and warm | The lamps' `ambient_color` reaches the cab, and 0.3 of their light comes in with no direction (`CAB_FILL` in `draw.frag`, fitted to the stock 10:00 pm cab picture) |
+| Gauges dark with the lights off | The backlight followed the light switch. The W900's interior says `backlight_with_lights: false` | Material bit 512 (`MAT_GLOW_ON`): the gauges glow whenever the truck runs. By day they add their `luminance_output` (2,000 nits) on a scale of our own |
+| Tractor not seen at night in the scripted chase picture | Three things. The trailer stands between the chase camera and the tractor at that moment of the turn. Graphite black returns 0.3% of the light that falls on it, so lamps do not show on the paint. Reflections saw only moonlight and sky, so chrome and paint mirrored a black ground | Vehicle reflections add the road as the street lamps light it at that point. The paint itself stays black: see below |
+| Sleeper back flat near-black by day | The game's own numbers. The paint job's `base_color` is 0.0033 and the paint's reflection at this angle is 2.5% (Blender Tools `get_fresnel_truckpaint`: 0.025 unless the material's fresnel scale is -1) of a road-gray ground | Unchanged in level. The part of the stock wall that is not red reads sRGB 13, 11 by day; our black wall reads 14, 14, 16. What stock has and we lack is the picture inside the reflection |
+
+Night exposure is the same for the truck and the world: one shader, one exposure. At this spot
+our lamp-lit road is about half as bright as stock (sRGB 37, 30, 16 against 69, 57, 32) and the
+chrome tank is darker by the same share (33, 27, 13 against 67, 51, 33). That is the lamp
+falloff of `docs/day-night.md`, not a truck fault.
+
+### Pictures and defects by position
+
+Each side-by-side is stock on the left.
+
+Day chase (`side-day-chase.jpg`: stock, ours red, ours default black):
+1. Sleeper back, center: stock is a dark red with pale horizontal streaks of the reflected road.
+   Ours is one even bright red (sRGB 177, 41, 42 against 69, 13, 11) with no streaks and no
+   darkening toward the edges. Our wall takes grazing sun (sun 78 degrees up, 13 degrees off the
+   wall's plane); the stock wall reads as shaded.
+2. Default black, same wall: an even black with a thin blue line of sky along the roof edge.
+3. Fuel tanks, below the sleeper: stock tanks are mirror chrome with dark and bright bands.
+   Ours are an even light gray.
+4. Between the tanks: stock has a tread-plate deck and the red and blue air lines. Ours has
+   bare frame rails.
+5. Exhaust stacks, both sides of the roof: stock is dark chrome, ours pale gray.
+6. Rear plate, under the frame end: none in ours (the stock picture's frame end is out of view).
+
+Night chase, 10:00 pm (`side-night-chase.jpg`: stock lights off, ours red lights off, ours black
+lights on):
+1. Whole picture: our road and gravel are about half as bright as stock.
+2. Sleeper back: red wall 63, 5, 2 against stock 69, 19, 18. Stock has a gray part that ours
+   lacks (a reflection or a highlight).
+3. Black truck with lights on: the tractor is a black outline against the lit road. Stacks,
+   tanks, wall studs and the frame show; the paint does not.
+4. Tanks: half as bright as stock, as the road is.
+
+Cab at night (`side-night-cab.jpg`: stock, ours now, ours before):
+1. Dashboard top and left pillar: within 4 delta E of stock (21, 19, 15 against 14, 13, 10;
+   39, 36, 29 against 32, 28, 23). Before, both were black.
+2. Screen between the gauges and the screen at right: stock shows amber trip figures and a map.
+   Ours are black.
+3. Small displays inside the speedometer and tachometer: stock has amber digits. Ours has none.
+4. Gauge numerals: ours glow white, brighter than the stock truck's. Different truck, so not
+   judged.
+5. Steering wheel: ours is near black with no shading on the rim; stock's rim is a lit gray.
+6. Road through the windshield: half as bright as stock.
+
+Cab by day, wheel straight and at full right lock (`side-day-cab-wheel.jpg`):
+1. Wheel: faces the driver in both, and turns about the column in both. Before
+   (`before-day-cab-flat-wheel.png`) it lay flat.
+2. Hood: ours is a pale pink with no highlights; stock is a deep glossy red.
+3. Left mirror: black here (these stills are from the build before the mirror pass was merged).
+4. Screens: dark in both; the stock engine was off in this pair.
+
+### Not done, with what was found
+
+- Dash computer and GPS. They are the game's UI drawn into a texture: `dashboard_path`
+  (`/ui/dashboard/kenworth_w900.sii`, a 400 by 230 layout of `ui::text_common` widgets with ids;
+  `dashboard_drawable_size` 256 by 128) and `gps_path` (`/ui/gps.sii`), both named in the
+  interior's `computers.sui`. The speedometer and tachometer displays are parts of the same
+  texture. It needs text drawn into a texture each time a value changes. `ui/mod.rs` already
+  reads these scripts and the game's fonts, for the 2D overlay only.
+- License plates. The chassis locators `f_lp` and `r_plate_*` carry the hookups `license.plate`
+  and `license.plate_rear`; `def/country/<name>/license_plates.sii` gives the text templates and
+  `background_front: truck_front`, `background_rear: truck_rear`. The plate model was not found
+  yet, and the text needs the same draw-into-texture step.
+- Stock pictures with lights on. The bridge has no input for the light switch (its buttons are
+  `engine`, `parkingbrake`, the cameras, the blinkers and a few more), so stock low beams, the
+  lit dashboard and vehicle flares are still unjudged.
+- A stock W900, or our Peterbilt 389.
+
+### Frame time
+
+`play --spot barstow --script`, 60 s. All four runs print PLAY PASS for main and for this branch.
+The GPU was shared with up to seven other jobs, so these numbers do not compare the two builds:
+
+| Run | Build | Mean ms | Median | 99th percentile |
+| --- | --- | --- | --- | --- |
+| Day | main | 10.02 | 9.65 | 14.55 |
+| Day | branch | 14.07 | 7.65 | 68.38 |
+| Night, lights, trailer | main | 109.90 | 109.05 | 140.94 |
+| Night, lights, trailer | branch | 5.72 | 5.69 | 8.83 |
+| Night, second pair | main | 59.03 | 40.56 | 150.44 |
+| Night, second pair | branch | 74.36 | 66.81 | 185.21 |
+
+The one quiet run (branch, night, 5.72 ms) is under the 9.91 ms that main measured before the
+mirror pass. A paired timing with the GPU free is owed; the owner's GPU limit on 2026-12-06
+postponed it. The shader change adds one accumulator and one multiply per lamp in the lamp
+loop and one term to the vehicle reflection.
+
 ## Assumptions not yet checked against the game
 
 - `camera_fov 70` is taken as the horizontal angle of a 4:3 picture, which gives 55.4 degrees
   vertical. The chase camera's 70 matched the game the same way.
-- The steering wheel turns 900 degrees lock to lock, about its own Z axis. The range and the
-  direction have not been compared with the game.
+- The steering wheel turns 900 degrees lock to lock, about the Y of the `steering_w` bone. The
+  range has not been measured against the game; at full lock the stock wheel has turned about as
+  far in the pair of pictures.
 - The paint color is applied as a plain multiply.
 - Reflections use the engine's sky in place of the game's `vehicle_reflection` cube map, so
   their color and brightness are ours.

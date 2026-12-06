@@ -118,6 +118,8 @@ pub(crate) struct Cab {
     spent: (f64, u32),
     camera: Option<[f32; 5]>,
     parking: bool,
+    /// `steer=0.5`: the wheel is drawn at that input (-1 to 1, 1 = full right) whatever the driver does.
+    forced_steer: Option<f32>,
 }
 
 fn text(u: &Unit, key: &str) -> Option<String> {
@@ -247,6 +249,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
     let look = model.look_index(wts_formats::token(&text(unit, "look").unwrap_or_default()));
     let abs = format!("/{pmd}");
     let mut mats = Materials::new(paint);
+    mats.backlight_always = super::truck_model::backlight_always(unit);
     let mut meshes = Vec::new();
     // (bone, extras offset, [(submesh, material)]).
     let mut placed: Vec<(usize, u32, Vec<(u32, u32)>)> = Vec::new();
@@ -289,6 +292,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
 
     let (mut forced, mut test_view, mut shot_at, mut log, mut camera) = ((None, None), false, None, None, None);
     let mut parking = false;
+    let mut forced_steer = None;
     if let Ok(v) = std::env::var("OTS_CAB_TEST") {
         for word in v.split(',') {
             let (k, x) = word.split_once('=').unwrap_or((word, ""));
@@ -299,6 +303,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
                 ("view", _) => test_view = true,
                 ("log", _) => log = Some(0.0),
                 ("parking", _) => parking = true,
+                ("steer", x) => forced_steer = x,
                 ("cam", _) => {
                     let v: Vec<f32> = x.split(':').filter_map(|n| n.trim().parse().ok()).collect();
                     camera = <[f32; 5]>::try_from(v).ok();
@@ -334,6 +339,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
         spent: (0.0, 0),
         camera,
         parking,
+        forced_steer,
     })
 }
 
@@ -373,9 +379,9 @@ impl Cab {
             }
         }
         if let Some(s) = self.steering {
-            // Same turn as the wheel model on the `steering_w` locator (`play.rs`: 900 degrees
-            // lock to lock about the locator's Z, which points down the column; the bone's Y points up it).
-            self.local[s] = self.local[s] * Affine3A::from_rotation_y(-state.steer * 7.854);
+            // The wheel model rides this bone (`steering_wheel`). It turns about the bone's Y, which
+            // points up the column at the driver: 900 degrees lock to lock (not read from the game yet).
+            self.local[s] = self.local[s] * Affine3A::from_rotation_y(-self.forced_steer.unwrap_or(state.steer) * 7.854);
         }
         for i in 0..self.local.len() {
             self.world[i] = match self.parent[i] {
@@ -383,6 +389,16 @@ impl Cab {
                 None => self.local[i],
             };
         }
+    }
+
+    /// Where the steering wheel model sits this frame, in the truck's frame: on the `steering_w`
+    /// bone, after the column's tilt and reach clips and the turn of the wheel. The wheel model's
+    /// disc lies across its own Y, as the bone's does; the interior model's `steering_w` locator
+    /// has another frame (its Y points at the floor) and is not where the game hangs the wheel.
+    /// Valid after [`Cab::frame`] ran with `seated`.
+    pub(super) fn steering_wheel(&self) -> Option<(Vec3, Mat3)> {
+        let w = self.world[self.steering?];
+        Some((self.place.0 + self.place.1 * Vec3::from(w.translation), self.place.1 * Mat3::from(w.matrix3)))
     }
 
     /// Writes this frame's instances. Drawn from the driver's seat only. True when the

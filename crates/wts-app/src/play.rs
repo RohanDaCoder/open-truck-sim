@@ -135,7 +135,7 @@ keyboard.pedal_rate = 3.0
 
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report] [--texture-mib N]
          [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
@@ -853,6 +853,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let hidden = flag(&mut args, "--hidden");
     let vsync = flag(&mut args, "--vsync");
     let head_start_on = !flag(&mut args, "--no-head-start"); // loading hook 1 of 5 (head_start.rs): off = renderer, window, then the first sector load, as before
+    let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
+    let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
     if thread_report {
         wts_trace::threads::begin();
@@ -900,7 +902,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
             let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
             let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
-            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
+            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
             Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)
         }
     };
@@ -1369,7 +1371,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)); // traffic hook: parked
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
-        if cab.as_ref().is_some_and(|c| c.test_view) {
+        if cab.as_ref().is_some_and(|c| c.test_view) || teaser.seat() {
             view_mode = View::Interior; // cab instruments hook: OTS_CAB_TEST=view, for still pictures
         }
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
@@ -1525,15 +1527,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(m) = &mirrors {
             m.frame(&mut f.renderer, pos, rot, seated, &outside, &inside); // mirrors hook
         }
-        if let Some((i, center, basis)) = &steering_wheel {
-            // Lock to lock is taken as 900 degrees (not read from the game yet).
-            let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
-            f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
-        }
-
         // Cab instruments hook: needles, lamps and sticks follow the simulation.
         if let Some(c) = cab.as_mut() {
             app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
+        }
+        if let Some((i, center, basis)) = &steering_wheel {
+            // The wheel rides the animated model's `steering_w` bone (cab_anim.rs). A truck without
+            // that bone keeps the interior model's locator, turned about the wheel's own Y.
+            let (at, turned) = cab.as_ref().and_then(|c| c.steering_wheel()).unwrap_or_else(|| (*center, *basis * Mat3::from_rotation_y(-cur.steer * 7.854)));
+            f.renderer.set_dynamic_instance(*i, at.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
         }
 
         let mut trailer_pose = None; // flares hook
@@ -1717,6 +1719,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
+    if vram_report {
+        print!("{}", f.renderer.vram_report());
+    }
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
