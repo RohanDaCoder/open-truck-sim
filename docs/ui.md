@@ -128,3 +128,74 @@ shows empty gauge holes. That reader and a skinned draw path come first.
 - SCS modding wiki, "Documentation/Engine/Units" (SII syntax) and "Documentation/Engine/Game data".
 - The header comments of the game's own `.font` files (the glyph table columns).
 - `def/map_data.sii` comments (what each color is for).
+
+## `ots worldmap`: both games on one picture (2026-12-05)
+
+`crates/wts-app/src/worldmap.rs`. A CPU picture, off the frame loop, from the two lane-graph
+caches (`wts-nav build` must have run for each game), the City items, `/def/city*.sii`,
+`/def/country*.sii`, the road color of `/def/map_data.sii` and the letters of `/font/normal.font`
+(every glyph, sampled on the CPU from the distance-field atlases).
+
+```
+ots worldmap --out run/teaser/worldmap_geo_7680.png                                   # 7680 x 3479
+ots worldmap --out run/teaser/worldmap_geo_reddit_3840x2160.png --width 3840 --height 2160
+ots worldmap --layout side --out run/teaser/worldmap_side_7680.png                    # 7680 x 4896
+ots worldmap --layout side --out run/teaser/worldmap_side_reddit_3840x2160.png --width 3840 --height 2160
+```
+
+Other flags: `--ats DIR`, `--ets2 DIR`, `--proj conic` (geo layout on a Lambert cone centered on
+40 W, not looked at yet), `--caption-at FX,FY`, `--no-caption`, `--fit-report` (error of every
+reference city). Each run writes its report beside the picture as `.txt`.
+
+Layout `geo` places each game by latitude and longitude. Each game's map is fitted as a Lambert
+conformal conic projection with one searched tangent parallel plus a scale, turn and shift solved
+by least squares from reference cities (48 for ATS, 80 for ETS2; coordinates in the source file):
+
+| Grid | Tangent parallel | Scale | Turn | Cities | Error rms | Worst |
+|---|---|---|---|---|---|---|
+| ATS | 39.00 N | 1:19.70 | +0.25 deg | 48 | 21.0 mi | 60.4 mi (San Antonio) |
+| ETS2 main | 51.75 N | 1:19.69 | +0.29 deg | 67 | 12.2 mi | 29.3 mi (Bucuresti) |
+| ETS2 United Kingdom | same cone | 1:14.74 | -0.17 deg | 8 | 3.7 mi | 5.2 mi (Newcastle) |
+| ETS2 Iceland | same cone | 1:19.18 | +0.57 deg | 5 | 10.6 mi | 17.4 mi (Reykjavik) |
+
+Errors are real miles: how far the game puts a city from where the fit expects it. The United
+Kingdom would be 105 mi rms off on the main grid, which is why it has its own; Iceland would be
+17 mi off, so its own grid changes little.
+
+Layout `side` draws both maps in game metres at one scale (48.0 m a pixel at 7680 wide) with an
+ocean gap of a fifth of the wider map.
+
+Counts on the owner's installs: ATS 162,990 road items, 65,783 junction prefabs, 15,654 km of
+road centerline, 290 cities, 21 of 21 states in the files have a city. ETS2 142,532 road items,
+54,579 junction prefabs, 12,734 km, 344 cities, 124 ferry and train links, 34 of 36 countries
+have a city; Spain and Portugal are defined but have no city on this install's map and stay
+blank. Render time at 7680 wide: 2.8 s in all (load 0.4 s, roads 1.4 s, land and borders 0.3 s,
+png 0.5 s).
+
+What the data does not hold, and what the picture does about it:
+- No coastline and no border lines are in the files we read. Land is a tint that reaches about
+  65 real miles (geo) from the nearest road; a border is drawn where the nearest road changes
+  country or state. Both are right where a road crosses and approximate elsewhere.
+- Road class is our guess from lanes, divider and speed limit (highway, main, local), not the
+  game's own map class.
+
+Faults seen in the pictures (positions in `worldmap_geo_reddit_3840x2160.png`):
+1. Two thirds of the geo picture is empty ocean (x 1050-2350); the maps are small in it.
+2. Ferry and train links are straight dashed chords and cross land: Iceland to Denmark and
+   Scotland (x 2530-3100, y 540-850), the Baltic fan (x 3150-3500, y 700-900), Adriatic and
+   Aegean (x 3200-3500, y 1150-1500).
+3. Land edge is a rounded halo, not a coast: the Baltic, Adriatic and English Channel are partly
+   filled; unroaded areas inland show as water holes (Nevada x 420, y 1420; Utah x 1080, y 1130
+   in the 7680 picture's crop; northern Sweden).
+4. Borders wander between roads (US state lines are not straight).
+5. Country and state names sit under the roads and are partly covered (Deutschland, Österreich,
+   Italia, Colorado, Arizona). Not written at all where too wide: Bosna i Hercegovina, España,
+   Lëtzebuerg, Црна Гора (7680); also Magyarország, Nederland, Slovenija (3840).
+6. City names with no free place, dot only: Duisburg, Manchester (7680); plus Beaumont,
+   Cernavodă, Eindhoven, Kassel, Oakland, Osnabrück, Пирдоп (3840). Names overlap roads
+   everywhere; in the Ruhr and Benelux they crowd each other.
+7. Highway, main and local roads differ little in the picture: most roads read as one bright
+   weight.
+8. Country names are in the game's native spelling and script (Ελληνική Δημοκρατία, България);
+   city names likewise.
+9. No road numbers, no stock background picture, no scale bar, no graticule labels.

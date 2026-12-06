@@ -76,7 +76,7 @@ use super::{Assets, FOV, Flight, HEIGHT, Handoff, LOAD_RADIUS, RESERVE_BASE, RES
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
-mod start;
+pub(crate) mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
 #[path = "collide_view.rs"]
