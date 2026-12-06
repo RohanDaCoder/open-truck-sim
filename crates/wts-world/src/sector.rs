@@ -318,7 +318,6 @@ impl SectorPackage {
                     put(&mut b, &m.meshlet_triangles);
                     put(&mut b, &m.meshlets);
                     put(&mut b, &m.submeshes);
-                    put(&mut b, &m.extras);
                 }
                 StoredMesh::Bent(m) => {
                     b.push(1);
@@ -380,7 +379,6 @@ impl SectorPackage {
                         meshlet_triangles: r.pods()?,
                         meshlets: r.pods()?,
                         submeshes: r.pods()?,
-                        extras: r.pods()?,
                         ..Default::default()
                     }));
                 }

@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3, Quat, Vec3};
 use wts_cook::cache::CookedModel;
-use wts_cook::mesh::VertexExtra;
 use wts_cook::{Cache, CookedMesh, MeshInput, cook_mesh};
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::files::DataPayload;
@@ -234,33 +233,9 @@ pub(crate) struct Batch {
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
     pub(crate) idx: Vec<u32>,
-    /// Vertex colour and UV sets 1 and 2 of the vertices that came from a
-    /// model piece with any of them (see [`Batch::extra`]). Shorter than
-    /// `pos` or empty when the rest have none.
-    pub(crate) ext: Vec<VertexExtra>,
 }
 
 impl Batch {
-    /// The cooker's stand-in for a vertex without colour or more UV sets.
-    fn plain(uv: [f32; 2]) -> VertexExtra {
-        VertexExtra { color: [128; 4], uv1: uv, uv2: uv, spare: 0 }
-    }
-
-    /// Sets the colour and UV sets 1 and 2 of the vertex pushed last.
-    pub(crate) fn extra(&mut self, e: VertexExtra) {
-        let last = self.pos.len() - 1;
-        self.ext.truncate(last);
-        while self.ext.len() < last {
-            self.ext.push(Self::plain(self.uv[self.ext.len()]));
-        }
-        self.ext.push(e);
-    }
-
-    /// One extra per vertex, for a mesh where some batch has any.
-    fn extras(&self) -> Vec<VertexExtra> {
-        (0..self.pos.len()).map(|i| self.ext.get(i).copied().unwrap_or_else(|| Self::plain(self.uv[i]))).collect()
-    }
-
     fn grid(&mut self, cols: usize, rows: usize, verts: impl IntoIterator<Item = ([f32; 3], [f32; 3], [f32; 2])>) {
         let base = self.pos.len() as u32;
         for (p, n, t) in verts {
@@ -335,13 +310,7 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        let mut mesh = cook_mesh(&inputs);
-        // The cooker keeps the batch order and the vertex order, and skips a batch without a triangle.
-        if self.batches.values().any(|x| !x.ext.is_empty()) {
-            mesh.extras = self.batches.values().filter(|x| !x.pos.is_empty() && x.idx.len() >= 3).flat_map(Batch::extras).collect();
-            debug_assert_eq!(mesh.extras.len(), mesh.vertices.len());
-        }
-        (mesh, self.batches.keys().cloned().collect())
+        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
     }
 }
 
@@ -574,11 +543,6 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
                 batch.pos.push((world - out.anchor).as_vec3().to_array());
                 batch.nrm.push(nn.as_vec3().to_array());
                 batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
-                // A stand-in ground material has its own UV; the piece's other streams do not fit it.
-                if ground.is_none() && !(piece.colors.is_empty() && piece.uv1.is_empty() && piece.uv2.is_empty()) {
-                    let uv1 = piece.uv1.get(i).copied().unwrap_or(piece.uvs[i]);
-                    batch.extra(VertexExtra { color: piece.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: piece.uv2.get(i).copied().unwrap_or(uv1), spare: 0 });
-                }
             }
             batch.idx.extend(piece.indices.iter().map(|i| base + i));
         }
@@ -618,7 +582,9 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         if stand_in.ground_for(mat).is_some() {
             continue;
         }
-        let piece = memo.get(template, i);
+        // Without colour or more UV sets: a road template's second layer is its base texture again
+        // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
+        let piece = memo.get_plain(template, i);
         for k in 0..copies {
             out.bent.add(mat, params, &piece, k as u32);
         }
@@ -1126,13 +1092,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
-    let road_builds: Vec<Option<(Built, Built, f32)>> = {
+    let road_builds: Vec<Option<((Built, Built, f32), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
             let mut out = Built::new(MeshClass::Road, dpos(a));
             // The side terrain is its own mesh: it is stored another way than the road.
             let mut side_terrain = Built::new(MeshClass::Terrain, dpos(a));
+            // Railings with vertex colour or more UV sets (walls, barriers) are their own mesh: the renderer
+            // takes those streams for every vertex of a mesh or for none, and the road pieces have none.
+            let mut rails = Built::new(MeshClass::Road, dpos(a));
             let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
@@ -1169,7 +1138,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
                             eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
                         }
-                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, &mut out);
+                        let layered = model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
+                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, if layered { &mut rails } else { &mut out });
                     }
                 }
             }
@@ -1181,9 +1151,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
-            Some((out, side_terrain, half[0].max(half[1])))
+            Some(((out, side_terrain, half[0].max(half[1])), rails))
         })
     };
+    let (road_builds, rail_builds): (Vec<Option<(Built, Built, f32)>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
     for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
@@ -1268,6 +1239,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .into_iter()
         .flatten()
         .flat_map(|(r, t, _)| [(r, "road"), (t, "roadside")])
+        .chain(rail_builds.into_iter().flatten().map(|b| (b, "road")))
         .chain(terrain_builds.into_iter().map(|b| (b, "terrain")))
         .chain(item_builds.into_iter().map(|b| (b, "items")))
         .chain(sidewalk_builds.into_iter().map(|b| (b, "sidewalk")))

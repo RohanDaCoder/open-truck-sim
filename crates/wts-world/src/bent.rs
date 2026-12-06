@@ -196,6 +196,10 @@ impl SourcePiece {
                     VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
                 })
                 .collect();
+            // Streams that say what a missing stream says are not kept.
+            if out.ext.iter().zip(&out.uv).all(|(x, uv)| x.color == [128; 4] && x.uv1 == *uv && x.uv2 == *uv) {
+                out.ext = Vec::new();
+            }
         }
         let Some(sub) = m.submeshes.first() else { return out };
         out.lod_count = sub.lod_count;
@@ -220,18 +224,28 @@ impl SourcePiece {
 /// uses the same memo. Entries are weak: a piece is freed when the last
 /// package that draws it goes.
 #[derive(Default)]
-pub struct PieceMemo(Mutex<HashMap<(String, u32), Weak<SourcePiece>>>);
+pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>);
 
 impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
     /// no live copy exists; the lock is not held while cooking.
     pub fn get(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
-        let key = (model.path.clone(), index as u32);
+        self.get_as(model, index, false)
+    }
+
+    /// [`Self::get`] without the piece's vertex colour and UV sets 1 and 2,
+    /// for a user that draws its base layer only.
+    pub fn get_plain(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
+        self.get_as(model, index, true)
+    }
+
+    fn get_as(&self, model: &Model, index: usize, plain: bool) -> Arc<SourcePiece> {
+        let key = (model.path.clone(), index as u32, plain);
         if let Some(p) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
             return p;
         }
         let piece = &model.pieces[index];
-        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 }));
+        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, if plain { PieceExtra::default() } else { PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 } }));
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
             return p;
