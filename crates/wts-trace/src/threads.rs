@@ -297,6 +297,27 @@ impl Report {
             let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3}", "in zones", c, w);
             let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3}", "outside any zone", (m.cpu_s * 1e3 / frames - c).max(0.0), (self.wall_s * 1e3 / frames - w).max(0.0));
         }
+        // Every other thread, summed by zone. Wall far above CPU means the zone waits (for a file,
+        // a lock or another job) instead of working.
+        let mut all: std::collections::BTreeMap<&str, (f64, f64, f64, f64)> = std::collections::BTreeMap::new();
+        for t in self.threads.iter().filter(|t| t.thread_id != self.main_thread) {
+            for (name, cpu_ms, wall_ms, calls, worst) in &t.zones {
+                let e = all.entry(name).or_default();
+                e.0 += cpu_ms;
+                e.1 += wall_ms;
+                e.2 += calls;
+                e.3 = e.3.max(*worst);
+            }
+        }
+        if !all.is_empty() {
+            let mut rows: Vec<_> = all.into_iter().collect();
+            rows.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+            let _ = writeln!(s, "other threads by zone, summed (own time):");
+            let _ = writeln!(s, "  {:<44} {:>10} {:>10} {:>10} {:>14}", "zone", "CPU ms/fr", "wall ms/fr", "calls/fr", "worst call ms");
+            for (name, (cpu_ms, wall_ms, calls, worst)) in rows.into_iter().take(top.max(12)) {
+                let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3} {:>10.2} {:>14.3}", name, cpu_ms, wall_ms, calls, worst);
+            }
+        }
         s
     }
 }

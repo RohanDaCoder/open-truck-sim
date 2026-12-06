@@ -39,6 +39,7 @@ Other flags added for this work:
 | `--fixed-step` | Every frame is 1/60 s of game time and the frame waits for the truck thread, so two runs make the same steps. Prints a hash of the truck state at the end. |
 | `--no-overlap` | The old frame order (wait for the GPU, then HUD and present). For A/B timing. |
 | `--view 0 --size 320x180` | Lowest GPU cost: shortest view distance, small picture. The closest setting to CPU-bound. |
+| `--workers N` | Size of the job pool (same as `--jobs N`). 0 or absent: logical cores minus one. For the scaling curve. |
 
 ## Before
 
@@ -190,10 +191,191 @@ Everything else is under 0.003 ms.
 5. The worst frames come from the GPU (33 ms waits in Los Angeles). That is upload and streaming
    work on the GPU side, not thread work.
 
+## Target design and the road to it (owner 2026-12-05)
+
+Target: frame time keeps falling as cores are added, from 4 to 32 threads, and the truck's
+state after a drive is the same whatever the thread count.
+
+### Where today's code stands on that target
+
+`--workers N` (also `--jobs N`) sets the job pool's size; 0 or absent means logical cores minus
+one. The curve below is the yardstick for every later step.
+
+Frame time against workers, 60 s drive, exclusive GPU, default settings. One round per drive;
+the Los Angeles rounds at 8 workers and up ran while another job used the GPU, so read that
+column for its shape only.
+
+| Workers | Barstow mean / p99 ms | Los Angeles mean / p99 ms | Main CPU ms per frame (Barstow) |
+|---|---|---|---|
+| 1 | 3.03 / 9.36 | 4.72 / 8.15 | 0.558 |
+| 2 | 2.53 / 3.71 | 4.56 / 6.28 | 0.463 |
+| 4 | 2.82 / 10.16 | 4.41 / 8.47 | 0.486 |
+| 8 | 2.58 / 4.18 | 6.32 / 8.57 | 0.363 |
+| 16 | 2.59 / 3.85 | 6.51 / 16.63 | 0.435 |
+| 31 | 2.54 / 3.82 | 6.29 / 8.46 | 0.390 |
+
+Lowest GPU cost (`--view 0 --size 320x180`), Barstow, with and without `--traffic`:
+
+| Workers | No traffic, mean / p99 ms | Traffic, mean / p99 ms |
+|---|---|---|
+| 1 | 1.44 / 2.44 | 1.43 / 2.56 |
+| 4 | 1.41 / 2.31 | 1.47 / 2.48 (repeat 1.69 / 3.78) |
+| 31 | 1.46 / 2.54 | 2.38 / 4.53 (repeats 1.58 / 2.74 and 1.62 / 3.41) |
+
+Flat again, and run-to-run spread (1.58 to 2.38 ms for one setting) is larger than any
+difference between worker counts. At this setting `present` blocks for 1.3 ms of the frame
+while the GPU needs 0.46 ms: the window system paces the frame, not the CPU.
+
+
+The mean does not fall with cores, as the measurement predicted: the frame waits for the GPU
+and starts no jobs. Only p99 and the worst frame gain from 1 to 2 workers, because streaming no
+longer competes with itself for one worker. Main-thread CPU per frame is about 0.4 ms here
+against 0.19 ms in the tables above: these runs include the merge of main (detail ring, map
+lights, cab animation), which added main-thread work in between.
+
+Start-up against workers is where the cores show. Barstow, own sector cache, quiet PC:
+
+| Workers | Start-up s | World around the start s | Process CPU s | Cores busy |
+|---|---|---|---|---|
+| 1 | 12.61 | 11.23 | 13.2 | 1.04 |
+| 2 | 6.65 | 5.53 | 12.9 | 1.91 |
+| 4 | 4.20 | 3.12 | 12.8 | 2.99 |
+| 8 | 3.03 | 1.95 | 14.6 | 4.71 |
+| 16 | 2.82 | 1.78 | 17.5 | 6.03 |
+| 31 | 2.89 | 1.71 | 25.0 | 8.44 |
+
+Loading scales well to 4 workers (3.6x), reaches 5.8x at 8 and is flat after. Two things hold
+it there. The ground triangle tree of one sector is one job of 1.2 s, and the start needs it.
+And the streamer loads at most 8 sectors at a time (`max_in_flight`). From 8 to 31 workers the
+process burns 10 s more CPU for 0.24 s less wall time: that is spinning and waiting, not work.
+
+Two traps met while measuring this. The first curve showed 41 s of start-up at 1 worker with
+the worker only 36% busy; a wake-up test (`cargo run --release -p wts-jobs --example
+wake_bench`, worst latency 1.2 ms over 18,000 jobs at 1, 2, 4 and 31 workers) cleared the pool,
+and the cause was the PC: other chats' CPU jobs, and other branches rewriting the shared sector
+cache with their own format so each run rebuilt its sectors. Curves must use
+`--sector-cache <own folder>` and a quiet PC. The thread report now also prints the workers'
+zones with CPU and wall time, so a zone that waits shows as wall far above CPU.
+
+
+### The design, part by part
+
+Each part: what top engines do, what fits this code, what exists today.
+
+**1. The frame as a job graph with declared data access.**
+- Top engines: Bungie's Destiny engine and Unity's job system make every job declare what it reads
+  and writes; the scheduler orders writers and runs readers side by side, and a checker rejects an
+  undeclared access. Naughty Dog runs the whole frame as jobs on fibers. None of them takes a lock
+  inside the frame.
+- Fits here: a small `FrameGraph` in `wts-jobs`. A node is a name, a closure and two lists of
+  resource ids (reads, writes). Built once at start-up, sorted into waves, each wave is one
+  `par_run`. A debug build checks declared access with a per-resource borrow flag.
+- Today: none. The frame is a straight line in `play.rs` with `threads::section` marks. Those
+  marks are the node list to start from.
+
+**2. Simulation, render preparation and GPU submission as stages on snapshots.**
+- Top engines: Naughty Dog and Destiny run game logic for frame N while render preparation works
+  on N-1 and the GPU on N-2. Each stage reads an immutable snapshot of the stage before.
+- Fits here: three stages. Sim (truck, trailer, traffic, later AI) writes a `SimSnapshot`. Prepare
+  reads it and writes a `RenderPacket` (camera, mover matrices, HUD quads, streaming requests).
+  Submit owns Vulkan and reads the packet. The cost is one frame of latency per stage unless the
+  camera is re-read late (late latching), which a driving game needs for steering feel.
+- Today: half there. The truck is on its own `play-sim` thread and the frame reads its state
+  under a mutex (`sim.state.lock()`), which is a lock in the frame. Render preparation and
+  submission are one stage on the main thread.
+
+**3. Parallel culling and draw-list building.**
+- Top engines: Frostbite and Unreal cull on many threads into per-thread lists and merge them;
+  newer renderers (Unreal's Nanite, the id Tech 7 and Assassin's Creed GPU pipelines) cull on the
+  GPU.
+- Fits here: static world culling is already on the GPU and should stay there. CPU work that will
+  grow is per-object: mover matrices (traffic, trailers), animated parts, shadow and mirror views.
+  Each view becomes one prepare job; movers are filled with `par_for` into a preallocated slice.
+- Today: static culling on the GPU, 0.002 ms of CPU. Movers are filled on the main thread.
+
+**4. Multithreaded Vulkan command recording.**
+- Top engines: one command pool per thread per frame in flight, secondary command buffers or
+  several primary buffers per pass, submitted in a fixed order.
+- Fits here: one pool per worker per frame in flight in `wts-render`; one job per pass (shadow
+  cascades, mirrors, main, HUD), each into its own buffer, submitted in pass order.
+- Today: one pool, one thread, 0.03 to 0.05 ms per frame. Splitting it now gains nothing. It
+  pays when shadow cascades and mirrors add passes.
+
+**5. Per-thread frame arenas.**
+- Top engines: a bump allocator per worker, reset at frame end, tagged by frame so a two-frame
+  lifetime is possible (Naughty Dog's tagged heaps).
+- Fits here: `wts_jobs::FrameArena`, one per worker plus one for the main thread, handed to a job
+  through its context, reset at the frame mark. Two generations, so a prepare job's output lives
+  until submit has read it.
+- Today: none in `wts-jobs`. The renderer has its own GPU arenas (`chunks.rs`). Frame code avoids
+  allocation with reused buffers.
+
+**6. Streaming, cooking, physics, traffic, audio and animation as jobs with priorities and deadlines.**
+- Top engines: priority classes plus a per-frame budget, so background work yields before the
+  frame needs the cores; long jobs are cut into slices.
+- Fits here: the three classes exist. Add a deadline to streaming jobs (the frame at which the
+  sector is needed, from speed and distance), so the nearest sector is built first. Cut long jobs
+  (ground tree, obstacle shapes) into slices under about 2 ms. Move the remaining private threads
+  (`obstacles`, `sector dispatch`, `sound-load`, `collide lines`) onto the pool.
+- Today: classes yes, deadlines no. Five private threads beside the pool. Traffic steps in a job.
+  Audio mixing stays on the device's own thread, as every engine keeps it.
+
+**7. Core layout: performance and efficiency cores, SMT, cache, pinning, count.**
+- Top engines: read the topology at start; frame-critical workers go on performance cores, one
+  per physical core; background work goes to efficiency cores and SMT siblings; Windows power
+  throttling is switched off for frame workers. Hard pinning is used sparingly because it fights
+  the OS scheduler on a busy PC.
+- Fits here: `wts_jobs::topology` reads `GetLogicalProcessorInformationEx` (core efficiency
+  class, SMT pairs, cache sharing). Frame-critical workers: one per performance physical core,
+  minus one for the main thread. Streaming and background may also run on the rest. Use CPU sets
+  (a soft preference) before hard affinity.
+- Today: workers = logical cores minus one, all equal; `pin_workers` exists and is off.
+
+**8. NUMA-safe and false-sharing-safe data.**
+- Top engines: per-worker data padded to the cache line (128 bytes on current x86 because of the
+  adjacent-line prefetcher); memory first touched by the thread that uses it; workers never write
+  to neighboring elements of a shared array in the hot path.
+- Fits here: keep `Padded` on every per-worker structure; `par_for` chunks sized so two workers
+  do not share a line of output; per-worker arenas (part 5) are first-touched by their worker,
+  which is the NUMA rule too. Desktop gaming PCs are one NUMA node, so no more than that.
+- Today: queues and counters are padded. Not measured beyond `frame_bench`.
+
+**9. The same result whatever the thread count.**
+- Top engines: fixed simulation step, jobs write only their own output slot, results merged in
+  index order, no shared random generator, no dependence on which worker ran what.
+- Fits here: this is already the rule in the obstacle and ground builds (parts made in parallel,
+  joined in package order). Make it the rule for every graph node, and check it: the
+  `--fixed-step` state hash must be equal at `--workers 1` and at all workers.
+- Today: holds for what exists. The Barstow `--fixed-step` hash is `46e4c9254d89a97d` at 1, 4 and 31 workers, with and without `--traffic` (six runs).
+
+### The road, in order
+
+Every step is measured the same way: the scaling curve (mean and p99 frame time, start-up time,
+with `--workers 1, 2, 4, 8, 16` and all), one round, exclusive GPU, plus the `--fixed-step` hash
+at 1 worker and at all.
+
+| Step | What | Expected gain | What it breaks for other workers' code | State |
+|---|---|---|---|---|
+| 0 | `--workers N`, scaling curve, `--thread-report`, `--fixed-step` hash | The yardstick | Nothing | Done in this task |
+| 1 | Present and HUD overlap the GPU; idle workers asleep; caller takes chunks; job classes from non-worker threads | Measured above | Nothing | Done in this task |
+| 2 | Loading on the workers: obstacle shapes, generated meshes, ground parts | Measured above | Nothing | Done in this task |
+| 3 | Ground triangle tree built in parallel or cached; generated meshes decoded once and shared by drawing, ground and obstacles | Start-up and sector arrival: about 1 s per sector at the start, less CPU per streamed sector | `SectorCollision` and `collide` take a shared decoded mesh; small signature change | Follow-up |
+| 4 | Private threads onto the pool (`obstacles`, `sector dispatch`, `sound-load`); deadlines on streaming jobs | No polling; nearest sector first; the curve at 4 workers stops losing to oversubscription | `contact.rs` obstacle hand-off changes shape | Follow-up |
+| 5 | Sim snapshot without a lock: the sim publishes an immutable snapshot (swap of an `Arc` or a triple buffer); the frame never waits for the sim | Removes the only lock in the frame; small today, needed before step 7 | Anything reading `sim.state` directly (HUD, sound state, traffic) reads the snapshot | Follow-up |
+| 6 | `FrameArena` per worker and `FrameGraph` with declared access; the `play.rs` sections become nodes | None alone. It is what lets many chats add frame work without adding main-thread time | `play.rs` loop body moves into nodes: every hook in it (traffic, HUD, sound, day and night) is touched once. Land in one coordinated merge | Follow-up, one worker, coordinator-led |
+| 7 | Render thread: prepare writes a `RenderPacket`, a submit thread owns Vulkan, records, submits and presents | About 0.2 ms per frame off the main thread today (up to 25% of a 0.7 ms frame at the lowest GPU cost); more as passes are added | `Renderer` is no longer called from game code; calls like `renderer.movers_set` become packet writes | Follow-up after step 6 |
+| 8 | Per-pass command recording jobs with a pool per worker; one prepare job per view | Scales with pass count: nothing today, the main lever once shadow cascades and mirrors exist | Pass code must not touch shared renderer state while recording | When mirrors or shadows land |
+| 9 | Topology-aware worker layout and CPU sets; frame workers on performance cores | Lower p99 on hybrid CPUs; little on this PC (all cores equal) | Nothing | Needs a hybrid-CPU test PC |
+| 10 | Traffic, AI, animation and trailer physics as graph nodes with `par_for` over vehicles | This is where frame time starts to fall with cores: per-vehicle work is the first large per-frame CPU cost | Traffic step API takes a snapshot and a slice | With traffic growth |
+
+The honest order of gains: steps 3 and 4 help now (loading). Steps 5 to 7 are structure and gain
+little until the frame has CPU work to spread. Steps 8 and 10 are where the 4-to-32 curve bends,
+and they depend on content (mirrors, shadows, traffic) that is arriving on other branches.
+
 ## Checks
 
 - Same simulation run to run: three `--fixed-step` Barstow runs before change 4 (two with overlap,
-  one `--no-overlap`) and three after it all print state hash `39f891fd4e2c795f` over 3601 steps.
+  one `--no-overlap`) and three after it all print state hash `39f891fd4e2c795f` over 3601 steps. After the merge of main the hash is `46e4c9254d89a97d` (main changed the truck), equal at 1, 4 and 31 workers.
 - Same obstacle bytes and same ground mesh: `collide_par` and `ground_par` above.
 - Pictures: with `--fixed-step` the three scripted shots are taken at the same truck pose in every run. The late shot (`chase-brake.png`, world fully loaded) matches between the build before change 4 and the build after it: 9 of 2,073,600 pixels differ by more than 2 levels, 1 by more than 8 (`ots diff`); two runs of one build differ by the same 1 pixel. Overlap against `--no-overlap`: 9 pixels over 2, 1 over 8. The two early shots (`chase.png`, `interior.png`) differ on road and building textures by 3 to 57% of pixels, and two runs of the same build differ from each other just as much (57%): textures are still streaming in at that point and how far they have got depends on wall time. Truck, sky and geometry edges match in those shots. No baseline picture from before change 1 exists at a fixed pose (the flag came with this work); the free-running baseline shots were taken at different poses and cannot be compared pixel by pixel.
 - `just drive-check`: PLAY PASS.
