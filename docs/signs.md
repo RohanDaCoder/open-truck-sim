@@ -110,9 +110,9 @@ still partly drawn are price totems (plus and premium lines) and
 The count says an item produced quads; it does not say the quads look like stock.
 
 `just drive-check` prints PLAY PASS with boards on (0 models and 0 textures missing). Its frame
-mean was 48.45 ms on a GPU shared with other jobs, against 36.06 ms on main earlier the same day
-under a different load. That pair says nothing about the cost of the boards; a quiet-GPU on/off
-timing is owed.
+mean was 48.45 ms on a GPU shared with other jobs (main: 36.06 ms earlier the same day under a
+different load) and 7.02 ms after merging main, with `--vsync` and the GPU throttled for the
+owner. None of these says what the boards cost; a quiet-GPU on/off timing is owed.
 
 ### Stock against ours, by sign
 
