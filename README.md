@@ -28,6 +28,15 @@ Every screenshot and map on this page is unedited output of the engine. Each cap
 
 *`ots worldmap --design close`: every road of both stock maps, read from the installs and drawn by the engine's own map tool. One engine loads both games; driving from one map to the other is not built yet. Known defects in this picture: the two maps are set side by side, not placed by geography; city names cover the route line at Houston, Le Havre, Berlin and Phoenix; one Cyrillic name is in a different font; a faint vertical seam shows between the maps; the right half of the band is empty.*
 
+### A truck from one game in the other game's world
+
+| An ETS2 Scania S in Las Vegas | An ATS Kenworth W900 in Berlin |
+|---|---|
+| ![A blue Scania S truck from Euro Truck Simulator 2 standing beside the Welcome to Fabulous Las Vegas sign on the American Truck Simulator map, drawn by Open Truck Sim](docs/media/crossover-scania-las-vegas.jpg) | ![A red Kenworth W900 truck from American Truck Simulator standing in front of the Brandenburg Gate on the Euro Truck Simulator 2 map, drawn by Open Truck Sim](docs/media/crossover-w900-brandenburg-gate.jpg) |
+| Known defects: the paint is blotchy, the windshield is opaque with no cab behind it, the truck has no license plate and it faces against the lane. | Known defects: the bumper, tanks and steps are white where stock has chrome, the buildings behind are pale with flat windows, the plaza at the left has a plain sand texture, and the truck stands across the lane arrows. |
+
+Both are single frames from `ots play` with the truck read from one install and the world from the other ([how it works](docs/teaser.md)). The trucks are parked for the picture. Driving an ETS2 truck is not finished.
+
 The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress

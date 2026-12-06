@@ -4,9 +4,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Usage: just land claude/m1-foo-123abc "Merge wts-foo: what it adds"
 land branch msg:
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
-    ! git log --format='%an %ae %cn %ce' main..{{branch}} | grep -v '^finalpantasy [0-9]*+finalpantasy@users.noreply.github.com finalpantasy [0-9]*+finalpantasy@users.noreply.github.com$'
+    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -v '^finalpantasy [0-9]*+finalpantasy@users.noreply.github.com finalpantasy [0-9]*+finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
-    ! git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns
+    if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
     cargo metadata --offline --format-version 1 > /dev/null
     wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt" || echo "worktree busy: archive its chat, then run just land again or remove it by hand"; fi
@@ -39,6 +39,6 @@ publish:
     P="$(pwd)/.git/info"; FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --index-filter 'b=$(git rev-parse -q --verify :justfile || true); if [ -n "$b" ] && git cat-file -p $b | grep -qEf "'"$P"'/pii-patterns"; then nb=$(git cat-file -p $b | sed -f "'"$P"'/pii-strip" | git hash-object -w --stdin); git update-index --cacheinfo 100644,$nb,justfile; fi' public > /dev/null
     git update-ref -d refs/original/refs/heads/public || true
     test -z "$(git diff --stat main public)" || { echo "public tree differs from main"; exit 1; }
-    ! git log public -p --format='%an %ae %cn %ce %B' | grep -qEf .git/info/pii-patterns
+    if git log public -p --format='%an %ae %cn %ce %B' | grep -qEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     test "$(git log public --format='%an %cn' | sort -u)" = "finalpantasy finalpantasy"
     GH_TOKEN="$(gh auth token --user finalpantasy)" git push origin public:main
