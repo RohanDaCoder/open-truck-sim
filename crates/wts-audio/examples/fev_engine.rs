@@ -290,6 +290,11 @@ fn main() -> Result<()> {
             "sweep {lo:.0}..{hi:.0} rev/min in 40 s at {label}: {handovers} handovers ({}); ticks with nothing sounding {none}; 50 ms blocks {min:.1}..{max:.1} dBFS, largest block-to-block change {step:.2} dB; largest tick-to-tick change of the summed gain {gain_step:.2} dB",
             order.iter().map(|i| name(*i)).collect::<Vec<_>>().join(" > ")
         );
+        // The same over 250 ms blocks, which hold several firings even at idle.
+        let lv4 = levels(&pcm, RATE as usize / 4);
+        let body4 = &lv4[lead * 4 / TICK_HZ as usize + 1..lv4.len() - 1];
+        let step4 = body4.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f64, f64::max);
+        println!("  250 ms blocks: largest block-to-block change {step4:.2} dB");
     }
     Ok(())
 }
