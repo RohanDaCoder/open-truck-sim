@@ -473,3 +473,6 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2drive4: two hours went to a Roma and Paris stall that main already had. Fix: when a drive that passed before fails, run it on main's own binary first, before reading the branch diff.
 - 2026-12-06 ets2drive4: the Duisburg wall was found by printing every field of the map item at the stall point; `height_offsets` was parsed and never used. Fix: when geometry sits wrong, list the item's unread fields before looking at physics.
 - 2026-12-06 ets2drive4: queued ten GPU jobs at once. Fix: two at a time (now a rule in AGENTS.md).
+- 2026-12-06 offthread: the baseline build ran while source edits began; cargo reads files when each crate starts compiling, so a baseline can pick up half an edit. Fix: copy the baseline program out before the first edit, or build it from a clean second worktree.
+- 2026-12-06 offthread: the old-against-new still comparison at Los Angeles read as a change (interior 35 dB) until a second run of the old build showed 31 dB against itself. Fix: with teleports or streaming in the run, always take two runs of the old build first; the spread between them is the bar.
+- 2026-12-06 offthread: integer division of a crop scale (1920/1280 = 1) measured the wrong picture regions for one round. Fix: give crop boxes in full-frame pixels.
