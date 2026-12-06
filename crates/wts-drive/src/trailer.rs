@@ -233,6 +233,7 @@ impl Trailer {
                     parking: true,
                     right: side > 0.0,
                     x: work,
+                    omega: linvel.dot(rot * Vec3::NEG_Z) / axle.radius.max(0.1),
                     latch: 0.2,
                     abs_open: true,
                     ..Wheel::default()

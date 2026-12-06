@@ -53,13 +53,15 @@ pub const SPAWN_FAR: f64 = 450.0;
 /// During the first seconds the roads are filled closer in.
 const FILL_NEAR: f64 = 40.0;
 const FILL_SECONDS: f64 = 2.0;
-/// Room kept between a vehicle's side and the player's vehicle, meters: a lane
-/// whose centre line passes closer than half the vehicle's width plus this is blocked.
-const SIDE_ROOM: f32 = 0.3;
+/// Room kept between a vehicle's side and the player's vehicle, meters: used by
+/// both the swept oriented-box test and the long-range lane-entry check.
+const SIDE_ROOM: f32 = 0.05;
 /// Half the distance between the two points of its path a body is laid through, meters.
 const AXLE: f32 = 1.4;
 /// The body is checked against the player's this far ahead along its lane, meters.
-const SWEEP: f32 = 30.0;
+const SWEEP: f32 = 35.0;
+/// Step along the vehicle's lane for the swept oriented-box check, meters.
+const SWEEP_STEP: f32 = 0.5;
 /// Obstacle code of pool slot 0; slot `j` is `CAR + j`. Lower codes: 2 signal, 3 stop rule, 4 lane end, 5 player.
 const CAR: u8 = 100;
 /// The player counts as parked after standing this long, seconds (contact checks).
@@ -335,6 +337,46 @@ fn straight_end(g: &Graph, chain: &[u32], meters: f32) -> bool {
         }
     }
     true
+}
+
+/// Sweeps the vehicle's oriented rectangle every `SWEEP_STEP` m along `pts` up to
+/// `SWEEP` m ahead, returning the distance along `pts` where the front bumper
+/// first clears `part` before overlapping.
+fn sweep_part(part: &Part, pts: &[LanePoint], kind: Kind, lat_margin: f32, front_margin: f32) -> Option<f32> {
+    let mut own = Part { position: [0.0; 3], forward: [0.0, -1.0], front: kind.front + front_margin, back: kind.back, half_width: kind.half_width + lat_margin };
+    let mut d = SWEEP_STEP;
+    for w in pts.windows(2) {
+        let v = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
+        let len = v[0].hypot(v[1]);
+        if len < 0.05 {
+            continue;
+        }
+        own.forward = [v[0] / len, v[1] / len];
+        while d <= w[1].distance {
+            if d > SWEEP {
+                return None;
+            }
+            let t = f64::from((d - w[0].distance) / (w[1].distance - w[0].distance).max(1e-3));
+            own.position = [0, 1, 2].map(|k| w[0].position[k] + (w[1].position[k] - w[0].position[k]) * t);
+            if own.overlaps(part) {
+                return Some((d - SWEEP_STEP).max(0.0) + kind.front);
+            }
+            d += SWEEP_STEP;
+        }
+    }
+    None
+}
+
+/// Distance along `pts` where this vehicle must stop for `part`, combining the
+/// fine `SWEEP` m oriented-box sweep with the centerline `enters` check beyond it.
+fn player_along(part: &Part, pts: &[LanePoint], kind: Kind, away: f32) -> Option<f32> {
+    let swept_ran = away < SWEEP + part.front.max(part.back) + 5.0;
+    let swept = if swept_ran { sweep_part(part, pts, kind, SIDE_ROOM, 0.2) } else { None };
+    let far_enters = part.enters(kind.half_width + SIDE_ROOM, pts).filter(|&a| !swept_ran || a > SWEEP - 2.0);
+    match (far_enters, swept) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Acceleration of the Intelligent Driver Model toward one obstacle.
@@ -642,36 +684,7 @@ impl Sim {
                 if away > reach + part.front.max(part.back) + 5.0 {
                     continue;
                 }
-                // Near the player the body is laid along the lane every 1.5 m: in a bend its
-                // corners swing wider than the centre line shows.
-                let mut swept = f32::INFINITY;
-                if away < SWEEP + part.front.max(part.back) + 5.0 {
-                    let mut own = Part { position: car.position, forward: [0.0, -1.0], front: kind_i.front + 0.2, back: kind_i.back, half_width: kind_i.half_width + 0.2 };
-                    let mut d = 1.5f32;
-                    'sweep: for w in pts.windows(2) {
-                        let v = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
-                        let len = v[0].hypot(v[1]);
-                        if len < 0.05 {
-                            continue;
-                        }
-                        own.forward = [v[0] / len, v[1] / len];
-                        while d <= w[1].distance {
-                            if d > SWEEP {
-                                break 'sweep;
-                            }
-                            let t = f64::from((d - w[0].distance) / (w[1].distance - w[0].distance).max(1e-3));
-                            own.position = [0, 1, 2].map(|k| w[0].position[k] + (w[1].position[k] - w[0].position[k]) * t);
-                            if own.overlaps(part) {
-                                // Free up to the sample before this one.
-                                swept = d - 1.5 + kind_i.front;
-                                break 'sweep;
-                            }
-                            d += 1.5;
-                        }
-                    }
-                }
-                let along = part.enters(kind_i.half_width + SIDE_ROOM, pts).unwrap_or(f32::INFINITY).min(swept);
-                if along.is_finite() {
+                if let Some(along) = player_along(part, pts, kind_i, away) {
                     let gap = along - kind_i.front;
                     let with = player.speed * (part.forward[0] * car.forward[0] + part.forward[1] * car.forward[2]);
                     consider(gap, with.max(0.0), GAP, 5, &mut obstacles);
@@ -784,6 +797,55 @@ impl Sim {
         self.stats.at_red = at_red;
         self.stats.peak_at_red = self.stats.peak_at_red.max(at_red);
     }
+
+    /// Diagnostic dump (CLI `--queued`, outside the frame loop) for every vehicle
+    /// within 40 m of the player or queued behind it, showing exact clearances
+    /// and which obstacle rule triggers.
+    pub fn diagnose_near_player(&self, player: &Player) -> Vec<String> {
+        let g = &*self.graph;
+        let parts = &player.parts[..player.count as usize];
+        let mut lines = Vec::new();
+        let mut ahead = [LanePoint::default(); AHEAD_POINTS];
+        for (i, car) in self.cars.iter().enumerate() {
+            if !car.alive {
+                continue;
+            }
+            let dist = (car.position[0] - player.position[0]).hypot(car.position[2] - player.position[2]);
+            if dist > 45.0 && !car.queued {
+                continue;
+            }
+            let kind_i = self.kinds[i];
+            let path = car.path;
+            let path_len = car.path_len as usize;
+            let mut taken = 0usize;
+            let mut next = |_: &Graph, _: u32| {
+                taken += 1;
+                (taken <= path_len).then(|| path[taken - 1])
+            };
+            let reach = (car.speed * 8.0).max(60.0);
+            let n = g.ahead(car.edge, car.s, reach, &mut next, &mut ahead);
+            let pts = &ahead[..n];
+            let mut detail = String::new();
+            for (pi, part) in parts.iter().enumerate() {
+                let ent_margin = part.enters(kind_i.half_width + SIDE_ROOM, pts);
+                let ent_zero = part.enters(kind_i.half_width, pts);
+                let sw_margin = sweep_part(part, pts, kind_i, SIDE_ROOM, 0.2);
+                let sw_zero = sweep_part(part, pts, kind_i, 0.0, 0.0);
+                use std::fmt::Write;
+                let _ = write!(
+                    detail,
+                    " p{pi}(ent+={:?},ent0={:?},sw+={:?},sw0={:?})",
+                    ent_margin, ent_zero, sw_margin, sw_zero
+                );
+            }
+            let e = &g.edges[car.edge as usize];
+            lines.push(format!(
+                "slot {i:2} hw={:.2} v={:.2} queued={} held={} edge={} (item {} lane {} kind {}) at {:.1},{:.1} d={:.1}m{detail}",
+                kind_i.half_width, car.speed, car.queued, car.held, car.edge, e.item, e.lane, e.kind, car.position[0], car.position[2], dist
+            ));
+        }
+        lines
+    }
 }
 
 #[cfg(test)]
@@ -861,5 +923,56 @@ mod tests {
         }
         assert!((v - 10.0).abs() < 0.3, "{v}");
         assert!(gap > GAP && gap < GAP + 10.0 * HEADWAY + 5.0, "gap {gap}");
+    }
+
+    #[test]
+    fn free_adjacent_lane_passes_beside_trailer() {
+        // SUV (half_width 1.05 m) in an adjacent lane 2.55 m from trailer center (0.20 m side clearance).
+        let trailer = Part { position: [0.0, 0.0, -30.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
+        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let pts: Vec<LanePoint> = (0..=12).map(|k| LanePoint { position: [2.55, 0.0, -5.0 * f64::from(k)], edge: 0, distance: 5.0 * k as f32 }).collect();
+        assert!(player_along(&trailer, &pts, suv, 30.0).is_none());
+
+        // Gentle bend next to straight trailer where minimum clearance stays 0.15 m (>= SIDE_ROOM 0.05 m): still passes.
+        let bend_pts: Vec<LanePoint> = (0..=12).map(|k| {
+            let z = -5.0 * f64::from(k);
+            let dz = z + 30.0;
+            let x = 2.50 + 0.0015 * dz * dz * 0.1;
+            LanePoint { position: [x, 0.0, z], edge: 0, distance: 5.0 * k as f32 }
+        }).collect();
+        assert!(player_along(&trailer, &bend_pts, suv, 30.0).is_none());
+    }
+
+    #[test]
+    fn blocked_lane_stops_behind_trailer_without_overlap() {
+        let trailer = Part { position: [0.0, 0.0, -40.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
+        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let mut s = 0.0f32;
+        let mut v = 18.0f32;
+        for _ in 0..600 {
+            let pts: Vec<LanePoint> = (0..=14).map(|k| LanePoint { position: [0.0, 0.0, -f64::from(s) - 5.0 * f64::from(k)], edge: 0, distance: 5.0 * k as f32 }).collect();
+            let away = (-40.0 + f64::from(s)).abs() as f32;
+            let gap = player_along(&trailer, &pts, suv, away).map_or(f32::INFINITY, |a| a - suv.front);
+            let a = idm(v, 20.0, suv.accel, gap, 0.0, GAP).clamp(-BRAKE_MAX, suv.accel);
+            v = (v + a / 30.0).max(0.0);
+            s += v / 30.0;
+        }
+        assert!(v < 0.05, "expected stop in blocked lane, v={v}");
+        let car_box = Part { position: [0.0, 0.0, -f64::from(s)], forward: [0.0, -1.0], front: suv.front, back: suv.back, half_width: suv.half_width };
+        assert!(!car_box.overlaps(&trailer), "car overlapped trailer at s={s}");
+    }
+
+    #[test]
+    fn encroaching_curve_stops_before_corner_clip() {
+        let trailer = Part { position: [0.0, 0.0, -25.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
+        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let pts: Vec<LanePoint> = (0..=10).map(|k| {
+            let z = -4.0 * f64::from(k);
+            // Starts 2.60 m to the right, then sweeps inward to 2.00 m beside the trailer (< 2.35 m contact).
+            let x = 2.60 - 0.06 * f64::from(k);
+            LanePoint { position: [x, 0.0, z], edge: 0, distance: 4.0 * k as f32 }
+        }).collect();
+        let along = player_along(&trailer, &pts, suv, 25.0).expect("encroaching curve must trigger stop");
+        assert!(along > suv.front && along < 25.0, "unexpected stop distance {along}");
     }
 }

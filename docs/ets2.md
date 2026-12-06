@@ -619,7 +619,7 @@ Worker `ets2drive3`, branch `ots-ets2drive3`. Of the four jobs: two fixed, one f
 | Prague | route-follow | PLAY PASS | 1,960 m | 2.24 m | 0 |
 | Munchen | route-follow | PLAY PASS | 2,133 m | 2.24 m | 0 |
 
-Seven PASS, five FAIL (two of them only the memory check). The memory failures were not rerun: the builder version bump made every sector cache cold in the new cache folder, so sectors were built during the runs. Not confirmed as the cause. `just drive-check "--vsync"` after the merge of main: PLAY PASS.
+Eight PASS, four FAIL (two of them only the memory check). The memory failures were not rerun: the builder version bump made every sector cache cold in the new cache folder, so sectors were built during the runs. Not confirmed as the cause. `just drive-check "--vsync"` after the merge of main: PLAY PASS.
 
 ### Still open
 
