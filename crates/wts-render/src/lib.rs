@@ -33,6 +33,7 @@ pub mod present;
 pub mod ctx;
 pub mod gpu_types;
 pub mod occlusion;
+pub mod overlay;
 pub mod scene;
 pub mod shared;
 pub mod timing;
@@ -316,6 +317,8 @@ pub struct Renderer {
     shadow_ready: bool,
     /// Unit vector towards the sun.
     sun: Vec3,
+    /// See `set_lamps`.
+    lamps: [f32; 4],
     readback: Buf,
     frame_ubo: Buf,
     queries: vk::QueryPool,
@@ -634,6 +637,7 @@ impl Renderer {
             shadow,
             shadow_ready: false,
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
+            lamps: [0.0; 4],
             readback,
             frame_ubo,
             queries,
@@ -1515,16 +1519,18 @@ impl Renderer {
                     let e = self.meshes[*slot as usize].as_ref().unwrap();
                     let mesh = e.data.mesh();
                     loop {
-                        if *part as usize == shared::MESH_ARENAS.len() {
+                        if *part as usize == shared::MESH_PARTS {
                             break true;
                         }
-                        let a = shared::MESH_ARENAS[*part as usize];
+                        // The last part is the vertex extras, which follow the vertices in their array.
+                        let (range, skip) = if *part as usize == shared::MESH_ARENAS.len() { (0, mesh.vertices.len() as u64) } else { (*part as usize, 0) };
+                        let a = shared::MESH_ARENAS[range];
                         let bytes = shared::mesh_part(mesh, *part as usize);
                         let elem = ELEM[a];
                         let n = (budget.saturating_sub(used) / elem * elem).min(bytes.len() as u64 - *done);
                         if n > 0 {
                             self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
-                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(e.ranges[*part as usize].0) * elem + *done).size(n)];
+                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset((u64::from(e.ranges[range].0) + skip) * elem + *done).size(n)];
                             unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[a].buf.buf, &region) };
                             *done += n;
                             used += n;
@@ -1983,7 +1989,7 @@ impl Renderer {
             shadow_info,
             sun_color: [SUN[0], SUN[1], SUN[2], exposure()],
             sky_amb: SKY_AMB,
-            ground_amb: GROUND_AMB,
+            lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
@@ -2268,7 +2274,6 @@ fn debug_view() -> u32 {
 /// Fixed for now; the game's climate profiles (`def/climate/*`) are not read yet.
 const SUN: [f32; 3] = [23.14, 19.54, 15.24];
 const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
-const GROUND_AMB: [f32; 4] = SKY_AMB;
 /// Fog colour looking away from the sun and towards it (same spec).
 const FOG: [f32; 3] = [1.233, 2.220, 4.723];
 const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];

@@ -1,0 +1,670 @@
+//! 2D overlay: solid and textured quads and text, drawn over the finished frame.
+//!
+//! How a frame uses it:
+//!
+//! 1. [`Overlay::begin`] with the size of the window in pixels, then any
+//!    number of [`Overlay::rect`], [`Overlay::image`] and [`Overlay::text`]
+//!    calls. Positions are window pixels, x right and y down, origin at the
+//!    top left. These only write into a fixed array: no allocation, no Vulkan.
+//! 2. [`Presenter::present_with`](crate::present::Presenter::present_with)
+//!    draws the quads onto the swapchain image after the frame has been copied
+//!    to it, so the overlay is at the window's own resolution whatever size
+//!    the scene was rendered at.
+//! 3. For a picture, [`Overlay::draw_on_frame`] draws the same quads onto the
+//!    renderer's colour image, and [`Renderer::read_rgba`] then returns the
+//!    frame with the overlay on it. This works without a visible window.
+//!
+//! Limits, all fixed at start-up: [`MAX_ATLASES`] atlases, [`QUADS_PER_ATLAS`]
+//! quads per atlas per frame (more are dropped and counted in
+//! [`Overlay::dropped`]). One indexed draw call per atlas that has quads.
+//! Quads of one atlas are drawn in the order they were added; atlases are
+//! drawn in the order of their ids, the font atlas ([`FONT`]) first.
+//!
+//! Text comes from one font atlas built at start-up (and again when
+//! [`Overlay::set_text_sizes`] is called, for a window that changed height):
+//! printable ASCII at up to [`MAX_FACES`] pixel sizes, rasterized with
+//! `fontdue`. Text is drawn at exactly those sizes, one texel per pixel, so
+//! it is sharp. A changing number stays still when it is drawn right-aligned
+//! in a field of [`Overlay::digit_width`] per digit. Solid quads use a white block in the same atlas,
+//! which is why a dashboard of rectangles and text is a single draw call.
+//!
+//! The font is read from the system at run time ([`system_font`]), not
+//! shipped: nothing to license in a public repository, and the program is
+//! Windows-only for now (see `present.rs`).
+//!
+//! Colours are `[r, g, b, a]` bytes, sRGB with straight alpha.
+
+use anyhow::{Context, Result, anyhow, bail};
+use ash::vk;
+use bytemuck::{Pod, Zeroable};
+use gpu_allocator::MemoryLocation;
+
+use crate::ctx::{Buf, Img};
+use crate::{COLOR, Renderer, image_barrier};
+
+/// Atlases an overlay can hold: the font atlas and three pictures.
+pub const MAX_ATLASES: usize = 4;
+/// Quads one atlas can draw in a frame.
+pub const QUADS_PER_ATLAS: usize = 2048;
+/// Text sizes the font atlas can hold.
+pub const MAX_FACES: usize = 4;
+
+const FIRST_CHAR: u8 = 32;
+const GLYPHS: usize = 95;
+const ATLAS_WIDTH: u32 = 1024;
+/// Side of the white block solid quads sample, texels.
+const WHITE: u32 = 4;
+
+/// An atlas of an [`Overlay`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtlasId(u8);
+
+/// The font atlas: text and solid quads.
+pub const FONT: AtlasId = AtlasId(0);
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Glyph {
+    /// Texel rectangle in the atlas, as 0..1 coordinates: u0, v0, u1, v1.
+    uv: [f32; 4],
+    /// Left edge from the pen and top edge from the top of the line, pixels.
+    offset: [f32; 2],
+    size: [f32; 2],
+    advance: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Face {
+    line: f32,
+    digit: f32,
+    glyphs: [Glyph; GLYPHS],
+}
+
+struct Atlas {
+    img: Img,
+    /// The view the shader samples (the font atlas has its own, with the swizzle).
+    view: vk::ImageView,
+    own_view: bool,
+}
+
+/// The bytes of a system font fit for a dashboard: Bahnschrift, then Segoe
+/// UI, Consolas and Arial (Windows), then DejaVu Sans. An error when none is
+/// there; pass any TrueType or OpenType font to [`Overlay::new`] instead.
+pub fn system_font() -> Result<Vec<u8>> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(root) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) {
+        dirs.push(std::path::PathBuf::from(root).join("Fonts"));
+    }
+    dirs.push("/usr/share/fonts/truetype/dejavu".into());
+    for dir in &dirs {
+        for name in ["bahnschrift.ttf", "segoeui.ttf", "consola.ttf", "arial.ttf", "DejaVuSans.ttf"] {
+            if let Ok(bytes) = std::fs::read(dir.join(name)) {
+                return Ok(bytes);
+            }
+        }
+    }
+    bail!("no system font found for the overlay (looked in {dirs:?})")
+}
+
+/// Text formatted into a fixed buffer on the stack, for [`Overlay::text`]
+/// without allocating: `write!(buf, "{speed:.0}")`, then `buf.as_str()`.
+/// What does not fit is cut off.
+pub struct TextBuf<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> TextBuf<N> {
+    pub fn new() -> Self {
+        TextBuf { bytes: [0; N], len: 0 }
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Only whole characters are ever copied in.
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Default for TextBuf<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> std::fmt::Write for TextBuf<N> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for c in s.chars() {
+            let n = c.len_utf8();
+            if self.len + n > N {
+                break;
+            }
+            c.encode_utf8(&mut self.bytes[self.len..self.len + n]);
+            self.len += n;
+        }
+        Ok(())
+    }
+}
+
+pub struct Overlay {
+    font: fontdue::Font,
+    faces: [Option<Face>; MAX_FACES],
+    /// Centre of the white block in the font atlas.
+    white_uv: [f32; 2],
+    atlases: Vec<Atlas>,
+    vertices: Box<[Vertex]>,
+    quads: [u32; MAX_ATLASES],
+    size: [f32; 2],
+    /// Quads that did not fit since start-up.
+    pub dropped: u64,
+    /// `begin` calls, and the one whose vertices are in the GPU buffer.
+    built: u64,
+    uploaded: u64,
+    vbuf: Buf,
+    ibuf: Buf,
+    sampler: vk::Sampler,
+    set_layout: vk::DescriptorSetLayout,
+    pool: vk::DescriptorPool,
+    sets: [vk::DescriptorSet; MAX_ATLASES],
+    layout: vk::PipelineLayout,
+    modules: [vk::ShaderModule; 2],
+    /// One pipeline per target format (the frame's and the swapchain's).
+    pipelines: Vec<(vk::Format, vk::Pipeline)>,
+    queries: vk::QueryPool,
+    stamped: bool,
+    gpu_ms: f64,
+}
+
+impl Overlay {
+    /// An overlay with text at the pixel sizes in `text_px` (at most
+    /// [`MAX_FACES`]; a face is named by its index in this list). `font` is a
+    /// TrueType or OpenType file, for example [`system_font`]'s.
+    pub fn new(r: &mut Renderer, font: &[u8], text_px: &[f32]) -> Result<Self> {
+        wts_trace::zone!("overlay init");
+        let font = fontdue::Font::from_bytes(font, fontdue::FontSettings::default()).map_err(|e| anyhow!("overlay font: {e}"))?;
+        let ctx = &mut r.ctx;
+        let vertices = vec![Vertex::zeroed(); MAX_ATLASES * QUADS_PER_ATLAS * 4].into_boxed_slice();
+        let vbuf = ctx.buffer(size_of_val(&*vertices) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay vertices")?;
+        let indices: Vec<u16> = (0..QUADS_PER_ATLAS as u16).flat_map(|q| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i)).collect();
+        let ibuf = ctx.upload(bytemuck::cast_slice(&indices), vk::BufferUsageFlags::INDEX_BUFFER, "overlay indices")?;
+        let d = &ctx.device;
+        let (sampler, set_layout, pool, sets, layout, modules, queries) = unsafe {
+            let sampler = d.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+                None,
+            )?;
+            let bindings = [vk::DescriptorSetLayoutBinding::default().binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+            let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
+            let sizes = [vk::DescriptorPoolSize::default().ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(MAX_ATLASES as u32)];
+            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(MAX_ATLASES as u32).pool_sizes(&sizes), None)?;
+            let layouts = [set_layout; MAX_ATLASES];
+            let allocated = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts))?;
+            let mut sets = [vk::DescriptorSet::null(); MAX_ATLASES];
+            sets.copy_from_slice(&allocated);
+            let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(8)];
+            let set_layouts = [set_layout];
+            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&push), None)?;
+            let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
+                let code = ash::util::read_spv(&mut std::io::Cursor::new(bytes))?;
+                Ok(d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?)
+            };
+            let modules = [module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay.vert.spv")))?, module(include_bytes!(concat!(env!("OUT_DIR"), "/overlay.frag.spv")))?];
+            let queries = d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2), None)?;
+            (sampler, set_layout, pool, sets, layout, modules, queries)
+        };
+        let mut o = Overlay {
+            font,
+            faces: [None; MAX_FACES],
+            white_uv: [0.0; 2],
+            atlases: Vec::with_capacity(MAX_ATLASES),
+            vertices,
+            quads: [0; MAX_ATLASES],
+            size: [1.0, 1.0],
+            dropped: 0,
+            built: 0,
+            uploaded: 0,
+            vbuf,
+            ibuf,
+            sampler,
+            set_layout,
+            pool,
+            sets,
+            layout,
+            modules,
+            pipelines: Vec::with_capacity(2),
+            queries,
+            stamped: false,
+            gpu_ms: 0.0,
+        };
+        let font_atlas = o.build_font(r, text_px)?;
+        o.atlases.push(font_atlas);
+        o.bind(r, 0);
+        o.pipeline(&r.ctx.device, COLOR)?;
+        Ok(o)
+    }
+
+    /// Makes the font atlas again for other text sizes (a window that changed
+    /// height). Waits for the GPU and allocates: not for every frame.
+    pub fn set_text_sizes(&mut self, r: &mut Renderer, text_px: &[f32]) -> Result<()> {
+        wts_trace::zone!("overlay font atlas");
+        let new = self.build_font(r, text_px)?;
+        unsafe { r.ctx.device.device_wait_idle()? };
+        let old = std::mem::replace(&mut self.atlases[0], new);
+        Self::free_atlas(r, old);
+        self.bind(r, 0);
+        Ok(())
+    }
+
+    /// Adds a picture atlas: `rgba` is `width * height` sRGB pixels with
+    /// straight alpha. Quads take parts of it with [`Overlay::image`].
+    pub fn add_atlas(&mut self, r: &mut Renderer, rgba: &[u8], width: u32, height: u32) -> Result<AtlasId> {
+        if self.atlases.len() == MAX_ATLASES {
+            bail!("the overlay holds {MAX_ATLASES} atlases");
+        }
+        if rgba.len() != (width * height * 4) as usize {
+            bail!("overlay atlas: {} bytes for {width}x{height}", rgba.len());
+        }
+        let img = Self::texture(r, rgba, width, height, vk::Format::R8G8B8A8_SRGB, "overlay atlas")?;
+        let id = self.atlases.len();
+        self.atlases.push(Atlas { view: img.view, img, own_view: false });
+        self.bind(r, id);
+        Ok(AtlasId(id as u8))
+    }
+
+    fn bind(&self, r: &Renderer, atlas: usize) {
+        let info = [vk::DescriptorImageInfo::default().sampler(self.sampler).image_view(self.atlases[atlas].view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let write = [vk::WriteDescriptorSet::default().dst_set(self.sets[atlas]).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&info)];
+        unsafe { r.ctx.device.update_descriptor_sets(&write, &[]) };
+    }
+
+    fn free_atlas(r: &mut Renderer, a: Atlas) {
+        if a.own_view {
+            unsafe { r.ctx.device.destroy_image_view(a.view, None) };
+        }
+        r.ctx.free_image(a.img);
+    }
+
+    fn texture(r: &mut Renderer, pixels: &[u8], width: u32, height: u32, format: vk::Format, name: &str) -> Result<Img> {
+        let ctx = &mut r.ctx;
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format)
+            .extent(vk::Extent3D { width, height, depth: 1 })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST);
+        let img = ctx.image(&info, vk::ImageAspectFlags::COLOR, name)?;
+        let mut staging = ctx.buffer(pixels.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "overlay staging")?;
+        staging.mapped()[..pixels.len()].copy_from_slice(pixels);
+        let (d, image, src) = (ctx.device.clone(), img.image, staging.buf);
+        let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+        let write = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+        let read = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ);
+        ctx.once(|cb| unsafe {
+            image_barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, none, write);
+            let region = [vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                .image_extent(vk::Extent3D { width, height, depth: 1 })];
+            d.cmd_copy_buffer_to_image(cb, src, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &region);
+            image_barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, write, read);
+        })?;
+        ctx.free_buffer(staging);
+        Ok(img)
+    }
+
+    /// Rasterizes the faces, packs them in rows and uploads the atlas.
+    fn build_font(&mut self, r: &mut Renderer, text_px: &[f32]) -> Result<Atlas> {
+        if text_px.is_empty() || text_px.len() > MAX_FACES {
+            bail!("the overlay takes 1 to {MAX_FACES} text sizes");
+        }
+        let width = ATLAS_WIDTH;
+        let mut pixels = vec![0u8; (width * 64) as usize];
+        let mut rows = 64u32;
+        for y in 0..WHITE {
+            for x in 0..WHITE {
+                pixels[(y * width + x) as usize] = 255;
+            }
+        }
+        // The pen: where the next glyph goes, and the height of its row.
+        let (mut x, mut y, mut row) = (WHITE + 1, 0u32, WHITE + 1);
+        let mut faces = [None; MAX_FACES];
+        // Texel rectangles first, then 0..1 coordinates once the height is known.
+        let mut placed = [[[0u32; 4]; GLYPHS]; MAX_FACES];
+        for (f, &px) in text_px.iter().enumerate() {
+            let px = px.clamp(6.0, 200.0).round();
+            let lines = self.font.horizontal_line_metrics(px).context("the overlay font has no horizontal metrics")?;
+            let ascent = lines.ascent.round();
+            let mut face = Face { line: (lines.ascent - lines.descent).ceil(), digit: 0.0, glyphs: [Glyph::default(); GLYPHS] };
+            for g in 0..GLYPHS {
+                let c = char::from(FIRST_CHAR + g as u8);
+                let (m, bitmap) = self.font.rasterize(c, px);
+                let (w, h) = (m.width as u32, m.height as u32);
+                if w + 2 > width {
+                    bail!("overlay text of {px} px does not fit the atlas");
+                }
+                if x + w + 1 > width {
+                    (x, y, row) = (0, y + row, 0);
+                }
+                row = row.max(h + 1);
+                while y + row > rows {
+                    rows *= 2;
+                    pixels.resize((width * rows) as usize, 0);
+                }
+                for line in 0..h {
+                    let at = ((y + line) * width + x) as usize;
+                    pixels[at..at + w as usize].copy_from_slice(&bitmap[(line * w) as usize..((line + 1) * w) as usize]);
+                }
+                placed[f][g] = [x, y, w, h];
+                face.glyphs[g] = Glyph { uv: [0.0; 4], offset: [m.xmin as f32, ascent - m.ymin as f32 - h as f32], size: [w as f32, h as f32], advance: m.advance_width };
+                if c.is_ascii_digit() {
+                    face.digit = face.digit.max(m.advance_width.ceil());
+                }
+                x += w + 1;
+            }
+            faces[f] = Some(face);
+        }
+        if rows > 8192 {
+            bail!("the overlay text sizes need a {width}x{rows} atlas");
+        }
+        let (aw, ah) = (width as f32, rows as f32);
+        for (f, face) in faces.iter_mut().enumerate() {
+            if let Some(face) = face {
+                for (g, glyph) in face.glyphs.iter_mut().enumerate() {
+                    let [x, y, w, h] = placed[f][g].map(|v| v as f32);
+                    glyph.uv = [x / aw, y / ah, (x + w) / aw, (y + h) / ah];
+                }
+            }
+        }
+        let img = Self::texture(r, &pixels, width, rows, vk::Format::R8_UNORM, "overlay font atlas")?;
+        // Sampled as white with the coverage as alpha.
+        let view = unsafe {
+            r.ctx.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(img.image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8_UNORM)
+                    .components(vk::ComponentMapping { r: vk::ComponentSwizzle::ONE, g: vk::ComponentSwizzle::ONE, b: vk::ComponentSwizzle::ONE, a: vk::ComponentSwizzle::R })
+                    .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)),
+                None,
+            )?
+        };
+        self.faces = faces;
+        self.white_uv = [WHITE as f32 * 0.5 / aw, WHITE as f32 * 0.5 / ah];
+        Ok(Atlas { img, view, own_view: true })
+    }
+
+    fn pipeline(&mut self, d: &ash::Device, format: vk::Format) -> Result<vk::Pipeline> {
+        if let Some((_, p)) = self.pipelines.iter().find(|(f, _)| *f == format) {
+            return Ok(*p);
+        }
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.modules[0]).name(c"main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.modules[1]).name(c"main"),
+        ];
+        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(size_of::<Vertex>() as u32).input_rate(vk::VertexInputRate::VERTEX)];
+        let attributes = [
+            vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32_SFLOAT).offset(0),
+            vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32G32_SFLOAT).offset(8),
+            vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(16),
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let blend_att = [vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA)];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+        let formats = [format];
+        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+        let info = [vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(self.layout)
+            .push_next(&mut rendering)];
+        let p = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| e).context("overlay pipeline")?[0];
+        self.pipelines.push((format, p));
+        Ok(p)
+    }
+
+    // ---- a frame's quads ----------------------------------------------------
+
+    /// Starts a frame's overlay for a window of this size in pixels; forgets
+    /// the quads of the frame before.
+    pub fn begin(&mut self, width: f32, height: f32) {
+        self.quads = [0; MAX_ATLASES];
+        self.size = [width.max(1.0), height.max(1.0)];
+        self.built += 1;
+    }
+
+    fn quad(&mut self, atlas: usize, [x, y, w, h]: [f32; 4], [u0, v0, u1, v1]: [f32; 4], color: [u8; 4]) {
+        let n = self.quads[atlas] as usize;
+        if n == QUADS_PER_ATLAS || atlas >= self.atlases.len() {
+            self.dropped += 1;
+            return;
+        }
+        let at = (atlas * QUADS_PER_ATLAS + n) * 4;
+        self.vertices[at] = Vertex { pos: [x, y], uv: [u0, v0], color };
+        self.vertices[at + 1] = Vertex { pos: [x + w, y], uv: [u1, v0], color };
+        self.vertices[at + 2] = Vertex { pos: [x, y + h], uv: [u0, v1], color };
+        self.vertices[at + 3] = Vertex { pos: [x + w, y + h], uv: [u1, v1], color };
+        self.quads[atlas] = n as u32 + 1;
+    }
+
+    /// A solid rectangle.
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
+        let [u, v] = self.white_uv;
+        self.quad(0, [x, y, w, h], [u, v, u, v], color);
+    }
+
+    /// Part of an atlas (`uv` is u0, v0, u1, v1 in 0..1) stretched over a
+    /// rectangle, multiplied by `color` (white leaves it as it is).
+    pub fn image(&mut self, atlas: AtlasId, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], color: [u8; 4]) {
+        self.quad(usize::from(atlas.0), [x, y, w, h], uv, color);
+    }
+
+    /// Height of a line of text of this face, pixels (0 for a face that is not there).
+    pub fn line_height(&self, face: usize) -> f32 {
+        self.faces.get(face).copied().flatten().map_or(0.0, |f| f.line)
+    }
+
+    /// Width of the widest digit of this face, pixels: the step of a number field.
+    pub fn digit_width(&self, face: usize) -> f32 {
+        self.faces.get(face).copied().flatten().map_or(0.0, |f| f.digit)
+    }
+
+    /// [`Overlay::text`] ending at `right` instead of starting at a left edge.
+    pub fn text_right(&mut self, face: usize, right: f32, y: f32, color: [u8; 4], s: &str) {
+        let w = self.text_width(face, s);
+        self.text(face, right - w, y, color, s);
+    }
+
+    /// Width of `s` in this face, pixels.
+    pub fn text_width(&self, face: usize, s: &str) -> f32 {
+        let Some(Some(f)) = self.faces.get(face) else { return 0.0 };
+        s.chars().map(|c| f.glyphs[glyph_index(c)].advance).sum()
+    }
+
+    /// One line of text with its top left corner at `x`, `y` (the line is
+    /// [`Overlay::line_height`] tall). Characters outside printable ASCII
+    /// come out as `?`. Returns the x where the text ends.
+    pub fn text(&mut self, face: usize, x: f32, y: f32, color: [u8; 4], s: &str) -> f32 {
+        let Some(Some(f)) = self.faces.get(face).copied() else { return x };
+        let (mut pen, y) = (x.round(), y.round());
+        for c in s.chars() {
+            let g = &f.glyphs[glyph_index(c)];
+            if g.size[0] > 0.0 {
+                self.quad(0, [pen.round() + g.offset[0], y + g.offset[1], g.size[0], g.size[1]], g.uv, color);
+            }
+            pen += g.advance;
+        }
+        pen
+    }
+
+    /// GPU time of the overlay in the last presented frame, ms.
+    pub fn gpu_ms(&self) -> f64 {
+        self.gpu_ms
+    }
+
+    /// Quads of the frame being built.
+    pub fn quad_count(&self) -> u32 {
+        self.quads.iter().sum()
+    }
+
+    // ---- drawing --------------------------------------------------------------
+
+    /// Copies the frame's quads to the GPU buffer. The caller has made sure
+    /// no command buffer that draws the overlay is still running.
+    pub(crate) fn upload(&mut self) {
+        if self.uploaded == self.built {
+            return;
+        }
+        let mapped = self.vbuf.mapped();
+        for (atlas, &n) in self.quads.iter().enumerate() {
+            let at = atlas * QUADS_PER_ATLAS * 4;
+            let bytes: &[u8] = bytemuck::cast_slice(&self.vertices[at..at + n as usize * 4]);
+            let to = at * size_of::<Vertex>();
+            mapped[to..to + bytes.len()].copy_from_slice(bytes);
+        }
+        self.uploaded = self.built;
+    }
+
+    /// Reads the GPU time of the last stamped draw. The caller has waited for
+    /// that command buffer.
+    pub(crate) fn collect(&mut self, d: &ash::Device, timestamp_period: f32) {
+        if !std::mem::take(&mut self.stamped) {
+            return;
+        }
+        let mut stamps = [0u64; 2];
+        if unsafe { d.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64) }.is_ok() {
+            self.gpu_ms = stamps[1].saturating_sub(stamps[0]) as f64 * f64::from(timestamp_period) / 1e6;
+            wts_trace::gpu_time("gpu overlay", self.gpu_ms);
+        }
+    }
+
+    /// Makes sure the pipeline for a target format exists (the first frame on a new format).
+    pub(crate) fn prepare(&mut self, d: &ash::Device, format: vk::Format) -> Result<()> {
+        self.pipeline(d, format).map(|_| ())
+    }
+
+    /// Records the draws onto `view` (in the colour-attachment layout), over
+    /// what is there. `stamp` times it for [`Overlay::gpu_ms`].
+    pub(crate) fn record(&mut self, d: &ash::Device, cb: vk::CommandBuffer, view: vk::ImageView, extent: vk::Extent2D, format: vk::Format, stamp: bool) {
+        let Some(&(_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == format) else { return };
+        unsafe {
+            if stamp {
+                d.cmd_reset_query_pool(cb, self.queries, 0, 2);
+                d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, self.queries, 0);
+                self.stamped = true;
+            }
+            let color_att = [vk::RenderingAttachmentInfo::default().image_view(view).image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL).load_op(vk::AttachmentLoadOp::LOAD).store_op(vk::AttachmentStoreOp::STORE)];
+            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
+            d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_att));
+            if self.quads.iter().any(|&n| n > 0) {
+                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_scissor(cb, 0, &[area]);
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                d.cmd_bind_vertex_buffers(cb, 0, &[self.vbuf.buf], &[0]);
+                d.cmd_bind_index_buffer(cb, self.ibuf.buf, 0, vk::IndexType::UINT16);
+                let scale = [2.0 / self.size[0], 2.0 / self.size[1]];
+                d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX, 0, bytemuck::bytes_of(&scale));
+                for (atlas, &n) in self.quads.iter().enumerate() {
+                    if n > 0 {
+                        d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[atlas]], &[]);
+                        d.cmd_draw_indexed(cb, n * 6, 1, 0, (atlas * QUADS_PER_ATLAS * 4) as i32, 0);
+                    }
+                }
+            }
+            d.cmd_end_rendering(cb);
+            if stamp {
+                d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, self.queries, 1);
+            }
+        }
+    }
+
+    /// Draws the frame's quads onto the renderer's colour image, stretched to
+    /// its size, so that [`Renderer::read_rgba`] returns the frame with the
+    /// overlay. For pictures: it submits and waits, and the text is only
+    /// sharp when the frame and the window are the same size.
+    pub fn draw_on_frame(&mut self, r: &mut Renderer) -> Result<()> {
+        wts_trace::zone!("overlay on frame");
+        let d = r.ctx.device.clone();
+        if self.uploaded != self.built {
+            // Not presented this frame: nothing else is using the vertex buffer once the GPU is idle.
+            unsafe { d.device_wait_idle()? };
+            self.upload();
+        }
+        let ss = r.opts.supersample;
+        let extent = vk::Extent2D { width: r.opts.width * ss, height: r.opts.height * ss };
+        let (image, view) = (r.color.image, r.color.view);
+        let read = (vk::PipelineStageFlags2::COPY | vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::TRANSFER_READ);
+        let draw = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
+        r.ctx.once(|cb| {
+            image_barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, read, draw);
+            self.record(&d, cb, view, extent, COLOR, false);
+            image_barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, draw, read);
+        })
+    }
+
+    /// Frees everything. Call it before the renderer is dropped.
+    pub fn destroy(mut self, r: &mut Renderer) {
+        let d = r.ctx.device.clone();
+        unsafe {
+            let _ = d.device_wait_idle();
+            for (_, p) in self.pipelines.drain(..) {
+                d.destroy_pipeline(p, None);
+            }
+            d.destroy_pipeline_layout(self.layout, None);
+            for m in self.modules {
+                d.destroy_shader_module(m, None);
+            }
+            d.destroy_descriptor_pool(self.pool, None);
+            d.destroy_descriptor_set_layout(self.set_layout, None);
+            d.destroy_sampler(self.sampler, None);
+            d.destroy_query_pool(self.queries, None);
+        }
+        for a in self.atlases.drain(..) {
+            Self::free_atlas(r, a);
+        }
+        let Overlay { vbuf, ibuf, .. } = self;
+        r.ctx.free_buffer(vbuf);
+        r.ctx.free_buffer(ibuf);
+    }
+}
+
+fn glyph_index(c: char) -> usize {
+    let c = if (' '..='~').contains(&c) { c } else { '?' };
+    c as usize - usize::from(FIRST_CHAR)
+}
