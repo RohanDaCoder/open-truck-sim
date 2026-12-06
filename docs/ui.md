@@ -362,3 +362,30 @@ Faults seen (positions in the 3840 x 2160 pictures):
 7. The trip line of the caption still mixes game miles of road with real nautical miles.
 8. The maps are not placed by geography here: Europe sits level with the US and Iceland floats
    above the gap.
+
+### Logo, icon and typeface (2026-12-05)
+
+`ots logo --out DIR` (`crates/wts-app/src/logo.rs`) draws the project's mark by code: a map pin
+with a road running to the horizon inside its head, amber on near-black. The shapes are defined
+once in a unit square and written as SVG (`ots_icon.svg`, `ots_mark.svg`) and as PNGs sampled
+4 x 4 per pixel (icon at 1024, 256, 64 and 32; the bare mark at 1024 with alpha; a lockup with
+the name on dark and on light). Nothing in it comes from the games.
+
+The typeface is Barlow and Barlow Condensed (The Barlow Project Authors, SIL Open Font License
+1.1; files and license in `crates/wts-app/assets/fonts/`), drawn after California road signs
+and plates, rasterized with `fontdue`. The designs use it for the band and for city names; a
+name with letters the face lacks (Cyrillic) falls back to the game's font.
+
+The band of every `--design` now reads: icon, OPEN TRUCK SIM, "ETS2 and ATS together in one
+world, on a new engine", "Better performance. More features.", and an IN PROGRESS NOW tag. The
+road count, city count and trip text are gone from the picture (they stay in the report file).
+
+Faults seen (positions in `design_close_3840x2160.png`):
+1. The right half of the band is empty apart from the tag (x 2300-3200, y 1700-2100).
+2. Санкт-Петербург is set in the game's font, lighter and wider than the other names (x 2950-3370, y 520-560).
+3. City names still cover the trip line at Houston, Le Havre, Berlin and Phoenix, and Hamburg
+   touches Berlin (x 2500-2720, y 800-900).
+4. The descenders of the claim line come within 20 px of the line under it (x 520-2290, y 1960-1990).
+5. At 32 px the road in the icon is a pale wedge; the dashes do not show.
+6. Paper: the tag and claim use a darker amber than the icon beside them.
+7. The lockup SVGs hold the mark only; the name is not in them as outlines.
