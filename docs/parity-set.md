@@ -198,8 +198,8 @@ Still visible, of these four kinds:
 ## Vegetation and ground pass (2026-12-05, branch `claude/quirky-knuth-18c71b`)
 
 Three faults seen from the seat in `ots play --spot barstow --script` (interior shot at 39 s,
-truck at -95859, 12400 heading north-north-west). No stock picture of this view exists: the
-capture failed because Steam was not running, so "matches stock" is not claimed for any of them.
+truck at -95859, 12400 heading north-north-west). A stock picture of the
+same spot was taken afterwards from the chase camera (9 m back, 5 m up), see "Against stock" below.
 
 1. **Flat bright-blue patches left and right of the road: fixed.** They were holes (the clear
    colour, no geometry) in the ground beside prefab nodes, in both draw paths. A prefab item's
@@ -278,7 +278,23 @@ Vegetation and ground faults still visible in the Barstow drive, by position:
   the camera is up to half a radian off square at 6 m; plants appear and vanish at 105 m
   without a fade; their density is still fitted by eye.
 
-Not checked: any of this against a stock picture of the same view; sector build time and
+Against stock at the same spot (chase camera, 13:00, `A:/dev/wts-parity/vegfix-stock/vegfix.side.png`
+and `crops.png`; dE all 29.4, ours +0.97 stops brighter):
+
+- Ground left and right of the road, where the holes were: stock has pale sand with dense
+  desert scrub. Ours is a flat yellow grass field with a few plants. The holes are closed with
+  the wrong material. Likely cause, not confirmed: `corner_ground` falls back to the grid's first
+  material when the stored grid's row count differs from the strip's.
+- Cottonwood at the upper right: stock's crown is dense and dark green with no streaks. Ours is
+  pale, thin and see-through.
+- Bottom left, the island with the black fence: stock is grey concrete. Ours is flat bright green.
+- Right, beyond the white fence: ours shows the blank green back of a sign that stock does not
+  show (the stock mirror overlay covers part of that area).
+- Small plants on the sand right of the road: stock has many more, and larger, than ours.
+- Road surface: ours is near white, stock is mid grey.
+- The two cameras do not match in pitch: ours looks further down.
+
+Not checked: sector build time and
 cache file size with the plant lists; ETS2; `ots fly` along the gate route.
 
 Pictures (outside the repo): `A:/dev/wts-parity/vegfix-after/crop-tree-before-after.png`,
