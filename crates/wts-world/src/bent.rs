@@ -226,12 +226,21 @@ impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
     /// no live copy exists; the lock is not held while cooking.
     pub fn get(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
-        let key = (model.path.clone(), index as u32);
+        self.get_ex(model, index, false)
+    }
+
+    /// [`PieceMemo::get`]; with `extras` the piece keeps its colour and UV sets 1 and 2
+    /// (curve-model pieces whose material multiplies a paint texture on a second UV set:
+    /// house walls). Everything else stays without and draws its base layer: with the
+    /// streams on road templates the road effects' layers came out too bright at six parity
+    /// spots, and on every curve model the tunnel spot lost 0.4 (2026-12-06).
+    pub fn get_ex(&self, model: &Model, index: usize, extras: bool) -> Arc<SourcePiece> {
+        let key = (model.path.clone(), index as u32 | u32::from(extras) << 31);
         if let Some(p) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
             return p;
         }
         let piece = &model.pieces[index];
-        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 }));
+        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, if extras { PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 } } else { PieceExtra::default() }));
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
             return p;

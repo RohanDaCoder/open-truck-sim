@@ -104,6 +104,9 @@ struct CurveDef {
     start: Vec<Vec<u64>>,
     /// End parts per variation.
     end: Vec<Vec<u64>>,
+    /// Per model piece: its material multiplies a paint texture on a second UV set (house
+    /// walls), in any look. Only those pieces keep colour and UV sets 1 and 2 when bent.
+    painted: Vec<bool>,
 }
 
 impl CurveDef {
@@ -245,7 +248,7 @@ fn bend_curve(
     // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
     let curve = CurveRec::from_nodes(a, b);
     let mut params_of: HashMap<(u32, u32), u32> = HashMap::new();
-    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
+    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get_ex(model, i, def.painted[i])).collect();
     let mut k = 0usize;
     while k < copies {
         let (show, chosen) = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
@@ -592,7 +595,16 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let loaded: Vec<Option<CurveDef>> = jobs.map(&curve_tokens, 1, &|t| {
         let u = defs.curve_models.get(t)?;
         let model = Model::load(vfs, u.get("model_desc")?).ok()?;
+        let needs: HashSet<usize> = model
+            .desc
+            .materials
+            .iter()
+            .flat_map(|look| look.iter().enumerate())
+            .filter(|(_, path)| wts_formats::material::Material::load(vfs, path).is_ok_and(|m| m.effect.contains(".mult.dif") || m.effect.contains(".iamod.")))
+            .map(|(i, _)| i)
+            .collect();
         Some(CurveDef {
+            painted: model.pieces.iter().map(|p| needs.contains(&p.material)).collect(),
             model,
             variations: entries(u, "variation").map(parse_variation).collect(),
             start: entries(u, "start_part").map(parse_parts).collect(),
@@ -600,8 +612,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         })
     });
     // Cook every piece of the curve models on the jobs; the bends below then only look them up.
-    let all_pieces: Vec<(&Model, usize)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i))).collect();
-    let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i)| memo.get(m, *i));
+    let all_pieces: Vec<(&Model, usize, bool)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i, d.painted[i]))).collect();
+    let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i, e)| memo.get_ex(m, *i, *e));
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
     let mut cells: HashMap<(i32, i32), Built> = HashMap::new();
     for c in &curves {
