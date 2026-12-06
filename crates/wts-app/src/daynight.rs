@@ -72,6 +72,11 @@ impl Beams {
     }
 }
 
+/// Share of the file's low beam colour that is used. Fitted: the beams were sized by eye at
+/// the night exposure of 0.6; the exposure is 1.0 now that lamp pools set it, and 0.6 keeps
+/// the beam on the road as bright on screen as it was.
+const BEAM_GAIN: f32 = 0.6;
+
 pub struct DayNight {
     climate: Climate,
     lamps_on: f32,
@@ -80,6 +85,9 @@ pub struct DayNight {
     beams: Option<Beams>,
     pub headlights: bool,
     shown: Option<f32>,
+    /// Lamps are lit at the hour shown.
+    night: bool,
+    lamps: crate::maplights::MapLights,
 }
 
 impl DayNight {
@@ -97,7 +105,12 @@ impl DayNight {
         if truck.is_some() && beams.is_none() {
             eprintln!("ots: no head light data for this truck: no beams");
         }
-        Ok(DayNight { climate, lamps_on: lamps_on_elevation(vfs), clock: hours.map(|hours| Clock { hours, rate: 0.0 }), rate, beams, headlights, shown: None })
+        Ok(DayNight { climate, lamps_on: lamps_on_elevation(vfs), clock: hours.map(|hours| Clock { hours, rate: 0.0 }), rate, beams, headlights, shown: None, night: false, lamps: crate::maplights::MapLights::new() })
+    }
+
+    /// The clock's hour; none while the clock is off (the fixed light).
+    pub fn hours(&self) -> Option<f32> {
+        self.clock.as_ref().map(|c| c.hours)
     }
 
     /// A key press in the play window.
@@ -117,6 +130,12 @@ impl DayNight {
         }
     }
 
+    /// Once per frame, after `frame`: the street lamps near `at` go to the renderer while
+    /// lamps are lit (crate::maplights).
+    pub fn map_lights(&mut self, vfs: &std::sync::Arc<Vfs>, loader: &wts_world::WorldLoader, jobs: &wts_jobs::Jobs, r: &mut Renderer, at: DVec3) {
+        self.lamps.frame(self.night, vfs, loader, jobs, r, at);
+    }
+
     /// Once per frame: moves the clock and hands the light and the beams to the renderer.
     /// `truck` is the truck's position and orientation.
     pub fn frame(&mut self, r: &mut Renderer, dt: f32, truck: Option<(DVec3, Quat)>) {
@@ -125,7 +144,9 @@ impl DayNight {
             // The light is worked out again only when the clock has moved a second of game time.
             if self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) && !self.climate.is_empty() {
                 self.shown = Some(c.hours);
-                r.set_daylight(Some(Daylight::at(&self.climate, c.hours, self.lamps_on)));
+                let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
+                self.night = d.night > 0.0;
+                r.set_daylight(Some(d));
             }
         }
         let mut lights = [SpotLight::default(); 2];
@@ -136,7 +157,7 @@ impl DayNight {
                     position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
                     forward: q * Vec3::NEG_Z,
                     right: q * Vec3::X,
-                    color: b.color,
+                    color: b.color.map(|c| c * BEAM_GAIN),
                     specular: b.specular,
                     range: b.range,
                     tan_h: b.tan_h,

@@ -85,6 +85,8 @@ mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals be
 mod collide_view; // collision hook
 #[path = "trailer_model.rs"]
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
+#[path = "cab_anim.rs"]
+pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -128,7 +130,7 @@ keyboard.pedal_rate = 3.0
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
          [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S]
-         [--cook DIR] [--sector-cache DIR] [--boxes] [--orbit DEG]
+         [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
 
@@ -164,6 +166,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
            12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
+--no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
 ";
@@ -248,6 +251,8 @@ struct TruckDraw {
     inside: Vec<(usize, Vec3, Mat3)>,
     /// The steering wheel in the cab (drawn from the driver's seat): it turns about its own Z.
     steering_wheel: Option<(usize, Vec3, Mat3)>,
+    /// Cab instruments hook: the interior's needles, lamps and sticks.
+    cab: Option<cab_anim::Cab>,
     /// The driver's eye in the chassis frame, the interior camera's vertical angle and its pitch down, degrees.
     eye: Vec3,
     fov: f32,
@@ -304,7 +309,7 @@ fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
             wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
+    TruckDraw { chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -825,6 +830,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
     let with_trailer = flag(&mut args, "--trailer");
+    crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
     let cargo_kg: f32 = take(&mut args, "--cargo-kg").map(|s| s.parse()).transpose().context("--cargo-kg")?.unwrap_or(0.0);
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
@@ -1089,6 +1095,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        ring: super::detail_ring::Ring::new(),
     };
 
     // ---- the window
@@ -1170,7 +1177,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script)?) } else { None }; // traffic hook 3 of 7
-    let TruckDraw { wheels, outside, inside, steering_wheel, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
     f.renderer.set_camera_hint(start_eye);
@@ -1291,6 +1298,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if script {
             controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0);
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
+        }
+        if cab.as_ref().is_some_and(|c| c.test_view) {
+            view_mode = View::Interior; // cab instruments hook: OTS_CAB_TEST=view, for still pictures
         }
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
@@ -1413,6 +1423,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
+        day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
+        crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -1433,6 +1445,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             // Lock to lock is taken as 900 degrees (not read from the game yet).
             let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
             f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
+        }
+
+        // Cab instruments hook: needles, lamps and sticks follow the simulation.
+        if let Some(c) = cab.as_mut() {
+            app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
         }
 
         // Trailer hook: the trailer between its two latest states, in the truck's frame.

@@ -323,6 +323,9 @@ pub struct Renderer {
     daylight: Option<daylight::Daylight>,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
+    /// Map lights (street lamps), nearest first; see `set_map_lights`.
+    map_lights: Box<[daylight::MapLight; gpu_types::MAX_LAMPS]>,
+    map_light_n: u32,
     /// See `set_lamps`.
     lamps: [f32; 4],
     readback: Buf,
@@ -646,6 +649,8 @@ impl Renderer {
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
             spots: Default::default(),
+            map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
+            map_light_n: 0,
             lamps: [0.0; 4],
             readback,
             frame_ubo,
@@ -1985,6 +1990,9 @@ impl Renderer {
         let proj_scale = self.opts.height as f32 * ss / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
         let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
         let spots = self.spots;
+        // Map lights burn only while lamps are on, so a day frame carries none.
+        let ml = &*self.map_lights;
+        let lamp_n = if day.night > 0.0 { self.map_light_n } else { 0 };
         let v = &self.view;
         Frame {
             view_proj: vp.to_cols_array_2d(),
@@ -2015,6 +2023,11 @@ impl Renderer {
             spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
             spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
             lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
+            lamp_n: [lamp_n as u32, 0, 0, 0],
+            lamp_pos: std::array::from_fn(|i| { let l = &ml[i]; [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
+            lamp_col: std::array::from_fn(|i| [ml[i].color[0], ml[i].color[1], ml[i].color[2], ml[i].cos_outer]),
+            lamp_dir: std::array::from_fn(|i| [ml[i].dir.x, ml[i].dir.y, ml[i].dir.z, ml[i].cos_inner]),
+            lamp_amb: std::array::from_fn(|i| [ml[i].ambient[0], ml[i].ambient[1], ml[i].ambient[2], ml[i].cut]),
         }
     }
 
@@ -2034,6 +2047,14 @@ impl Renderer {
         for (s, l) in self.spots.iter_mut().zip(lights) {
             *s = *l;
         }
+    }
+
+    /// Sets the map lights (street lamps) for the coming frames: at most `MAX_LAMPS`, the
+    /// caller picks the nearest. They light the picture only while lamps are on (night).
+    pub fn set_map_lights(&mut self, lights: &[daylight::MapLight]) {
+        let n = lights.len().min(gpu_types::MAX_LAMPS);
+        self.map_lights[..n].copy_from_slice(&lights[..n]);
+        self.map_light_n = n as u32;
     }
 
     /// Points the sun: azimuth in degrees clockwise from north, elevation in degrees up.

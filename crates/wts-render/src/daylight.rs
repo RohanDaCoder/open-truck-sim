@@ -236,16 +236,16 @@ impl Daylight {
     }
 }
 
-/// Exposure once it is fully dark, fitted by eye to the stock 11:00 pm picture at the
-/// Barstow junction (lamp-lit road and signs at about the same brightness).
-const NIGHT_EXPOSURE: f32 = 0.6;
+/// Exposure once it is fully dark, fitted so the lamp-lit road and gravel at the Barstow
+/// junction land near the stock 11:00 pm picture (road about sRGB 41,32,13).
+const NIGHT_EXPOSURE: f32 = 1.0;
 /// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
 const NIGHT_SKY: f32 = 0.004;
 const NIGHT_STARS: f32 = 0.5;
 /// The stock street lamp's colour (behaviour spec, night frame) and the share of it added to
-/// the ambient light at night in place of lamp pools.
+/// the ambient light at night, so ground outside every lamp pool is not pure black.
 const LAMP_COLOR: [f32; 3] = [2.22, 1.60, 0.57];
-const LAMP_FILL: f32 = 0.025;
+const LAMP_FILL: f32 = 0.015;
 
 /// Fog height offset (m) of the stock day frame; the file has no such key.
 const FOG_HEIGHT_OFFSET: f32 = 4.306;
@@ -275,6 +275,26 @@ pub struct SpotLight {
     /// Tangents of the half angles across and up-down.
     pub tan_h: f32,
     pub tan_v: f32,
+}
+
+/// One light of the map: a street lamp, a yard light, a lit doorway. The numbers
+/// come from the game's `light_source` units (`/unit/hookup/`); see docs/day-night.md.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MapLight {
+    pub position: [f64; 3],
+    /// Unit vector along the cone's axis.
+    pub dir: Vec3,
+    /// Light inside the cone, scene units on a surface that faces it within the cut range.
+    pub color: [f32; 3],
+    /// Light sent all round, the same units.
+    pub ambient: [f32; 3],
+    /// Metres; nothing is lit beyond it.
+    pub range: f32,
+    /// Metres; full strength out to here, then a fade to nothing at `range`.
+    pub cut: f32,
+    /// Cosines of the half inner and half outer angle; an outer cosine of -2 shines all round.
+    pub cos_inner: f32,
+    pub cos_outer: f32,
 }
 
 /// The clock: a time of day that can be stepped or left running.

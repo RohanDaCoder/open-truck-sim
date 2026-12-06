@@ -61,6 +61,8 @@ pub struct Font {
     glyphs: Box<[Glyph; 96]>,
     /// Lowest to highest pixel of any glyph, font units: the line's height.
     pub vert_span: f32,
+    /// Highest pixel of any glyph above the base line, font units: how far a line break moves down.
+    pub ascent: f32,
     /// The font's own `default_scale`.
     pub scale: f32,
 }
@@ -289,11 +291,13 @@ impl Assets {
             atlas: Option<AtlasId>,
         }
         let mut images: Vec<Image> = Vec::new();
-        let mut font = Font { glyphs: Box::new([Glyph::default(); 96]), vert_span: 20.0, scale: 1.0 };
+        let mut font = Font { glyphs: Box::new([Glyph::default(); 96]), vert_span: 20.0, ascent: 0.0, scale: 1.0 };
         let number = |s: &str| -> Option<f32> { s.split('#').next()?.trim().parse().ok() };
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("vert_span:") {
                 font.vert_span = number(v).unwrap_or(font.vert_span);
+            } else if let Some(v) = line.strip_prefix("# Max pixels 'above the line':") {
+                font.ascent = number(v).unwrap_or(0.0);
             } else if let Some(v) = line.strip_prefix("default_scale:") {
                 font.scale = number(v).unwrap_or(1.0);
             } else if let Some(v) = line.strip_prefix("image:") {
@@ -336,6 +340,9 @@ impl Assets {
                 }
                 font.glyphs[code as usize - 32] = g;
             }
+        }
+        if font.ascent <= 0.0 || font.ascent > font.vert_span {
+            font.ascent = font.vert_span * 0.8;
         }
         anyhow::ensure!(font.glyphs.iter().any(|g| g.atlas.is_some()), "no glyphs");
         Ok(font)
@@ -465,7 +472,10 @@ impl Assets {
             ColorSrc::Fixed(c) => *c,
             ColorSrc::Arg(n) => self.color(arg(*n)).unwrap_or([255; 4]),
         };
-        let total: f32 = lines.h[..lines.n.max(1)].iter().sum();
+        // A line break moves down by the font's height above the base line, not by the whole line
+        // (measured on the two-line speed texts of a stock picture); the last line keeps its full height.
+        let last = lines.n.max(1) - 1;
+        let total: f32 = lines.adv[..last].iter().sum::<f32>() + lines.h[last];
         let top = |v: Side| match v {
             Side::Start => rect[1],
             Side::Center => rect[1] + (rect[3] - total) * 0.5,
@@ -512,8 +522,9 @@ impl Assets {
                         if lines.h[l] == 0.0 {
                             lines.h[l] = st.font.map_or(0.0, |f| self.fonts[f].vert_span * self.fonts[f].scale * st.sy * u);
                         }
+                        lines.adv[l] = lines.h[l] * st.font.map_or(1.0, |f| self.fonts[f].ascent / self.fonts[f].vert_span);
                     } else {
-                        y += lines.h[line.min(MAX_LINES - 1)];
+                        y += lines.adv[line.min(MAX_LINES - 1)];
                     }
                     line += 1;
                     started = false;
@@ -593,6 +604,8 @@ const MAX_LINES: usize = 6;
 struct Lines {
     w: [f32; MAX_LINES],
     h: [f32; MAX_LINES],
+    /// How far the break after each line moves down.
+    adv: [f32; MAX_LINES],
     n: usize,
 }
 
