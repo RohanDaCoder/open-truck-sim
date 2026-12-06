@@ -950,6 +950,10 @@ impl Renderer {
         let task = shader(d, spv!("draw.task"))?;
         let meshm = shader(d, spv!("draw.mesh"))?;
         let frag = shader(d, spv!("draw.frag"))?;
+        // Opaque variant: the same shader with early depth tests declared. Measuring: WTS_AB 16 puts
+        // the shader as it was before the opaque pass lost its discards on every pass.
+        let frag_early = shader(d, spv!("draw_early.frag"))?;
+        let frag_old = shader(d, spv!("draw_old.frag"))?;
         let sky_v = shader(d, spv!("sky.vert"))?;
         let sky_f = shader(d, spv!("sky.frag"))?;
 
@@ -1056,7 +1060,7 @@ impl Renderer {
             let value = (pass as u32).to_le_bytes();
             let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
             let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
-            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main").specialization_info(&spec);
+            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(if ab() & 16 != 0 { frag_old } else if pass == 0 { frag_early } else { frag }).name(c"main").specialization_info(&spec);
             let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
                 vec![
                     vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::TASK_EXT).module(task).name(c"main"),
@@ -1070,7 +1074,7 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f] {
+            for m in [cull_m, vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f] {
                 d.destroy_shader_module(m, None);
             }
         }
@@ -2091,6 +2095,14 @@ impl Renderer {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[bucket as usize]);
                 }
                 draw_bucket(bucket);
+                if bucket == 0 && ab() & 2 != 0 {
+                    // Test: the far half of the opaque bucket, after the near draws (cull.comp).
+                    if let Some(m) = &self.ctx.mesh {
+                        m.cmd_draw_mesh_tasks_indirect_count(cb, cmds, maxd / 2 * stride, counts, 30 * 4, draw_cap / 2, stride as u32);
+                    } else {
+                        d.cmd_draw_indexed_indirect_count(cb, cmds, maxd / 2 * stride, counts, 30 * 4, draw_cap / 2, stride as u32);
+                    }
+                }
                 binds.pipelines += 1;
                 binds.push_constants += 1;
                 binds.indirect_draws += 1;
@@ -2191,7 +2203,7 @@ impl Renderer {
             horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
             zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
-            flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
+            flags: [u32::from(self.mesh), debug_view() | (ab() & 15) << 16, self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
@@ -2199,7 +2211,7 @@ impl Renderer {
             lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
-            band: MeasureBand::uniform(self.band),
+            band: { let mut b = MeasureBand::uniform(self.band); b[3] = ab_near(); b },
             sun_disc: [day.sun_dir.x, day.sun_dir.y, day.sun_dir.z, day.stars],
             disc_color: [day.disc[0], day.disc[1], day.disc[2], 0.0],
             sun_spec: [day.sun_specular[0], day.sun_specular[1], day.sun_specular[2], 0.0],
@@ -2596,6 +2608,20 @@ impl Drop for Renderer {
             self.ctx.free_buffer(b);
         }
     }
+}
+
+/// Measuring switches from env `WTS_AB`, read once (a sum): 1 = night-light quads are sent to the
+/// blended pass by day too (as before), 2 = test, opaque drawn near half first, 4 and 8 = test,
+/// meshlet cone culling with the cooked axis or its opposite, 16 = the fragment shader as before.
+fn ab() -> u32 {
+    static AB: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *AB.get_or_init(|| std::env::var("WTS_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Metres where the near half ends in the `WTS_AB` 2 test (env `WTS_AB_NEAR`, default 150).
+fn ab_near() -> f32 {
+    static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_AB_NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(150.0))
 }
 
 /// Debug view from env `WTS_DEBUG`, read once (1 = UV, 2 = unlit texture, 3 = material id).

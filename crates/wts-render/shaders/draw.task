@@ -54,7 +54,14 @@ void main() {
         Meshlet m = meshlets[mi];
         vec3 c = origin_rel(I) + basis(I) * m.sphere.xyz;
         // Cone (back-face) culling waits for M1: SCS winding is not verified yet.
-        if (view_visible(c, m.sphere.w * I.hi.w)) {
+        // Test (WTS_AB 4 or 8, camera passes): meshoptimizer's cone test, with the axis as cooked or flipped.
+        uint ab = (F.flags.y >> 18u) & 3u;
+        bool back = false;
+        if (ab != 0u && m.cone.w < 1.0 && pc.bucket < SHADOW_BUCKET) {
+            vec3 ax = normalize(basis(I) * m.cone.xyz) * (ab == 1u ? 1.0 : -1.0);
+            back = dot(c, ax) >= m.cone.w * length(c) + m.sphere.w * I.hi.w;
+        }
+        if (!back && view_visible(c, m.sphere.w * I.hi.w)) {
             uint s = atomicAdd(n_visible, 1u);
             P.meshlets[s] = mi;
         }
