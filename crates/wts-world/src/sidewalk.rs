@@ -38,6 +38,10 @@
 //! its arm until its far node meets the neighbouring arm's edge) are our own,
 //! checked against in-game screenshots of Barstow.
 //!
+//! An edge definition with no `look` takes the model look named like the road side's template look
+//! (checked 2026-12-06 against the game on a `sh` shoulder beside `asp_gr_drk`: the shoulder is
+//! dark asphalt, not the model's first look).
+//!
 //! Approximated: edge and variant overrides per road segment are ignored;
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
@@ -183,8 +187,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
                 continue;
             };
             let variant = if length >= 10.0 { u.get("variant_15").or(u.get("variant_5")) } else { u.get("variant_5").or(u.get("variant_15")) };
-            let look = u.get("look").map_or(0, token);
+            // An edge with no look of its own takes the look named like the road side's surface:
+            // edge models such as the shoulder carry one look per road template look (`asphalt`,
+            // `asp_gr_drk`, ...), and the game shows the shoulder in the road's own asphalt.
             let i = usize::from(side == Side::Left);
+            let surface = if i == 1 && r.left_template_look.0 != 0 { r.left_template_look.0 } else { r.right_template_look.0 };
+            let look = u.get("look").map_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 }, token);
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
             bend_template(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, &mut built);
             count += 1;

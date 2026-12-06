@@ -435,9 +435,10 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
         let from = out.ends[i - 1].1;
         let a = w.0;
         let mut placed = None;
+        let mut widest: Option<f64> = None;
         // The next piece goes ahead of the way out and before its own way in; when the two face
         // each other it is also set to one side, either side.
-        'gap: for gap in [90.0, 130.0, 180.0, 250.0, 350.0, 500.0, 700.0, 1000.0] {
+        'gap: for gap in [90.0, 130.0, 180.0, 250.0, 350.0, 500.0, 700.0, 1000.0, 1400.0] {
             for hand in [1.0, -1.0] {
                 let back = (-(from.dir[0] * a.dir[0] + from.dir[1] * a.dir[1])).max(0.0);
                 let side = [-from.dir[1] * hand, from.dir[0] * hand];
@@ -451,13 +452,21 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
                     continue;
                 }
                 let to = shifted(&a, shift);
-                let points = curve(&from, &to, 0.4);
+                let points = joining(&from, &rects[i - 1], &to, &rect, 0.4);
                 // The two pieces it joins are left out: its ends lie just inside them.
-                if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) || inside_joined(&points, &[rects[i - 1], rect]) {
+                if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) || inside_joined(&points, &from, &to, &[rects[i - 1], rect]) {
                     continue;
                 }
-                placed = Some((shift, rect, points));
-                break 'gap;
+                // The first place whose joining road a truck takes at speed; failing that, the
+                // place with the widest tightest bend.
+                let radius = min_radius(&points);
+                if widest.is_none_or(|w| radius > w) {
+                    widest = Some(radius);
+                    placed = Some((shift, rect, points));
+                }
+                if radius >= 100.0 {
+                    break 'gap;
+                }
             }
         }
         let (shift, rect, points) = placed?;
@@ -470,12 +479,12 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
     let (last, first) = (out.ends[out.ends.len() - 1].1, out.ends[0].0);
     let others = &rects[1..rects.len().max(2) - 1];
     let joined = [rects[rects.len() - 1], rects[0]];
-    let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) && !inside_joined(points, &joined);
+    let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) && !inside_joined(points, &last, &first, &joined);
     // Of the clear curves, the shortest whose tightest bend a truck takes at speed (100 m); when
     // none has one, the curve with the widest tightest bend.
     let cands: Vec<Vec<[f64; 3]>> = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.15, 1.3, 1.5, 1.7, 2.0, 2.2, 2.6, 3.0]
         .into_iter()
-        .map(|h| curve(&last, &first, h))
+        .map(|h| joining(&last, &joined[0], &first, &joined[1], h))
         .filter(|p| clear(p))
         .collect();
     let found = cands
@@ -487,20 +496,52 @@ fn layout(cuts: &[Cut], ways: &[Way]) -> Option<Layout> {
     out.crossed = found.is_none();
     let n = ways.len();
     out.unmatched = (0..n).filter(|&i| ways[i].1.sig != ways[(i + 1) % n].0.sig).count();
-    out.closing = found.unwrap_or_else(|| curve(&last, &first, 1.0));
+    out.closing = found.unwrap_or_else(|| joining(&last, &joined[0], &first, &joined[1], 1.0));
     Some(out)
 }
 
-/// How far from its two ends a joining road may run inside the pieces it joins, in metres. Its
-/// ends are road ends of those pieces and lie a road item's length inside their squares.
-const END_ZONE: f64 = 150.0;
+/// How far past a piece's edge a joining road still runs straight, in metres.
+const LEAD_OUT: f64 = 15.0;
 
-/// True when a joining road runs through one of the two pieces it joins away from its own ends:
-/// there it would cross that piece's roads and buildings.
-fn inside_joined(points: &[[f64; 3]], joined: &[Rect; 2]) -> bool {
-    let (first, last) = (points[0], points[points.len() - 1]);
-    let far = |p: &[f64; 3], e: &[f64; 3]| (p[0] - e[0]).hypot(p[2] - e[2]) > END_ZONE;
-    points.iter().any(|p| far(p, &first) && far(p, &last) && joined.iter().any(|r| hits(r, [p[0], p[2]], 0.0)))
+/// Distance from `p` along `d` to the edge of `r` (0 when `p` is outside), plus `LEAD_OUT`.
+fn lead(p: [f64; 3], d: [f64; 2], r: &Rect) -> f64 {
+    if !hits(r, [p[0], p[2]], 0.0) {
+        return 0.0;
+    }
+    let along = |p: f64, d: f64, lo: f64, hi: f64| if d > 1e-9 { (hi - p) / d } else if d < -1e-9 { (lo - p) / d } else { f64::INFINITY };
+    along(p[0], d[0], r[0], r[2]).min(along(p[2], d[1], r[1], r[3])) + LEAD_OUT
+}
+
+/// The joining road from `a` (a way out of the piece in `ra`) to `b` (a way in to the piece in
+/// `rb`). A road end lies inside its piece's square, where the stock road went on and was cut
+/// off. So the joining road first runs straight on along the end's direction until it is out of
+/// the square, curves only between the squares, and comes in straight the same way: a curve that
+/// starts at the end itself sweeps across the piece's other streets (the truck hit a kerb there).
+fn joining(a: &End, ra: &Rect, b: &End, rb: &Rect, handle: f64) -> Vec<[f64; 3]> {
+    let (la, lb) = (lead(a.pos, a.dir, ra), lead(b.pos, [-b.dir[0], -b.dir[1]], rb));
+    let a2 = End { pos: [a.pos[0] + a.dir[0] * la, a.pos[1], a.pos[2] + a.dir[1] * la], ..*a };
+    let b2 = End { pos: [b.pos[0] - b.dir[0] * lb, b.pos[1], b.pos[2] - b.dir[1] * lb], ..*b };
+    let mut out = Vec::new();
+    let na = (la / STEP).ceil() as usize;
+    out.extend((0..na).map(|k| {
+        let t = la * k as f64 / na as f64;
+        [a.pos[0] + a.dir[0] * t, a.pos[1], a.pos[2] + a.dir[1] * t]
+    }));
+    out.extend(curve(&a2, &b2, handle));
+    let nb = (lb / STEP).ceil() as usize;
+    out.extend((1..=nb).map(|k| {
+        let t = lb * (nb - k) as f64 / nb as f64;
+        [b.pos[0] - b.dir[0] * t, b.pos[1], b.pos[2] - b.dir[1] * t]
+    }));
+    out
+}
+
+/// True when a joining road runs through one of the two pieces it joins beyond its straight
+/// leads: there it would cross that piece's roads and buildings.
+fn inside_joined(points: &[[f64; 3]], a: &End, b: &End, joined: &[Rect; 2]) -> bool {
+    let (la, lb) = (lead(a.pos, a.dir, &joined[0]) + 1.0, lead(b.pos, [-b.dir[0], -b.dir[1]], &joined[1]) + 1.0);
+    let far = |p: &[f64; 3], e: &[f64; 3], l: f64| (p[0] - e[0]).hypot(p[2] - e[2]) > l;
+    points.iter().any(|p| far(p, &a.pos, la) && far(p, &b.pos, lb) && joined.iter().any(|r| hits(r, [p[0], p[2]], 0.0)))
 }
 
 /// Half the width of the strip kept clear along a joining road, in metres.
@@ -553,6 +594,21 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
             });
         if hit {
             gone.insert(item.header.uid);
+        }
+    }
+    // A piece's own road or junction in the path cannot be cleared; say where, so the plan can change.
+    // (This runs before the joining roads are added; an end road has a node on the line and is left out.)
+    let ends: Vec<[f64; 2]> = gaps.iter().flat_map(|g| [g[0], g[g.len() - 1]]).map(|p| [p[0], p[2]]).collect();
+    for (_, item) in &world.items {
+        if !matches!(item.data, ItemData::Road(_) | ItemData::Prefab(_)) {
+            continue;
+        }
+        let at: Vec<[f64; 2]> = item.data.node_uids().iter().filter_map(|u| world.nodes.get(u)).map(|n| [node_pos(n)[0], node_pos(n)[2]]).collect();
+        if at.iter().any(|p| ends.iter().any(|e| (e[0] - p[0]).hypot(e[1] - p[1]) < 1.0)) {
+            continue;
+        }
+        if let Some(p) = at.iter().find(|p| near(**p)) {
+            eprintln!("warning: a road or junction of a piece lies in a joining road's path at {:.0}, {:.0}", p[0], p[1]);
         }
     }
     world.items.retain(|(_, i)| !gone.contains(&i.header.uid));
