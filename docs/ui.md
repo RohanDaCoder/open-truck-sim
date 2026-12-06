@@ -221,3 +221,39 @@ Faults: the Houston and Galveston great circles leave over land (Louisiana and A
 1040-1250, y 2350-2900 in the 7680 geo picture) and arrive across southern England and Brittany;
 the trip line is thin beside the roads at 3840; the caption line of the trip is the smallest
 text on the picture.
+
+### Coastlines from Natural Earth (2026-12-05)
+
+The games' files hold no coast, so the picture reads one from outside them: Natural Earth 1:10m
+land and lake polygons (public domain, naturalearthdata.com; GeoJSON from
+`github.com/nvkelso/natural-earth-vector`, files `ne_10m_land.geojson` and
+`ne_10m_lakes.geojson`). They are not game data and are not in the repo; `--coast DIR` says where
+they are (default `A:/dev/cache/natural-earth`), `--no-coast` or a missing file falls back to the
+road reach alone and the report says so. 6,837 land and 1,090 lake polygons (lakes under a fifth
+of a degree across are left out) cost 0.2 s at 7680 wide; the whole picture takes 2.7 s.
+
+How it is drawn: real land with no game roads near it is a dim shade, game land (the lighter
+shade, within the road reach) stops at the coast, lakes are cut out, and the coast gets a thin
+line. A road that sits off the coast keeps a sleeve of land about 5 pixels wide. In the geo
+layout the coast is placed by latitude and longitude. In the side layout each game's fitted
+projection carries the coast into its own map (the United Kingdom, Ireland and Iceland through
+their own zones) and fades out across the half of the gap that faces the other game.
+
+This replaces fault 3 above (no more filled Baltic, Adriatic or Channel) and makes fault 2 mostly
+right: ferry lines now cross open water. Faults seen with the coast on (positions in the
+3840 x 2160 pictures):
+1. Geo: three sea links cross land. Houston - Le Havre and Galveston - Southampton run over the
+   eastern US and Newfoundland (x 900-1750, y 950-1650); Port Fourchon - Reykjavik crosses
+   Labrador and the tip of Greenland (x 1500-2000, y 650-1100). They are great circles between
+   city positions, not shipping lanes.
+2. Geo: where the fit is off, roads sit in the sea in a sleeve of land: the Louisiana coast south
+   of New Orleans (x 900-940, y 1680-1710), the Norwegian coast (x 3100-3300, y 380-700), Greek
+   islands (x 3450-3560, y 1400-1530).
+3. Side: Ireland is drawn through the United Kingdom's zone and has no roads; North Africa shows
+   under Europe (y 1900-2160) and Mexico and Canada around the US as dim land, so the two maps
+   no longer read as two separate sheets.
+4. Side: the coast fades to water in the gap (x 1800-1950); Greenland is cut off there.
+5. Small lakes in Canada and Finland show as specks of coast line (geo x 300-1100, y 150-700).
+6. The game compresses seas (the Channel, the Kattegat), so in the side layout Great Britain
+   sits closer to France than its coast shape suggests; coast lines of the two zones do not
+   overlap in the picture but the gap between them is not to scale.

@@ -4,6 +4,7 @@
 //! ots worldmap --out FILE.png [--layout geo|side] [--proj plate|conic]
 //!              [--width 7680] [--height N] [--ats DIR] [--ets2 DIR]
 //!              [--caption-at FX,FY] [--no-caption] [--fit-report]
+//!              [--coast DIR] [--no-coast]
 //! ```
 //!
 //! Everything drawn is read from the two installs: roads and ferries from the
@@ -26,10 +27,16 @@
 //! Layout `side` draws both maps in game metres at one scale with a gap.
 //!
 //! What the data does not hold, and how the picture says so: there is no
-//! coastline and no border line in the files we read. Land is drawn as a
-//! tint that reaches a fixed distance from the nearest road, and a border is
-//! drawn where the nearest road changes country or state. Both are exact
+//! coastline and no border line in the files we read. Game land is drawn as
+//! a tint that reaches a fixed distance from the nearest road, and a border
+//! is drawn where the nearest road changes country or state. Both are exact
 //! where a road crosses and approximate elsewhere.
+//!
+//! The coast comes from outside the games: Natural Earth 1:10m land and lake
+//! polygons (public domain, naturalearthdata.com), read as GeoJSON from
+//! `--coast DIR`. With them, real land is a dim shade, game land stops at the
+//! coast, and the sea is open water. Without the files (or with `--no-coast`)
+//! the picture falls back to the road reach alone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -722,6 +729,48 @@ impl Plane {
     fn new(w: usize, h: usize) -> Plane {
         Plane { w, h, v: vec![0; w * h] }
     }
+    /// Even-odd fill of one polygon (outer ring and holes), sampled at pixel
+    /// centers. `rows` is scratch, one list per picture row. False when the
+    /// polygon is off the picture.
+    fn fill(&mut self, rings: &[Vec<[f32; 2]>], rows: &mut [Vec<f32>]) -> bool {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in rings.iter().flatten() {
+            b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+        }
+        if !(b[2] >= 0.0 && b[0] <= self.w as f32 && b[3] >= 0.0 && b[1] <= self.h as f32) {
+            return false;
+        }
+        let (y0, y1) = ((b[1].floor() as i32).max(0), ((b[3].ceil() as i32) + 1).min(self.h as i32));
+        for ring in rings {
+            for i in 0..ring.len() {
+                let (mut lo, mut hi) = (ring[i], ring[(i + 1) % ring.len()]);
+                if lo[1] > hi[1] {
+                    std::mem::swap(&mut lo, &mut hi);
+                }
+                if !(hi[1] > lo[1]) {
+                    continue;
+                }
+                let (ys, ye) = ((((lo[1] - 0.5).ceil()).max(y0 as f32)) as i32, (((hi[1] - 0.5).ceil()).min(y1 as f32)) as i32);
+                let slope = (hi[0] - lo[0]) / (hi[1] - lo[1]);
+                for y in ys..ye {
+                    rows[y as usize].push(lo[0] + (y as f32 + 0.5 - lo[1]) * slope);
+                }
+            }
+        }
+        for y in y0..y1 {
+            let row = &mut rows[y as usize];
+            row.sort_unstable_by(f32::total_cmp);
+            for pair in row.chunks_exact(2) {
+                let xa = ((pair[0] - 0.5).ceil().max(0.0) as usize).min(self.w);
+                let xb = ((pair[1] - 0.5).ceil().max(0.0) as usize).min(self.w);
+                if xa < xb {
+                    self.v[y as usize * self.w + xa..y as usize * self.w + xb].fill(255);
+                }
+            }
+            row.clear();
+        }
+        true
+    }
     fn line(&mut self, a: [f32; 2], b: [f32; 2], r: f32) {
         let x0 = ((a[0].min(b[0]) - r - 1.0).floor() as i32).max(0);
         let x1 = ((a[0].max(b[0]) + r + 2.0) as i32).min(self.w as i32);
@@ -809,6 +858,61 @@ fn write_png(path: &Path, img: &Picture) -> Result<()> {
     w.write_image_data(&img.rgb)?;
     Ok(())
 }
+// ---- coastlines ------------------------------------------------------------------
+
+/// One polygon of a GeoJSON file: rings of (longitude, latitude), the outer
+/// ring first, and the box of the outer ring (west, south, east, north).
+struct Shape {
+    rings: Vec<Vec<[f64; 2]>>,
+    bbox: [f64; 4],
+}
+
+/// Polygons and multipolygons of a GeoJSON feature collection (RFC 7946).
+fn read_shapes(path: &Path) -> Result<Vec<Shape>> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).with_context(|| path.display().to_string())?).with_context(|| path.display().to_string())?;
+    let mut out = Vec::new();
+    let mut poly = |p: &serde_json::Value| {
+        let rings: Vec<Vec<[f64; 2]>> = p.as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().filter_map(|c| Some([c.get(0)?.as_f64()?, c.get(1)?.as_f64()?])).collect()).collect();
+        let Some(outer) = rings.first().filter(|r| r.len() >= 3) else { return };
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for p in outer {
+            b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+        }
+        out.push(Shape { rings, bbox: b });
+    };
+    for f in v["features"].as_array().into_iter().flatten() {
+        let g = &f["geometry"];
+        match g["type"].as_str() {
+            Some("Polygon") => poly(&g["coordinates"]),
+            Some("MultiPolygon") => g["coordinates"].as_array().into_iter().flatten().for_each(&mut poly),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Fills each shape `pick` keeps into `mask` and strokes its rings into `stroke`.
+/// `pick` chooses the projection of a whole shape, `proj` places one (lon, lat).
+fn raster<K>(shapes: &[Shape], mask: &mut Plane, stroke: &mut Plane, r: f32, pick: impl Fn(&Shape) -> Option<K>, proj: impl Fn(&K, f64, f64) -> [f32; 2]) {
+    let mut rows = vec![Vec::new(); mask.h];
+    let mut rings: Vec<Vec<[f32; 2]>> = Vec::new();
+    for s in shapes {
+        let Some(k) = pick(s) else { continue };
+        rings.clear();
+        for ring in &s.rings {
+            rings.push(ring.iter().map(|p| proj(&k, p[0], p[1].max(-60.0))).collect());
+        }
+        if !mask.fill(&rings, &mut rows) {
+            continue;
+        }
+        for ring in &rings {
+            for i in 0..ring.len() {
+                stroke.line(ring[i], ring[(i + 1) % ring.len()], r);
+            }
+        }
+    }
+}
+
 
 // Colors: dark like the stock map screen; the road color is read from the game.
 const WATER: [u8; 3] = [22, 30, 40];
@@ -820,6 +924,13 @@ const INK: [u8; 3] = [8, 10, 12];
 const TEXT: [u8; 3] = [236, 236, 232];
 const COUNTRY: [u8; 3] = [150, 160, 168];
 const SEA: [u8; 3] = [120, 205, 235];
+/// Real land that has no game roads near it.
+const DRY: [u8; 3] = [33, 40, 47];
+const COAST: [u8; 3] = [84, 102, 118];
+/// Where the Natural Earth files are looked for: `ne_10m_land.geojson` and
+/// `ne_10m_lakes.geojson` from <https://github.com/nvkelso/natural-earth-vector>
+/// (public domain). They are not game data and are kept outside the repo.
+const COAST_DIR: &str = "A:/dev/cache/natural-earth";
 
 /// Sea links between the two games: an ATS port city and an ETS2 port city
 /// (city tokens). These are ours: neither game has them. They are drawn as
@@ -847,6 +958,8 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let no_caption = flag(&mut args, "--no-caption");
     let route_arg = take(&mut args, "--route").unwrap_or_else(|| "los_angeles,berlin".into());
     let no_route = flag(&mut args, "--no-route");
+    let coast_dir = PathBuf::from(take(&mut args, "--coast").unwrap_or_else(|| COAST_DIR.into()));
+    let no_coast = flag(&mut args, "--no-coast");
     let list = flag(&mut args, "--fit-report");
     ensure!(args.is_empty(), "worldmap: unknown arguments {args:?}");
 
@@ -1076,6 +1189,85 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     }
     let t_roads = t.elapsed();
 
+    // Coast: land and lake polygons from Natural Earth, when the files are there.
+    let t = Instant::now();
+    let mut coast_note = String::new();
+    let coast: Option<(Plane, Plane)> = if no_coast {
+        None
+    } else {
+        match read_shapes(&coast_dir.join("ne_10m_land.geojson")) {
+            Err(e) => {
+                coast_note = format!("  coast: not drawn ({e:#}); land is a reach from the nearest road\n");
+                None
+            }
+            Ok(land) => {
+                // Lakes under a fifth of a degree across are specks at this size.
+                let lakes: Vec<Shape> = read_shapes(&coast_dir.join("ne_10m_lakes.geojson")).unwrap_or_default().into_iter().filter(|s| (s.bbox[2] - s.bbox[0]).max(s.bbox[3] - s.bbox[1]) >= 0.2).collect();
+                let (mut mask, mut line) = (Plane::new(w, h), Plane::new(w, h));
+                let r = 0.3 * s;
+                let dry = |mask: &mut Plane, lake: &Plane| {
+                    for (m, l) in mask.v.iter_mut().zip(&lake.v) {
+                        if *l != 0 {
+                            *m = 0;
+                        }
+                    }
+                };
+                if layout == Layout::Geo {
+                    let p = &places[0];
+                    let mut lake = Plane::new(w, h);
+                    let pick = |s: &Shape| (s.bbox[3] > -60.0).then_some(());
+                    raster(&land, &mut mask, &mut line, r, pick, |_, lon, lat| to_px(p.globe(lat, lon)));
+                    raster(&lakes, &mut lake, &mut line, r, pick, |_, lon, lat| to_px(p.globe(lat, lon)));
+                    dry(&mut mask, &lake);
+                } else {
+                    // Each game's own projection carries the coast into its map; the
+                    // United Kingdom and Iceland go through their own zones.
+                    let windows = [[-168.0, 10.0, -50.0, 75.0], [-30.0, 25.0, 70.0, 75.0]];
+                    let zone_boxes = [("United Kingdom", [-11.0, 49.8, 2.5, 61.0]), ("Iceland", [-25.5, 62.5, -12.5, 67.5])];
+                    let gap = (boxes[1][0] - boxes[0][2]) * scale;
+                    for gi in 0..2 {
+                        let fit = &games[gi].fit;
+                        let shift = places[gi].shift;
+                        let win = windows[gi];
+                        let pick = |s: &Shape| -> Option<Sim> {
+                            let b = s.bbox;
+                            if b[2] < win[0] || b[0] > win[2] || b[3] < win[1] || b[1] > win[3] {
+                                return None;
+                            }
+                            let zone = zone_boxes.iter().find(|(_, z)| b[0] >= z[0] && b[1] >= z[1] && b[2] <= z[2] && b[3] <= z[3]).and_then(|(name, _)| fit.zones.iter().find(|z| z.name == *name));
+                            Some(zone.map_or(fit.main, |z| z.sim))
+                        };
+                        let proj = |sim: &Sim, lon: f64, lat: f64| {
+                            let p = fit.lcc.forward(lat, lon);
+                            let g = sim.apply([p[0] * EARTH, p[1] * EARTH]);
+                            to_px([g[0] + shift[0], -g[1] + shift[1]])
+                        };
+                        let (mut m, mut l, mut lake) = (Plane::new(w, h), Plane::new(w, h), Plane::new(w, h));
+                        raster(&land, &mut m, &mut l, r, pick, proj);
+                        raster(&lakes, &mut lake, &mut l, r, pick, proj);
+                        dry(&mut m, &lake);
+                        // Fade out across the half of the gap that faces the other game.
+                        let (full, none) = if gi == 0 { (boxes[0][2] * scale + origin[0], boxes[0][2] * scale + origin[0] + gap * 0.5) } else { (boxes[1][0] * scale + origin[0], boxes[1][0] * scale + origin[0] - gap * 0.5) };
+                        for y in 0..h {
+                            for x in 0..w {
+                                let i = y * w + x;
+                                if m.v[i] == 0 && l.v[i] == 0 {
+                                    continue;
+                                }
+                                let f = (((x as f64 + 0.5) - none) / (full - none)).clamp(0.0, 1.0);
+                                mask.v[i] = mask.v[i].max((f64::from(m.v[i]) * f) as u8);
+                                line.v[i] = line.v[i].max((f64::from(l.v[i]) * f) as u8);
+                            }
+                        }
+                    }
+                }
+                coast_note = format!("  coast: {} land and {} lake polygons from Natural Earth 1:10m (public domain), read from {}\n", land.len(), lakes.len(), coast_dir.display());
+                Some((mask, line))
+            }
+        }
+    };
+    let t_coast = t.elapsed();
+
     // Nearest road's country for every pixel (3-4 chamfer distance, two sweeps).
     let t = Instant::now();
     let mut dist = vec![u16::MAX; w * h];
@@ -1156,7 +1348,17 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let a = land_at(dist[i]);
+            let mut a = land_at(dist[i]);
+            if let Some((mask, _)) = &coast {
+                // Real land with no game roads near it is a dimmer shade. Game land
+                // stops at the coast, but a road that sits off the coast (a bridge,
+                // or a spot where the fit is off) keeps a thin sleeve of land.
+                let m = f32::from(mask.v[i]) / 255.0;
+                if m > 0.0 {
+                    img.blend(x, y, DRY, m);
+                }
+                a *= m.max((2.0 - f32::from(dist[i]) / 3.0 / (5.0 * s)).clamp(0.0, 1.0));
+            }
             if a <= 0.0 {
                 continue;
             }
@@ -1169,6 +1371,9 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                 img.blend(x, y, BORDER, 0.75 * a);
             }
         }
+    }
+    if let Some((_, line)) = &coast {
+        img.layer(&line.v, COAST, 0.7);
     }
     let t_land = t.elapsed();
 
@@ -1340,12 +1545,14 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     unnamed.sort();
     skipped_countries.sort();
     report.push_str(&sea_report);
+    report.push_str(&coast_note);
     report.push_str(&format!("  city names with no free place (dot only), {}: {}\n", unnamed.len(), unnamed.join(", ")));
     report.push_str(&format!("  country or state names too wide for their roads (not written), {}: {}\n", skipped_countries.len(), skipped_countries.join(", ")));
     report.push_str(&format!(
-        "  time: load {:.2} s, roads {:.2} s, land and borders {:.2} s, road paint and names {:.2} s, cities and caption {:.2} s, png {:.2} s, total {:.2} s\n",
+        "  time: load {:.2} s, roads {:.2} s, coast {:.2} s, land and borders {:.2} s, road paint and names {:.2} s, cities and caption {:.2} s, png {:.2} s, total {:.2} s\n",
         t_load.as_secs_f64(),
         t_roads.as_secs_f64(),
+        t_coast.as_secs_f64(),
         t_land.as_secs_f64(),
         t_paint.as_secs_f64(),
         t_text.as_secs_f64(),
