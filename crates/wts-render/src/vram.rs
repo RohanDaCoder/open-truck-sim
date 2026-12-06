@@ -117,6 +117,10 @@ impl Renderer {
         if self.ctx.sparse_bytes > 0 {
             let _ = writeln!(s, "  sparse pages (mesh arrays, one driver allocation per {} MiB page, outside the allocator): {:.1}", SPARSE_PAGE >> 20, mib(self.ctx.sparse_bytes));
         }
+        let q = &self.ctx.sparse_q;
+        if q.spare_taken + q.spare_late > 0 {
+            let _ = writeln!(s, "  spare pages (made by the page thread): {} taken ready, {} not ready and allocated on the main thread; the page thread allocated for {:.1} ms", q.spare_taken, q.spare_late, q.spare_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3);
+        }
         let _ = writeln!(s, "  scene arrays                 memory    in use  address range  most memory   grows {}", self.arena_grows);
         for a in 0..8 {
             let r = &self.arenas[a].ranges;

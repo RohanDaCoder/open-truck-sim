@@ -727,6 +727,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
             }
         }
     }
+    chunk.seal(); // counted here, on the job, not on the frame thread
     chunk
 }
 

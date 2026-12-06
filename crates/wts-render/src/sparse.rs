@@ -11,7 +11,8 @@
 //! ([`Ctx::sparse_take_wait`]), so uploads and draws run after the binding is in
 //! effect. Waiting for each bind on the CPU instead cost 7 ms a bind on a shared GPU.
 //! Memory taken from a page is freed by [`Ctx::sparse_settle`], once a submit
-//! that ran after the unbind has finished.
+//! that ran after the unbind has finished. Memory for new pages is allocated by a thread
+//! ahead of need (the spare pages below); the frame thread only binds it.
 
 use anyhow::{Result, anyhow, bail};
 use ash::vk;
@@ -62,6 +63,61 @@ impl SparseBuf {
     }
 }
 
+/// Whole pages kept ready for each memory type the sparse buffers use. A thread makes them,
+/// so a commit on the frame thread only takes one: `vkAllocateMemory` took up to 19 ms for
+/// one page there (docs/perf-round-1.md, "Hitches").
+const SPARE_PAGES: usize = 4;
+/// Pages kept ready while chunks arrive faster than that: set when a commit found none ready,
+/// back to [`SPARE_PAGES`] once none has been missed for [`SPARE_CALM`] seconds.
+const SPARE_BURST: usize = 8;
+const SPARE_CALM: f32 = 10.0;
+
+#[derive(Default)]
+struct SpareState {
+    /// Memory type and a page of [`SPARSE_PAGE`] bytes bound to nothing.
+    ready: Vec<(u32, vk::DeviceMemory)>,
+    /// Memory types pages are kept for.
+    types: Vec<u32>,
+    /// Pages to keep ready per type: [`SPARE_PAGES`] or [`SPARE_BURST`].
+    keep: usize,
+    quit: bool,
+}
+
+#[derive(Default)]
+struct Spare {
+    state: std::sync::Mutex<SpareState>,
+    wake: std::sync::Condvar,
+}
+
+impl Spare {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SpareState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The page thread: keeps [`SPARE_PAGES`] (or [`SPARE_BURST`]) pages ready per memory type until told to quit.
+fn spare_pages(device: ash::Device, spare: std::sync::Arc<Spare>, us: std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    let mut s = spare.lock();
+    while !s.quit {
+        let short = s.types.iter().copied().find(|t| s.ready.iter().filter(|r| r.0 == *t).count() < s.keep.max(SPARE_PAGES));
+        let Some(mem_type) = short else {
+            s = spare.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        drop(s);
+        let started = std::time::Instant::now();
+        // Allocating needs no lock on the device; the page is bound later by the frame thread.
+        let made = unsafe { device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(SPARSE_PAGE).memory_type_index(mem_type), None) };
+        us.fetch_add(started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        s = spare.lock();
+        match made {
+            Ok(m) => s.ready.push((mem_type, m)),
+            // No memory for spares: commits of this type allocate for themselves and report the error.
+            Err(_) => s.types.retain(|t| *t != mem_type),
+        }
+    }
+}
+
 /// Binds on their way to the driver, and what waits for them.
 #[derive(Default)]
 pub struct SparseQueue {
@@ -86,6 +142,17 @@ pub struct SparseQueue {
     freer: Option<(std::sync::mpsc::Sender<vk::DeviceMemory>, std::thread::JoinHandle<()>)>,
     /// Microseconds that thread has spent in `vkFreeMemory`.
     pub free_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The spare pages and the thread that makes them.
+    spare: Option<(std::sync::Arc<Spare>, std::thread::JoinHandle<()>)>,
+    /// Spare pages counted in the memory report so far.
+    spare_counted: usize,
+    /// When a commit last found no page ready.
+    spare_missed: Option<std::time::Instant>,
+    /// Microseconds the page thread has spent in `vkAllocateMemory`.
+    pub spare_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Pages a commit took ready, and whole pages it had to allocate itself because none was.
+    pub spare_taken: u32,
+    pub spare_late: u32,
     /// `vkQueueBindSparse` calls so far, and the time they took on the calling thread.
     pub calls: u32,
     pub call_ms: f64,
@@ -98,6 +165,14 @@ impl SparseQueue {
         if let Some((tx, thread)) = self.freer.take() {
             drop(tx);
             let _ = thread.join();
+        }
+        if let Some((spare, thread)) = self.spare.take() {
+            spare.lock().quit = true;
+            spare.wake.notify_all();
+            let _ = thread.join();
+            for (_, m) in spare.lock().ready.drain(..) {
+                unsafe { device.free_memory(m, None) };
+            }
         }
         unsafe {
             for s in self.signal.take().into_iter().chain(self.sem_flushed.drain(..)).chain(self.sem_submitted.drain(..)).chain(self.sem_free.drain(..)) {
@@ -131,6 +206,7 @@ impl Ctx {
         };
         let pages = req.size.div_ceil(SPARSE_PAGE) as usize;
         let tag = self.tag_index(name);
+        self.spare_keep(mem_type);
         Ok(SparseBuf {
             buf,
             size: req.size,
@@ -146,6 +222,71 @@ impl Ctx {
             worst_alloc_ms: 0.0,
             trimmed: 0,
         })
+    }
+
+    /// Has the page thread keep spare pages of `mem_type`; starts the thread at the first call.
+    /// Without the thread (it could not start) commits allocate for themselves, as before.
+    fn spare_keep(&mut self, mem_type: u32) {
+        let q = &mut self.sparse_q;
+        if q.spare.is_none() {
+            let spare = std::sync::Arc::new(Spare::default());
+            let (device, shared, us) = (self.device.clone(), spare.clone(), q.spare_us.clone());
+            let Ok(thread) = std::thread::Builder::new().name("sparse page alloc".into()).spawn(move || spare_pages(device, shared, us)) else { return };
+            q.spare = Some((spare, thread));
+        }
+        if let Some((spare, _)) = &q.spare {
+            let mut s = spare.lock();
+            if !s.types.contains(&mem_type) {
+                s.types.push(mem_type);
+                spare.wake.notify_one();
+            }
+        }
+    }
+
+    /// A ready page of `mem_type`, when there is one; the page thread makes the next.
+    fn spare_take(&mut self, mem_type: u32) -> Option<vk::DeviceMemory> {
+        let q = &mut self.sparse_q;
+        let (spare, _) = q.spare.as_ref()?;
+        let mut s = spare.lock();
+        let taken = s.ready.iter().position(|r| r.0 == mem_type).map(|i| s.ready.swap_remove(i).1);
+        drop(s);
+        match taken {
+            Some(_) => {
+                q.spare_taken += 1;
+                spare.wake.notify_one();
+            }
+            None => {
+                q.spare_late += 1;
+                q.spare_missed = Some(std::time::Instant::now());
+                spare.lock().keep = SPARE_BURST;
+                spare.wake.notify_one();
+            }
+        }
+        taken
+    }
+
+    /// Brings the memory report in line with the spare pages held now.
+    fn spare_count(&mut self) {
+        let Some((spare, _)) = &self.sparse_q.spare else { return };
+        if self.sparse_q.spare_missed.is_some_and(|t| t.elapsed().as_secs_f32() > SPARE_CALM) {
+            self.sparse_q.spare_missed = None;
+            spare.lock().keep = SPARE_PAGES;
+        }
+        let now = spare.lock().ready.len();
+        if now == self.sparse_q.spare_counted {
+            return;
+        }
+        let tag = self.tag_index("sparse spare pages");
+        while self.sparse_q.spare_counted < now {
+            self.sparse_q.spare_counted += 1;
+            self.tag_add_to(tag, SPARSE_PAGE);
+            self.sparse_bytes += SPARSE_PAGE;
+        }
+        while self.sparse_q.spare_counted > now {
+            self.sparse_q.spare_counted -= 1;
+            self.tag_sub(tag, SPARSE_PAGE);
+            self.sparse_bytes -= SPARSE_PAGE;
+        }
     }
 
     /// Gives memory to every page that bytes `offset..offset + bytes` touch and
@@ -170,7 +311,12 @@ impl Ctx {
                 continue;
             }
             let size = b.page_bytes(p);
-            match unsafe { self.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(b.mem_type), None) } {
+            let ready = if size == SPARSE_PAGE { self.spare_take(b.mem_type) } else { None };
+            let made = match ready {
+                Some(m) => Ok(m),
+                None => unsafe { self.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(b.mem_type), None) },
+            };
+            match made {
                 Ok(memory) => self.sparse_q.pending.push((b.buf, vk::SparseMemoryBind::default().resource_offset(p as u64 * SPARSE_PAGE).size(size).memory(memory))),
                 Err(e) => {
                     // Hand back what this call took; the pages stay as they were.
@@ -190,6 +336,7 @@ impl Ctx {
             b.pages_made += 1;
         }
         b.peak_pages = b.peak_pages.max(b.committed_pages);
+        self.spare_count();
         let ms = started.elapsed().as_secs_f64() * 1e3;
         b.alloc_ms += ms;
         b.worst_alloc_ms = b.worst_alloc_ms.max(ms);
@@ -233,6 +380,7 @@ impl Ctx {
     /// Hands the queued binds to the driver in one call. It runs after the call
     /// before it and signals a semaphore for the next submit to wait on.
     pub fn sparse_flush(&mut self) -> Result<()> {
+        self.spare_count();
         if self.sparse_q.pending.is_empty() {
             return Ok(());
         }

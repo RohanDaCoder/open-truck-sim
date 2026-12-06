@@ -181,6 +181,8 @@ pub struct SharedChunk {
     pub(crate) mat_slots: Vec<u32>,
     pub(crate) bases: Vec<[u32; 5]>,
     pub(crate) mat_index: Vec<u32>,
+    /// The counts of `flat`, set by [`SharedChunk::seal`].
+    pub(crate) info: Option<crate::SceneInfo>,
 }
 
 impl SharedChunk {
@@ -194,10 +196,18 @@ impl SharedChunk {
             meshes,
             materials,
             flat: Arc::new(flat),
+            info: None,
         }
     }
 
+    /// Call last, on the thread that built the chunk: counts what it holds, so the render
+    /// thread does not walk the draws when the chunk is added (0.7 ms a chunk at Los Angeles).
+    pub fn seal(&mut self) {
+        self.info = Some(crate::flat_info(&self.flat));
+    }
+
     fn flat_mut(&mut self) -> &mut Flat {
+        self.info = None;
         Arc::get_mut(&mut self.flat).expect("a chunk is built before it is added")
     }
 
@@ -486,7 +496,7 @@ impl Renderer {
                 self.chunks.len() as u32 - 1
             }
         };
-        let info = flat_info(&c.flat);
+        let info = c.info.take().unwrap_or_else(|| flat_info(&c.flat));
         self.generation += 1;
         self.chunks[slot as usize] = Some(Chunk {
             generation: self.generation,
