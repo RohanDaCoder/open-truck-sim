@@ -86,6 +86,7 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
         "start_accel" => tuning.start_accel = value,
         "throttle_follow" => tuning.throttle_follow = value,
+        "launch_rpm" => tuning.launch_rpm = value,
         "rolling_radius" => tuning.rolling_radius = value,
         "ambient_c" => tuning.ambient_c = value,
         "steer_sensitivity" => tuning.steer_sensitivity = value,

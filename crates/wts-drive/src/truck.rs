@@ -120,6 +120,10 @@ pub struct Tuning {
     /// Share of the gap the throttle the engine sees closes each step toward the pedal.
     /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
     pub throttle_follow: f32,
+    /// Engine speed the automatic clutch holds while pulling away from rest, rev/min. Fitted to
+    /// `accel`: stock lets the engine rev free to about 1200 and keeps it near 1150 until the
+    /// gearbox side catches up; the anti-stall rule of 4.8 around idle alone bogs ours to 480.
+    pub launch_rpm: f32,
     /// Rolling radius of a tire over the radius of its model's box. Fitted by `coast_gear`:
     /// stock's road speed over engine speed in 17th gives 0.5076 m for the W900's rear tires,
     /// whose box is 0.5136 m; the same ratio shows under power in 18th (`accel`).
@@ -190,6 +194,7 @@ impl Default for Tuning {
             clutch_range: 1.0,
             start_accel: 8.7,
             throttle_follow: 0.5,
+            launch_rpm: 900.0,
             rolling_radius: 0.988,
             brake_torque: 1.0,
             brake_rise: 0.0,
@@ -213,6 +218,9 @@ impl Default for Tuning {
         }
     }
 }
+
+/// Seconds from the pedal to the pull-away gear (see `Phase::Opening`).
+const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +302,9 @@ pub struct Truck {
     shifting: bool,
     limiter_cut: bool,
     stalled: bool,
+    /// Pulling away from rest: set when the gearbox leaves neutral at a standstill, cleared when
+    /// the clutch has closed.
+    launching: bool,
     /// Clutch output-side speed and its filtered copy (3.7).
     w_c: f32,
     w_cf: f32,
@@ -590,6 +601,7 @@ impl Truck {
             shifting: false,
             limiter_cut: false,
             stalled: false,
+            launching: false,
             w_c: 0.0,
             w_cf: 0.0,
             drive_torque: 0.0,
@@ -955,6 +967,7 @@ impl Truck {
                     g
                 };
                 self.begin_shift(g);
+                self.launching = slow;
             }
             return;
         }
@@ -999,7 +1012,8 @@ impl Truck {
             if force > (self.c.mass + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
                 target = self.search(n, n_max, 0.3, f, grade, speed);
             }
-        } else if rpm < down && n >= 2 && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
+        } else if rpm < down && n >= 2 && !self.launching && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
+            // Not while pulling away: the clutch holds the engine under the window on purpose.
             target = self.search(1, n, 0.8, f, grade, speed);
         }
         if target != n {
@@ -1019,7 +1033,7 @@ impl Truck {
         if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
             self.shifting = false;
         }
-        let asked = if self.shifting { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
+        let asked = if self.shifting || (self.gear == 0 && self.target_gear != 0) { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
         self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
@@ -1270,9 +1284,10 @@ impl Truck {
                 self.clutch = (self.clutch + rate * H).min(1.0);
                 if self.clutch >= 1.0 {
                     self.phase = Phase::Waiting;
-                    // Out of neutral the gear engages at once: stock shows the pull-away gear on the tick
-                    // the pedal goes down (`accel`); the spec's wait is for a change between gears.
-                    self.wait = if self.target_gear == 0 || self.gear == 0 { 0.0 } else { 0.5 * shift_time };
+                    // Out of neutral stock takes 14 frames from the pedal to the gear, the same in every
+                    // `accel` recording, and keeps the throttle at 0 until then; the spec's half shift
+                    // time (4.8) would be 30 frames with this gearbox.
+                    self.wait = if self.target_gear == 0 { 0.0 } else if self.gear == 0 { PULL_AWAY_WAIT } else { 0.5 * shift_time };
                 }
             }
             Phase::Waiting => {
@@ -1288,10 +1303,14 @@ impl Truck {
                 } else {
                     let rpm = self.engine_omega * RPM;
                     let mut rate = 3.0 / shift_time;
-                    if rpm < e.rpm_idle + 150.0 {
-                        rate *= ((rpm - (e.rpm_idle - 200.0)) / 350.0).clamp(0.0, 1.0);
+                    let hold = if self.launching { self.tuning.launch_rpm.max(e.rpm_idle) } else { e.rpm_idle };
+                    if rpm < hold + 150.0 {
+                        rate *= ((rpm - (hold - 200.0)) / 350.0).clamp(0.0, 1.0);
                     }
                     self.clutch = (self.clutch - rate * H).max(0.0);
+                    if self.clutch <= 0.0 {
+                        self.launching = false;
+                    }
                 }
             }
         }
