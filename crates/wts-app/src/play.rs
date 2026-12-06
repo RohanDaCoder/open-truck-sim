@@ -1451,6 +1451,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
+    let mut lost_frames = 0u64; // needed sectors the renderer could not place
     let (mut odometer, mut worst_off, mut next_log, mut touched_at) = (0.0f64, 0.0f32, 0.0f64, f64::NAN);
     let (mut next_title, mut shots_taken) = (0.0f64, 0u32);
     let mut latched = (false, false);
@@ -1780,6 +1781,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
             late_frames += u64::from(f.not_drawn(cam_pos) > 0);
+            lost_frames += u64::from(f.not_placed() > 0);
         }
         if let Some(client) = wts_trace::tracy_client::Client::running() {
             client.frame_mark();
@@ -1968,9 +1970,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if late_frames > 0 {
             failures.push(format!("{late_frames} checked frames had needed sectors not drawn"));
         }
+        f.placement_report(lost_frames, &mut failures);
         if trailer.is_some() && job.is_none() {
             trailer_watch.report(&last, &mut failures); // trailer hook
         }
+        mirrors::check_buckets(&f.renderer, &mut failures); // mirrors hook: a full command bucket drops draws
         if !last.position.iter().all(|v| v.is_finite()) {
             failures.push("the truck's position is not a number".into());
         }

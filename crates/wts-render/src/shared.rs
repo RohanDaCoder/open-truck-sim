@@ -420,6 +420,8 @@ pub(crate) struct Incoming {
     pub payload: SharedChunk,
     pub next_mesh: usize,
     pub next_mat: usize,
+    /// True once the chunk has been set aside because a scene array was full.
+    pub waited: bool,
 }
 
 pub(crate) struct Outgoing {
@@ -512,11 +514,12 @@ impl Renderer {
             visible: false,
             info,
         });
-        self.incoming.push_back(Incoming { slot, payload: c, next_mesh: 0, next_mat: 0 });
+        self.incoming.push_back(Incoming { slot, payload: c, next_mesh: 0, next_mat: 0, waited: false });
         Ok(ChunkId { slot, generation: self.generation })
     }
 
-    /// True when a shared chunk could not be placed (a scene array or the chunk table is full).
+    /// True while a shared chunk is not placed because a scene array is full. It waits and is
+    /// tried again when other chunks give space back ([`Renderer::chunks_waiting`]).
     pub fn chunk_failed(&self, id: ChunkId) -> bool {
         self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).is_some_and(|c| c.generation == id.generation && c.ready_seq == u64::MAX && !self.incoming.iter().any(|i| i.slot == id.slot))
     }
@@ -536,8 +539,14 @@ impl Renderer {
         self.arena_grows
     }
 
+    /// How often a chunk could not be placed and was set aside (a scene array was full).
     pub fn stream_errors(&self) -> u32 {
         self.stream_errors
+    }
+
+    /// Chunks set aside right now: not drawn until space frees.
+    pub fn chunks_waiting(&self) -> usize {
+        self.parked.len()
     }
 
     /// Elements in use and one past the last used element, per scene array
@@ -712,7 +721,7 @@ impl Renderer {
     /// Gives back what removed chunks held, then takes waiting chunks in, for
     /// at most `budget_ms` (checked every few items).
     pub(crate) fn pump_streaming(&mut self, budget_ms: f32) {
-        if self.outgoing.is_empty() && self.incoming.is_empty() {
+        if self.outgoing.is_empty() && self.incoming.is_empty() && !(self.space_freed && !self.parked.is_empty()) {
             return;
         }
         wts_trace::zone!("stream chunks");
@@ -733,6 +742,7 @@ impl Renderer {
                 Some((false, m)) => self.mesh_release(m),
                 None => {
                     let o = self.outgoing.pop_front().unwrap();
+                    self.space_freed = true;
                     self.trash(Garbage::Slots(o.meshes, o.mats));
                     continue;
                 }
@@ -741,7 +751,18 @@ impl Renderer {
                 return;
             }
         }
-        while let Some(mut inc) = self.incoming.pop_front() {
+        // Everything removed has given its space back: chunks that did not fit get another try.
+        if self.space_freed {
+            self.space_freed = false;
+            self.incoming.extend(self.parked.drain(..));
+        }
+        loop {
+            // Nearest sector first, so when the arrays run full it is a far one that waits.
+            let cam = WorldPos(self.cam_pos);
+            let moving = self.dynamic_slot();
+            let dist_of = |r: &Renderer, i: &Incoming| if moving == Some(i.slot) { 0.0 } else { r.chunks[i.slot as usize].as_ref().and_then(|c| c.sector).map_or(0.0, |s| s.ground_distance(cam)) };
+            let Some(first) = (0..self.incoming.len()).min_by(|&a, &b| dist_of(self, &self.incoming[a]).total_cmp(&dist_of(self, &self.incoming[b]))) else { break };
+            let mut inc = self.incoming.remove(first).unwrap();
             let slot = inc.slot as usize;
             // The moving object is at the camera, whatever its stand-in sector says.
             let moving = self.dynamic_slot() == Some(inc.slot);
@@ -757,7 +778,10 @@ impl Renderer {
                             c.meshes.push(id);
                             c.bases.push(bases);
                         }
-                        Err(e) => break Step::Failed(e),
+                        Err(e) => {
+                            inc.next_mesh -= 1;
+                            break Step::Failed(e);
+                        }
                     }
                 } else if inc.next_mat < inc.payload.materials.len() {
                     let m = &inc.payload.materials[inc.next_mat];
@@ -771,7 +795,10 @@ impl Renderer {
                                 c.mats.push(id);
                                 c.mat_index.push(element);
                             }
-                            Err(e) => break Step::Failed(e),
+                            Err(e) => {
+                                inc.next_mat -= 1;
+                                break Step::Failed(e);
+                            }
                         }
                     }
                 } else {
@@ -789,10 +816,23 @@ impl Renderer {
                     self.incoming.push_front(inc);
                     return;
                 }
-                Step::Done => {}
+                Step::Done => {
+                    if inc.waited {
+                        eprintln!("wts-render: chunk {:?} placed after waiting for space", self.chunks[slot].as_ref().and_then(|c| c.sector));
+                    }
+                }
                 Step::Failed(e) => {
-                    self.stream_errors += 1;
-                    eprintln!("wts-render: chunk {:?} not placed: {e:#}", self.chunks[slot].as_ref().and_then(|c| c.sector));
+                    // Keeps what it took so far and waits: tried again when space is given back.
+                    if !inc.waited {
+                        self.stream_errors += 1;
+                        eprintln!("wts-render: chunk {:?} not placed, waiting for space: {e:#}", self.chunks[slot].as_ref().and_then(|c| c.sector));
+                    }
+                    inc.waited = true;
+                    self.parked.push(inc);
+                    if over() {
+                        return;
+                    }
+                    continue;
                 }
             }
             self.trash(Garbage::Spent(inc.payload));
@@ -911,14 +951,26 @@ impl Renderer {
             return false;
         }
         let base = e.base;
+        // The new picture becomes the texture only once its upload has started: a failed start
+        // (no memory for the image) leaves the old picture in place on both sides.
+        if let Err(e) = self.restream_as(slot, base, t.clone()) {
+            eprintln!("wts-render: texture not replaced: {e:#}");
+            return false;
+        }
+        let e = self.tex[slot as usize].as_mut().unwrap();
         let old = std::mem::replace(&mut e.tex, t.clone());
         self.trash(Garbage::Texture(old));
-        self.restream(slot, base).is_ok()
+        true
     }
 
     /// Starts the upload of a replacement image holding mips `base..`.
     fn restream(&mut self, slot: u32, base: u32) -> Result<()> {
         let tex = self.tex[slot as usize].as_ref().unwrap().tex.clone();
+        self.restream_as(slot, base, tex)
+    }
+
+    /// [`Self::restream`] with the picture given: mips `base..` of `tex` replace the slot's image.
+    fn restream_as(&mut self, slot: u32, base: u32, tex: Arc<CookedTexture>) -> Result<()> {
         let img = self.tex_image(&tex, base)?;
         let image = img.image;
         let bytes = mip_bytes(&tex, base);
