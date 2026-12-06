@@ -549,7 +549,7 @@ impl Materials {
         *effects.entry(effect).or_default() += 1;
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3, tint, texture: None, hidden: info.hidden, shading });
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);

@@ -110,7 +110,7 @@ pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Frame {
     pub view_proj: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
@@ -153,7 +153,29 @@ pub struct Frame {
     pub spot_col: [[f32; 4]; 2],
     /// rgb added to the ambient light on surfaces at night.
     pub lamp_fill: [f32; 4],
+    /// x: map lights in use (0 by day)
+    pub lamp_n: [u32; 4],
+    /// Map lights (street lamps): xyz position relative to the camera, w range in metres
+    pub lamp_pos: [[f32; 4]; MAX_LAMPS],
+    /// rgb colour of the cone; w cosine of the half outer angle (-2 = shines all round)
+    pub lamp_col: [[f32; 4]; MAX_LAMPS],
+    /// xyz unit direction of the cone; w cosine of the half inner angle
+    pub lamp_dir: [[f32; 4]; MAX_LAMPS],
+    /// rgb colour sent all round, at any surface angle; w cut range: full strength out to it (m)
+    pub lamp_amb: [[f32; 4]; MAX_LAMPS],
 }
+
+/// Map lights the shader takes per frame (the nearest ones).
+pub const MAX_LAMPS: usize = 64;
+
+impl Default for Frame {
+    fn default() -> Self {
+        Zeroable::zeroed()
+    }
+}
+
+/// Glow that follows the vehicle's light switch, not the hour (dashboard backlight).
+pub const MAT_CABGLOW: u32 = 128;
 
 /// A 64-bit coordinate as two floats whose sum is the value to about 1e-7 m.
 pub fn split(v: f64) -> (f32, f32) {
@@ -170,7 +192,7 @@ mod tests {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 64);
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS);
     }
 
     #[test]
