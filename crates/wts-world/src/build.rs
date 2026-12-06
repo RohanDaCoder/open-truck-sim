@@ -473,6 +473,27 @@ impl<'a> StandIn<'a> {
 
 /// True when the material at `mat` samples the ground stand-in texture. Read
 /// once per material path and remembered for the run.
+/// Whether the material's effect draws a second layer from vertex colour or
+/// UV sets 1 and 2, so a mesh built at load keeps those streams for it. The
+/// same names as the renderer's `scene::effect_kind` (docs/materials.md section 4;
+/// SCS Blender Tools `eut2/*/__init__.py`, SCS modding wiki "Supported shaders").
+/// A one-layer effect also scales its colour by the vertex colour; that is left
+/// out here: it costs 24 bytes a vertex on every fence and rail.
+pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+        return *v;
+    }
+    let path = mat.split('#').next().unwrap_or(mat);
+    let v = wts_formats::material::Material::load(vfs, path).is_ok_and(|m| {
+        let e = m.effect.as_str();
+        !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k))
+    });
+    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    v
+}
+
 pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
@@ -1138,7 +1159,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
                             eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
                         }
-                        let layered = model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
+                        let layered = model.desc.materials.get(model.look_index(*look)).is_some_and(|ms| ms.iter().any(|m| is_layered(vfs, m))) && model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
                         bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, if layered { &mut rails } else { &mut out });
                     }
                 }
@@ -1247,6 +1268,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .filter(|(b, name)| !b.is_empty() && keep(name))
         .map(|(b, _)| b)
         .collect();
+    let mut builds = builds;
+    for b in &mut builds {
+        b.bent.keep_layers(&|m| is_layered(vfs, m), memo);
+    }
     Gathered { wants, builds, stats, missing, detail }
 }
 

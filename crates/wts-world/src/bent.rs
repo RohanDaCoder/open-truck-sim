@@ -224,7 +224,7 @@ impl SourcePiece {
 /// uses the same memo. Entries are weak: a piece is freed when the last
 /// package that draws it goes.
 #[derive(Default)]
-pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>);
+pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>, Mutex<HashMap<usize, (Weak<SourcePiece>, Weak<SourcePiece>)>>);
 
 impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
@@ -237,6 +237,23 @@ impl PieceMemo {
     /// for a user that draws its base layer only.
     pub fn get_plain(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
         self.get_as(model, index, true)
+    }
+
+    /// `piece` without its vertex colour and UV sets 1 and 2 (itself when it has none).
+    pub(crate) fn plain_of(&self, piece: &Arc<SourcePiece>) -> Arc<SourcePiece> {
+        if piece.ext.is_empty() {
+            return piece.clone();
+        }
+        // Keyed by address; the weak source tells a live entry from an address used again.
+        let mut map = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Arc::as_ptr(piece) as usize;
+        if let Some(p) = map.get(&key).filter(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, piece))).and_then(|(_, plain)| plain.upgrade()) {
+            return p;
+        }
+        let plain = Arc::new(SourcePiece { ext: Vec::new(), ..(**piece).clone() });
+        map.retain(|_, (src, plain)| src.strong_count() > 0 && plain.strong_count() > 0);
+        map.insert(key, (Arc::downgrade(piece), Arc::downgrade(&plain)));
+        plain
     }
 
     fn get_as(&self, model: &Model, index: usize, plain: bool) -> Arc<SourcePiece> {
@@ -288,6 +305,30 @@ impl BentBuilder {
             self.by_material.insert(material.to_string(), Vec::new());
         }
         self.by_material.get_mut(material).expect("just inserted").push(Segment { params, piece: id, k });
+    }
+
+    /// Takes vertex colour and UV sets 1 and 2 off the pieces of every material
+    /// `layered` does not name, and drops pieces no segment uses any more.
+    /// 24 bytes a vertex are kept only where a second layer is drawn from them.
+    pub(crate) fn keep_layers(&mut self, layered: &dyn Fn(&str) -> bool, memo: &PieceMemo) {
+        if self.pieces.iter().all(|p| p.ext.is_empty()) {
+            return;
+        }
+        let BentBuilder { by_material, pieces, ids, .. } = self;
+        let mut kept: Vec<Arc<SourcePiece>> = Vec::new();
+        ids.clear();
+        for (mat, segs) in by_material.iter_mut() {
+            let keep = layered(mat);
+            for s in segs {
+                let p = &pieces[s.piece as usize];
+                let p = if keep { p.clone() } else { memo.plain_of(p) };
+                s.piece = *ids.entry(Arc::as_ptr(&p) as usize).or_insert_with(|| {
+                    kept.push(p.clone());
+                    kept.len() as u32 - 1
+                });
+            }
+        }
+        *pieces = kept;
     }
 
     /// The recipe with piece numbers mapped through `piece_id`, and its
