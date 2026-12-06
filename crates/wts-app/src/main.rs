@@ -454,6 +454,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
+                    ItemData::FarModel(f) => {
+                        println!("FarModel at {:.1} {:.1} {:.1} flags {:#x} half size {:.0} x {:.0}, {} models, {} nodes, {} child items", p[0], p[1], p[2], item.header.flags, f.half_size[0], f.half_size[1], f.models.len(), f.node_uids.len(), f.child_uids.len());
+                        for (i, e) in f.models.iter().enumerate() {
+                            let at = f.node_uids.get(i + usize::from(f.node_uids.len() > f.models.len())).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                            let desc = defs.far_models.get(&e.model.to_string()).and_then(|u| u.get("model_desc")).unwrap_or("?").to_string();
+                            println!("  {} [{desc}] at {:.1} {:.1} {:.1} scale {:.2} {:.2} {:.2}", e.model, at[0], at[1], at[2], e.scale.x, e.scale.y, e.scale.z);
+                        }
+                    }
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
