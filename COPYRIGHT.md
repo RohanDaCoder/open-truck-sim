@@ -16,6 +16,32 @@ interface or data files, and that contains no code copied from Open Truck Sim, i
 as a work based on the Program merely because Open Truck Sim loads or runs it. You may
 distribute such a mod under terms of your choice.
 
+## Extra permission for the performance code (granted 2026-12-06)
+
+The copyright holder wants the performance work here to be usable by anyone, SCS Software
+included, in open or closed software. For the code listed below you may choose either the GNU
+GPL version 3 or these terms:
+
+> Permission is granted, free of charge, to any person obtaining a copy of the listed code to
+> use, copy, modify, merge, publish, distribute, sublicense and sell copies of it, in source or
+> compiled form, with or without releasing their own source code, provided that the copyright
+> line "Open Truck Sim. Copyright (C) 2026 finalpantasy." is kept in copies of the source. The
+> code is provided "as is", without warranty of any kind.
+
+Listed code:
+
+- `crates/wts-render/` (renderer: GPU culling, indirect draws, meshlets, sparse buffers)
+- `crates/wts-stream/` (sector streaming)
+- `crates/wts-cook/` (asset cooker: meshlets, automatic LODs, texture compression)
+- `crates/wts-trace/` and `crates/wts-bench/` (frame-time recording and benchmark runs)
+
+Not included, because they were written from SCS Blender Tools (GPL-2.0-or-later) and stay under
+the GPL only: `crates/wts-render/shaders/draw.frag`, `crates/wts-render/shaders/sky.frag`,
+`crates/wts-render/shaders/sky.vert` and `crates/wts-render/src/sky.rs`.
+
+Everything else in this repository stays under the GNU GPL version 3 with the mod permission
+above. The measurements and ideas in `docs/` are free for anyone to use.
+
 ## Not affiliated with SCS Software
 
 Unofficial. Not affiliated with or endorsed by SCS Software s.r.o. "American Truck Simulator"
