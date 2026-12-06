@@ -1481,7 +1481,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let steps = steps.min(room);
                 b.steps += steps;
                 issued += u64::from(steps);
-                b.controls = Controls { gear_up: latched.0, gear_down: latched.1, ..controls };
+                // A press the simulation has not taken yet stays: above 60 frames a second most frames issue no step, and the next frame's controls would wipe it.
+                b.controls = Controls { gear_up: latched.0 || b.controls.gear_up, gear_down: latched.1 || b.controls.gear_down, ..controls };
                 latched = (false, false);
                 b.view = ground_view;
             } else {

@@ -34,7 +34,7 @@ use crate::{Common, take};
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
 const STUCK_S: f64 = 15.0;
-/// Top speed of the scripted run on the road, m/s (30 mph: streets).
+/// Top speed of the scripted run on the road, m/s (30 mph: streets). `OTS_JOB_MPH` in the environment sets another, so an offer over about 4 km fits a 10-minute run.
 const SCRIPT_CRUISE: f32 = 13.4;
 /// A truck this far from its route for [`OFF_ROUTE_S`] seconds gets a new one.
 const OFF_ROUTE_M: f32 = 60.0;
@@ -392,7 +392,7 @@ impl Job {
     /// The scripted run's controls for this frame.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         if let Some(path) = self.new_path.take() {
-            (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, SCRIPT_CRUISE);
+            (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, std::env::var("OTS_JOB_MPH").ok().and_then(|v| v.parse::<f32>().ok()).map_or(SCRIPT_CRUISE, |mph| mph * 0.447));
         }
         let stand = Controls { brake: 1.0, ..Controls::default() };
         let Some(line) = self.line.as_deref() else { return Some(stand) };

@@ -734,7 +734,19 @@ impl TrailerSpec {
         let chassis = unit(vfs, choice.chassis, "accessory_chassis_data")?;
         let model = chassis.get("model").with_context(|| format!("{}: no model", choice.chassis))?;
         let variant = chassis.get("variant").unwrap_or("default");
-        let (body_min, body_max) = model_box(vfs, model)?;
+        let (mut body_min, mut body_max) = model_box(vfs, model)?;
+        // The box in the file's header is wider than the frame on the flatbed
+        // family (z -8.0 to 10.6 m around a frame of -6.4 to 8.2 m): the ground
+        // points then hang 2.6 m ahead of the kingpin and 2.4 m behind the
+        // tail. Where the header is over a metre off, the vertices' own extent
+        // along the trailer is taken.
+        if let Ok(m) = wts_formats::model::Model::load(vfs, model.trim_start_matches('/')) {
+            let (lo, hi) = m.pieces.iter().flat_map(|p| p.positions.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+            if lo < hi && (lo - body_min[2] > 1.0 || body_max[2] - hi > 1.0) {
+                notes.push(format!("chassis box along the trailer {:.2} .. {:.2} m taken from its vertices (the file's header says {:.2} .. {:.2})", lo, hi, body_min[2], body_max[2]));
+                (body_min[2], body_max[2]) = (lo, hi);
+            }
+        }
         // Wheels: `wheel_r_<n>` locators of the chassis model (`wheel_d_<n>` on a
         // drop deck, whose smaller wheels are the `d_*` wheel parts), and those
         // of each `axle_model[]` hung on the chassis model's `axle_<i>` locator.
