@@ -155,3 +155,23 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 - Results: job 9 (American Lines) delivers, backed in, PLAY PASS. Job 33 seed 3 (to SellGoods)
   and job 37 seed 2 (Elegrid) do not: the script stands against yard objects near the start and
   gives up. Obstacles are only detected as a stall (then Recover); there is no sensing.
+
+## Pass 3 (second yard delivery)
+
+- `offers::unload_indices` skips secondary unloading spots (`0x40000`) when primary spots exist
+  in the yard, so arrival targets a primary spot.
+- `wts-freight::yard` (`YardGrid`, `YardDriver`, `arc_clearance`, `pick_stage_point`): samples a
+  1 m yard obstacle grid (`collide_view::yard_grid`), prefers a centerline stage point (`v=0.0`,
+  `u in [26, 28, 32, 24]`), approaches along cleared lanes, and unsticks (`UNSTICK_DIST_M = 8.0`)
+  if blocked.
+- `wts-freight::backing`: `set_turn`, `flip_turn`, `try_reverse_early` (`v_tail.abs() < 1.0`),
+  `reverse_after_unstick`, `Phase::Align` straightness relaxation (`u_tail > 26.0`), and faster
+  `gear_gate` retry (`wait < -0.8`, `throttle = 0.15`) so shifting into reverse does not stall
+  at 0 mph.
+- Checked (`ots play --city barstow --job 11 --script --hidden --mute --vsync`): `mixtank x1`
+  from Bitumen (`bit_rd_svc`) to Coastline Mining (`cm_brx_pln`, second yard, 6.59 km), driven
+  6779 m in 8 min 54 s, parked `-0.27 m` beside the axis, `0.69 m` along it, `7.2 deg` off,
+  uncoupled, `delivery complete`, `PLAY PASS`, `0` missing in store.
+- Defect in `job-parked.png` / `job-delivered.png`: the chase camera sits inside/against the
+  Coastline Mining concrete bay wall, and `job-delivered.png` still shows the `Parked: uncouple
+  the trailer (H)` banner at capture time.

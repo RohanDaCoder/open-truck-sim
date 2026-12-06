@@ -14,7 +14,8 @@ use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
 use wts_drive::{TrailerChoice, TrailerSpec, TrailerState, TruckSpec, TruckState};
 use wts_formats::vfs::Vfs;
-use wts_freight::backing::{Backing, Input as BackInput, Params as BackParams};
+use wts_freight::backing::{Input as BackInput, Params as BackParams};
+use wts_freight::yard::YardDriver;
 use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
@@ -34,8 +35,8 @@ use crate::{Common, take};
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
 const STUCK_S: f64 = 15.0;
-/// Top speed of the scripted run on the road, m/s (30 mph: streets).
-const SCRIPT_CRUISE: f32 = 13.4;
+/// Top speed of the scripted run on the road, m/s (~45 mph; curves still slow by lateral acceleration).
+const SCRIPT_CRUISE: f32 = 26.0;
 /// A truck this far from its route for [`OFF_ROUTE_S`] seconds gets a new one.
 const OFF_ROUTE_M: f32 = 60.0;
 const OFF_ROUTE_S: f64 = 3.0;
@@ -231,7 +232,7 @@ pub(super) struct Job {
     /// Z of the trailer's rear end in the trailer's own frame (the tail goes on a place's node).
     tail_z: f32,
     files: Option<TrailerFiles>,
-    backing: Option<Backing>,
+    backing: Option<YardDriver>,
     /// Seconds of the last frame.
     dt: f64,
     /// The trailer's tail (x, z) and nose direction, as of this frame.
@@ -508,7 +509,8 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            self.backing = Some(Backing::new([spot.position[0], spot.position[2]], spot.axis(), BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }));
+                            let grid = crate::fly::play::collide_view::yard_grid(spot.position, 60.0, 2.0);
+                            self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
                         }
                         None => Leg::Stop,

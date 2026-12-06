@@ -204,3 +204,41 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     }
     (edges, Some((sector, chunk)))
 }
+
+/// Samples static obstacle triangles around `center` (`[center - half_m, center + half_m]`)
+/// at `step_m` resolution into a [`wts_freight::yard::YardGrid`].
+pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [f64; 3], half_m: f64, step_m: f64) -> wts_freight::yard::YardGrid {
+    let n = ((half_m * 2.0) / step_m).ceil().max(1.0) as usize;
+    let origin_xz = [center[0] - half_m, center[2] - half_m];
+    let mut blocked = vec![false; n * n];
+    for sec in obs.sectors() {
+        let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
+        let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
+        sec.query(lo, hi, &mut |_, tri| {
+            let mut tlo = [f32::MAX; 2];
+            let mut thi = [f32::MIN; 2];
+            for v in tri {
+                tlo[0] = tlo[0].min(v.x);
+                tlo[1] = tlo[1].min(v.z);
+                thi[0] = thi[0].max(v.x);
+                thi[1] = thi[1].max(v.z);
+            }
+            let x0 = (((f64::from(tlo[0]) + sec.origin[0]) - origin_xz[0]) / step_m).floor().max(0.0) as usize;
+            let x1 = (((f64::from(thi[0]) + sec.origin[0]) - origin_xz[0]) / step_m).ceil().min((n - 1) as f64) as usize;
+            let z0 = (((f64::from(tlo[1]) + sec.origin[2]) - origin_xz[1]) / step_m).floor().max(0.0) as usize;
+            let z1 = (((f64::from(thi[1]) + sec.origin[2]) - origin_xz[1]) / step_m).ceil().min((n - 1) as f64) as usize;
+            for gz in z0..=z1 {
+                for gx in x0..=x1 {
+                    blocked[gz * n + gx] = true;
+                }
+            }
+        });
+    }
+    wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked)
+}
+
+/// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
+pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
+    let obs = OBSTACLES.get()?.view_complete(center);
+    Some(sample_yard_grid(&obs, center, half_m, step_m))
+}

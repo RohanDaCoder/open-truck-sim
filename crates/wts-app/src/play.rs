@@ -95,6 +95,9 @@ mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
 #[path = "freight.rs"]
 pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the cargo job behind --job N
+#[cfg(test)]
+#[path = "freight_yard.rs"]
+mod freight_yard;
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "cpu_ui.rs"]
@@ -938,7 +941,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
-        if job_args.is_some() { 540.0 } else { 60.0 } // freight hook: a scripted job ends when it is delivered
+        if job_args.is_some() { 570.0 } else { 60.0 } // freight hook: a scripted job ends when it is delivered
     } else {
         f64::INFINITY
     });
