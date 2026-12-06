@@ -725,6 +725,18 @@ fn ground_height(view: &CollisionView, p: [f64; 3]) -> Option<f64> {
     [2.5, 30.0].into_iter().find_map(|up| view.cast([p[0], p[1] + up, p[2]], [0.0, -1.0, 0.0], up as f32 + 50.0).map(|hit| p[1] + up - f64::from(hit.distance)))
 }
 
+/// The first of a city's start places (`start::city_pose`) with ground under
+/// it and nothing over it within 30 m: not under a bridge, in a tunnel or
+/// under the terrain. None when the collision around shows no such place.
+fn open_pose(graph: &Graph, view: &CollisionView, center: [f64; 3]) -> Option<([f64; 3], [f64; 2])> {
+    (0..8).find_map(|nth| {
+        let (p, h, _) = start::city_pose(graph, center, nth)?;
+        let ground = ground_height(view, p)?;
+        let top = view.cast([p[0], p[1] + 30.0, p[2]], [0.0, -1.0, 0.0], 80.0).map(|hit| p[1] + 30.0 - f64::from(hit.distance))?;
+        (top < ground + 1.0).then_some((p, h))
+    })
+}
+
 /// The nearest lane to `p`: a point on it, the driving direction there (x, z) and the distance to it.
 fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2], f32)> {
     let hit = graph.nearest_with(p, 1.0, need)?;
@@ -890,8 +902,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     };
     phases.mark("lane graph");
-    let (lane, heading, lane_distance) = match (city, at) {
-        (Some(i), _) => start::city_pose(&graph, cities[i].position).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
+    let (mut lane, mut heading, lane_distance) = match (city, at) {
+        (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
         (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
     };
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
@@ -912,7 +924,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if to_city.is_none() && away(i) < 8000.0 {
                 continue;
             }
-            let Some((p, _, _)) = start::city_pose(&graph, cities[i].position) else { continue };
+            let Some((p, _, _)) = start::city_pose(&graph, cities[i].position, 0) else { continue };
             let Some(to) = graph.nearest_with(p, 1.0, wts_nav::eflag::MAIN) else { continue };
             let Some(info) = graph.route(from, to, &mut scratch, &mut path) else { continue };
             let ferry = path.iter().any(|&e| graph.edges[e as usize].kind >= wts_nav::kind::FERRY);
@@ -1057,6 +1069,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    // A city start that is under a bridge or under the ground moves to the city's next lane in the open.
+    if let (Some(i), Some(v)) = (city, start_view.as_ref())
+        && let Some((p, h)) = open_pose(&graph, v, cities[i].position)
+        && p != lane
+    {
+        println!("ots play: the first lane of {} is under cover; starting {:.0} m from it", cities[i].name, (p[0] - lane[0]).hypot(p[2] - lane[2]));
+        (lane, heading) = (p, h);
+    }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
     if let Some(y) = start_view.as_ref().and_then(|v| ground_height(v, lane)) {
@@ -1162,7 +1182,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let from = city.or_else(|| start::nearest_city(&cities, last.position)).unwrap_or(0);
             for k in 1..=cities.len() {
                 let i = (from + k) % cities.len();
-                if let Some((p, h, _)) = start::city_pose(&graph, cities[i].position) {
+                if let Some((p, h, _)) = start::city_pose(&graph, cities[i].position, 0) {
                     city = Some(i);
                     settle = Some((p, h, false, Instant::now()));
                     teleports += 1;
@@ -1182,7 +1202,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             } else if let Some(v) = ground_view.as_ref()
                 && f.not_drawn(WorldPos::new(p[0], p[1] + 4.0, p[2])) == 0
             {
-                // Everything around is drawn and solid: onto the ground it stands on.
+                // Everything around is drawn and solid: onto the ground it stands on, in the open.
+                let (p, h) = city.and_then(|i| open_pose(&graph, v, cities[i].position)).unwrap_or((p, h));
                 reset = Some(([p[0], ground_height(v, p).unwrap_or(p[1]) + 0.02, p[2]], h));
                 settle = None;
                 println!("ots play: now in {} ({:.2} s after the key)", city.map_or("?", |i| cities[i].name.as_str()), asked.elapsed().as_secs_f64());

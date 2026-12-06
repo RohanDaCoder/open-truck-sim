@@ -157,7 +157,13 @@ pub fn pick(cities: &[City], fallback: usize) -> usize {
 /// 15 m from the lane's ends. The search goes outward from the centre in
 /// rings and takes the nearest such lane of the first ring that has one.
 /// The centre's height is not trusted: the lane decides it.
-pub fn city_pose(graph: &Graph, center: [f64; 3]) -> Option<([f64; 3], [f64; 2], f32)> {
+///
+/// `nth` asks for the next such place (0 the first): each is at least 60 m
+/// from the ones before it. The caller takes a later one when the collision
+/// shows the first is under a bridge or under the ground.
+pub fn city_pose(graph: &Graph, center: [f64; 3], nth: usize) -> Option<([f64; 3], [f64; 2], f32)> {
+    let mut taken = [[0.0f64; 2]; 8];
+    let mut count = 0;
     for ring in 0..=20 {
         let radius = f64::from(ring) * 150.0;
         let mut best: Option<(f64, u32, f32)> = None;
@@ -170,7 +176,8 @@ pub fn city_pose(graph: &Graph, center: [f64; 3]) -> Option<([f64; 3], [f64; 2],
                 continue;
             }
             let d = (hit.position[0] - center[0]).hypot(hit.position[2] - center[2]);
-            if d < 4000.0 && best.is_none_or(|b| d < b.0) {
+            let apart = taken[..count].iter().all(|t| (t[0] - hit.position[0]).hypot(t[1] - hit.position[2]) >= 60.0);
+            if apart && d < 4000.0 && best.is_none_or(|b| d < b.0) {
                 best = Some((d, hit.edge, hit.s.clamp(15.0, e.length - 15.0)));
             }
         }
@@ -182,7 +189,11 @@ pub fn city_pose(graph: &Graph, center: [f64; 3]) -> Option<([f64; 3], [f64; 2],
                 let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
                 let len = dx.hypot(dz);
                 if len > 0.5 {
-                    return Some((a, [dx / len, dz / len], d as f32));
+                    if count == nth.min(taken.len() - 1) {
+                        return Some((a, [dx / len, dz / len], d as f32));
+                    }
+                    taken[count] = [a[0], a[2]];
+                    count += 1;
                 }
             }
         }
