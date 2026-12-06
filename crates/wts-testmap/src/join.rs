@@ -1,0 +1,412 @@
+//! Places the cut pieces and joins them with one loop of road.
+//!
+//! Each piece is crossed along a chain of its own roads and prefabs, from a road end where the
+//! stock road came in to one where it left. A piece is put down so that its way in lies a short
+//! distance ahead of the previous piece's way out, at the same height, and the gap is filled
+//! with copies of the road item at the way out, bent along a smooth curve. The last gap closes
+//! the loop. Roads are always driven from their first node to their second, which is legal on
+//! one-way and two-way looks alike.
+
+use crate::{move_item, move_node, node_pos, Cut, End, MapOut, PieceReport, Pose};
+use anyhow::{bail, Context, Result};
+use rw_scsmap::files::DataPayload;
+use rw_scsmap::items::ItemData;
+use rw_scsmap::primitives::Coord;
+use rw_scsmap::Node;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub struct Joined {
+    pub reports: Vec<PieceReport>,
+    pub start: Option<Pose>,
+    pub poses: Vec<Pose>,
+    pub loop_length: f64,
+    pub connector_roads: usize,
+}
+
+/// Longest node spacing of a connector road, metres.
+const STEP: f64 = 50.0;
+/// Clear ground kept between pieces and around connectors, metres.
+const MARGIN: f64 = 40.0;
+
+type Rect = [f64; 4];
+
+fn hits(r: &Rect, p: [f64; 2], margin: f64) -> bool {
+    p[0] > r[0] - margin && p[0] < r[2] + margin && p[1] > r[1] - margin && p[1] < r[3] + margin
+}
+
+fn overlap(a: &Rect, b: &Rect, margin: f64) -> bool {
+    a[0] < b[2] + margin && b[0] < a[2] + margin && a[1] < b[3] + margin && b[1] < a[3] + margin
+}
+
+/// The way through a piece: the pair of open ends joined by its own roads that lie farthest apart.
+fn through(cut: &Cut) -> Vec<(End, End, f64)> {
+    let mut road: HashMap<u64, (u64, u64, f64)> = HashMap::new();
+    let mut prefab: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (e, i) in &cut.items {
+        if *e != 0 {
+            continue;
+        }
+        match &i.data {
+            ItemData::Road(r) => {
+                road.insert(i.header.uid, (r.node0_uid, r.node1_uid, f64::from(r.length)));
+            }
+            ItemData::Prefab(p) => {
+                prefab.insert(i.header.uid, p.head.node_uids.clone());
+            }
+            _ => {}
+        }
+    }
+    let outs: HashMap<u64, &End> = cut.outs.iter().map(|e| (e.node, e)).collect();
+    let pos = |u: u64| cut.nodes.get(&u).map(node_pos);
+    let mut found: Vec<(End, End, f64, f64)> = Vec::new();
+    for start in &cut.ins {
+        let mut dist: HashMap<u64, f64> = HashMap::from([(start.node, 0.0)]);
+        let mut queue = VecDeque::from([start.node]);
+        while let Some(n) = queue.pop_front() {
+            let d = dist[&n];
+            let Some(node) = cut.nodes.get(&n) else { continue };
+            for item in [node.forward_item_uid, node.backward_item_uid] {
+                let mut next: Vec<(u64, f64)> = Vec::new();
+                if let Some(&(a, b, len)) = road.get(&item) {
+                    if a == n {
+                        next.push((b, len));
+                    }
+                } else if let Some(nodes) = prefab.get(&item) {
+                    for &m in nodes {
+                        if m != n
+                            && let (Some(p), Some(q)) = (pos(n), pos(m))
+                        {
+                            next.push((m, (p[0] - q[0]).hypot(p[2] - q[2])));
+                        }
+                    }
+                }
+                for (m, len) in next {
+                    if !dist.contains_key(&m) {
+                        dist.insert(m, d + len);
+                        queue.push_back(m);
+                    }
+                }
+            }
+        }
+        for (node, end) in &outs {
+            if let Some(&len) = dist.get(node) {
+                let apart = (end.pos[0] - start.pos[0]).hypot(end.pos[2] - start.pos[2]);
+                {
+                    found.push((*start, **end, len, apart));
+                }
+            }
+        }
+    }
+    // Ways that cross a good part of the piece; all of them when none does.
+    let r = cut.piece.src;
+    let need = 0.4 * (r[2] - r[0]).min(r[3] - r[1]);
+    let far: Vec<_> = found.iter().filter(|w| w.3 >= need).map(|w| (w.0, w.1, w.2)).collect();
+    if far.is_empty() { found.into_iter().map(|w| (w.0, w.1, w.2)).collect() } else { far }
+}
+
+fn shifted(e: &End, s: [f64; 3]) -> End {
+    End { pos: [e.pos[0] + s[0], e.pos[1] + s[1], e.pos[2] + s[2]], ..*e }
+}
+
+/// Points of the curve from `a` to `b`, leaving along `a.dir` and arriving along `b.dir`,
+/// evenly spaced no more than `STEP` apart. Height eases from one end to the other.
+fn curve(a: &End, b: &End, handle: f64) -> Vec<[f64; 3]> {
+    let (p0, p3) = ([a.pos[0], a.pos[2]], [b.pos[0], b.pos[2]]);
+    let h = (p3[0] - p0[0]).hypot(p3[1] - p0[1]) * handle;
+    let p1 = [p0[0] + a.dir[0] * h, p0[1] + a.dir[1] * h];
+    let p2 = [p3[0] - b.dir[0] * h, p3[1] - b.dir[1] * h];
+    let at = |t: f64| {
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        [w[0] * p0[0] + w[1] * p1[0] + w[2] * p2[0] + w[3] * p3[0], w[0] * p0[1] + w[1] * p1[1] + w[2] * p2[1] + w[3] * p3[1]]
+    };
+    let fine: Vec<[f64; 2]> = (0..=400).map(|i| at(f64::from(i) / 400.0)).collect();
+    let mut acc = vec![0.0];
+    for w in fine.windows(2) {
+        acc.push(acc[acc.len() - 1] + (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
+    }
+    let total = acc[acc.len() - 1];
+    let n = ((total / STEP).ceil() as usize).max(2);
+    let mut out = Vec::with_capacity(n + 1);
+    let mut j = 0;
+    for k in 0..=n {
+        let want = total * k as f64 / n as f64;
+        while j + 2 < acc.len() && acc[j + 1] < want {
+            j += 1;
+        }
+        let f = if acc[j + 1] > acc[j] { ((want - acc[j]) / (acc[j + 1] - acc[j])).clamp(0.0, 1.0) } else { 0.0 };
+        let (x, z) = (fine[j][0] + (fine[j + 1][0] - fine[j][0]) * f, fine[j][1] + (fine[j + 1][1] - fine[j][1]) * f);
+        let t = k as f64 / n as f64;
+        let ease = t * t * (3.0 - 2.0 * t);
+        out.push([x, a.pos[1] + (b.pos[1] - a.pos[1]) * ease, z]);
+    }
+    out[0] = a.pos;
+    out[n] = b.pos;
+    out
+}
+
+fn length(points: &[[f64; 3]]) -> f64 {
+    points.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2])).sum()
+}
+
+/// Node rotation (scalar first) that faces along `t`: yaw about Y, then pitch. Forward is -Z.
+fn rotation(t: [f64; 3]) -> [f32; 4] {
+    let yaw = (-t[0]).atan2(-t[2]);
+    let pitch = t[1].atan2(t[0].hypot(t[2]));
+    let ((sy, cy), (sp, cp)) = ((yaw / 2.0).sin_cos(), (pitch / 2.0).sin_cos());
+    [(cy * cp) as f32, (cy * sp) as f32, (sy * cp) as f32, (-sy * sp) as f32]
+}
+
+struct Ids {
+    next: u64,
+    used: HashSet<u64>,
+}
+
+impl Ids {
+    fn new(world: &MapOut) -> Self {
+        let mut used: HashSet<u64> = world.nodes.keys().copied().collect();
+        used.extend(world.items.iter().map(|(_, i)| i.header.uid));
+        Ids { next: 0x7E57_0000_0000_0001, used }
+    }
+    fn take(&mut self) -> u64 {
+        while !self.used.insert(self.next) {
+            self.next += 1;
+        }
+        self.next
+    }
+}
+
+/// Fills the gap from `a` (a way out) to `b` (a way in) with copies of the road at `a`.
+fn connect(world: &mut MapOut, ids: &mut Ids, a: &End, b: &End, points: &[[f64; 3]]) -> Result<usize> {
+    let (_, template) = world.items.iter().find(|(_, i)| i.header.uid == a.road).context("connector template road")?.clone();
+    let template_data = world.data.get(&a.road).cloned();
+    let flags = world.nodes.get(&a.node).map_or(0, |n| n.flags);
+    let n = points.len() - 1;
+    let mut node_ids = vec![a.node];
+    node_ids.extend((1..n).map(|_| ids.take()));
+    node_ids.push(b.node);
+    let road_ids: Vec<u64> = (0..n).map(|_| ids.take()).collect();
+    let coord = |v: f64| Coord::from_f64(v).unwrap_or_default();
+    for k in 1..n {
+        let (p, q) = (points[k - 1], points[k + 1]);
+        world.nodes.insert(
+            node_ids[k],
+            Node {
+                uid: node_ids[k],
+                position: [coord(points[k][0]), coord(points[k][1]), coord(points[k][2])],
+                rotation: rotation([q[0] - p[0], q[1] - p[1], q[2] - p[2]]),
+                backward_item_uid: road_ids[k - 1],
+                forward_item_uid: road_ids[k],
+                flags,
+            },
+        );
+    }
+    world.nodes.get_mut(&a.node).context("connector start node")?.forward_item_uid = road_ids[0];
+    world.nodes.get_mut(&b.node).context("connector end node")?.backward_item_uid = road_ids[n - 1];
+    for k in 0..n {
+        let mut item = template.clone();
+        item.header.uid = road_ids[k];
+        let (p, q) = (points[k], points[k + 1]);
+        let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0];
+        let boxed = rw_scsmap::kdop::from_points([p, q, mid]).context("connector box")?;
+        item.header.kdop = rw_scsmap::kdop::pad(boxed, 30.0);
+        if let ItemData::Road(r) = &mut item.data {
+            r.node0_uid = node_ids[k];
+            r.node1_uid = node_ids[k + 1];
+            r.length = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt() as f32;
+        }
+        if let Some(DataPayload::Road(d)) = &template_data {
+            // Per-position overrides belong to the stock road's own length, not to a copy.
+            let mut d = d.clone();
+            d.vegetation_spheres.clear();
+            d.left_edge_overrides.clear();
+            d.right_edge_overrides.clear();
+            d.left_variant_overrides.clear();
+            d.right_variant_overrides.clear();
+            world.data.insert(road_ids[k], DataPayload::Road(d));
+        }
+        world.items.push((0, item));
+    }
+    Ok(n)
+}
+
+fn commit(world: &mut MapOut, cut: Cut, shift: [f64; 3]) -> PieceReport {
+    let mut rep = cut.report;
+    rep.shift_m = shift;
+    for (e, mut item) in cut.items {
+        move_item(&mut item, shift);
+        world.items.push((e, item));
+    }
+    for (uid, mut n) in cut.nodes {
+        move_node(&mut n, shift);
+        world.nodes.insert(uid, n);
+    }
+    world.data.extend(cut.data);
+    world.layer.extend(cut.layer);
+    world.vis_children.extend(cut.vis_children);
+    rep
+}
+
+fn quarter(v: f64) -> f64 {
+    (v * 4.0).round() / 4.0
+}
+
+pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Result<Joined> {
+    let mut joined = Joined { reports: Vec::new(), start: None, poses: Vec::new(), loop_length: 0.0, connector_roads: 0 };
+    if !make_loop {
+        for cut in cuts {
+            let r = cut.piece.src;
+            let to = cut.piece.dst.unwrap_or([r[0], r[1]]);
+            let shift = [to[0] - r[0], 0.0, to[1] - r[1]];
+            // Start pose: the road end nearest the middle of the piece.
+            let mid = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+            let mut best: Option<(f64, Pose)> = None;
+            for (_, i) in &cut.items {
+                if let ItemData::Road(road) = &i.data
+                    && let (Some(a), Some(b)) = (cut.nodes.get(&road.node0_uid), cut.nodes.get(&road.node1_uid))
+                {
+                    let (pa, pb) = (node_pos(a), node_pos(b));
+                    let d = (pa[0] - mid[0]).hypot(pa[2] - mid[1]);
+                    let (dx, dz) = (pb[0] - pa[0], pb[2] - pa[2]);
+                    let len = dx.hypot(dz).max(1e-6);
+                    if best.as_ref().is_none_or(|b| d < b.0) {
+                        let position = [pa[0] + shift[0], pa[1], pa[2] + shift[2]];
+                        best = Some((d, Pose { name: cut.piece.name.clone(), position, facing: [dx / len, dz / len] }));
+                    }
+                }
+            }
+            joined.poses.extend(best.map(|b| b.1));
+            joined.reports.push(commit(world, cut, shift));
+        }
+        joined.start = joined.poses.first().cloned();
+        return Ok(joined);
+    }
+
+    // The way through each piece.
+    let mut ways = Vec::new();
+    for cut in &cuts {
+        let w = through(cut);
+        if w.is_empty() {
+            bail!("piece {}: no road crosses it from a cut end to a cut end ({} ways in, {} ways out)", cut.piece.name, cut.ins.len(), cut.outs.len());
+        }
+        ways.push(w);
+    }
+    // Turning the same way at every piece brings the chain back round; take the shorter of the two ways.
+    let step = std::f64::consts::TAU / cuts.len() as f64;
+    let Layout { shifts, ends, mut gaps, closing, through_m } = [step, -step]
+        .into_iter()
+        .filter_map(|turn| layout(&cuts, &ways, turn))
+        .min_by(|a, b| a.total().total_cmp(&b.total()))
+        .context("no layout: a piece found no free place ahead of the one before it")?;
+    joined.loop_length += through_m;
+    gaps.push(closing);
+
+    for (cut, shift) in cuts.into_iter().zip(&shifts) {
+        joined.reports.push(commit(world, cut, *shift));
+    }
+    let mut ids = Ids::new(world);
+    let count = ends.len();
+    for (i, points) in gaps.iter().enumerate() {
+        let (from, to) = (ends[i].1, ends[(i + 1) % count].0);
+        if count == 1 && from.node == to.node {
+            bail!("a one-piece loop needs two different road ends");
+        }
+        joined.connector_roads += connect(world, &mut ids, &from, &to, points)?;
+        joined.loop_length += length(points);
+    }
+    for (i, rep) in joined.reports.iter_mut().enumerate() {
+        rep.loop_in = Some(ends[i].0.pos);
+        rep.loop_out = Some(ends[i].1.pos);
+        joined.poses.push(Pose { name: rep.name.clone(), position: ends[i].0.pos, facing: ends[i].0.dir });
+    }
+    joined.start = joined.poses.first().cloned();
+    Ok(joined)
+}
+
+struct Layout {
+    shifts: Vec<[f64; 3]>,
+    ends: Vec<(End, End)>,
+    gaps: Vec<Vec<[f64; 3]>>,
+    closing: Vec<[f64; 3]>,
+    through_m: f64,
+}
+
+impl Layout {
+    fn total(&self) -> f64 {
+        self.through_m + self.gaps.iter().map(|g| length(g)).sum::<f64>() + length(&self.closing)
+    }
+}
+
+fn angle_between(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs()
+}
+
+/// Puts the pieces down one after another, each a short way ahead of the one before. At every
+/// piece the way through is the one that best turns the chain by `turn` radians.
+fn layout(cuts: &[Cut], ways: &[Vec<(End, End, f64)>], turn: f64) -> Option<Layout> {
+    let mut rects: Vec<Rect> = Vec::new();
+    let mut out = Layout { shifts: Vec::new(), ends: Vec::new(), gaps: Vec::new(), closing: Vec::new(), through_m: 0.0 };
+    let mut heading = 0.0;
+    for (i, cut) in cuts.iter().enumerate() {
+        let r = cut.piece.src;
+        let size = (r[2] - r[0]).min(r[3] - r[1]);
+        let apart = |w: &(End, End, f64)| (w.1.pos[0] - w.0.pos[0]).hypot(w.1.pos[2] - w.0.pos[2]);
+        let climb = |w: &(End, End, f64)| if cut.piece.climb { ((w.1.pos[1] - w.0.pos[1]).abs() / 40.0).min(1.0) * 3.0 } else { 0.0 };
+        if i == 0 {
+            let w = ways[0].iter().max_by(|a, b| (apart(a) / size + climb(a)).total_cmp(&(apart(b) / size + climb(b))))?;
+            let shift = [quarter(-r[0]), 0.0, quarter(-r[1])];
+            rects.push([0.0, 0.0, r[2] - r[0], r[3] - r[1]]);
+            out.ends.push((shifted(&w.0, shift), shifted(&w.1, shift)));
+            out.shifts.push(shift);
+            out.through_m += w.2;
+            heading = w.1.dir[1].atan2(w.1.dir[0]);
+            continue;
+        }
+        let from = out.ends[i - 1].1;
+        let want = heading + turn * i as f64;
+        let want = [want.cos(), want.sin()];
+        let score = |w: &(End, End, f64)| angle_between(w.1.dir, want) + 0.5 * angle_between(from.dir, w.0.dir) - (apart(w) / size).min(1.0) - climb(w);
+        let mut order: Vec<&(End, End, f64)> = ways[i].iter().collect();
+        order.sort_by(|a, b| score(a).total_cmp(&score(b)));
+        let mut placed = None;
+        'ways: for w in order.into_iter().take(12) {
+            let a = w.0;
+            for gap in [150.0, 220.0, 300.0, 450.0, 650.0, 900.0, 1300.0] {
+                let back = (-(from.dir[0] * a.dir[0] + from.dir[1] * a.dir[1])).max(0.0);
+                let side = [-from.dir[1] * turn.signum(), from.dir[0] * turn.signum()];
+                let target = [
+                    from.pos[0] + (from.dir[0] + a.dir[0]) * gap + side[0] * gap * back,
+                    from.pos[2] + (from.dir[1] + a.dir[1]) * gap + side[1] * gap * back,
+                ];
+                let shift = [quarter(target[0] - a.pos[0]), quarter(from.pos[1] - a.pos[1]), quarter(target[1] - a.pos[2])];
+                let rect = [r[0] + shift[0], r[1] + shift[2], r[2] + shift[0], r[3] + shift[2]];
+                if rects.iter().any(|o| overlap(o, &rect, MARGIN)) {
+                    continue;
+                }
+                let to = shifted(&a, shift);
+                let points = curve(&from, &to, 0.4);
+                // The two pieces it joins are left out: its ends lie just inside them.
+                if points.iter().any(|p| rects[..i - 1].iter().any(|o| hits(o, [p[0], p[2]], MARGIN))) {
+                    continue;
+                }
+                placed = Some((shift, rect, points, *w));
+                break 'ways;
+            }
+        }
+        let (shift, rect, points, w) = placed?;
+        rects.push(rect);
+        out.ends.push((shifted(&w.0, shift), shifted(&w.1, shift)));
+        out.gaps.push(points);
+        out.shifts.push(shift);
+        out.through_m += w.2;
+    }
+    // Close the loop: the gentlest curve that stays clear of the pieces in between.
+    let (last, first) = (out.ends[out.ends.len() - 1].1, out.ends[0].0);
+    let others = &rects[1..rects.len().max(2) - 1];
+    let clear = |points: &[[f64; 3]]| !points.iter().any(|p| others.iter().any(|o| hits(o, [p[0], p[2]], MARGIN)));
+    out.closing = [0.4, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2].into_iter().map(|h| curve(&last, &first, h)).find(|p| clear(p)).unwrap_or_else(|| {
+        eprintln!("warning: the closing road crosses a piece; no clear curve was found");
+        curve(&last, &first, 1.0)
+    });
+    Some(out)
+}

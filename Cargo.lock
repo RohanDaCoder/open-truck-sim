@@ -3306,6 +3306,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-testmap"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "rw-scsmap",
+ "serde",
+ "serde_json",
+ "wts-formats",
+]
+
+[[package]]
 name = "wts-trace"
 version = "0.0.1"
 dependencies = [

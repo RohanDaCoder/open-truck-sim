@@ -101,6 +101,8 @@ mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a 
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
 mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
+#[path = "testloop.rs"]
+mod testloop; // test map loop hook (testloop.rs, docs/testmap.md)
 #[path = "plates.rs"]
 mod plates; // license plate hook (plates.rs, docs/truck-model.md)
 
@@ -864,7 +866,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let launch_s = os::seconds_since_process_start();
     let mut phases = start::Phases::new();
     let script = flag(&mut args, "--script");
-    let route_follow = flag(&mut args, "--route-follow");
+    let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
+    let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
+    let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
@@ -1051,7 +1055,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
-    if route_follow {
+    if let Some(file) = &route_loop {
+        (route, route_note) = testloop::plan(&graph, file, laps)?; // test map loop hook
+    } else if route_follow {
         // The start may be any lane of the road the truck was put on: the one the route is shortest from
         // (the lane it stands on may lead away from the destination, with kilometres to the first place to turn).
         let mut starts: Vec<([f64; 3], [f64; 2], wts_nav::query::Hit)> = Vec::new();
