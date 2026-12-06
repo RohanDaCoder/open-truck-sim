@@ -60,6 +60,8 @@ const SIDE_ROOM: f32 = 0.3;
 const AXLE: f32 = 1.4;
 /// The body is checked against the player's this far ahead along its lane, meters.
 const SWEEP: f32 = 30.0;
+/// Obstacle code of pool slot 0; slot `j` is `CAR + j`. Lower codes: 2 signal, 3 stop rule, 4 lane end, 5 player.
+const CAR: u8 = 100;
 /// The player counts as parked after standing this long, seconds (contact checks).
 const PARKED: f32 = 2.0;
 /// A vehicle that has not moved for this long is taken out, seconds.
@@ -539,13 +541,13 @@ impl Sim {
                         if d > 0.0 || (d == 0.0 && j < i) {
                             let gap = d - kj.back - kind_i.front;
                             self.stats.min_gap = self.stats.min_gap.min(gap);
-                            consider(gap, other.speed, GAP, 1, &mut obstacles);
+                            consider(gap, other.speed, GAP, CAR + j as u8, &mut obstacles);
                         }
                     } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge {
                         // Merging into a lane of this path from another lane: whoever is nearer goes first.
                         let theirs = g.edges[other.edge as usize].length - other.s;
                         if theirs < start || (theirs == start && j < i) {
-                            consider(start - theirs - kj.back - kind_i.front, other.speed, GAP, 1, &mut obstacles);
+                            consider(start - theirs - kj.back - kind_i.front, other.speed, GAP, CAR + j as u8, &mut obstacles);
                         }
                     }
                 }
@@ -697,7 +699,8 @@ impl Sim {
             }
             if speed < 0.5 && nearest.0 < 6.0 {
                 holds_red = nearest.1 == 2;
-                by_player = nearest.1 == 5;
+                // Behind the player, or behind a vehicle that stands behind the player.
+                by_player = nearest.1 == 5 || (nearest.1 >= CAR && self.cars[(nearest.1 - CAR) as usize].queued);
             }
             let _ = stop_ahead;
 

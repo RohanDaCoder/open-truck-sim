@@ -5,6 +5,7 @@
 //! wts-traffic vehicles                         the AI vehicles of the car and truck storage files
 //! wts-traffic run      --at X,Y,Z [--seconds S] [--count N]
 //!                                              the simulation around a standing player: counts and the time per step
+//! wts-traffic lane     EDGE                    one lane of the graph: its points and neighbours
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)  --map NAME (default: usa)
 //! ```
 
@@ -169,7 +170,20 @@ fn main() -> Result<()> {
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates);
             println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
         }
-        _ => bail!("wts-traffic signals --at X,Z | vehicles | run --at X,Y,Z   (see the top of crates/wts-traffic/src/main.rs)"),
+        "lane" => {
+            // The centre line of one lane of the graph, and the lanes that continue it.
+            let edge: u32 = args.first().context("lane EDGE")?.parse()?;
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
+            let e = graph.edges.get(edge as usize).context("no such lane")?;
+            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore);
+            for k in 0..e.point_count as usize {
+                let p = graph.point(edge, k);
+                println!("  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);
+            }
+            println!("continued by {:?}", graph.successors(edge).iter().map(|&v| wts_nav::link::edge(v)).collect::<Vec<_>>());
+            println!("continues {:?}", (0..graph.edges.len() as u32).filter(|&o| graph.successors(o).iter().any(|&v| wts_nav::link::edge(v) == edge && wts_nav::link::kind(v) == wts_nav::link::CONTINUE)).collect::<Vec<_>>());
+        }
+        _ => bail!("wts-traffic signals --at X,Z | vehicles | run --at X,Y,Z | lane EDGE   (see the top of crates/wts-traffic/src/main.rs)"),
     }
     jobs.shutdown();
     Ok(())
