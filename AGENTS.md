@@ -133,6 +133,8 @@ Before calling any render or screenshot good:
 - Do not overwrite the shared cook caches under `A:/dev/cache`; cook into your own folder and name it.
 - Before reporting: merge main, `cargo check --workspace --all-targets`, `just drive-check` must print
   PLAY PASS, update your ledger row and `docs/process.md`, commit. Never push.
+- Never end a turn while a run of yours is queued or running: nothing wakes you. Run queue jobs in the foreground (blocking call, tool timeout 600000 ms) and read the result in the same turn (coordinator 2026-12-06: three workers stalled this way).
 - Report once, at done or blocked: branch, what works, what does not (defects by position first),
   what was not checked, picture paths. No progress messages.
+- Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`); open the full frame only for a crop you need (coordinator 2026-12-05, token cost).
 - No Slack. No real names, emails or user-profile paths in files or commits.

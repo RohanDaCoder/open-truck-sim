@@ -544,7 +544,7 @@ impl Assets {
 }
 
 /// One sector's package as a render chunk. Runs on a job.
-fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
+fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChunk {
     wts_trace::span!("prepare chunk");
     let generated = pkg.mesh_count();
     let _load = wts_trace::load::scope("prepare chunk").values(pkg.models.len() as u64, generated as u64, pkg.materials.len() as u64).text(|| format!("{},{}", pkg.id.x, pkg.id.z));
@@ -575,6 +575,16 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     // With --gpu-bend the recipes are not decoded: their pieces go up straight, once.
     let bent = assets.gpu_bend.then(|| pkg.gpu_bent()).filter(|b| !b.draws.is_empty());
     let (mut bytes, mut recipe_bytes) = (0u64, 0u64);
+    // The meshes are decoded side by side on the workers and taken in order below: one sector's
+    // decode on one worker was the longest chain of the start-up (3 s at Barstow, docs/threads.md).
+    let wanted: Vec<usize> = (0..generated).filter(|&i| !bent.as_ref().is_some_and(|b| b.on_gpu[i])).collect();
+    let slots: Vec<Mutex<Option<CookedMesh>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
+    jobs.par_for_at(Priority::Streaming, "generated meshes", 0..wanted.len(), 1, |r| {
+        for k in r {
+            *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(generated_mesh(pkg, wanted[k]));
+        }
+    });
+    let mut decoded = slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).expect("decoded above"));
     for index in 0..generated {
         if bent.as_ref().is_some_and(|b| b.on_gpu[index]) {
             map.push(u32::MAX);
@@ -583,7 +593,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
         // Unique per sector and index; the same again when the sector comes back.
         let key = path_hash(&format!("/generated/{}/{}/{index}", pkg.id.x, pkg.id.z));
         map.push(meshes.len() as u32);
-        let mesh = generated_mesh(pkg, index);
+        let mesh = decoded.next().expect("one per wanted mesh");
         bytes += mesh_bytes(&mesh);
         if pkg.mesh_is_recipe(index) {
             recipe_bytes += mesh_bytes(&mesh);
@@ -792,8 +802,9 @@ impl Flight {
             let generation = self.generation;
             self.tracked.insert(id, Tracked::Preparing(generation));
             let (pkg, assets, out) = (pkg.clone(), self.assets.clone(), self.prepared.clone());
+            let jobs = self.jobs.clone();
             self.jobs.spawn_at(Priority::Streaming, "fly chunk", move || {
-                let chunk = prepare(&pkg, &assets);
+                let chunk = prepare(&pkg, &assets, &jobs);
                 out.list.lock().unwrap().push(Prepared { id, generation, chunk });
             });
         }

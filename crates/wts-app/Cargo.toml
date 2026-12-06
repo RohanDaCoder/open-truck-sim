@@ -30,3 +30,6 @@ wts-traffic = { path = "../wts-traffic" }
 wts-audio = { path = "../wts-audio" }
 wts-input = { path = "../wts-input" }
 winit = "0.30.13"
+
+[build-dependencies]
+winresource = "0.1"

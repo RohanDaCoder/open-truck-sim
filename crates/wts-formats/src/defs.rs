@@ -48,6 +48,8 @@ pub struct WorldDefs {
     pub vegetation: BTreeMap<String, Unit>,
     pub prefabs: BTreeMap<String, Unit>,
     pub road_looks: BTreeMap<String, Unit>,
+    /// `road_material_def` units: the surface texture of a road with an old look, keyed by the road item's `road_material` token.
+    pub road_materials: BTreeMap<String, Unit>,
     pub terrain_materials: BTreeMap<String, Unit>,
     pub terrain_profiles: BTreeMap<String, Unit>,
     pub sidewalks: BTreeMap<String, Unit>,
@@ -74,6 +76,7 @@ impl WorldDefs {
             vegetation: d("vegetation"),
             prefabs: d("prefab"),
             road_looks: d("road_look"),
+            road_materials: d("road_material"),
             terrain_materials: d("terrain_material"),
             terrain_profiles: d("terrain_profile"),
             sidewalks: d("sidewalk"),
