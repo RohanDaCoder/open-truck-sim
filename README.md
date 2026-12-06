@@ -18,7 +18,7 @@ Open Truck Sim is a free, open-source truck simulator engine written in Rust. It
 | From the seat | Traffic at a red light |
 |---|---|
 | ![View through the windshield of the Kenworth W900 cab in Open Truck Sim, with dashboard, steering wheel and mini-map](docs/media/play-day-interior.jpg) | ![Three traffic cars waiting at a red light at a Barstow junction in Open Truck Sim](docs/media/play-traffic-red.jpg) |
-| Known defects: the left mirror is black, the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
+| Known defects: this picture predates the working mirrors; the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
 
 Every screenshot and map on this page is unedited output of the engine. Each caption lists what is wrong in it.
 
