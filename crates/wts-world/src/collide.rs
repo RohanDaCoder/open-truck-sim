@@ -237,6 +237,16 @@ impl SectorCollide {
         b.finish(id, origin, Instant::now())
     }
 
+    /// A hash of everything the cache file holds (the key left out): two builds with the same
+    /// fingerprint are the same obstacles, byte for byte.
+    pub fn fingerprint(&self) -> u64 {
+        self.to_bytes(0).chunks(8).fold(0xcbf29ce484222325u64, |h, c| {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100000001b3)
+        })
+    }
+
     fn to_bytes(&self, key: u128) -> Vec<u8> {
         let mut b = Vec::with_capacity(self.bytes() + 256);
         b.extend_from_slice(&MAGIC.to_le_bytes());
@@ -382,6 +392,21 @@ impl Builder {
         Some(root)
     }
 
+    /// Appends a shape made on its own ([`Made::of`]): the same arrays [`Self::shape`] would have
+    /// written here. Returns its root node and triangle count; None when it has no triangle.
+    fn add(&mut self, m: Made) -> Option<(u32, u64)> {
+        if m.nodes.is_empty() {
+            return None;
+        }
+        let (vertex_base, tri_base, node_base) = (self.vertices.len() as u32, self.triangles.len() as u32, self.nodes.len() as u32);
+        let count = m.triangles.len() as u64;
+        self.vertices.extend(m.vertices);
+        self.triangles.extend(m.triangles.iter().map(|t| t.map(|i| i + vertex_base)));
+        // An inner node points at its first child, a leaf at its first triangle.
+        self.nodes.extend(m.nodes.iter().map(|n| Node { first: n.first + if n.count == 0 { node_base } else { tri_base }, ..*n }));
+        Some((node_base, count))
+    }
+
     fn triangles_under(&self, root: u32) -> u64 {
         let mut n = 0;
         let mut todo = vec![root];
@@ -397,6 +422,11 @@ impl Builder {
     }
 
     fn place(&mut self, root: u32, kind: Kind, local: Vec3, basis: Mat3) {
+        self.place_counted(root, self.triangles_under(root), kind, local, basis);
+    }
+
+    /// [`Self::place`] for a shape whose triangle count is known.
+    fn place_counted(&mut self, root: u32, triangles: u64, kind: Kind, local: Vec3, basis: Mat3) {
         if basis.determinant().abs() < 1e-9 || !local.is_finite() {
             self.stats.empty += 1;
             return;
@@ -410,7 +440,7 @@ impl Builder {
             hi = hi.max(w);
         }
         self.stats.placed[kind as usize] += 1;
-        self.stats.triangles[kind as usize] += self.triangles_under(root);
+        self.stats.triangles[kind as usize] += triangles;
         self.placed.push(Placed { local: local.to_array(), root, basis: basis.to_cols_array_2d(), inverse: basis.inverse().to_cols_array_2d(), min: lo.to_array(), kind: kind as u32, max: hi.to_array(), _pad: 0 });
     }
 
@@ -559,10 +589,28 @@ fn drawn_variant(view: &MeshView<'_>, drawn: &[u32]) -> usize {
     (0..view.variants().len()).find(|&v| (0..parts).all(|p| !has[p] || view.shows(v, p) == shown[p])).unwrap_or(0)
 }
 
+/// A shape with its tree, numbered from zero: made on any thread, appended by [`Builder::add`].
+#[derive(Default)]
+struct Made {
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    nodes: Vec<Node>,
+}
+
+impl Made {
+    fn of(points: Vec<Vec3>, tris: Vec<[u32; 3]>) -> Made {
+        let mut b = Builder::default();
+        match b.shape(points, tris) {
+            Some(_) => Made { vertices: b.vertices, triangles: b.triangles, nodes: b.nodes },
+            None => Made::default(),
+        }
+    }
+}
+
 /// One thing the serial pass does to the [`Builder`], in the order it does it.
 enum Step {
     /// A new shape; it gets the next number within its mesh.
-    Shape(Vec<Vec3>, Vec<[u32; 3]>),
+    Shape(Made),
     /// A copy of shape `shape` (number within the mesh) at an instance.
     /// `quiet`: an empty shape places nothing and counts nothing.
     Place { shape: u32, kind: Kind, inst: u32, quiet: bool },
@@ -606,7 +654,7 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                     let variant = name.and_then(|n| c.variants.iter().position(|v| v.0 == n)).unwrap_or(if drawn < c.variants.len() { drawn } else { 0 });
                     let shape = *real.entry(variant).or_insert_with(|| {
                         let (points, tris) = real_shape(c, variant);
-                        steps.push(Step::Shape(points, tris));
+                        steps.push(Step::Shape(Made::of(points, tris)));
                         shapes += 1;
                         shapes - 1
                     });
@@ -618,7 +666,7 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 instances(&mut |inst, subs| {
                     let shape = *seen.entry(subs).or_insert_with_key(|k| {
                         let (points, tris) = walls(v.vertices(), v.indices(), v.submeshes(), k, 0.0);
-                        steps.push(Step::Shape(points, tris));
+                        steps.push(Step::Shape(Made::of(points, tris)));
                         shapes += 1;
                         shapes - 1
                     });
@@ -636,7 +684,7 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
         instances(&mut |inst, subs| {
             let shape = *seen.entry(subs).or_insert_with_key(|k| {
                 let (points, tris) = walls(&scratch.vertices, &scratch.indices, &scratch.submeshes, k, BENT_MIN_HEIGHT);
-                steps.push(Step::Shape(points, tris));
+                steps.push(Step::Shape(Made::of(points, tris)));
                 shapes += 1;
                 shapes - 1
             });
@@ -702,17 +750,17 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
         };
         // In the package's order, as one thread would have done it.
         for steps in made {
-            let mut roots: Vec<Option<u32>> = Vec::new();
+            let mut roots: Vec<Option<(u32, u64)>> = Vec::new();
             for step in steps {
                 match step {
-                    Step::Shape(points, tris) => roots.push(b.shape(points, tris)),
+                    Step::Shape(made) => roots.push(b.add(made)),
                     Step::Place { shape, kind, inst, quiet } => {
                         let root = roots[shape as usize];
                         if quiet && root.is_none() {
                             continue;
                         }
                         match (root, pkg.instances.get(inst as usize)) {
-                            (Some(root), Some(i)) => b.place(root, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
+                            (Some((root, tris)), Some(i)) => b.place_counted(root, tris, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
                             _ => b.stats.empty += 1,
                         }
                     }
