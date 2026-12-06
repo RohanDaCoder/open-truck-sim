@@ -187,7 +187,7 @@ void main() {
         float on = F.lamps.x * m.a;
         if (tile < 2.0 || tile >= 4.0) on += F.lamps.y * m.b;
         else on += F.lamps.z * m.g + F.lamps.w * m.b;
-        shine += tex_or_white(M.m.x, i_uv).rgb * on * (4.0 / F.sun_color.w);
+        shine += tex_or_white(M.m.x, i_uv).rgb * on * (20.0 / F.sun_color.w);
     }
     vec3 col = tonemap(apply_fog(body + shine, i_rel));
     float alpha = c.a;
@@ -217,5 +217,10 @@ void main() {
     if (F.flags.y == 8u) col = vec3(i_col.a);
     if (F.flags.y == 9u) col = vec3(fract(i_uv12.xy), extras ? 1.0 : 0.0);
     if (F.flags.y == 10u) col = vec3(float(M.k.x % 3u) / 2.0, float(M.k.x % 4u) / 3.0, float(M.k.x) / 8.0);
+    // 11 = lamps: red the UV1.x tile / 5, green and blue the mask's green and alpha; 12 = the mask's rgb.
+    if (F.flags.y == 11u || F.flags.y == 12u) {
+        vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
+        col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
+    }
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
