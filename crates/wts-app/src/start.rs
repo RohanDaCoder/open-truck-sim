@@ -3,7 +3,7 @@
 //!
 //! - The city list is every City item of the map (the same data as
 //!   `ots probe cities`). Reading it takes the whole map's sector files, so
-//!   it is kept as a small text file beside the lane graph's cache and read
+//!   it is kept as a small text file (`.cities2`) beside the lane graph's cache and read
 //!   from there on every later start.
 //! - The settings file is `%LOCALAPPDATA%\OpenTruckSim\settings.txt`
 //!   (`OTS_SETTINGS` names another file), lines of `key = value`. Lines this
@@ -31,7 +31,7 @@ pub struct City {
 // ---- the city list ------------------------------------------------------------
 
 fn list_path(nav_cache: &Path, map: &str) -> PathBuf {
-    nav_cache.with_extension(format!("{map}.cities"))
+    nav_cache.with_extension(format!("{map}.cities2"))
 }
 
 /// The city list kept from an earlier start, if there is one for this game version and map.
@@ -55,17 +55,20 @@ pub fn read_cities(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> 
     let index = MapIndex::open(vfs, map_name);
     let all: Vec<&map::SectorName> = index.sectors.iter().collect();
     let loaded = map::load(vfs, jobs, map_name, &all)?;
-    let mut out = Vec::new();
+    // A city is many City items, one per area of it (Chicago has 40, some of
+    // them a strip of one street, some out of town): the largest area is
+    // taken as where the city is.
+    let mut areas = Vec::new();
     for item in &loaded.items {
         if let ItemData::City(city) = &item.data
             && let Some(n) = loaded.node(city.node_uid)
         {
-            out.push(City { name: city.city.to_string(), position: node_position(n) });
+            areas.push((city.city.to_string(), f64::from(city.width) * f64::from(city.height), node_position(n)));
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    // A city has one item per map sector it spans: keep the first of each name.
-    out.dedup_by(|b, a| a.name == b.name);
+    areas.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    areas.dedup_by(|b, a| a.0 == b.0);
+    let out: Vec<City> = areas.into_iter().map(|(name, _, position)| City { name, position }).collect();
     let mut text = String::new();
     for c in &out {
         text.push_str(&format!("{}\t{}\t{}\t{}\n", c.name, c.position[0], c.position[1], c.position[2]));

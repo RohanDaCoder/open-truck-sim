@@ -725,6 +725,14 @@ fn ground_height(view: &CollisionView, p: [f64; 3]) -> Option<f64> {
     [2.5, 30.0].into_iter().find_map(|up| view.cast([p[0], p[1] + up, p[2]], [0.0, -1.0, 0.0], up as f32 + 50.0).map(|hit| p[1] + up - f64::from(hit.distance)))
 }
 
+/// The height a truck set down level at `p`, facing `heading`, clears the
+/// ground at: the highest ground along its length. On a slope the low end
+/// then drops a little onto the road instead of the high end starting inside it.
+fn standing_height(view: &CollisionView, p: [f64; 3], heading: [f64; 2]) -> Option<f64> {
+    let here = ground_height(view, p)?;
+    Some([-7.0, -3.5, 3.5, 7.0].into_iter().filter_map(|d| ground_height(view, [p[0] + heading[0] * d, here, p[2] + heading[1] * d])).fold(here, f64::max))
+}
+
 /// The first of a city's start places (`start::city_pose`) with ground under
 /// it and nothing over it within 30 m: not under a bridge, in a tunnel or
 /// under the terrain. None when the collision around shows no such place.
@@ -1079,7 +1087,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
-    if let Some(y) = start_view.as_ref().and_then(|v| ground_height(v, lane)) {
+    if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
         spawn[1] = y + 0.02;
     }
     phases.mark("world around the start");
@@ -1204,7 +1212,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             {
                 // Everything around is drawn and solid: onto the ground it stands on, in the open.
                 let (p, h) = city.and_then(|i| open_pose(&graph, v, cities[i].position)).unwrap_or((p, h));
-                reset = Some(([p[0], ground_height(v, p).unwrap_or(p[1]) + 0.02, p[2]], h));
+                reset = Some(([p[0], standing_height(v, p, h).unwrap_or(p[1]) + 0.02, p[2]], h));
                 settle = None;
                 println!("ots play: now in {} ({:.2} s after the key)", city.map_or("?", |i| cities[i].name.as_str()), asked.elapsed().as_secs_f64());
                 skip_frame = true;
@@ -1348,6 +1356,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if let Some(w) = app.window.as_ref() {
                 w.set_title(&title);
             }
+        }
+        // The long drive ends early when the truck is on its side or roof: the rest would measure nothing.
+        if route_follow && (Quat::from_array(cur.orientation) * Vec3::Y).y < 0.3 {
+            println!("the truck rolled over at {time_s:.1} s, at {:.1}, {:.1}, {:.1}: the run ends here", cur.position[0], cur.position[1], cur.position[2]);
+            break;
         }
         if !drivable_told && let Some(s) = drivable_s {
             drivable_told = true;
