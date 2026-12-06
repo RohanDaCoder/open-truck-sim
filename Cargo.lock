@@ -3065,6 +3065,7 @@ dependencies = [
  "wts-render",
  "wts-stream",
  "wts-trace",
+ "wts-traffic",
  "wts-world",
 ]
 
@@ -3252,6 +3253,20 @@ name = "wts-trace"
 version = "0.0.1"
 dependencies = [
  "tracy-client",
+]
+
+[[package]]
+name = "wts-traffic"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "glam 0.34.3",
+ "wts-cook",
+ "wts-formats",
+ "wts-jobs",
+ "wts-nav",
+ "wts-trace",
+ "wts-world",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@
 pub mod chunks;
 pub mod daylight;
 pub mod dynamic;
+pub mod movers;
 pub mod present;
 pub mod ctx;
 pub mod gpu_types;
@@ -404,6 +405,7 @@ pub struct Renderer {
     stat_camera_draws: u64,
     /// The moving object (`dynamic.rs`).
     dynamic: dynamic::Dynamic,
+    movers: movers::Movers,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -708,6 +710,7 @@ impl Renderer {
             stat_shadow_tris: 0,
             stat_camera_draws: 0,
             dynamic: dynamic::Dynamic::default(),
+            movers: movers::Movers::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -1747,6 +1750,7 @@ impl Renderer {
         }
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
         self.record_dynamic();
+        self.record_movers();
         let d = &self.ctx.device;
         let (w, h) = (self.opts.width * self.opts.supersample, self.opts.height * self.opts.supersample);
         let draw_cap = self.arenas[A_DRAW].ranges.cap().max(1);
@@ -2158,6 +2162,7 @@ impl Renderer {
         self.update_visibility();
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
+        self.write_movers_offset(cam);
         let frame = self.frame_data(cam, mask);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         let before = t0.elapsed();
