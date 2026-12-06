@@ -137,6 +137,19 @@ struct LampLight {
     cos_outer: f32,
 }
 
+impl FlareModel {
+    /// The picture's place in the renderer's texture table, made at the first call.
+    fn slot(&self, r: &mut Renderer) -> u32 {
+        let mut slot = self.slot.load(Ordering::Relaxed);
+        if slot == UNSET {
+            crate::part!("flare texture");
+            slot = self.tex.as_ref().and_then(|t| r.flare_texture(self.key, t).ok()).unwrap_or(NO_TEXTURE);
+            self.slot.store(slot, Ordering::Relaxed);
+        }
+        slot
+    }
+}
+
 /// One flare unit.
 pub struct FlareDef {
     model: Option<Arc<FlareModel>>,
@@ -334,6 +347,14 @@ impl Flares {
         Flares { truck, trailer, near: Vec::with_capacity(4096), out: Vec::with_capacity(MAX_FLARES), lights: Vec::with_capacity(256), lights_out: Vec::with_capacity(MAX_VEHICLE_LIGHTS), log }
     }
 
+    /// Before the first frame: the truck's and the trailer's flare pictures go to the renderer,
+    /// so the frame a lamp first shows in does not make them.
+    pub fn prepare(&self, r: &mut Renderer) {
+        for m in self.truck.iter().chain(&self.trailer).filter_map(|l| l.def.model.as_ref()) {
+            m.slot(r);
+        }
+    }
+
     /// Adds one flare's rectangles to the pick. `on` is 0 to 1.
     fn add(near: &mut Vec<(f32, Flare)>, r: &mut Renderer, cam: DVec3, position: DVec3, dir: Vec3, def: &FlareDef, on: f32, night: bool) {
         let Some(m) = &def.model else { return };
@@ -348,11 +369,7 @@ impl Flares {
         if w < 0.004 || near.len() + m.quads.len() > near.capacity() {
             return;
         }
-        let mut slot = m.slot.load(Ordering::Relaxed);
-        if slot == UNSET {
-            slot = m.tex.as_ref().and_then(|t| r.flare_texture(m.key, t).ok()).unwrap_or(NO_TEXTURE);
-            m.slot.store(slot, Ordering::Relaxed);
-        }
+        let slot = m.slot(r);
         if slot == NO_TEXTURE {
             return;
         }

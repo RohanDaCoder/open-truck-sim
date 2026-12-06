@@ -376,6 +376,98 @@ After the ground fixes alone the mean was 22.9. Drive spot: 29.4 before, 28.9 af
 - `ots probe near` prints a model item's flags and extra parts.
 - `WTS_PROBE_CORNERS=1`: one line per prefab corner (arc, size, grid, moved count).
 
+## Exposure pass (2026-12-06, branch `claude/ots-look2-d0c6dd`)
+
+Daytime pictures were washed out after the game's sky replaced the procedural one. The set
+without `--time` still drew the old sky, so it did not show what `ots play` shows; it now
+draws the game's sky and the file's 1:00 pm exposure bounds, as play does.
+
+### What differed from stock
+
+- **Exposure.** We drew every scene at one value (0.165 in the fixed frame, 0.169 from the
+  clock). The climate file (`def/climate/default/nice.sii`, every `sun_profile`) gives a
+  range instead: `min_scale` 0.372 and `max_scale` 0.657 to 0.742 times `target_gray` 0.294
+  to 0.299, so 0.110 to 0.218 at 1:00 pm, with `bright_adaptation_speed` 0.902 and
+  `dark_adaptation_speed` 0.376. Stock moves inside that range with the scene: bright sand
+  and concrete are exposed lower than a forest road. At the fixed value ten of the twelve
+  spots measured 0.16 to 0.64 stops brighter than stock.
+- **Sky brightness is not the fault.** The sky texture times `sky_color` gives a blue sky at
+  the brightness stock shows; the sky score did not move when the sky was swapped at the
+  same exposure.
+- **Tone curve: not changed.** Nothing in the scores pointed at it, and it was not tested
+  on its own.
+- **`farmland` and `main_street`** are 1.4 to 2.1 stops too dark for a reason that is not
+  exposure (at `farmland` a terrain piece overhead shadows the scene). They sit at the upper
+  bound now and are left out of the fit.
+
+### What changed
+
+- A light meter (`crates/wts-render/src/meter.rs`): 64 by 36 pixels of the finished frame
+  are copied out with the frame's own commands, the tone curve is undone, and the level is
+  the geometric mean. The exposure is `0.175 * level^-0.46` inside the file's bounds and
+  follows at the file's two speeds. By night the meter has no weight and the fitted night
+  value stays.
+- The two numbers are a fit, not from the file: the file does not say how stock meters. They
+  are a least-squares fit in log space to the ten clear-day spots (the exposure each needed
+  against the level read there). A full-strength meter (`0.60 / level`) hit the upper bound at
+  ten spots and scored 25.3.
+- After the fit six spots sit at the lower bound (0.110) and are still 0.10 to 0.25 stops
+  bright. That rest is not exposure: stock cannot go lower either, so our surfaces or light
+  are brighter there.
+- `color_saturation` (1.09) is read but not applied. With it all twelve spots scored worse
+  (mean 21.0 against 20.5 at the same exposure); our picture is already more yellow than
+  stock (`db` +0.8 to +5). `WTS_SATURATION=file` applies it for a test.
+- Test switches: `WTS_EXPOSURE=x` (fixed), `WTS_METER=0` (the hour's fixed value),
+  `WTS_SATURATION=x|file`.
+
+### Scores (dE all, and stops in brackets)
+
+| Spot | procedural sky, 0.165 (before the sky merge) | game sky, clock 13:00 (washed out) | game sky, 0.165 | meter (this pass) | exposure used |
+|---|---|---|---|---|---|
+| `barstow` | 20.9 (-0.05) | 19.4 (+0.24) | 18.7 (+0.16) | 17.6 (+0.01) | 0.144 |
+| `desert_i15` | 13.6 (+0.08) | 13.0 (+0.26) | 12.5 (+0.18) | 13.7 (-0.16) | 0.117 |
+| `forest` | 18.9 (-0.30) | 18.0 (-0.11) | 18.6 (-0.23) | 17.9 (-0.07) | 0.185 |
+| `grade` | 15.5 (+0.35) | 16.5 (+0.47) | 15.3 (+0.41) | 12.4 (+0.10) | 0.119 |
+| `bridge` | 22.9 (+0.48) | 24.7 (+0.66) | 23.8 (+0.60) | 19.1 (+0.23) | 0.110 |
+| `tunnel` | 22.8 (+0.64) | 23.8 (+0.73) | 22.8 (+0.64) | 19.3 (+0.25) | 0.120 |
+| `interchange` | 18.0 (+0.32) | 17.5 (+0.57) | 16.4 (+0.50) | 14.1 (+0.25) | 0.126 |
+| `rest` | 16.4 (+0.23) | 18.3 (+0.56) | 17.1 (+0.51) | 12.0 (+0.16) | 0.110 |
+| `yard` | 22.5 (+0.38) | 25.6 (+0.57) | 24.8 (+0.51) | 20.5 (+0.15) | 0.110 |
+| `farmland` | 47.1 (-1.83) | 48.1 (-1.78) | 47.1 (-1.75) | 43.2 (-1.38) | 0.213 |
+| `main_street` | 41.4 (-2.31) | 41.9 (-2.54) | 41.9 (-2.52) | 39.2 (-2.07) | 0.213 |
+| `long_view` | 15.6 (+0.31) | 18.1 (+0.56) | 17.0 (+0.50) | 14.2 (+0.10) | 0.110 |
+| **mean of 12** | 23.0 | 23.7 | 23.0 | 20.3 | |
+
+Eleven spots are better than before the sky merge. `desert_i15` is 0.1 worse (13.6 to 13.7):
+the meter puts it 0.16 stops under stock, the largest miss of the fit on the dark side.
+Sky 21.6 to 16.2, road 15.3 to 13.5, terrain 16.2 to 12.0 against the game sky at 0.165.
+
+Night: the Barstow 10:00 pm picture is the same before and after (55 dB between the two;
+exposure 1.0 both times).
+
+### Remaining differences, by position (three spots)
+
+Previews, stock, washed out, now: `A:/dev/wts-parity/look2-previews/`
+(`long_view-`, `rest-`, `desert_i15-stock-before-after.jpg`).
+
+- `long_view`: sky, top third: ours has white cloud and haze across the whole width, stock
+  is deep blue with thin cloud. Sand both sides of the road: ours is lighter and more
+  orange. Right of the road, near: stock has a row of green shrubs, ours has two small dark
+  ones. Road: ours is a lighter gray with a brighter center line.
+- `rest`: sky: ours is close to white over the whole top, stock is blue with broken cloud.
+  Horizon, far left: a blue strip in ours where stock has hills. Left verge: our scrub is
+  greener and denser. Sand: lighter than stock.
+- `desert_i15`: right verge, near to middle: a yellow-orange field in ours where stock has
+  pale sand with scrub. Sky: paler than stock, cloud bank over the mountains missing its
+  blue gaps. Mountains, left: ours are hazier.
+
+### Not checked
+
+- Other hours than 1:00 pm and 10:00 pm, dusk and dawn, other weather variants.
+- How the exposure moves while driving (into a tunnel, under a bridge): the speeds are taken
+  as shares per second and were not compared with stock video.
+- ETS2.
+
 ## Defects per spot
 
 Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,

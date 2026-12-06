@@ -127,6 +127,16 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
     let mut scratch: Vec<[f32; 2]> = Vec::new();
     for (si, s) in graph.sectors.iter().enumerate() {
         let first = out.len() as u32;
+        sector_segments(graph, si, style, &mut out, &mut pts, &mut scratch);
+        ranges.push(SectorRange { x: s.x, z: s.z, first, count: out.len() as u32 - first });
+    }
+    (out, ranges)
+}
+
+/// Appends the strips of one sector of the lane graph (the cab's GPS screen draws from these too, gps.rs).
+pub fn sector_segments(graph: &Graph, si: usize, style: &MapStyle, out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
+    let s = &graph.sectors[si];
+    {
         let origin = graph.origin(si as u32);
         for e in s.edge_start..s.edge_start + s.edge_count {
             let edge = &graph.edges[e as usize];
@@ -143,14 +153,12 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
                 let look = graph.looks.get(usize::from(edge.def));
                 let lanes = look.map_or(1, |l| if edge.flags & eflag::REVERSE != 0 { l.lanes_left } else { l.lanes_right }).max(1) as f32;
                 let outward = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
-                strip(&pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, style.road, &mut out, &mut scratch);
+                strip(pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, style.road, out, scratch);
             } else {
-                strip(&pts, 0.0, LANE * 0.5, style.road, &mut out, &mut scratch);
+                strip(pts, 0.0, LANE * 0.5, style.road, out, scratch);
             }
         }
-        ranges.push(SectorRange { x: s.x, z: s.z, first, count: out.len() as u32 - first });
     }
-    (out, ranges)
 }
 
 /// Starts the city loader. The list appears in `cities` when it is done.
