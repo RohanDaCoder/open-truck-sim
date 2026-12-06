@@ -133,45 +133,103 @@ impl SectorCollision {
     /// package's models are read from; without it only generated meshes are
     /// ground. It decodes every ground mesh, so it only runs on a job:
     /// [`CollisionWorld::submit`] is the way in.
-    pub(crate) fn build(pkg: &SectorPackage, store: Option<&Store>) -> SectorCollision {
+    pub fn build(pkg: &SectorPackage, store: Option<&Store>) -> SectorCollision {
+        Self::build_on(pkg, store, None)
+    }
+
+    /// [`Self::build`] with the meshes decoded on `jobs` (streaming class),
+    /// many at a time. The triangles come out in the same order as on one
+    /// thread: each mesh's part is made on its own, then the parts are joined
+    /// in the package's order.
+    pub fn build_on(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>) -> SectorCollision {
         wts_trace::span!("collision_build");
-        let mut scratch = CookedMesh::default();
         let started = Instant::now();
-        let mut soup = Soup::default();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| GROUND_MODEL_WORDS.iter().any(|w| m.contains(w))).collect();
-        let mut decoder = store.and_then(|_| Decoder::new().ok());
         // Draws sorted by mesh so each model is decoded once.
         let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true)).collect();
         draws.sort_by_key(|d| (d.mesh, d.submesh, d.instance));
-        let mut done = BTreeSet::new();
+        // One group per mesh.
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
         let mut at = 0;
         while at < draws.len() {
             let mesh = draws[at].mesh;
             let end = at + draws[at..].iter().take_while(|d| d.mesh == mesh).count();
-            let group = &draws[at..end];
+            groups.push(at..end);
             at = end;
-            let mut place = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
-                for d in group {
-                    // The same submesh at the same instance can be drawn with
-                    // several materials: once is enough here.
-                    if !done.insert((d.mesh, d.submesh, d.instance)) {
-                        continue;
+        }
+        thread_local! {
+            static TOOLS: std::cell::RefCell<(Option<Decoder>, CookedMesh)> = std::cell::RefCell::new((Decoder::new().ok(), CookedMesh::default()));
+        }
+        let part_of = |g: &std::ops::Range<usize>| {
+            TOOLS.with(|t| {
+                let (decoder, scratch) = &mut *t.borrow_mut();
+                let group = &draws[g.clone()];
+                let mesh = group[0].mesh;
+                let mut part = Soup::default();
+                let mut done = BTreeSet::new();
+                let mut place = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
+                    for d in group {
+                        // The same submesh at the same instance can be drawn with
+                        // several materials: once is enough here.
+                        if !done.insert((d.mesh, d.submesh, d.instance)) {
+                            continue;
+                        }
+                        if let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) {
+                            part.add(vertices, indices, sub, inst.local, inst.basis);
+                        }
                     }
-                    if let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) {
-                        soup.add(vertices, indices, sub, inst.local, inst.basis);
+                };
+                if (mesh as usize) < pkg.models.len() {
+                    if let (Some(store), Some(dec)) = (store, decoder.as_mut())
+                        && let Some(view) = store.mesh(&pkg.models[mesh as usize], dec).and_then(MeshView::new)
+                    {
+                        place(view.vertices(), view.indices(), view.submeshes());
                     }
+                } else {
+                    with_generated_mesh(pkg, mesh, scratch, &mut place);
                 }
+                part
+            })
+        };
+        let mut soup = Soup::default();
+        // A window at a time bounds what is held between the two passes.
+        for window in groups.chunks(256) {
+            let parts: Vec<Soup> = match jobs {
+                Some(jobs) if window.len() > 1 => {
+                    let slots: Vec<std::sync::Mutex<Soup>> = window.iter().map(|_| std::sync::Mutex::new(Soup::default())).collect();
+                    jobs.par_for_at(wts_jobs::Priority::Streaming, "ground meshes", 0..window.len(), 1, |r| {
+                        for i in r {
+                            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = part_of(&window[i]);
+                        }
+                    });
+                    slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+                }
+                _ => window.iter().map(part_of).collect(),
             };
-            if (mesh as usize) < pkg.models.len() {
-                let (Some(store), Some(dec)) = (store, decoder.as_mut()) else { continue };
-                if let Some(view) = store.mesh(&pkg.models[mesh as usize], dec).and_then(MeshView::new) {
-                    place(view.vertices(), view.indices(), view.submeshes());
-                }
-            } else {
-                with_generated_mesh(pkg, mesh, &mut scratch, &mut place);
+            for part in parts {
+                let base = soup.vertices.len() as u32;
+                soup.vertices.extend(part.vertices);
+                soup.indices.extend(part.indices.iter().map(|t| t.map(|i| i + base)));
             }
         }
         soup.finish(pkg.id, pkg.origin, started)
+    }
+
+    /// A hash of the mesh's vertices and triangles: two builds with the same
+    /// fingerprint give every ray the same answer.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = 0xcbf29ce484222325u64;
+        let mut eat = |v: u64| h = (h ^ v).wrapping_mul(0x100000001b3);
+        if let Some(m) = &self.mesh {
+            for v in m.vertices() {
+                [v.x, v.y, v.z].iter().for_each(|c| eat(u64::from(c.to_bits())));
+            }
+            for t in m.indices() {
+                t.iter().for_each(|&i| eat(u64::from(i)));
+            }
+        }
+        eat(u64::from(self.triangles));
+        h
     }
 
     /// Collision from plain triangles in sector-local coordinates (test pads).
@@ -268,8 +326,11 @@ impl CollisionWorld {
         if self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id) {
             return;
         }
-        let handle = jobs.spawn(move || match source() {
-            Ok(pkg) => Some(SectorCollision::build(&pkg, store.as_deref())),
+        // Streaming class: a build takes up to a second, and a job spawned from the frame thread
+        // without a class is frame-critical (docs/threads.md).
+        let pool = jobs.clone();
+        let handle = jobs.spawn_in(wts_jobs::Priority::Streaming, move || match source() {
+            Ok(pkg) => Some(SectorCollision::build_on(&pkg, store.as_deref(), Some(&pool))),
             Err(e) => {
                 eprintln!("collision for sector {} {}: {e:#}", id.x, id.z);
                 None

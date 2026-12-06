@@ -294,9 +294,16 @@ impl Jobs {
 
     /// Runs `f` on a worker. The handle gives its result.
     pub fn spawn<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Handle<T> {
+        self.spawn_in(Self::current_priority(), f)
+    }
+
+    /// [`Jobs::spawn`] in a given class. A thread that is not a worker (the frame thread, a loader
+    /// thread) has no class of its own, so `spawn` there means frame-critical: long work started
+    /// from such a thread names its class with this.
+    pub fn spawn_in<T: Send + 'static>(&self, class: Priority, f: impl FnOnce() -> T + Send + 'static) -> Handle<T> {
         let slot = Arc::new(Slot { value: Mutex::new(None), done: Counter::new(1) });
         let s = slot.clone();
-        self.spawn_at(Self::current_priority(), "job", move || {
+        self.spawn_at(class, "job", move || {
             let r = catch_unwind(AssertUnwindSafe(f));
             *s.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             s.done.decrement();
