@@ -113,6 +113,18 @@ impl DayNight {
         self.clock.as_ref().map(|c| c.hours)
     }
 
+    /// The running clock rate, game hours per real second.
+    pub fn rate(&self) -> f32 {
+        self.clock.as_ref().map_or(self.rate, |c| if c.rate != 0.0 { c.rate } else { self.rate })
+    }
+
+    /// Restores saved clock hours and rate.
+    pub fn set_clock(&mut self, hours: Option<f32>, rate: f32) {
+        self.rate = rate;
+        self.clock = hours.map(|h| Clock { hours: h.rem_euclid(24.0), rate: 0.0 });
+        self.shown = None;
+    }
+
     /// A key press in the play window.
     pub fn key(&mut self, key: KeyCode) {
         match key {

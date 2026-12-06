@@ -46,6 +46,7 @@ mod flares;
 mod maplights;
 mod parity;
 mod pick;
+mod save;
 mod shot;
 mod ui;
 mod logo;

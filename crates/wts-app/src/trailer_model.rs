@@ -352,19 +352,41 @@ pub(super) struct Hitch {
     cargo_kg: f32,
     coupled: bool,
     parked: TrailerState,
+    saved: Option<(bool, [f64; 3], [f32; 4])>,
 }
 
 impl Hitch {
     pub fn new(spec: TrailerSpec, cargo_kg: f32) -> Hitch {
-        Hitch { spec, cargo_kg, coupled: false, parked: TrailerState::default() }
+        Hitch { spec, cargo_kg, coupled: false, parked: TrailerState::default(), saved: None }
     }
 
-    /// After a start or a reset: the trailer coupled, in line behind the truck.
-    pub fn start(&mut self, truck: &mut Truck) -> TrailerState {
+    /// Sets the trailer pose and coupling state to restore on the next `start`.
+    pub fn set_saved(&mut self, coupled: bool, position: [f64; 3], orientation: [f32; 4]) {
+        self.saved = Some((coupled, position, orientation));
+    }
+
+    /// After a start or a reset: coupled behind the truck, or restored from a save.
+    pub fn start(&mut self, truck: &mut Truck) -> (TrailerState, bool) {
+        if let Some((coupled, pos, orient)) = self.saved.take() {
+            if coupled {
+                truck.attach_trailer_turned(self.spec.clone(), self.cargo_kg, orient);
+                self.coupled = true;
+                self.parked = truck.trailer_state().unwrap_or_default();
+            } else {
+                self.coupled = false;
+                self.parked = TrailerState {
+                    position: pos,
+                    orientation: orient,
+                    wheel_count: (self.spec.axles.len() * 2) as u32,
+                    ..TrailerState::default()
+                };
+            }
+            return (self.parked, self.coupled);
+        }
         truck.attach_trailer(self.spec.clone(), self.cargo_kg);
         self.coupled = true;
         self.parked = truck.trailer_state().unwrap_or_default();
-        self.parked
+        (self.parked, true)
     }
 
     /// After a step. `toggle` asks to couple or uncouple. Returns the

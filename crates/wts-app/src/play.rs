@@ -382,8 +382,8 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     let trailer = hitch.as_mut().map(|h| h.start(&mut t));
                     truck = Some(t);
                     b = sim.state.lock().unwrap();
-                    if let Some(s) = trailer {
-                        (b.tprev, b.tcur, b.coupled) = (s, s, true);
+                    if let Some((s, coupled)) = trailer {
+                        (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
                     }
                     continue;
                 }
@@ -494,6 +494,7 @@ struct App {
     /// F2: go to the next city of the list.
     next_city: bool,
     shot: bool,
+    quick_save: bool,
     hitch: bool,
     /// Parking lights and low beam (key L).
     lights: bool,
@@ -528,6 +529,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(KeyCode::F6) => self.quick_save = true,
                         PhysicalKey::Code(k @ (KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY)) => self.day_keys.push(k),
                         PhysicalKey::Code(KeyCode::F4) => collide_view::toggle(), // collision hook
                         PhysicalKey::Code(KeyCode::KeyH) => self.hitch = true,
@@ -845,6 +847,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
+        print!("{}", crate::save::SaveHook::HELP); // save hook
         print!("{}", teaser::HELP); // teaser hook
         return Ok(());
     }
@@ -875,9 +878,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
     let traffic_park: Option<f64> = take(&mut args, "--traffic-park").map(|s| s.parse()).transpose().context("--traffic-park")?; // traffic hook: the scripted truck parks in its lane from this second on
-    let with_trailer = flag(&mut args, "--trailer");
+    let with_trailer_flag = flag(&mut args, "--trailer");
     crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
-    let cargo_kg: f32 = take(&mut args, "--cargo-kg").map(|s| s.parse()).transpose().context("--cargo-kg")?.unwrap_or(0.0);
+    let cargo_kg_arg = take(&mut args, "--cargo-kg").map(|s| s.parse::<f32>()).transpose().context("--cargo-kg")?;
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
     let at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map(|v| [v[0], v[1], v[2]]);
@@ -885,11 +888,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if view_step > 4 {
         bail!("--view takes 0..4");
     }
-    let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
+    let truck_arg = take(&mut args, "--truck");
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
     let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
+    let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
+    let headlights_cli = day_args.iter().any(|a| a == "--headlights");
+    let save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
+    let with_trailer = with_trailer_flag || save_hook.loaded.as_ref().is_some_and(|s| s.trailer.is_some());
+    let cargo_kg = cargo_kg_arg.unwrap_or_else(|| save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref()).map_or(0.0, |t| t.cargo_kg));
+    let saved_odometer = save_hook.loaded.as_ref().map_or(0.0, |s| s.truck.odometer_m);
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
@@ -932,7 +942,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => None,
     };
     let mut picker_s = 0.0;
-    if city.is_none() && at.is_none() && spot.is_none() && !script && !cities.is_empty() {
+    if city.is_none() && at.is_none() && spot.is_none() && save_hook.loaded.is_none() && !script && !cities.is_empty() {
         let fallback = start::setting(&last_key).and_then(|name| cities.iter().position(|c| c.name == name)).or_else(|| cities.iter().position(|c| c.name == "barstow")).unwrap_or(0);
         let t = Instant::now();
         city = Some(start::pick(&cities, fallback));
@@ -1010,9 +1020,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
     phases.mark("lane graph");
-    let (mut lane, mut heading, lane_distance) = match (city, at) {
-        (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
-        (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
+    let (mut lane, mut heading, lane_distance) = match (city, at, save_hook.loaded.as_ref()) {
+        (Some(i), _, _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
+        (None, None, Some(s)) => {
+            if s.map != c.map {
+                eprintln!("save: saved map '{}' differs from current '{}'", s.map, c.map);
+            }
+            (s.truck.position, s.truck.heading, graph.nearest(s.truck.position, 1.0).map_or(0.0, |h| h.distance))
+        }
+        (None, p, _) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
     };
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
@@ -1156,7 +1172,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
+    if let Some(s) = &save_hook.loaded {
+        if !time_cli {
+            day.set_clock(s.clock.hours, s.clock.rate);
+        }
+        if !headlights_cli {
+            day.headlights = s.headlights;
+        }
+    }
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1220,7 +1244,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         })
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
-    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading)).transpose()? {
+    let (mut trailer, mut hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading)).transpose()? {
         Some((mut draw, hitch)) => {
             let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
             draw.moved_to(first as usize);
@@ -1228,6 +1252,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         None => (None, None),
     };
+    if let (Some(h), Some(ts)) = (hitch.as_mut(), save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref())) {
+        h.set_saved(ts.coupled, ts.position, ts.orientation);
+    }
     let mut flares = crate::flares::Flares::new(&truck_vfs, &shape.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)); // flares hook (flares.rs, docs/day-night.md)
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
@@ -1264,7 +1291,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
     if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
-        spawn[1] = y + 0.02;
+        if save_hook.loaded.is_none() || (spawn[1] - y).abs() > 2.0 {
+            spawn[1] = y + 0.02;
+        }
     }
     phases.mark("world around the start");
     let setup_s = t_setup.elapsed().as_secs_f64();
@@ -1303,7 +1332,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut dt = 1.0 / 60.0f64;
     let mut time_s = 0.0f64;
     let mut n = 0u64;
-    let mut view_mode = View::Chase;
+    let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") { View::Interior } else { View::Chase };
+    let mut last_tcur = TrailerState::default();
+    let mut last_coupled = false;
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
@@ -1451,6 +1482,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (prev, cur) = (h, h);
         }
         last = cur;
+        (last_tcur, last_coupled) = (tcur, coupled);
+        if std::mem::take(&mut app.quick_save) {
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior));
+        }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
         }
@@ -1674,6 +1710,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
+    if save_hook.save_path.is_some() {
+        let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+        save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior));
+    }
     if thread_report {
         print!("{}", wts_trace::threads::report().table(5));
     }
