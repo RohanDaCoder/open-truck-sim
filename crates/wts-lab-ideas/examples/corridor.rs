@@ -295,6 +295,7 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
             MeshClass::Patch => C_TERRAIN,
             MeshClass::Item => C_CURVE,
             MeshClass::Sidewalk => C_SIDEWALK,
+            MeshClass::Decor => C_CURVE,
         };
         let (x, z, top, radius) = placed(&p.origin, inst, m.min, m.max);
         let tris: u32 = m.submeshes.iter().map(|s| s.lods[0].index_count / 3).sum();
