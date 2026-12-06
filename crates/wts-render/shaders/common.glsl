@@ -101,6 +101,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
     vec4 flare_uv[256];   // texture coordinates at the left bottom (xy) and right top (zw)
     vec4 flare_col[256];  // rgb colour added at full texture; w pull towards the camera (m)
+    vec4 weather;         // x wetness 0..1, y rain_intensity 0..1, z specular_strength, w env_strength
+    vec4 weather2;        // x time_s, y shadow_strength, z rain_tex slot, w rain_alpha
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -250,7 +252,8 @@ float sky_fbm(vec2 p) {
 // glow, the sun disc times `disc`, and one cloud layer from value noise on a flat sheet.
 // Clouds and the sun disc are ours. Used by the sky pass and by reflections.
 vec3 sky_radiance(vec3 dir, float disc) {
-    vec3 sky = fog_color(dir);
+    float rain = clamp(F.weather.y, 0.0, 1.0);
+    vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
     // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
     // for the game's sky and star textures (docs/day-night.md).
     sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
@@ -258,18 +261,21 @@ vec3 sky_radiance(vec3 dir, float disc) {
         vec3 g = dir * 190.0, cell = floor(g);
         float h = sky_hash(cell.xy + cell.z * 37.0);
         float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
-        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
+        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
     }
     float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
-    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06);
+    float clear_sun = 1.0 - 0.92 * rain;
+    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06) * clear_sun;
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
         vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
         float v = sky_fbm(at);
-        float cover = smoothstep(0.50, 0.66, v);
+        float cover = mix(smoothstep(0.50, 0.66, v), smoothstep(0.20, 0.62, v), rain);
         // Thick middles are brighter than thin edges; one noise lookup serves both.
         float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
-        vec3 cloud = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
+        vec3 cloud_clear = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
+        vec3 cloud_rain = max(F.sky_amb.rgb * 0.90, F.fog.rgb * 1.15) * (0.78 + 0.22 * lit);
+        vec3 cloud = mix(cloud_clear, cloud_rain, rain);
         sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
     }
     return sky;

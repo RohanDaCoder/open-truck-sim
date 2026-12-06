@@ -41,6 +41,7 @@ pub mod scene;
 pub mod shared;
 pub mod timing;
 pub mod view;
+pub mod weather;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -218,6 +219,8 @@ struct Pipes {
     sky: vk::Pipeline,
     /// Lamp flares: additive quads, depth tested, after everything else.
     flare: vk::Pipeline,
+    /// Falling rain streaks: alpha-blended quads, depth tested, before flares.
+    rain: vk::Pipeline,
     shadow: vk::Pipeline,
     /// Depth only, for cut-out materials in the camera view.
     prepass: vk::Pipeline,
@@ -328,6 +331,8 @@ pub struct Renderer {
     sun: Vec3,
     /// Light of the time of day; `None` is the fixed 1:00 pm frame.
     daylight: Option<daylight::Daylight>,
+    /// Weather state (wetness, rain streaks, overcast shadow scale).
+    weather: weather::WeatherState,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
@@ -663,6 +668,7 @@ impl Renderer {
             shadow_ready: false,
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
+            weather: weather::WeatherState::default(),
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
@@ -1004,6 +1010,19 @@ impl Renderer {
             true,
         )?;
         additive.set(false);
+        let (rain_v, rain_f) = (shader(d, spv!("rain.vert"))?, shader(d, spv!("rain.frag"))?);
+        let rain = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(rain_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(rain_f).name(c"main"),
+            ],
+            false,
+            true,
+            true,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
         let shadow_f = shader(d, spv!("shadow.frag"))?;
         let (shadow, prepass) = {
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shadow_f).name(c"main");
@@ -1038,11 +1057,11 @@ impl Renderer {
             *p = graphics(&stages, pass < 2, true, pass == 2, false, compare, true)?;
         }
         unsafe {
-            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f] {
+            for m in [cull_m, vert, task, meshm, frag, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, cull, sky, flare, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, cull, sky, flare, rain, shadow, prepass, draw })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -2002,6 +2021,13 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
+            if self.weather.rain_intensity > 0.01 && self.weather.rain_tex != NO_TEXTURE {
+                // Rain streaks before additive flares, depth tested against the scene.
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.rain);
+                d.cmd_draw(cb, 6, 2048, 0, 0);
+                binds.pipelines += 1;
+                binds.direct_draws += 1;
+            }
             if !self.flares.is_empty() {
                 // Lamp flares last: they add to whatever is behind them.
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.flare);
@@ -2069,6 +2095,19 @@ impl Renderer {
             flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
             flare_uv: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.uv)),
             flare_col: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [f.color[0], f.color[1], f.color[2], f.pull])),
+            weather: [self.weather.wetness, self.weather.rain_intensity, self.weather.specular_strength, self.weather.env_strength],
+            weather2: [
+                self.weather.time_s,
+                self.weather.shadow_strength,
+                f32::from_bits(
+                    if self.tex.get(self.weather.rain_tex as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq) {
+                        self.weather.rain_tex
+                    } else {
+                        NO_TEXTURE
+                    },
+                ),
+                self.weather.rain_alpha,
+            ],
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_hi: [hx, hy, hz, 0.0],
@@ -2123,6 +2162,11 @@ impl Renderer {
             self.casc_valid = 0;
         }
         self.daylight = d;
+    }
+
+    /// Sets weather parameters (clear weather by default).
+    pub fn set_weather(&mut self, w: weather::WeatherState) {
+        self.weather = w;
     }
 
     /// Sets the headlights (at most two; a range of 0 is off).
@@ -2434,6 +2478,7 @@ impl Drop for Renderer {
             d.destroy_pipeline(self.pipes.cull, None);
             d.destroy_pipeline(self.pipes.sky, None);
             d.destroy_pipeline(self.pipes.flare, None);
+            d.destroy_pipeline(self.pipes.rain, None);
             d.destroy_pipeline_layout(self.pipes.layout, None);
             d.destroy_descriptor_set_layout(self.pipes.set_layout, None);
         }

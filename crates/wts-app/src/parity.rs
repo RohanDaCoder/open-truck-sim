@@ -94,10 +94,14 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64) -> Result<Vec<u8>> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, rain: bool) -> Result<Vec<u8>> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
+    let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
+    let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
+    weather.init_gpu(&world.vfs, &mut r);
+    weather.frame(&mut r, Some(13.0), 0.25);
     r.set_scene(&flat)?;
     // The first frame warms the pipelines.
     r.render(cam)?;
@@ -378,6 +382,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
     let score_only = flag(&mut args, "--score-only");
     let ours_only = flag(&mut args, "--ours-only") || score_only;
+    let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
     let size = file["size"].as_str().unwrap_or("1920x1080").to_string();
@@ -426,7 +431,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let cam = camera(&file, spot, &pose)?;
             if let Some(world) = &world {
                 let t = Instant::now();
-                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0))?;
+                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), rain)?;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
             }
