@@ -399,6 +399,7 @@ fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64
             variant: ONLY_PARTS,
             parts: vec![name],
             tints: Vec::new(),
+            hide: Vec::new(),
             instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::new(1.0, 1.0, stretch as f32)) },
         });
     }
@@ -467,6 +468,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     variant: s.variant.0,
                     parts: Vec::new(),
                     tints: Vec::new(),
+                    hide: Vec::new(),
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
@@ -487,6 +489,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: wts_formats::token(&m.variant),
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        hide: Vec::new(),
                         instance: Instance { position: at.to_array(), basis: basis(rot * m.rotation, Vec3::ONE) },
                     });
                 }
@@ -528,6 +531,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        hide: Vec::new(),
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                     *out.counts.entry("FarModel").or_default() += 1;
@@ -617,6 +621,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 variant: if railing.is_some() { ONLY_PARTS } else { 0 },
                 parts: railing.map_or(Vec::new(), |r| r.drawn.clone()),
                 tints: Vec::new(),
+                hide: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             placed = true;
