@@ -1084,6 +1084,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        ring: super::detail_ring::Ring::new(),
     };
 
     // ---- the window
