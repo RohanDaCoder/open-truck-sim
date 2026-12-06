@@ -259,6 +259,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             vals.sort_unstable();
                             vals.dedup();
                             println!("  {name}: {:.1} m profile {} x{} detail {}..{} mats {:?} colors {:08x?} grid {}x{} distinct {:x?}", s.terrain_size.to_f64(), s.profile, s.profile_coef, s.detail_vegetation_min, s.detail_vegetation_max, q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.colors, q.size_x, q.size_y, vals);
+                            if std::env::var_os("WTS_PROBE_OFFSETS").is_some() {
+                                for o in &q.offsets {
+                                    println!("    moved along {} across {} to {:.1} {:.1} {:.1}", o.x, o.y, o.value.x, o.value.y, o.value.z);
+                                }
+                            }
                             for v in &s.vegetation {
                                 println!("    veg {} density {} hi {} scale {} from {} to {}", v.name, v.density.to_f64(), v.high_poly_distance.to_f64(), v.scale_type, v.start.to_f64(), v.end.to_f64());
                             }
@@ -293,6 +298,47 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("{counts:?}");
             for (m, (n, p)) in prefabs {
                 println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+            }
+        }
+        "mats" => {
+            // Every terrain material token painted within R of a point, with the
+            // material it resolves to and how many grids list it.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("mats X Z R")?;
+            let [x, z, r] = v[..] else { bail!("mats X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let mut seen = std::collections::BTreeMap::<String, (usize, &str)>::new();
+            let mut add = |q: &wts_formats::map::common::QuadInfo, kind: &'static str| {
+                for m in &q.materials {
+                    seen.entry(m.material.to_string()).or_insert((0, kind)).0 += 1;
+                }
+            };
+            for item in &loaded.items {
+                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                match (&item.data, loaded.data.get(&item.header.uid)) {
+                    (ItemData::Terrain(t), _) => {
+                        add(&t.right_terrain, "terrain");
+                        add(&t.left_terrain, "terrain");
+                    }
+                    (ItemData::BezierPatch(b), _) => add(&b.terrain, "patch"),
+                    (ItemData::Road(_), Some(wts_formats::map::files::DataPayload::Road(d))) => {
+                        add(&d.right.terrain, "road");
+                        add(&d.left.terrain, "road");
+                    }
+                    (ItemData::Prefab(_), Some(wts_formats::map::files::DataPayload::Prefab(d))) => d.quads.iter().for_each(|q| add(q, "prefab")),
+                    _ => {}
+                }
+            }
+            for (token, (n, kind)) in seen {
+                let path = defs.terrain_materials.get(&token).and_then(|u| u.get("path")).unwrap_or("NOT DEFINED");
+                println!("{token:12} x{n:<5} first in {kind:8} {path}");
             }
         }
         "cover" => {
