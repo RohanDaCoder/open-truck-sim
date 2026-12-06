@@ -4,7 +4,9 @@
 // depth pre-pass (the depth test is "equal", so nothing is discarded here).
 layout(constant_id = 0) const uint PASS = 0u;
 
-layout(location = 0) in vec3 i_rel;
+// Relative to the main camera, and to the eye of the view being drawn (the camera, or a mirror's).
+layout(location = 0) in vec3 i_cam;
+vec3 i_rel;
 layout(location = 1) in vec3 i_nrm;
 layout(location = 2) in vec2 i_uv;
 layout(location = 3) flat in uint i_mat;
@@ -112,6 +114,11 @@ void main() {
     bool extras = (i_mat & HAS_EXTRAS) != 0u;
     uint mat = i_mat & ~HAS_EXTRAS;
     Material M = mats[mat];
+    i_rel = i_cam - view_eye();
+    if ((M.m.y & MAT_MIRROR) != 0u) {
+        o_color = vec4(mirror_color(M.k.y & 1u, i_uv, i_cam), 1.0);
+        return;
+    }
     float base_a;
     vec3 vc2;
     float env_strength;
@@ -170,8 +177,8 @@ void main() {
     float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
-    float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
-    if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_rel + L * LEAF_LIFT, n, false), sh, graze);
+    float sh = d > 0.0 ? sun_shadow(i_cam, n, soft) : 0.0;
+    if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
     // by screen-space occlusion, which we do not have yet (taken as 1).
@@ -192,7 +199,7 @@ void main() {
     for (int s = 0; s < 2; ++s) {
         float range = F.spot_pos[s].w;
         if (range <= 0.0) continue;
-        vec3 to = F.spot_pos[s].xyz - i_rel;
+        vec3 to = F.spot_pos[s].xyz - i_cam;
         float dl = length(to);
         if (dl >= range) continue;
         vec3 Ls = to / dl;
@@ -222,7 +229,7 @@ void main() {
     // keeps the cab dark from the driver's seat, as in the stock picture.
     float lamp_reach = smoothstep(1.2, 2.6, dist);
     for (uint i = 0u; i < F.lamp_n.x; ++i) {
-        vec3 to = F.lamp_pos[i].xyz - i_rel;
+        vec3 to = F.lamp_pos[i].xyz - i_cam;
         float d2 = dot(to, to), r2 = F.lamp_pos[i].w * F.lamp_pos[i].w;
         if (d2 >= r2) continue;
         vec3 Ll = to * inversesqrt(max(d2, 1e-6));

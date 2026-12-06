@@ -30,6 +30,7 @@
 pub mod chunks;
 pub mod daylight;
 pub mod dynamic;
+pub mod mirrors;
 pub mod movers;
 pub mod present;
 pub mod ctx;
@@ -59,6 +60,8 @@ use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
 pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
+pub use crate::gpu_types::MAX_MIRRORS;
+pub use crate::mirrors::{MirrorStats, MirrorView};
 pub use crate::occlusion::{HiddenReport, Tally};
 pub use crate::timing::{BAND_EDGES_M, BandClass, BindCounts, MeasureBand, PassTimes};
 pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};
@@ -92,7 +95,7 @@ const SHADOW_RES: u32 = 2048;
 /// Half depth of the shadow boxes along the sun direction, metres.
 const SHADOW_DEPTH: f32 = 1500.0;
 /// Timestamps: frame start, after uploads + cull, after shadows, after opaque + cut-out + sky, after blend.
-const STAMPS: u32 = 5;
+const STAMPS: u32 = 6;
 
 /// The shared scene arrays.
 const A_VERT: usize = 0;
@@ -180,6 +183,8 @@ pub struct GpuTimes {
     /// Upload copies and culling.
     pub cull_ms: f64,
     pub shadow_ms: f64,
+    /// The mirror views (0 when none is drawn).
+    pub mirror_ms: f64,
     pub opaque_ms: f64,
     pub blend_ms: f64,
     pub total_ms: f64,
@@ -415,6 +420,7 @@ pub struct Renderer {
     /// The moving object (`dynamic.rs`).
     dynamic: dynamic::Dynamic,
     movers: movers::Movers,
+    mirrors: mirrors::Mirrors,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -615,15 +621,15 @@ impl Renderer {
             arenas.push(Arena { buf: ctx.buffer(16, Self::arena_usage(a), MemoryLocation::GpuOnly, ARENA_NAME[a])?, ranges: Ranges::new(0) });
         }
         let Ok(arenas) = <[Arena; 8]>::try_from(arenas) else { unreachable!() };
-        let cmds = ctx.buffer(BUCKETS * 24, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
+        let cmds = ctx.buffer((BUCKETS + mirrors::EXTRA_CMDS) * 24, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
         let counts = ctx.buffer(
-            BUCKETS * 8,
+            mirrors::COUNTS_BYTES,
             storage | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
             MemoryLocation::GpuOnly,
             "counts",
         )?;
-        let mut stats_buf = ctx.buffer(BUCKETS * 8, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "stats")?;
-        stats_buf.mapped()[..(BUCKETS * 8) as usize].fill(0);
+        let mut stats_buf = ctx.buffer(mirrors::COUNTS_BYTES, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "stats")?;
+        stats_buf.mapped()[..mirrors::COUNTS_BYTES as usize].fill(0);
         let mut chunk_buf = ctx.buffer(u64::from(MAX_CHUNKS) * 16, storage, MemoryLocation::CpuToGpu, "chunk offsets")?;
         chunk_buf.mapped()[..(MAX_CHUNKS * 16) as usize].fill(0);
         let staging = ctx.buffer(STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "staging")?;
@@ -724,6 +730,7 @@ impl Renderer {
             stat_camera_draws: 0,
             dynamic: dynamic::Dynamic::default(),
             movers: movers::Movers::default(),
+            mirrors: mirrors::Mirrors::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -1074,7 +1081,7 @@ impl Renderer {
         if a == A_DRAW {
             // Free draw slots are all zero: clear everything past the copied part.
             self.fills.push((live, u64::from(cap) * ELEM[a] - live));
-            let cmds = self.ctx.buffer(BUCKETS * u64::from(cap) * 24, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
+            let cmds = self.ctx.buffer((BUCKETS * u64::from(cap) + mirrors::EXTRA_CMDS) * 24, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
             self.deferred.push(std::mem::replace(&mut self.cmds, cmds));
         }
         self.write_buffer_descriptors();
@@ -1810,7 +1817,7 @@ impl Renderer {
         let mut binds = BindCounts::default();
         let geometry = if self.mesh { vk::PipelineStageFlags2::TASK_SHADER_EXT | vk::PipelineStageFlags2::MESH_SHADER_EXT } else { vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::INDEX_INPUT };
         unsafe {
-            d.cmd_fill_buffer(cb, counts, 0, BUCKETS * 8, 0);
+            d.cmd_fill_buffer(cb, counts, 0, mirrors::COUNTS_BYTES, 0);
             mark(1);
             // Uploads and clears are done before any shader reads the arrays.
             barrier(
@@ -1931,6 +1938,13 @@ impl Renderer {
             );
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, self.queries, 2);
             mark(3);
+            // Mirror views (mirrors.rs), before the camera passes that show them on the mirror glass.
+            let mb = self.mirrors.record(&mirrors::Pass { d, mesh: self.ctx.mesh.as_ref(), cb, layout: self.pipes.layout, draw: self.pipes.draw, sky: self.pipes.sky, cmds, counts, draw_cap, stride });
+            binds.pipelines += mb.pipelines;
+            binds.push_constants += mb.push_constants;
+            binds.indirect_draws += mb.indirect_draws;
+            binds.direct_draws += mb.direct_draws;
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 5);
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -2009,10 +2023,11 @@ impl Renderer {
                 (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
             );
             // Draw and triangle counts of this frame, for `frame_stats`.
-            d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(BUCKETS * 8)]);
+            d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(mirrors::COUNTS_BYTES)]);
             d.end_command_buffer(cb)?;
         }
         self.shadow_ready = true;
+        self.mirrors.ready |= self.mirrors.drawn != 0;
         if let Some(t) = &mut self.pass_timer {
             t.binds = binds;
         }
@@ -2087,6 +2102,16 @@ impl Renderer {
             lamp_col: std::array::from_fn(|i| [ml(i).color[0], ml(i).color[1], ml(i).color[2], ml(i).cos_outer]),
             lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
             lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0], ml(i).ambient[1], ml(i).ambient[2], ml(i).cut]),
+            // Filled by `mirror_frame` (mirrors.rs).
+            mirror_n: [0; 4],
+            mirror_view: [0.0; 4],
+            mirror_vp: [[[0.0; 4]; 4]; MAX_MIRRORS],
+            mirror_inv_vp: [[[0.0; 4]; 4]; MAX_MIRRORS],
+            mirror_planes: [[0.0; 4]; 5 * MAX_MIRRORS],
+            mirror_eye: [[0.0; 4]; MAX_MIRRORS],
+            mirror_face: [[0.0; 4]; MAX_MIRRORS],
+            mirror_uv: [[0.0; 4]; MAX_MIRRORS],
+            mirror_rect: [[0.0; 4]; MAX_MIRRORS],
         }
     }
 
@@ -2244,6 +2269,7 @@ impl Renderer {
         self.upload_ms += t0.elapsed().as_secs_f64() * 1e3;
         wts_trace::threads::section("render: plan cascades");
         let mask = self.plan_cascades(cam);
+        self.plan_mirrors(cam);
         wts_trace::threads::section("render: record commands");
         let record_started = self.pass_timer.is_some().then(Instant::now);
         self.record(mask)?;
@@ -2255,7 +2281,8 @@ impl Renderer {
         self.write_chunk_offsets(cam);
         self.write_dynamic_offset(cam);
         self.write_movers_offset(cam);
-        let frame = self.frame_data(cam, mask);
+        let mut frame = self.frame_data(cam, mask);
+        self.mirror_frame(cam, &mut frame);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         wts_trace::threads::section("render: submit");
         self.submit()?;
@@ -2279,7 +2306,8 @@ impl Renderer {
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
         let period = f64::from(self.ctx.props.limits.timestamp_period) / 1e6;
         let ms = |a: usize, b: usize| stamps[b].saturating_sub(stamps[a]) as f64 * period;
-        let counts: [u32; 14] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..56]);
+        let counts: [u32; 32] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..128]);
+        self.tally_mirrors(&counts);
         for b in 0..7 {
             self.stats.draws[b] = counts[b];
             self.stats.triangles[b] = counts[7 + b];
@@ -2292,8 +2320,9 @@ impl Renderer {
         if let Some(timer) = &mut self.pass_timer {
             timer.read(&self.ctx.device)?;
         }
-        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), opaque_ms: ms(2, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
+        let t = GpuTimes { cull_ms: ms(0, 1), shadow_ms: ms(1, 2), mirror_ms: ms(2, 5), opaque_ms: ms(5, 3), blend_ms: ms(3, 4), total_ms: ms(0, 4), cpu_ms, upload_ms: self.upload_ms };
         wts_trace::gpu_time("gpu shadow", t.shadow_ms);
+        wts_trace::gpu_time("gpu mirrors", t.mirror_ms);
         wts_trace::gpu_time("gpu cull", t.cull_ms);
         wts_trace::gpu_time("gpu opaque+cutout+sky", t.opaque_ms);
         wts_trace::gpu_time("gpu blend", t.blend_ms);
@@ -2411,6 +2440,7 @@ impl Drop for Renderer {
         if let Some(o) = self.occl.take() {
             o.destroy(&mut self.ctx);
         }
+        self.free_mirror_sheet();
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0 };
         for img in [&mut self.color, &mut self.depth, &mut self.shadow] {

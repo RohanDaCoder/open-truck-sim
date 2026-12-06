@@ -79,6 +79,8 @@ use crate::{Common, floats, take};
 pub(crate) mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
+#[path = "mirrors.rs"]
+mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors show the world behind
 #[path = "truck_paint.rs"]
 mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
 #[path = "traffic.rs"]
@@ -264,6 +266,8 @@ struct TruckDraw {
     eye: Vec3,
     fov: f32,
     pitch_down: f32,
+    /// Mirrors hook: the mirror glass faces.
+    mirror_glass: mirrors::Found,
 }
 
 fn diag(size: Vec3) -> [[f32; 3]; 3] {
@@ -316,7 +320,7 @@ fn truck_shape(spec: &TruckSpec, rest: &[f32]) -> TruckDraw {
             wheels.push(WheelDraw { parts: vec![(tire as usize, Mat3::from_diagonal(tire_size)), (hub as usize, Mat3::from_diagonal(hub_size))], center, steered: a.steered, rest });
         }
     }
-    TruckDraw { lamps: Vec::new(), chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0 }
+    TruckDraw { lamps: Vec::new(), chunk: Some(chunk), wheels, outside: vec![cab, glass], inside: Vec::new(), steering_wheel: None, cab: None, eye: Vec3::new(-0.5, top + 1.5, cab0 + 0.9), fov: 62.0, pitch_down: 4.0, mirror_glass: mirrors::Found::default() }
 }
 
 // ---- the simulation thread ------------------------------------------------
@@ -1215,6 +1219,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
+    let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
@@ -1496,6 +1501,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 f.renderer.set_dynamic_instance(*i, center.to_array(), if shown { *basis } else { Mat3::ZERO }.to_cols_array_2d());
             }
         }
+        if let Some(m) = &mirrors {
+            m.frame(&mut f.renderer, pos, rot, seated, &outside, &inside); // mirrors hook
+        }
         if let Some((i, center, basis)) = &steering_wheel {
             // Lock to lock is taken as 900 degrees (not read from the game yet).
             let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
@@ -1529,7 +1537,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let back = DVec3::new(-a.sin(), 0.0, a.cos());
                 camera((pos + back * (13.0 + trailer_view) + DVec3::Y * (4.6 + trailer_view * 0.17)).to_array(), chase_yaw + orbit, 11.0, FOV)
             }
-            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch), eye_fov),
+            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look(), f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch), eye_fov),
         };
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
@@ -1562,6 +1570,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         lap(3, &mut part_sum, &mut part_max);
         gpu_ms_shown = times.total_ms;
+        if let Some(m) = mirrors.as_mut() {
+            m.tally(&times); // mirrors hook
+        }
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
         wts_trace::threads::section("play: garbage, late check, title, log");
@@ -1670,6 +1681,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("play: {time_s:.1} s, {n} frames in {wall_s:.1} s of wall clock; frame time mean {mean:.2} ms ({:.0} fps), median {:.2}, 99th percentile {:.2}, 99.9th {:.2}, worst {:.2} ms", 1000.0 / mean.max(1e-9), pick(0.5), pick(0.99), pick(0.999), sorted.last().copied().unwrap_or(0.0));
     for (i, name) in PARTS.iter().enumerate() {
         println!("  {name:<34} mean {:7.3} ms, worst {:8.3} ms", part_sum[i] / n.max(1) as f64, part_max[i]);
+    }
+    if let Some(m) = &mirrors {
+        m.report(&f.renderer); // mirrors hook
     }
     if fixed_step {
         let bits = last.position.iter().map(|v| v.to_bits()).chain(last.orientation.iter().map(|v| u64::from(v.to_bits()))).chain([u64::from(last.speed.to_bits()), u64::from(last.rpm.to_bits())]);

@@ -14,7 +14,7 @@ void main() {
     uint lid = gl_LocalInvocationID.x;
     if (lid == 0u) n_visible = 0u;
     barrier();
-    uint packed = cmds[(pc.bucket * uint(F.params.w) + uint(gl_DrawID)) * 4u + 3u];
+    uint packed = cmds[(cmd_base(pc.bucket) + uint(gl_DrawID)) * 4u + 3u];
     uint di = packed & 0x0FFFFFFFu;
     uint lod = packed >> 28u;
     DrawItem d = draws[di];
