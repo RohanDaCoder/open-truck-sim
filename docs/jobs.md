@@ -104,6 +104,29 @@ its nearest lanes in and out):
 | Elegrid `ele_epw_svc` | lane 9 m beside the place | open lot, but the lane passes 19 m in front at a right angle: too short to straighten |
 | Coastline Mining, Chemso | not looked at | not looked at |
 
+## Checked (2026-12-06)
+
+`ots play --job 9 --script --vsync` at Barstow: conc_barr x5 (16,500 lb) from Bitumen to
+American Lines, 1.99 km of road (24.7 mi on the map's scale), pay 841.
+
+- Route: 83 lanes, searched on a worker in 3.8 ms, 704 lanes looked at, never searched again.
+- Driven 2060 m in 3 min 48 s, top speed 30.5 mph.
+- Parked: trailer 0.29 m beside the axis, 0.28 m along it, 2.2 degrees off (allowed 1.5 m,
+  3.0 m, 15 degrees). Uncoupled, `delivery complete` printed, PLAY PASS.
+- The dry van stood in for the flatbed the cargo calls for.
+- Unit tests: `cargo test -p wts-freight` (route line, tracker, fit, stages).
+
+Seen in the pictures and not fixed:
+
+- Mini-map after parking: a short piece of the route (the last lane, behind the truck) is
+  still drawn beside the arrow.
+- World map: the destination mark stands about 50 m from the line's end. The line ends where
+  the last lane ends, the mark is on the unloading place.
+- The line's corners at junctions are as sharp as the lane points are sparse.
+
+Not checked: frame-time cost of the line (the run was vsynced on a shared GPU), ETS2, any other
+yard pair, a job driven by hand, a route long enough to cross sectors that are not loaded.
+
 ## Limits
 
 - Only the dry van is built. An offer on another trailer can still be taken: the dry van stands
