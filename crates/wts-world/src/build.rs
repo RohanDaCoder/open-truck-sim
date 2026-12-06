@@ -1269,9 +1269,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .map(|(b, _)| b)
         .collect();
     let mut builds = builds;
+    // Vertex colour and UV sets 1 and 2 stay only with materials that draw a second layer from them.
+    let mut plain: Vec<Built> = Vec::new();
     for b in &mut builds {
-        b.bent.keep_layers(&|m| is_layered(vfs, m), memo);
+        if let Some(bent) = b.bent.split_plain(&|m| is_layered(vfs, m), memo) {
+            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
+        }
     }
+    builds.extend(plain);
     Gathered { wants, builds, stats, missing, detail }
 }
 

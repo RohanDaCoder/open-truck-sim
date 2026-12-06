@@ -307,28 +307,41 @@ impl BentBuilder {
         self.by_material.get_mut(material).expect("just inserted").push(Segment { params, piece: id, k });
     }
 
-    /// Takes vertex colour and UV sets 1 and 2 off the pieces of every material
-    /// `layered` does not name, and drops pieces no segment uses any more.
-    /// 24 bytes a vertex are kept only where a second layer is drawn from them.
-    pub(crate) fn keep_layers(&mut self, layered: &dyn Fn(&str) -> bool, memo: &PieceMemo) {
+    /// Splits off the materials `layered` does not name into a recipe of their
+    /// own, their pieces without vertex colour and UV sets 1 and 2; `self`
+    /// keeps the rest. The renderer takes those streams for every vertex of a
+    /// mesh or for none, so one layered wall would make a whole cell of fences
+    /// pay 24 bytes a vertex. None when the recipe has no such stream at all.
+    pub(crate) fn split_plain(&mut self, layered: &dyn Fn(&str) -> bool, memo: &PieceMemo) -> Option<BentBuilder> {
         if self.pieces.iter().all(|p| p.ext.is_empty()) {
-            return;
+            return None;
         }
-        let BentBuilder { by_material, pieces, ids, .. } = self;
-        let mut kept: Vec<Arc<SourcePiece>> = Vec::new();
-        ids.clear();
-        for (mat, segs) in by_material.iter_mut() {
-            let keep = layered(mat);
+        let all = std::mem::take(&mut self.by_material);
+        let pieces = std::mem::take(&mut self.pieces);
+        self.ids.clear();
+        let mut plain = BentBuilder { params: self.params.clone(), ..Default::default() };
+        for (mat, segs) in all {
+            let keep = layered(&mat);
             for s in segs {
                 let p = &pieces[s.piece as usize];
-                let p = if keep { p.clone() } else { memo.plain_of(p) };
-                s.piece = *ids.entry(Arc::as_ptr(&p) as usize).or_insert_with(|| {
-                    kept.push(p.clone());
-                    kept.len() as u32 - 1
-                });
+                if keep {
+                    self.add(&mat, s.params, p, s.k);
+                } else {
+                    plain.add(&mat, s.params, &memo.plain_of(p), s.k);
+                }
             }
         }
-        *pieces = kept;
+        if self.pieces.iter().all(|p| p.ext.is_empty()) {
+            // Nothing layered is left with a stream: one plain mesh again.
+            for (mat, segs) in std::mem::take(&mut self.by_material) {
+                for s in segs {
+                    plain.add(&mat, s.params, &self.pieces[s.piece as usize].clone(), s.k);
+                }
+            }
+            *self = plain;
+            return None;
+        }
+        Some(plain).filter(|p| !p.is_empty())
     }
 
     /// The recipe with piece numbers mapped through `piece_id`, and its
