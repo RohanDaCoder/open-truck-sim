@@ -41,6 +41,8 @@ fn main() {
         ("sky.frag", "sky.frag", None),
         ("overlay.vert", "overlay.vert", None),
         ("overlay.frag", "overlay.frag", None),
+        ("overlay_lines.vert", "overlay_lines.vert", None),
+        ("overlay_lines.frag", "overlay_lines.frag", None),
     ];
     for (name, source, define) in shaders {
         let src = PathBuf::from("shaders").join(source);
