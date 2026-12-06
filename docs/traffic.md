@@ -93,7 +93,7 @@ Two findings that correct earlier notes:
 | Result | `PLAY PASS` with and without `--traffic` |
 | Vehicles | 24 at once (pool 32); 64 spawned, 40 taken out as far, 0 stuck |
 | Most standing at a signal | 7 |
-| Smallest bumper gap | 2.43 m; 0.21 m in a later run at 14 fps under load (a merge at a junction; no overlap) |
+| Smallest bumper gap | 2.43 m; 0.21 m in a later run at 14 fps under load (no overlap; which pair it was is not known) |
 | Step time | 1,799 steps, 39 µs mean per step; slowest job 231 µs (1,310 µs in an earlier run under load) |
 | Headless, 180 s | 5,400 steps, 14.8 µs mean, 86.9 µs worst |
 | Signals | 137 with 357 lenses in 2,500 m, read in 0.02 s |
