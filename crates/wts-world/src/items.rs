@@ -243,7 +243,12 @@ fn bend_curve(
     // Bridge bottoms (`/bridge/*_bottom_*` models) dress the deck from below and are no obstacle: their pier
     // caps are laid at the scale of the item and can hang over a ramp that the map routes under the bridge
     // (Stockholm 24551, -48462; docs/ets2.md "Drivability pass 3"). Own class, so the obstacle build skips them.
-    let decor = model.path.contains("/bridge/") && model.path.contains("_bottom");
+    // Only shallow ones: a model that reaches more than 3 m below the deck holds real supports and keeps its
+    // obstacle. Curve definitions of both games (2026-12-06): ETS2 has four, `un_generic_bridge_bottom_01`
+    // and `_02` with their `_one_sided` forms, all 1.66 m deep; ATS has `ca_train_bridge_1_bottom` (0.75 m, a
+    // slab) and `ks_topeka_arcade_bridge_bottom_curve` (21.3 m, arches on piers), which stays an obstacle.
+    let shallow = || model.pieces.iter().flat_map(|p| &p.positions).all(|p| p[1] > -3.0);
+    let decor = model.path.contains("/bridge/") && model.path.contains("_bottom") && shallow();
     let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32, decor);
     let class = if decor { crate::build::MeshClass::Decor } else { crate::build::MeshClass::Item };
     let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
