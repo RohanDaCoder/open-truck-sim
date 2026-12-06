@@ -85,7 +85,7 @@ impl Common {
             game: game.into(),
             cache: take(args, "--cache").unwrap_or_else(|| "cache".into()).into(),
             map: take(args, "--map").unwrap_or_else(|| "usa".into()),
-            jobs: take(args, "--jobs").and_then(|j| j.parse().ok()).unwrap_or(0),
+            jobs: take(args, "--workers").or_else(|| take(args, "--jobs")).and_then(|j| j.parse().ok()).unwrap_or(0), // job workers; 0 = one per logical core minus one (docs/threads.md, scaling curve)
         }
     }
 }

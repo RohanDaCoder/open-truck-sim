@@ -561,6 +561,11 @@ impl SectorBuilder {
         self.inner.dir.join(format!("{}.wsec", stem(id)))
     }
 
+    /// The workers the builds run on.
+    pub fn jobs(&self) -> &Jobs {
+        &self.inner.jobs
+    }
+
     /// The folder the sector files of this map are cached in.
     pub fn cache_dir(&self) -> &Path {
         &self.inner.dir
