@@ -439,7 +439,8 @@ impl TrafficDraw {
             // box is not handed to this file).
             let along = |p: DVec3| ((p.x - at.x) * f64::from(th.x) + (p.z - at.z) * f64::from(th.y)) as f32;
             let tf = DVec3::new(f64::from(h.x), 0.0, f64::from(h.y));
-            let (front, back) = *self.trailer_ends.get_or_insert_with(|| (along(pos - tf * f64::from(self.back - 1.5)) + TRAILER_NOSE, -along(pos - tf * f64::from(reach))));
+            let fifth = pos - tf * f64::from(self.back - 1.5);
+            let (front, back) = *self.trailer_ends.get_or_insert_with(|| (along(fifth) + TRAILER_NOSE, (reach - (self.back - 1.5) - along(fifth)).max(1.0)));
             player.parts[1] = Part { position: at.to_array(), forward: [th.x, th.y], front, back, half_width: PLAYER_HALF_WIDTH };
             player.count = 2;
         }

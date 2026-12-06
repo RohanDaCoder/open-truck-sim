@@ -1264,6 +1264,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Some((mut draw, hitch)) => {
             let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
             draw.moved_to(first as usize);
+            let hitch = hitch.with_initial_orientation(job.is_none().then(|| trailer_model::lane_start_orientation(&graph, lane, heading, spec.fifth_wheel[2], 10.5)).flatten());
             (Some(draw), Some(hitch))
         }
         None => (None, None),
