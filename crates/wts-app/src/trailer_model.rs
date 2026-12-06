@@ -30,25 +30,21 @@
 //! physics: it stays at the pose it had when the pin was pulled.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use glam::{DVec3, Mat3, Quat, Vec3};
-use wts_cook::CookedTexture;
 use wts_cook::blob::path_hash;
 use wts_drive::{MAX_WHEELS, TrailerChoice, TrailerSpec, TrailerState, Truck, TruckState};
 use wts_formats::defs::units;
-use wts_formats::material::Material;
 use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::scene::material_info;
-use wts_render::{Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture};
+use wts_render::{Renderer, SharedChunk, SharedMesh};
 
 use super::WheelDraw;
-use super::truck_model::{Cooked, cook, frame, texture, triple};
+use super::truck_model::{Cooked, Finished, Materials, cook, frame, triple};
 
 /// The body and the wheel parts that go with `TrailerChoice::default()`.
 const BODY: &str = "def/vehicle/trailer_owned/scs.box/body/dryvan_53.sii";
@@ -81,6 +77,8 @@ struct Part {
 
 struct Placed {
     mesh: u32,
+    /// The mesh's extras offset (`Cooked::extras`).
+    extras: u32,
     pos: Vec3,
     rot: Quat,
     draws: Vec<(u32, u32)>,
@@ -188,22 +186,8 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     let part_of = |name: &str| part_names.iter().position(|&t| t == wts_formats::token(name)).map(|p| p as u32);
 
     // ---- materials, as the truck loader makes them
-    let mut materials: Vec<SharedMaterial> = Vec::new();
-    let mut material_at: HashMap<String, u32> = HashMap::new();
-    let mut texture_of: Vec<Option<String>> = Vec::new();
-    let mut material = |path: &str| -> u32 {
-        if let Some(i) = material_at.get(path) {
-            return *i;
-        }
-        let info = material_info(vfs, path);
-        let painted = Material::load(vfs, path).is_ok_and(|m| m.effect.contains("truckpaint"));
-        let tint = if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
-        let key = path_hash(&if painted { format!("{path}#paint{paint:?}") } else { path.to_string() });
-        materials.push(SharedMaterial { key, flags: info.flags, tint, texture: None, hidden: info.hidden, shading: Default::default() });
-        texture_of.push(if info.hidden { None } else { info.texture });
-        material_at.insert(path.to_string(), materials.len() as u32 - 1);
-        materials.len() as u32 - 1
-    };
+    let mut mats = Materials::new(paint);
+    let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
 
     // ---- placing: the chassis first, then whatever finds its locator
     let wheel_at: Vec<Vec3> = spec.axles.iter().flat_map(|a| [-1.0f32, 1.0].map(|side| Vec3::new(side * a.half_track, a.y, a.z))).collect();
@@ -235,7 +219,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             if part.place == Place::Wheels {
                 for (wheel, &pos) in wheel_at.iter().enumerate() {
                     let side = if wheel % 2 == 0 { "left" } else { "right" };
-                    placed.push(Placed { mesh, pos, rot: Quat::IDENTITY, draws: draws_of(side, None, &mut material), wheel: Some(wheel), legs: None });
+                    placed.push(Placed { mesh, extras: c.extras, pos, rot: Quat::IDENTITY, draws: draws_of(side, None, &mut material), wheel: Some(wheel), legs: None });
                     triangles += c.triangles / 2;
                 }
                 continue;
@@ -254,19 +238,19 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             }
             if part.brace {
                 if !own_legs {
-                    placed.push(Placed { mesh, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: Some(true) });
+                    placed.push(Placed { mesh, extras: c.extras, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: Some(true) });
                     triangles += c.triangles;
                 }
                 continue;
             }
-            placed.push(Placed { mesh, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: None });
+            placed.push(Placed { mesh, extras: c.extras, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: None });
             triangles += c.triangles;
             if part.pmd == chassis_pmd {
                 for (name, down) in [("brace_on", true), ("brace_off", false)] {
                     let draws = part_of(name).map(|p| draws_of("", Some(p), &mut material)).unwrap_or_default();
                     if !draws.is_empty() {
                         own_legs = true;
-                        placed.push(Placed { mesh, pos, rot, draws, wheel: None, legs: Some(down) });
+                        placed.push(Placed { mesh, extras: c.extras, pos, rot, draws, wheel: None, legs: Some(down) });
                     }
                 }
             }
@@ -283,23 +267,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     }
     drop(material);
 
-    // ---- textures, read on the jobs
-    let mut tobjs: Vec<String> = texture_of.iter().flatten().cloned().collect();
-    tobjs.sort();
-    tobjs.dedup();
-    let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| texture(vfs, t));
-    let mut textures: HashMap<&str, SharedTexture> = HashMap::new();
-    for (path, t) in tobjs.iter().zip(loaded) {
-        match t {
-            Ok(t) => {
-                textures.insert(path, SharedTexture { key: path_hash(path), tex: Arc::new(t) });
-            }
-            Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
-        }
-    }
-    for (m, t) in materials.iter_mut().zip(&texture_of) {
-        m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
-    }
+    let Finished { materials, textures: texture_count, .. } = mats.finish(vfs, jobs, &mut notes);
 
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
@@ -313,7 +281,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         let basis = Mat3::from_quat(p.rot);
         let i = chunk.instance(p.pos.to_array(), basis.to_cols_array_2d());
         for &(submesh, material) in &p.draws {
-            draws += usize::from(chunk.draw(p.mesh, submesh, i, material));
+            draws += usize::from(chunk.draw_extras(p.mesh, submesh, i, material, p.extras));
         }
         match p.wheel {
             Some(w) => out.wheels[w].parts.push((i as usize, basis)),
@@ -324,7 +292,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         "trailer model: {} ({} parts, {mesh_count} models, {material_count} materials, {} textures, {} instances, {draws} draws, {triangles} triangles); landing gear: {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s",
         spec.chassis,
         parts.len(),
-        textures.len(),
+        texture_count,
         placed.len(),
         if own_legs { "the chassis model's brace_on / brace_off parts" } else { "trailer_brace_model as stored, uncoupled only" },
         paint.x,
