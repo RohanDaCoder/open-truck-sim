@@ -18,7 +18,7 @@ use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 use wts_traffic::signals::SignalSet;
-use wts_traffic::sim::{Kind, MAX_VEHICLES, Player, Pose, Sim};
+use wts_traffic::sim::{Kind, MAX_VEHICLES, Part, Player, Pose, Sim};
 use wts_traffic::{STEP, vehicles};
 
 fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
@@ -113,9 +113,15 @@ fn main() -> Result<()> {
             let defs = WorldDefs::load(&vfs);
             let signals = Arc::new(SignalSet::build(&vfs, &defs, &jobs, &map, [at[0], at[2]], 1500.0)?);
             let graph = Arc::new(wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?);
-            let kinds: Vec<Kind> = (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind { front: 1.5, back: 7.0, truck: true, max_speed: 30.5, accel: 0.8 } } else { Kind { front: 2.4, back: 2.4, truck: false, max_speed: 44.0, accel: 1.5 } }).collect();
-            let mut sim = Sim::new(graph, signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
-            let player = Player { position: [at[0], at[1], at[2]], forward: [0.0, -1.0], speed: 0.0, front: 2.0, back: 7.0 };
+            let kinds: Vec<Kind> = (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind { front: 1.5, back: 7.0, half_width: 1.25, truck: true, max_speed: 30.5, accel: 0.8 } } else { Kind { front: 2.4, back: 2.4, half_width: 0.95, truck: false, max_speed: 44.0, accel: 1.5 } }).collect();
+            let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
+            // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z).
+            let heading: f64 = take(&mut args, "--heading").map_or(Ok(0.0), |r| r.parse())?;
+            let held_report = take(&mut args, "--held").is_some();
+            let f = [heading.to_radians().sin() as f32, -heading.to_radians().cos() as f32];
+            let tractor = Part { position: [at[0], at[1], at[2]], forward: f, front: 2.0, back: 6.5, half_width: 1.3 };
+            let trailer = Part { position: [at[0] - f64::from(f[0]) * 13.0, at[1], at[2] - f64::from(f[1]) * 13.0], forward: f, front: 8.5, back: 8.0, half_width: 1.3 };
+            let player = Player { position: [at[0], at[1], at[2]], speed: 0.0, parts: [tractor, trailer], count: 2 };
             let mut poses = [Pose::default(); MAX_VEHICLES];
             let steps = (seconds / STEP) as u64;
             let (mut worst, mut sum) = (0u128, 0u128);
@@ -127,6 +133,32 @@ fn main() -> Result<()> {
                 sum += ns;
                 worst = worst.max(ns);
                 moving += poses.iter().filter(|p| p.alive && p.speed > 1.0).count() as u64;
+                if held_report && step % (2.0 / STEP) as u64 == 0 {
+                    for (i, p) in poses.iter().enumerate().filter(|(_, p)| p.alive && p.held && p.speed < 0.05) {
+                        // How much the lane turns under the body: its direction 2.4 m ahead of the origin against 2.4 m behind (within this lane piece).
+                        let e = &graph.edges[p.edge as usize];
+                        let dir = |s: f32| {
+                            let pts = graph.local_points(p.edge);
+                            let mut left = s.clamp(0.0, e.length);
+                            let mut d = [0.0f32, -1.0];
+                            for w in pts.windows(2) {
+                                let v = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+                                let len = v[0].hypot(v[1]);
+                                if len > 0.0 {
+                                    d = [v[0] / len, v[1] / len];
+                                    if left <= len {
+                                        break;
+                                    }
+                                    left -= len;
+                                }
+                            }
+                            d
+                        };
+                        let (a, b) = (dir(p.s - 2.4), dir(p.s + 2.4));
+                        let turn = (a[0] * b[1] - a[1] * b[0]).clamp(-1.0, 1.0).asin().to_degrees();
+                        println!("held: t {:5.1} slot {i:2} at {:9.1} {:9.1} edge {} kind {} item {} semaphore {} lane {} s {:.1} of {:.1}  body {:+.1} deg from the lane", sim.time(), p.position[0], p.position[2], p.edge, e.kind, e.item, e.semaphore, e.lane, p.s, e.length, turn);
+                    }
+                }
                 if step % (10.0 / STEP) as u64 == 0 {
                     let s = sim.stats;
                     println!("t {:5.1} s: {} alive, {} standing at a signal, speeds {}", sim.time(), s.alive, s.at_red, poses.iter().filter(|p| p.alive).map(|p| format!("{:.0}", p.speed * 2.237)).collect::<Vec<_>>().join(" "));
@@ -135,6 +167,7 @@ fn main() -> Result<()> {
             let s = sim.stats;
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates);
+            println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
         }
         _ => bail!("wts-traffic signals --at X,Z | vehicles | run --at X,Y,Z   (see the top of crates/wts-traffic/src/main.rs)"),
     }
