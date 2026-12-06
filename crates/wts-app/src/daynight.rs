@@ -108,6 +108,11 @@ impl DayNight {
         Ok(DayNight { climate, lamps_on: lamps_on_elevation(vfs), clock: hours.map(|hours| Clock { hours, rate: 0.0 }), rate, beams, headlights, shown: None, night: false, lamps: crate::maplights::MapLights::new() })
     }
 
+    /// The clock's hour; none while the clock is off (the fixed light).
+    pub fn hours(&self) -> Option<f32> {
+        self.clock.as_ref().map(|c| c.hours)
+    }
+
     /// A key press in the play window.
     pub fn key(&mut self, key: KeyCode) {
         match key {
