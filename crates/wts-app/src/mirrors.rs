@@ -341,6 +341,7 @@ impl Mirrors {
     /// From the seat the cab's outside is drawn in the mirrors alone and its inside not in them.
     pub(super) fn frame(&self, renderer: &mut Renderer, pos: DVec3, rot: Quat, seated: bool, outside: &[(usize, Vec3, Mat3)], inside: &[(usize, Vec3, Mat3)]) {
         wts_trace::span!("mirrors");
+        let _part = crate::spikes::Part::new("mirrors");
         let fits = &self.sets[usize::from(!seated)];
         let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
         let mut views = [blank; MAX_MIRRORS];

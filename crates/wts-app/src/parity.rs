@@ -98,15 +98,26 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
-    if let Some(h) = hours {
-        let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
-        let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
-        let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
-        let s = climate.sky_at(h, dl.exposure);
-        let mut sky_cache = wts_render::sky::SkyCache::new(2048);
-        let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
-        r.set_daylight(Some(dl));
-        r.set_sky(sky);
+    let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
+    let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
+    let mut sky_cache = wts_render::sky::SkyCache::new(2048);
+    match hours {
+        Some(h) => {
+            let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
+            let s = climate.sky_at(h, dl.exposure);
+            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+            r.set_daylight(Some(dl));
+            r.set_sky(sky);
+        }
+        // As `ots play` without a clock (daynight.rs): the fixed 1:00 pm light under the game's
+        // sky, with the exposure bounds and saturation the climate file gives for that hour.
+        None if !climate.is_empty() => {
+            let s = climate.sky_at(13.0, 0.165);
+            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+            r.set_sky(sky);
+            r.set_fixed_grade(Some(wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade));
+        }
+        None => {}
     }
     let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
     let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
@@ -120,7 +131,13 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
             break;
         }
     }
-    r.render(cam)?;
+    // A still: the exposure settles on the picture at once (each frame metered from the one before).
+    r.set_meter_snap(true);
+    for _ in 0..4 {
+        r.render(cam)?;
+    }
+    let (level, exposure) = r.metered();
+    println!("  meter: level {level:.3}, exposure {exposure:.4}");
     r.read_rgba()
 }
 

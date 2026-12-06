@@ -164,3 +164,124 @@ archives, which is why the comparison pictures above showed them.
 `image:` lines). On an existing store the run only adds what is new: 1985 materials and 1979
 textures, 12 MiB, 2.5 s for ATS. With that store the drive check prints 0 for all three counts.
 One name stays missing because the game does not ship it: `/material/sign/atlas/sign_t_offset_2.mat`.
+
+## Second parity pass (2026-12-06)
+
+Spots: `bench/sign-spots2.json` (Barstow green board from the front and from behind, Barstow
+blue fuel board, Los Angeles green 244x229 board). Stock and ours with `ots parity`; pictures are
+outside the repository in `A:/dev/wts-parity/signs2/` (`<id>.game.png`, `<id>.ours.png`,
+`<id>.side.png`).
+
+### Letter weight: fitted
+
+Measured on the "Needles" line of the Barstow green board, both pictures at 1920x1080 with the
+board about 25 m from the camera: the white of the letters summed over the line's box, in linear
+light, divided by the square of the line's length.
+
+| | Stock | Ours, cut at 0.5 | Ours, cut at 0.33 |
+|---|---|---|---|
+| Letter ink (fraction of a 124x29 px box, linear light) | 0.200 to 0.202 | 0.148 | 0.194 |
+| Ratio to stock | 1 | 0.77 | 0.96 |
+
+The digits of the Interstate 40 shield, which are an image and not font text, are not heavier in
+stock, so the difference is in how the font field is cut and not a blur of the whole board. The
+page itself is as the font says: across the stem of `I` in `us_sign_em_0` the median channel
+falls by 46 of 255 per texel (a range of 5.5 texels, twice the padding), and the half contour
+is 6.6 texels wide, 0.20 of the capital height, which is the real typeface's stroke.
+
+The cut is now `MSDF_CUT = 0.33` (`common.glsl`), about one texel outward per edge. It is fitted
+to one stock picture at one distance. Not known: whether stock widens the strokes by the same
+amount close up. The font materials carry `aux[4] = (0, 0, 0, 0.5)` and `aux[6] = (1, 0, 0, 0)`,
+whose meaning no public source gives; if one of them is a weight, the fit should be replaced by
+it. A stock picture with a board filling the frame would settle it (the chase camera cannot get
+closer than about 15 m; it needs the cab camera).
+
+### Board backs
+
+At the Barstow green 390x150 board seen from behind (`green390_back`): stock shows a gray panel
+with the two posts in front of it and gray backs on the three small plates beside it. Ours shows
+the same. No difference found there beyond brightness (ours is lighter).
+
+Board sheets (text, images, frames) are now drawn from the reader's side only
+(`draw.frag`: `FX_SIGN` and `FX_MSDF` are discarded when the sheet's normal points away from the
+camera). Before, a sheet could show mirrored from behind wherever no panel covered it.
+
+Not looked at again: the back of the 320x150 board at the drive-check start, which the first
+pass described as plain green. Its model has four face parts (`blue`, `brown`, `brown_no_brd`,
+`green`) and a `vis` part with the metal, all within 5 mm, and the default variant shows `green`
+and `vis`. The renderer draws every face from both sides, and the game culls back faces unless
+the effect says `nocull` (docs/materials.md), so a green face 5 mm from the gray back can show
+through or fight with it. A general fix is back-face culling per material in the renderer, which
+is outside the sign code.
+
+### The bright green ground under signs: cause found, not fixed
+
+`ots pick` on the green ground at the foot of the Barstow green board names a piece of the
+junction prefab's model with the material `/automat/90/903d975982b76827.mat`
+(`eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc.tg0.tg1.rfx`), whose two textures are
+`/material/ground/ter_trans_placeholder.tobj`: the flat green stand-in. Stock draws sand there.
+It is the same fault `docs/parity-set.md` lists for the drive spot ("bright green strips and
+island"). Road templates already swap this stand-in for the ground next to the road
+(`build.rs`, `StandIn`); prefab models do not. It has nothing to do with the sign: the board
+stands on such a piece. The fix belongs in the prefab build: emit the stand-in pieces as ground
+with the material of the prefab item's terrain quads (`PrefabData::quads`, as `inner_ground`
+does for a road side) and world-position UVs.
+
+### Differences by position, stock against ours
+
+`green390` (Barstow, front; board upper left):
+- Board: wording, arrow, shield, border, posts and the plates under it match. Letter ink 4 %
+  under stock. Whites are brighter in ours (letters 180 against 135 of 255) and the green is
+  lighter (42 against 30).
+- Ground at the board's foot and along the kerb at lower right: bright green in ours, sand and
+  concrete in stock (the stand-in above).
+- Right half, the planted island: same plants; ours has no truck in the picture (the parity
+  camera draws none).
+
+`green390_back` (Barstow, behind the same board; board upper left):
+- Board back, posts, small plate backs: match.
+- Ground left of the fence: a bright green area and a blue patch in ours, sand in stock.
+- Centre: a thick gray pole crosses our picture from top to bottom, 4 m from the camera; stock
+  shows no pole there (the stock truck stands a little further right, so the pole may be just
+  outside its frame; not picked in stock).
+- Guard rail behind the board: present in both.
+
+`blue270` (Barstow, blue FUEL board at left):
+- Board: FUEL, three logos, two arrows, border, posts match.
+- Left of the board: ours shows a chain-link fence panel that stock does not show.
+- Right: the gray wall is nearer the camera in stock; the two cameras do not stand at the same
+  place by a few metres, so only the board is compared.
+
+`la_green244` (Los Angeles, Crenshaw Blvd; board right of centre):
+- Board: arrow, NORTH, Interstate 405 shield, SOUTH, LEFT LANE, the dividing line and the border
+  match; letter weight matches by eye. Whites brighter in ours.
+- Behind the board: green bushes in stock, a bare sand slope with sparse dry plants in ours.
+- Left, the median: ours shows yellow, blue, green and white patches where stock shows a strip
+  of dry grass (`eut2.dif.spec.weight.tg0` on a prefab piece with `dirt.tobj`; not a sign fault).
+- Right kerb: a dark band along the sidewalk edge in ours, light concrete in stock.
+
+### Store
+
+`wts-cook all` now also reads every `.font` a definition file names in quotes (a sign text's
+`font:` can lie outside `font/sign`, for example `/font/lcd_italic.font`) and cooks its pages.
+On a copy of the store this added 9 materials and 9 textures in 5 s. With it the scripted
+Los Angeles and Oakland drives end with 0 models, 0 textures and 0 materials missing.
+`ots play` prints the names of missing materials after the count.
+
+### `ots play` pictures (streamed run, own store)
+
+`ots play --at POSE --script --seconds 6 --time 13:00 --cook <own store>` at the four poses; the
+chase picture is `<id>.play.png` next to the parity pictures. All four runs end with 0 models,
+0 textures and 0 materials missing.
+
+- `la_green244`: the lane is 0.1 m from the stock pose, so the picture is the stock view. Board
+  right of centre: arrow, NORTH, shield, SOUTH, LEFT LANE all drawn. Median at left: coloured
+  patches (above). Right kerb: dark band. Lower right: the hedge is a row of square blocks.
+- `green390`: the nearest lane heads another way (-0.752, 0.659), so the board is at upper left
+  from a different angle than stock. All three lines, arrow, shield and border drawn. Bright
+  green ground at the board's foot and a green strip along the right kerb (stand-in).
+- `blue270`: the nearest lane is 9.3 m off and the truck faces along the road; board right of
+  centre with FUEL, logos and arrows drawn; chain-link fence behind it.
+- `green390_back`: the lane heads away from the board, so this picture does not show the back.
+  The TO / NORTH / 15 plates at right are drawn; bright green strip under the fence at right.
+  A play picture of a board's back is still owed (`--at` takes no heading).

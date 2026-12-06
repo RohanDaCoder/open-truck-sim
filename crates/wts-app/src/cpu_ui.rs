@@ -101,7 +101,68 @@ fn load_pic(vfs: &Vfs, mat: &str) -> Option<Pic> {
     let source = text.split("source").nth(1)?.split('"').nth(1)?;
     let tobj = if source.starts_with('/') { source.to_string() } else { format!("{}/{source}", mat.rsplit_once('/').map_or("", |(d, _)| d)) };
     let t = vfs.texture(&tobj, 4096).ok()?;
-    Some(decode_region(&t, 0, 0, t.width as i32, t.height as i32))
+    let mut pic = decode_region(&t, 0, 0, t.width as i32, t.height as i32);
+    if text.contains("ui.sdf") {
+        bake_field(&mut pic, &text);
+    }
+    Some(pic)
+}
+
+/// Turns a distance-field picture (`ui.sdf.rfx`) into a plain one, the way the overlay's
+/// shader shows it (`ui/mod.rs`, `load_mat`): red, green and blue all in use is one shape
+/// (their median is the distance); otherwise each of red and green that varies is a shape of
+/// its own, colored by the material's `aux[1]` and `aux[2]`; a field kept in alpha alone is
+/// one shape. The shape's edge is the field's one-half contour.
+fn bake_field(pic: &mut Pic, mat: &str) {
+    let aux = |n: usize| -> [f32; 4] {
+        let read = || -> Option<[f32; 4]> {
+            let at = mat.find(&format!("aux[{n}]"))?;
+            let body = mat[at..].split('{').nth(1)?.split('}').next()?;
+            let mut v = [0.0f32; 4];
+            for (i, part) in body.split(',').take(4).enumerate() {
+                v[i] = part.trim().parse().ok()?;
+            }
+            Some(v)
+        };
+        read().unwrap_or([1.0; 4])
+    };
+    let colors = [aux(1), aux(2)];
+    let to_srgb = |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 };
+    let mut spread = [(255u8, 0u8); 4];
+    for p in &pic.px {
+        for c in 0..4 {
+            spread[c] = (spread[c].0.min(p[c]), spread[c].1.max(p[c]));
+        }
+    }
+    let varies = |c: usize| spread[c].1.saturating_sub(spread[c].0) > 32;
+    let rgb = [varies(0), varies(1), varies(2)];
+    let alpha = varies(3);
+    // An eighth of the field's range to each side of the contour.
+    let cover = |d: u8| ((f32::from(d) / 255.0 - 0.5) * 8.0 + 0.5).clamp(0.0, 1.0);
+    for p in &mut pic.px {
+        let mut layers = [(0.0f32, colors[0]); 2];
+        if rgb.iter().all(|v| *v) {
+            layers[0].0 = cover(p[0].min(p[1]).max(p[0].max(p[1]).min(p[2])));
+        } else if rgb.iter().all(|v| !*v) {
+            layers[0].0 = cover(if alpha { p[3] } else { p[0] });
+        } else {
+            for c in 0..2 {
+                if rgb[c] {
+                    layers[c] = (cover(p[c]), colors[c]);
+                }
+            }
+        }
+        let mut out = [0.0f32; 4];
+        for (cov, color) in layers {
+            let a = cov * color[3].clamp(0.0, 1.0);
+            for c in 0..3 {
+                out[c] = to_srgb(color[c]) * a + out[c] * (1.0 - a);
+            }
+            out[3] = a + out[3] * (1.0 - a);
+        }
+        let k = if out[3] > 0.0 { 255.0 / out[3] } else { 0.0 };
+        *p = [(out[0] * k) as u8, (out[1] * k) as u8, (out[2] * k) as u8, (out[3] * 255.0) as u8];
+    }
 }
 
 /// A float canvas with premultiplied alpha; drawing blends over what is there.
@@ -125,6 +186,17 @@ impl Canvas {
         let d = &mut self.px[y * self.w + x];
         let k = 1.0 - a;
         *d = [rgb[0] * a + d[0] * k, rgb[1] * a + d[1] * k, rgb[2] * a + d[2] * k, a + d[3] * k];
+    }
+
+    /// Lays a flat color over the canvas through a coverage mask (one value per pixel).
+    pub fn mask(&mut self, mask: &[f32], rgb: [u8; 3]) {
+        let c = [f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0];
+        for (d, &a) in self.px.iter_mut().zip(mask) {
+            if a > 0.0 {
+                let k = 1.0 - a;
+                *d = [c[0] * a + d[0] * k, c[1] * a + d[1] * k, c[2] * a + d[2] * k, a + d[3] * k];
+            }
+        }
     }
 
     /// Draws `pic` (cropped to `uv`, left, top, right, bottom as fractions) into the rectangle
