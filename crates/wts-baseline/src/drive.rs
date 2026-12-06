@@ -196,7 +196,7 @@ struct Recorded {
     max_side: f64,
 }
 
-fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64) -> Result<Recorded> {
+fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64, neutral_line: &str, mut wheels: Option<&mut String>) -> Result<Recorded> {
     let mut runner = Runner::new(script, strip);
     let first = pipe.state()?;
     let (t0, mut last_frame) = (first["simulation_us"].as_u64().unwrap_or(0), first["frame"].as_u64().unwrap_or(0));
@@ -206,6 +206,7 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64) -> Resul
     let mut seen_phase = phase::SETTLE;
     let mut waiting: Option<(Cmd, u32)> = None;
     let mut last_cmd = Cmd::default();
+    let mut in_neutral = false;
     loop {
         let v = next_frame(pipe, last_frame)?;
         let frame = v["frame"].as_u64().unwrap_or(0);
@@ -221,6 +222,16 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64) -> Resul
         // The bridge's steering axis is positive to the right (measured: -0.05 turned the truck left).
         let steer = if cmd.steer_right != 0.0 { f64::from(cmd.steer_right) } else { -(0.01 * side + 0.5 * yaw).clamp(-0.15, 0.15) };
         controls(pipe, steer, cmd.throttle, cmd.brake)?;
+        // The bridge has no gear input: neutral is reached with a console line (see `--neutral`).
+        if cmd.neutral && !in_neutral {
+            console(pipe, neutral_line)?;
+            in_neutral = true;
+        }
+        if let Some(w) = wheels.as_deref_mut() {
+            use std::fmt::Write as _;
+            let list = |v: &Value| v.as_array().map(|a| a.iter().map(|x| format!("{:.4}", f(x))).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            let _ = writeln!(w, "{t:.4},{},{speed:.4},{},{}", cmd.phase, list(&v["wheel_spin"]), list(&v["wheel_deflection"]));
+        }
 
         // A phase begins in the curve when the game shows its pedals as input.
         if cmd.phase != seen_phase {
@@ -290,6 +301,10 @@ pub fn drive(mut args: Vec<String>) -> Result<()> {
     let strip: f64 = take(&mut args, "--strip").map_or(Ok(1900.0), |s| s.parse())?;
     let secs: u64 = take(&mut args, "--secs").map_or(Ok(560), |s| s.parse())?;
     let probe: Option<f64> = take(&mut args, "--probe").map(|s| s.parse()).transpose()?;
+    // Console lines that put the gearbox in neutral for the neutral coast scripts, and back.
+    let neutral = (take(&mut args, "--neutral").unwrap_or_else(|| "g_trans 1".into()), take(&mut args, "--neutral-back").unwrap_or_else(|| "g_trans 0".into()));
+    // A folder for per-wheel spin and spring travel of every frame (not part of the curve files).
+    let wheels_dir = take(&mut args, "--wheels").map(PathBuf::from);
     let scripts: Vec<Script> = match take(&mut args, "--scripts") {
         Some(list) => list.split(',').filter(|s| !s.is_empty()).map(|s| Script::parse(s).with_context(|| format!("no script named {s}"))).collect::<Result<_>>()?,
         None => Script::ALL.to_vec(),
@@ -345,7 +360,7 @@ pub fn drive(mut args: Vec<String>) -> Result<()> {
         }
     });
     let result = match pipe_name {
-        Some(name) => session(&name, &mut child, &home, &out, &label, &start, &line, strip, &scripts, &sets, &lines, probe),
+        Some(name) => session(&name, &mut child, &home, &out, &label, &start, &line, strip, &scripts, &sets, &lines, probe, &neutral, wheels_dir.as_deref()),
         None => Err(anyhow::anyhow!("rw-run printed no pipe name")),
     };
     let status = child.wait()?;
@@ -368,6 +383,8 @@ fn session(
     sets: &[(String, String)],
     lines: &[String],
     probe: Option<f64>,
+    neutral: &(String, String),
+    wheels_dir: Option<&Path>,
 ) -> Result<()> {
     let t0 = Instant::now();
     let mut pipe = loop {
@@ -463,7 +480,17 @@ fn session(
                 ensure!(along.abs() < 30.0 && side.abs() < 3.0 && yaw.abs() < 0.1 && f(&v["speed"]).abs() < 0.1, "after the teleport the truck is {along:.1} m along, {side:.1} m right, {yaw:.3} rad off, {:.2} m/s", f(&v["speed"]));
             }
             eprintln!("  {} ...", script.name());
-            let rec = run_script(&mut pipe, script, line, strip)?;
+            let mut wheel_text = wheels_dir.map(|_| String::from("t_s,phase,speed_m_s,spin turns/s per wheel...,spring travel m per wheel...
+"));
+            let rec = run_script(&mut pipe, script, line, strip, &neutral.0, wheel_text.as_mut())?;
+            if matches!(script, Script::CoastNeutral | Script::CoastNeutral30) {
+                console(&mut pipe, &neutral.1)?;
+                hold(&mut pipe, 1.0)?;
+            }
+            if let (Some(dir), Some(text)) = (wheels_dir, wheel_text) {
+                std::fs::create_dir_all(dir.join(label))?;
+                std::fs::write(dir.join(label).join(format!("{}.wheels.csv", script.name())), text)?;
+            }
             let mut header: Vec<(String, String)> = vec![
                 ("side".into(), "stock".into()),
                 ("script".into(), script.name().into()),

@@ -1,7 +1,7 @@
 //! The truck, following the M2 drivetrain behavior spec (a plain-language
 //! document kept outside the repo; section numbers below are its sections).
 //!
-//! Stepping (2.1 to 2.3): a fimap_or(0.5, |x| x.radius * tuning.rolling_radius);ed step of 16,666 microseconds (60 Hz), at most
+//! Stepping (2.1 to 2.3): a fixed step of 16,666 microseconds (60 Hz), at most
 //! seven steps a frame ([`FrameClock`]), and three explicit vehicle sub-steps
 //! a step. Each sub-step: steering, ground probes, suspension, powertrain
 //! (engine torque from the last sub-step's engine speed, brakes, wheel spin
@@ -135,7 +135,8 @@ pub struct Tuning {
     pub engine_torque_scale: f32,
     /// Engine plus transmission wear `d`. 3.6 `[inferred]`: 0 for M2.
     pub wear: f32,
-    /// Steering sensitivity option `S`. 7.3, section 9 row 16 `[inferred]`: 1.
+    /// Steering sensitivity option `S` (7.3): the game's `c_rsteersens`, 0.4 in a fresh profile.
+    /// Checked by the `turn` and `steer_*` scripts: the steering value rises as the stock curve does.
     pub steer_sensitivity: f32,
     /// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
     pub autocenter: bool,
@@ -182,7 +183,7 @@ impl Default for Tuning {
             auto_restart: true,
             engine_torque_scale: 1.0,
             wear: 0.0,
-            steer_sensitivity: 1.0,
+            steer_sensitivity: 0.4,
             autocenter: true,
             wheel_rate: f32::INFINITY,
             contact_hold: 3,
@@ -695,6 +696,11 @@ impl Truck {
     /// Chassis mass with fuel and cabin, kg.
     pub fn mass(&self) -> f32 {
         self.c.mass
+    }
+
+    /// The steering value in use, -1 left to 1 right (section 7): what the mode made of the command.
+    pub fn steering(&self) -> f32 {
+        self.steer
     }
 
     /// Keyboard and gamepad (the default) or steering wheel.

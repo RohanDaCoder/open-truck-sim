@@ -85,6 +85,7 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "throttle_follow" => tuning.throttle_follow = value,
         "rolling_radius" => tuning.rolling_radius = value,
         "ambient_c" => tuning.ambient_c = value,
+        "steer_sensitivity" => tuning.steer_sensitivity = value,
         _ => return false,
     }
     true
@@ -105,8 +106,9 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     if let Some(t) = *heat {
         truck.set_brake_temperature(t);
     }
-    // The stock side feeds the game's steering axis a position, so we do the same.
-    truck.set_steering_mode(SteeringMode::Absolute);
+    // The bridge feeds the game's `steering` input, which the game treats as a keyboard or gamepad
+    // command: a rate with self-centering (spec 7.3), not a wheel position.
+    truck.set_steering_mode(SteeringMode::Relative);
     let mut runner = Runner::new(script, strip);
     let mut state = TruckState { position: START, ..TruckState::default() };
     let mut samples = Vec::new();
@@ -114,6 +116,7 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     let dt = 1.0 / f64::from(TICK_HZ);
     let mut last_speed = 0.0;
     let mut tick = 0u64;
+    let mut in_neutral = false;
     loop {
         let t = tick as f64 * dt;
         let along = START[2] - state.position[2];
@@ -129,7 +132,10 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
             break;
         };
         let view = world.view(truck.position()).context("the truck left the strip")?;
-        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, ..Controls::default() }, &view);
+        // Neutral: one press of the range selector, from D.
+        let gear_down = cmd.neutral && !in_neutral;
+        in_neutral = cmd.neutral;
+        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, gear_down, ..Controls::default() }, &view);
         tick += 1;
         if trace && cmd.phase == script::phase::ACT {
             let n = state.wheel_count as usize;
@@ -150,7 +156,7 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
                 rpm: f64::from(state.rpm),
                 throttle: f64::from(state.throttle),
                 brake: f64::from(state.brake),
-                steer: f64::from(state.steer),
+                steer: f64::from(truck.steering()),
                 accel: (speed - last_speed) * f64::from(SAMPLE_HZ),
                 yaw,
                 pitch,
@@ -235,7 +241,7 @@ fn main() -> Result<()> {
             ("brake temperature at the start, C".into(), format!("{brakes_start:.0}")),
             ("strip m".into(), format!("{strip}")),
             ("tick".into(), format!("simulated at {TICK_HZ} Hz, every {} tick written", TICK_HZ / SAMPLE_HZ)),
-            ("steering".into(), "absolute (the command is the steering value)".into()),
+            ("steering".into(), "relative (the command is a rate, with self-centering)".into()),
             ("accel column".into(), "speed difference between written ticks".into()),
             ("shifts".into(), s.iter().map(|x| format!("{}>{} at {:.2} s {:.1} mph {:.0} rpm", x.from, x.to, x.t, x.speed_mph, x.rpm)).collect::<Vec<_>>().join("; ")),
         ];

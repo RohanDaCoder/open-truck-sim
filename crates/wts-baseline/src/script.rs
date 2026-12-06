@@ -23,6 +23,15 @@ pub const TURN_SPEED: f64 = 20.0 * MPH;
 pub const TURN_SETTLE_S: f64 = 25.0;
 pub const TURN_STEER: f32 = 0.05;
 pub const TURN_HOLD_S: f64 = 4.0;
+/// Speed of the second turn script.
+pub const TURN_45_SPEED: f64 = 45.0 * MPH;
+/// The step steer: its speed, its steering input and how long each side is held.
+pub const STEP_SPEED: f64 = 40.0 * MPH;
+pub const STEP_STEER: f32 = 0.2;
+pub const STEP_HALF_S: f64 = 1.5;
+/// The slow neutral coast: the speed it starts at and how long it lasts at most.
+pub const COAST_30_SPEED: f64 = 30.0 * MPH;
+pub const COAST_30_S: f64 = 120.0;
 /// Throttle per m/s of speed error while the turn script holds its speed.
 pub const TURN_SPEED_GAIN: f64 = 0.3;
 
@@ -38,10 +47,19 @@ pub enum Script {
     CoastGear,
     /// 20 mph held by a throttle rule, then a fixed steering input to the right for 4 s.
     Turn,
+    /// 45 mph held by the same rule, then the same steering input for 4 s.
+    Turn45,
+    /// 40 mph held, then steering 0.2 right for 1.5 s and 0.2 left for 1.5 s.
+    SteerStep,
+    /// Full throttle to 60 mph, then neutral and no pedals to the end of the strip.
+    CoastNeutral,
+    /// Full throttle to 30 mph, then neutral and no pedals for up to 120 s.
+    CoastNeutral30,
 }
 
 impl Script {
-    pub const ALL: [Script; 5] = [Script::Accel, Script::BrakeFull, Script::BrakeHalf, Script::CoastGear, Script::Turn];
+    pub const ALL: [Script; 9] =
+        [Script::Accel, Script::BrakeFull, Script::BrakeHalf, Script::CoastGear, Script::Turn, Script::Turn45, Script::SteerStep, Script::CoastNeutral, Script::CoastNeutral30];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -50,6 +68,10 @@ impl Script {
             Script::BrakeHalf => "brake_half",
             Script::CoastGear => "coast_gear",
             Script::Turn => "turn",
+            Script::Turn45 => "turn_45",
+            Script::SteerStep => "steer_step",
+            Script::CoastNeutral => "coast_neutral",
+            Script::CoastNeutral30 => "coast_neutral_30",
         }
     }
 
@@ -64,6 +86,10 @@ impl Script {
             Script::BrakeHalf => "no pedals for 3 s; throttle 1 until 60 mph; brake 0.5 until the speed is under 0.05 m/s",
             Script::CoastGear => "no pedals for 3 s; throttle 1 until 60 mph; no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
             Script::Turn => "no pedals for 3 s; throttle = 0.3 x (20 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s",
+            Script::Turn45 => "no pedals for 3 s; throttle = 0.3 x (45 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s",
+            Script::SteerStep => "no pedals for 3 s; throttle = 0.3 x (40 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.2 right for 1.5 s, then 0.2 left for 1.5 s; brake 1 until the speed is under 0.05 m/s",
+            Script::CoastNeutral => "no pedals for 3 s; throttle 1 until 60 mph; neutral and no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
+            Script::CoastNeutral30 => "no pedals for 3 s; throttle 1 until 30 mph; neutral and no pedals for 120 s, or until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
         }
     }
 }
@@ -96,6 +122,8 @@ pub struct Cmd {
     pub brake: f32,
     /// Steering input, positive to the right. 0 on a straight (the stock side adds its own lane keeping there).
     pub steer_right: f32,
+    /// The gearbox is to be in neutral from this tick on.
+    pub neutral: bool,
     pub phase: u8,
 }
 
@@ -120,7 +148,13 @@ impl Runner {
     pub fn step(&mut self, o: &Obs) -> Option<Cmd> {
         let in_phase = o.t - self.phase_start;
         let out_of_strip = o.along >= self.strip;
-        let hold_20 = (TURN_SPEED_GAIN * (TURN_SPEED - o.speed)).clamp(0.0, 1.0) as f32;
+        let held = match self.script {
+            Script::Turn45 => TURN_45_SPEED,
+            Script::SteerStep => STEP_SPEED,
+            _ => TURN_SPEED,
+        };
+        let hold_20 = (TURN_SPEED_GAIN * (held - o.speed)).clamp(0.0, 1.0) as f32;
+        let from = if self.script == Script::CoastNeutral30 { COAST_30_SPEED } else { FROM_SPEED };
         let mut cmd = Cmd { phase: self.phase, ..Cmd::default() };
         match (self.phase, self.script) {
             (phase::SETTLE, _) => {
@@ -134,7 +168,7 @@ impl Runner {
                     self.enter(phase::STOP, o.t);
                 }
             }
-            (phase::RUN, Script::Turn) => {
+            (phase::RUN, Script::Turn | Script::Turn45 | Script::SteerStep) => {
                 cmd.throttle = hold_20;
                 if in_phase >= TURN_SETTLE_S {
                     self.enter(phase::ACT, o.t);
@@ -142,7 +176,7 @@ impl Runner {
             }
             (phase::RUN, _) => {
                 cmd.throttle = 1.0;
-                if o.speed >= FROM_SPEED {
+                if o.speed >= from {
                     self.enter(phase::ACT, o.t);
                 } else if out_of_strip || in_phase >= 200.0 {
                     self.enter(phase::STOP, o.t);
@@ -159,10 +193,24 @@ impl Runner {
                     self.enter(phase::STOP, o.t);
                 }
             }
-            (phase::ACT, Script::Turn) => {
+            (phase::ACT, Script::CoastNeutral | Script::CoastNeutral30) => {
+                cmd.neutral = true;
+                let limit = if self.script == Script::CoastNeutral30 { COAST_30_S } else { 400.0 };
+                if out_of_strip || o.speed < 2.0 || in_phase >= limit {
+                    self.enter(phase::STOP, o.t);
+                }
+            }
+            (phase::ACT, Script::Turn | Script::Turn45) => {
                 cmd.throttle = hold_20;
                 cmd.steer_right = TURN_STEER;
                 if in_phase >= TURN_HOLD_S {
+                    self.enter(phase::STOP, o.t);
+                }
+            }
+            (phase::ACT, Script::SteerStep) => {
+                cmd.throttle = hold_20;
+                cmd.steer_right = if in_phase < STEP_HALF_S { STEP_STEER } else { -STEP_STEER };
+                if in_phase >= 2.0 * STEP_HALF_S {
                     self.enter(phase::STOP, o.t);
                 }
             }
@@ -426,7 +474,7 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
                 })
             }));
         }
-        Script::CoastGear => {
+        Script::CoastGear | Script::CoastNeutral => {
             m.push(metric("speed when the pedals are let go", "mph", 2, act.first().map(|s| s.speed / MPH)));
             for (name, secs) in [("speed 5 s later", 5.0), ("speed 10 s later", 10.0), ("speed 20 s later", 20.0), ("speed 30 s later", 30.0), ("speed 45 s later", 45.0)] {
                 m.push(metric(name, "mph", 2, speed_after(act, secs)));
@@ -436,7 +484,43 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             m.push(metric("mean deceleration, first 30 s", "m/s2", 3, loss(30.0)));
             m.push(metric("gear 10 s later", "", 0, act.first().and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0)).map(|s| f64::from(s.gear))));
         }
-        Script::Turn => {
+        Script::CoastNeutral30 => {
+            m.push(metric("speed when the pedals are let go", "mph", 2, act.first().map(|s| s.speed / MPH)));
+            for (name, secs) in [("speed 10 s later", 10.0), ("speed 30 s later", 30.0), ("speed 60 s later", 60.0), ("speed 90 s later", 90.0), ("speed 115 s later", 115.0)] {
+                m.push(metric(name, "mph", 2, speed_after(act, secs)));
+            }
+            let loss = |secs: f64| Some((act.first()?.speed - speed_after(act, secs)? * MPH) / secs);
+            m.push(metric("mean deceleration, first 30 s", "m/s2", 3, loss(30.0)));
+            m.push(metric("mean deceleration, first 90 s", "m/s2", 3, loss(90.0)));
+            m.push(metric("gear 10 s later", "", 0, act.first().and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0)).map(|s| f64::from(s.gear))));
+        }
+        Script::SteerStep => {
+            let t0 = act.first().map_or(0.0, |s| s.t);
+            let at = |secs: f64| crossing(act, |x| x.t - t0, secs);
+            m.push(metric("speed before the steering input", "mph", 2, run.last().map(|s| s.speed / MPH)));
+            for (name, secs) in [("steering used 0.25 s in", 0.25), ("steering used 0.5 s in", 0.5), ("steering used 1 s in", 1.0), ("steering used 1.5 s in", 1.5), ("steering used 2 s in", 2.0), ("steering used 2.75 s in", 2.75)] {
+                m.push(metric(name, "", 3, at(secs).map(|c| lerp(act, c, |s| s.steer))));
+            }
+            // Yaw rate over 0.25 s windows: the most to the right (first half) and to the left (second half).
+            let rates: Vec<(f64, f64, f64)> = act
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let b = act[i..].iter().find(|b| b.t - a.t >= 0.25)?;
+                    Some((a.t - t0, (b.yaw - a.yaw) / (b.t - a.t), (a.speed + b.speed) / 2.0))
+                })
+                .collect();
+            let right = rates.iter().copied().fold(None, |best: Option<(f64, f64, f64)>, x| if best.is_none_or(|b| x.1 > b.1) { Some(x) } else { best });
+            let left = rates.iter().copied().fold(None, |best: Option<(f64, f64, f64)>, x| if best.is_none_or(|b| x.1 < b.1) { Some(x) } else { best });
+            m.push(metric("peak yaw rate to the right", "deg/s", 2, right.map(|x| x.1.to_degrees())));
+            m.push(metric("time of that peak", "s", 2, right.map(|x| x.0 + 0.125)));
+            m.push(metric("peak lateral acceleration to the right", "g", 3, right.map(|x| x.1 * x.2 / G)));
+            m.push(metric("peak yaw rate to the left", "deg/s", 2, left.map(|x| -x.1.to_degrees())));
+            m.push(metric("heading 1.5 s in", "deg", 2, at(1.5).map(|c| lerp(act, c, |s| s.yaw).to_degrees())));
+            m.push(metric("sideways move 1.5 s in", "m", 2, at(1.5).map(|c| lerp(act, c, |s| s.side) - act[0].side)));
+            m.push(metric("sideways move at the end", "m", 2, act.last().map(|s| s.side - act[0].side)));
+        }
+        Script::Turn | Script::Turn45 => {
             // The last 2 s of the steering input.
             let end = act.last().map_or(0.0, |s| s.t);
             let tail: Vec<&Sample> = act.iter().filter(|s| end - s.t <= 2.0).collect();
