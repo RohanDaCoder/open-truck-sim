@@ -244,8 +244,8 @@ impl Hud {
                 None
             }
         };
-        // The bar ends at the next 500 rpm mark past the limit.
-        let rpm_scale = ((rpm_limit / 500.0).floor() + 1.0) * 500.0;
+        // The bar ends at the engine's limit rounded up to 500 rpm.
+        let rpm_scale = crate::ui::adviser_parity::rpm_dial_scale(rpm_limit);
         Hud {
             inner: Some(Inner {
                 overlay,

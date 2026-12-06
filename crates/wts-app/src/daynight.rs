@@ -101,7 +101,8 @@ impl DayNight {
     /// truck whose head lights to read (none for a flight).
     pub fn new(vfs: &Arc<Vfs>, args: &mut Vec<String>, truck: Option<&str>) -> Result<Self> {
         let hours = take(args, "--time").map(|s| Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
-        let rate: f32 = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?.unwrap_or(0.1);
+        let rate_arg = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?;
+        let rate: f32 = rate_arg.unwrap_or(0.1);
         let headlights = flag(args, "--headlights");
         let climate = Climate::load(vfs, "default");
         if hours.is_some() && climate.is_empty() {
@@ -115,7 +116,7 @@ impl DayNight {
             vfs: Arc::clone(vfs),
             climate,
             lamps_on: lamps_on_elevation(vfs),
-            clock: hours.map(|hours| Clock { hours, rate: 0.0 }),
+            clock: hours.map(|hours| Clock { hours, rate: if rate_arg.is_some() { rate } else { 0.0 } }),
             rate,
             beams,
             headlights,
