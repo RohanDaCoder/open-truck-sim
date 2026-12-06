@@ -40,6 +40,7 @@ const uint MAT_VEG = 8u;
 const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
 const uint MAT_CABGLOW = 128u; // glow that follows the vehicle light switch (dashboard backlight)
+const uint MAT_GLOW_ON = 512u; // with MAT_CABGLOW: glows whatever the light switch says (screens, `backlight_with_lights: false`)
 const uint MAT_LAMP = 64u;
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAX_CHUNKS = 1024u;

@@ -50,6 +50,8 @@ enum Cam {
     Around([f64; 6]),
     /// Position, yaw, pitch down, field of view.
     Fixed([f64; 6]),
+    /// `--cam seat`: the driver's own view, from the truck's interior camera.
+    Seat,
 }
 
 pub(super) struct Teaser {
@@ -110,6 +112,10 @@ impl Teaser {
             match (around, fixed) {
                 (Some(a), f) if f.is_none_or(|f| a < f) => {
                     let s = take(args, "--cam").context("--cam")?;
+                    if s == "seat" {
+                        cams.push(Cam::Seat);
+                        continue;
+                    }
                     let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("--cam {s}"))?;
                     if v.len() < 4 || v.len() > 6 {
                         bail!("--cam takes dist,azimuth,height,fov[,aim_up[,aim_ahead]]");
@@ -264,9 +270,15 @@ impl Teaser {
         Some(state)
     }
 
+    /// True while the picture being taken is from the driver's seat (`--cam seat`).
+    pub(super) fn seat(&self) -> bool {
+        matches!(self.cams.get(self.cam), Some(Cam::Seat))
+    }
+
     /// The camera of the picture being taken, for a truck at `pos` turned by `rot`.
     pub(super) fn camera(&self, pos: DVec3, rot: Quat) -> Option<Camera> {
         match self.cams.get(self.cam)? {
+            Cam::Seat => None,
             Cam::Fixed(v) => Some(camera([v[0], v[1], v[2]], v[3], v[4], v[5] as f32)),
             Cam::Around([dist, azimuth, height, fov, aim_up, aim_ahead]) => {
                 let fwd = (rot * Vec3::NEG_Z).as_dvec3();
@@ -314,6 +326,6 @@ impl Teaser {
 pub(super) const HELP: &str = "\
 scripted stills with a truck from the other game (docs/teaser.md):
   --truck-from DIR --truck NAME [--truck-preset def/vehicle/truck_desktop/NAME.sii] [--paint r,g,b]
-  --stand x,z,heading | x,y,z,heading | x,z,lane   --cam dist,azimuth,height,fov[,aim_up[,aim_ahead]]
+  --stand x,z,heading | x,y,z,heading | x,z,lane   --cam dist,azimuth,height,fov[,aim_up[,aim_ahead]] | --cam seat
   --cam-abs x,y,z,yaw,pitch_down,fov   --frame WxH --ss N --settle S --steer DEG --still DIR --still-name NAME
 ";
