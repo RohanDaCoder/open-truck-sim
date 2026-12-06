@@ -1,0 +1,330 @@
+//! The GPS screen in the cab of the truck in `ots play` (docs/truck-model.md, "GPS screen").
+//!
+//! The interior's `computers.sui` names the screen's layout script (`gps_path`, `/ui/gps.sii`):
+//! a 256 by 256 window with two groups. Group 100 holds a dark background (`white.mat` in
+//! `ff191919`), a picture `bare_map.mat` over the whole window (the game's placeholder for its
+//! live map: white with a blue rim and the player arrow in the middle; the script shows its
+//! middle half, `left=0.25 right=0.75 bottom=0.25 top=0.75`), and a speed limit sign
+//! (`look_template: txt.db_navi_spd`, in `/ui/template/text.sii`). Group 200 is one black
+//! picture over everything. The truck model's screen material binds the placeholder
+//! `/vehicle/truck/share/gps.tobj` (the word "GPS"), which the game paints over.
+//!
+//! Here group 100 is painted with `cpu_ui.rs` into the texture the screen material uses, as
+//! `dash.rs` does for the dash computer. Where the script puts `bare_map.mat` we draw the road
+//! map: the same strips as the route advisor's mini-map (`ui/map.rs`, colors, zoom height and
+//! road width factor from `/def/map_data.sii`), the job's route line (`ui/route.rs`) and the
+//! player arrow (`/material/ui/map/player.mat`) in the middle, the truck's direction up.
+//!
+//! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
+//! and never draw it), that the map is top-down with the truck in the middle (the game tilts
+//! it), and the `@@clr_black@@` color name of the sign's number (taken as black).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use wts_cook::CookedTexture;
+use wts_cook::blob::path_hash;
+use wts_drive::TruckState;
+use wts_formats::vfs::Vfs;
+use wts_nav::{Graph, SECTOR_SIZE};
+use wts_render::Renderer;
+use wts_render::overlay::MapSeg;
+
+use super::cpu_ui::{self, Canvas, Ui};
+use crate::ui::map::{MapStyle, heading_up, sector_segments};
+
+/// Layout size of the screen window, design units, and the texture's size.
+const DESIGN: f32 = 256.0;
+const SIZE: usize = 256;
+/// Painting scale: canvas pixels per design unit (reduced to the texture afterwards).
+const SUPER: f32 = 2.0;
+/// Seconds between two uploads at most.
+const EVERY: f64 = 0.25;
+const LEVELS: usize = 4;
+/// The map is painted again when the truck has moved this far (m) or turned this much (rad).
+const MOVE: f64 = 1.5;
+const TURN: f32 = 0.015;
+/// Height of the player arrow, design units (the route advisor's is 41 on a map about as large).
+const ARROW: f32 = 41.0;
+/// Half width of the route line, design units (as on the route advisor's map).
+const ROUTE_HALF: f32 = 2.5;
+
+/// The layout script the truck model found.
+static FOUND: Mutex<Option<String>> = Mutex::new(None);
+
+/// The texture key the screen material uses.
+pub fn key() -> u64 {
+    path_hash("/play/truck/gps-screen")
+}
+
+pub fn enabled() -> bool {
+    std::env::var("OTS_GPS").map_or(true, |v| v.trim() != "0")
+}
+
+/// The truck model's note of its interior's `gps_path`.
+pub fn note(path: &str) {
+    *FOUND.lock().unwrap() = Some(path.trim().trim_matches('"').to_string());
+}
+
+/// What the screen shows before its first picture is ready: the script's background color.
+pub fn placeholder() -> CookedTexture {
+    cpu_ui::texture(SIZE, SIZE, [0x19u8, 0x19, 0x19, 255].repeat(SIZE * SIZE), LEVELS)
+}
+
+enum Kind {
+    /// The live map, where the script has `bare_map.mat`.
+    Map,
+    /// The speed limit sign: the template's markup with `%0` for the number.
+    Limit(String),
+    Markup(String),
+}
+
+struct Widget {
+    kind: Kind,
+    /// Left, bottom, right, top, design units, y up.
+    rect: [f32; 4],
+    layer: i32,
+}
+
+pub struct Gps {
+    ui: Ui,
+    widgets: Vec<Widget>,
+    style: MapStyle,
+    metric: bool,
+    canvas: Canvas,
+    mask: Vec<f32>,
+    /// The strips of the sectors round the truck, and which sectors those are (x0, x1, z0, z1).
+    segs: Vec<MapSeg>,
+    held: Option<[i32; 4]>,
+    pts: Vec<[f32; 2]>,
+    scratch: Vec<[f32; 2]>,
+    limit: u32,
+    /// What the last picture showed: place, heading, limit, route segment.
+    last: Option<([f64; 2], f32, u32, Option<usize>)>,
+    sent_at: f64,
+    pending: Option<std::sync::Arc<CookedTexture>>,
+    dump: Option<String>,
+}
+
+impl Gps {
+    /// `None` when the truck named no GPS screen or its script did not load.
+    pub fn new(vfs: &Vfs, metric: bool) -> Option<Gps> {
+        let path = FOUND.lock().unwrap().clone()?;
+        let script = crate::ui::Script::load(vfs, &path).ok()?;
+        let mut templates = HashMap::new();
+        for u in wts_formats::defs::units(vfs, "/ui/template/text.sii") {
+            if let Some(t) = u.get("text") {
+                let name = u.name.strip_prefix(':').and_then(|r| r.split_once(" : ")).map_or(u.name.clone(), |(_, n)| n.trim().to_string());
+                templates.insert(name, t.trim().trim_matches('"').to_string());
+            }
+        }
+        // Group 200 is the black cover: its children are left out.
+        let cover: Vec<&str> = script.elements.iter().filter(|e| e.kind == "ui::group" && e.id == 200).map(|e| e.name.as_str()).collect();
+        let widgets: Vec<Widget> = script
+            .elements
+            .iter()
+            .filter(|e| (e.kind == "ui::text_common" || e.kind == "ui::text") && !cover.contains(&e.parent.as_str()))
+            .filter_map(|e| {
+                let get = |k: &str| e.unit.get(k).map(|v| v.trim().trim_matches('"').to_string());
+                let markup = get("text").unwrap_or_default();
+                let kind = if markup.contains("bare_map.mat") {
+                    Kind::Map
+                } else if let Some(t) = get("look_template") {
+                    Kind::Limit(templates.get(&t)?.replace("@@clr_black@@", "ff000000"))
+                } else {
+                    Kind::Markup(markup)
+                };
+                Some(Widget { kind, rect: [e.coords[0], e.coords[3], e.coords[1], e.coords[2]], layer: e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0) })
+            })
+            .collect();
+        if !widgets.iter().any(|w| matches!(w.kind, Kind::Map)) {
+            return None;
+        }
+        let side = (DESIGN * SUPER) as usize;
+        Some(Gps {
+            ui: Ui::default(),
+            widgets,
+            style: MapStyle::load(vfs),
+            metric,
+            canvas: Canvas::new(side, side),
+            mask: vec![0.0; side * side],
+            segs: Vec::new(),
+            held: None,
+            pts: Vec::new(),
+            scratch: Vec::new(),
+            limit: 0,
+            last: None,
+            sent_at: f64::NEG_INFINITY,
+            pending: None,
+            dump: std::env::var("OTS_DASH_DUMP").ok(),
+        })
+    }
+
+    /// Called every frame from the play loop; paints and uploads only when the picture changed.
+    pub fn frame(&mut self, vfs: &Vfs, r: &mut Renderer, graph: &Graph, st: &TruckState, now: f64) {
+        if let Some(t) = &self.pending {
+            if r.replace_texture(key(), t) {
+                self.pending = None;
+                self.sent_at = now;
+            }
+            return;
+        }
+        if now - self.sent_at < EVERY {
+            return;
+        }
+        // Junction curves carry no limit: the last road's stays up, as on the route advisor.
+        if let Some(hit) = graph.nearest(st.position, 1.0).filter(|hit| hit.distance < 12.0) {
+            let e = &graph.edges[hit.edge as usize];
+            let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
+            if kph > 0.0 {
+                self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
+            }
+        }
+        let fwd = glam::Quat::from_array(st.orientation) * glam::Vec3::NEG_Z;
+        let turn = heading_up(fwd.x, fwd.z);
+        let mut route = None;
+        crate::ui::route::with_line(&mut |_, seg, _| route = seg);
+        let at = [st.position[0], st.position[2]];
+        if let Some((p, t, l, s)) = self.last {
+            let moved = (p[0] - at[0]).hypot(p[1] - at[1]) > MOVE;
+            let turned = (t - turn).sin().abs() > TURN || (t - turn).cos() < 0.0;
+            if !moved && !turned && l == self.limit && s == route {
+                return;
+            }
+        }
+        self.last = Some((at, turn, self.limit, route));
+        let started = std::time::Instant::now();
+        let mut rgba = self.paint(vfs, graph, at, turn);
+        if let Some(dir) = &self.dump {
+            println!("ots gps: painted in {:.2} ms, {} strips held", started.elapsed().as_secs_f64() * 1e3, self.segs.len());
+            super::dash::dump_png(dir, "gps.png", (SIZE, SIZE), &rgba);
+        }
+        super::dash::flip_rows(&mut rgba, SIZE);
+        self.pending = Some(std::sync::Arc::new(cpu_ui::texture(SIZE, SIZE, rgba, LEVELS)));
+    }
+
+    /// Keeps the strips of the sectors within `reach` metres of `at`.
+    fn hold(&mut self, graph: &Graph, at: [f64; 2], reach: f64) {
+        let cell = |v: f64| (v / SECTOR_SIZE).floor() as i32;
+        let want = [cell(at[0] - reach), cell(at[0] + reach), cell(at[1] - reach), cell(at[1] + reach)];
+        if self.held == Some(want) {
+            return;
+        }
+        self.held = Some(want);
+        self.segs.clear();
+        for (si, s) in graph.sectors.iter().enumerate() {
+            if s.x >= want[0] && s.x <= want[1] && s.z >= want[2] && s.z <= want[3] {
+                sector_segments(graph, si, &self.style, &mut self.segs, &mut self.pts, &mut self.scratch);
+            }
+        }
+    }
+
+    fn paint(&mut self, vfs: &Vfs, graph: &Graph, at: [f64; 2], turn: f32) -> Vec<u8> {
+        self.canvas.clear([0, 0, 0, 255]);
+        let mut order: Vec<usize> = (0..self.widgets.len()).collect();
+        order.sort_by_key(|&i| self.widgets[i].layer);
+        for i in order {
+            let r = self.widgets[i].rect;
+            let rect = [r[0] * SUPER, (DESIGN - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
+            match &self.widgets[i].kind {
+                Kind::Map => self.map(vfs, graph, rect, at, turn),
+                Kind::Limit(tpl) if self.limit > 0 => {
+                    let src = tpl.replace("%0", &self.limit.to_string());
+                    self.ui.markup(vfs, &mut self.canvas, &src, rect, SUPER);
+                }
+                Kind::Limit(_) => {}
+                Kind::Markup(src) => self.ui.markup(vfs, &mut self.canvas, src, rect, SUPER),
+            }
+        }
+        self.canvas.reduce(SIZE, SIZE)
+    }
+
+    /// The road map in `rect` (canvas pixels: x, y, width, height), the truck in the middle
+    /// and its direction up.
+    fn map(&mut self, vfs: &Vfs, graph: &Graph, rect: [f32; 4], at: [f64; 2], turn: f32) {
+        // As the route advisor's close zoom: the game's camera height, half of it across.
+        let across = self.style.uplift[2] * 0.5;
+        let zoom = rect[2] / across;
+        let reach = f64::from(rect[2].hypot(rect[3]) * 0.5 / zoom) + 60.0;
+        self.hold(graph, at, reach);
+        let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+        let center = [at[0] as f32, at[1] as f32];
+        let (cos, sin) = (turn.cos(), turn.sin());
+        let to_px = |p: [f32; 2]| {
+            let (dx, dy) = ((p[0] - center[0]) * zoom, (p[1] - center[1]) * zoom);
+            [origin[0] + dx * cos - dy * sin, origin[1] + dx * sin + dy * cos]
+        };
+        let width_scale = self.style.road_factor[2];
+        let w = self.canvas.w;
+        self.mask.fill(0.0);
+        for s in &self.segs {
+            line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), (s.half_width * width_scale * zoom).max(SUPER));
+        }
+        self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
+        // The job's route from the truck on.
+        let mask = &mut self.mask;
+        let mut drawn = false;
+        crate::ui::route::with_line(&mut |pts, seg, _| {
+            let Some(seg) = seg.filter(|_| pts.len() >= 2) else { return };
+            mask.fill(0.0);
+            drawn = true;
+            let mut a = to_px(pts[seg.min(pts.len() - 2)]);
+            for p in &pts[seg.min(pts.len() - 2) + 1..] {
+                let b = to_px(*p);
+                line(mask, w, rect, a, b, ROUTE_HALF * SUPER);
+                a = b;
+            }
+        });
+        if drawn {
+            let c = crate::ui::route::COLOR;
+            self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
+        }
+        if let Some(i) = self.ui.pic(vfs, "/material/ui/map/player.mat") {
+            let pic = self.ui.pic_ref(i);
+            let h = ARROW * SUPER;
+            let wd = h * pic.w as f32 / pic.h.max(1) as f32;
+            self.canvas.pic(pic, [origin[0] - wd * 0.5, origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
+        }
+    }
+}
+
+/// Adds the coverage of a round-ended line `a`..`b`, `half` pixels to each side, to `mask`
+/// (`w` pixels wide), inside `rect`. Where lines overlap the larger coverage stays.
+fn line(mask: &mut [f32], w: usize, rect: [f32; 4], a: [f32; 2], b: [f32; 2], half: f32) {
+    let pad = half + 1.0;
+    let x0 = (a[0].min(b[0]) - pad).max(rect[0]).floor();
+    let x1 = (a[0].max(b[0]) + pad).min(rect[0] + rect[2]).ceil();
+    let y0 = (a[1].min(b[1]) - pad).max(rect[1]).floor();
+    let y1 = (a[1].max(b[1]) + pad).min(rect[1] + rect[3]).ceil();
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = (dx * dx + dy * dy).max(1e-9);
+    for y in y0 as usize..y1 as usize {
+        for x in x0 as usize..x1 as usize {
+            let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
+            let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+            let d = (px - dx * t).hypot(py - dy * t);
+            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            let m = &mut mask[y * w + x];
+            if cov > *m {
+                *m = cov;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line;
+
+    #[test]
+    fn a_line_covers_its_width_and_stays_inside_the_rectangle() {
+        let mut mask = vec![0.0f32; 32 * 32];
+        line(&mut mask, 32, [0.0, 0.0, 16.0, 32.0], [-10.0, 10.5], [40.0, 10.5], 2.0);
+        assert_eq!(mask[10 * 32 + 5], 1.0);
+        assert_eq!(mask[14 * 32 + 5], 0.0);
+        assert_eq!(mask[10 * 32 + 20], 0.0, "outside the rectangle");
+    }
+}

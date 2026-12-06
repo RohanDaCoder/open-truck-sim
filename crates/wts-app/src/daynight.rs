@@ -184,6 +184,8 @@ impl DayNight {
             let s = self.climate.sky_at(13.0, 0.165);
             let sky = self.sky_cache.resolve(&self.vfs, r, &s);
             r.set_sky(sky);
+            // The fixed frame's exposure bounds and saturation come from the file's 1:00 pm too (meter.rs).
+            r.set_fixed_grade(Some(Daylight::at(&self.climate, 13.0, self.lamps_on).grade));
         }
         let mut lights = [SpotLight::default(); 2];
         if let (true, Some(b), Some((pos, rot))) = (self.headlights, &self.beams, truck) {

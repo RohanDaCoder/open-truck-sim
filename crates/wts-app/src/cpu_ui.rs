@@ -127,6 +127,17 @@ impl Canvas {
         *d = [rgb[0] * a + d[0] * k, rgb[1] * a + d[1] * k, rgb[2] * a + d[2] * k, a + d[3] * k];
     }
 
+    /// Lays a flat color over the canvas through a coverage mask (one value per pixel).
+    pub fn mask(&mut self, mask: &[f32], rgb: [u8; 3]) {
+        let c = [f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0];
+        for (d, &a) in self.px.iter_mut().zip(mask) {
+            if a > 0.0 {
+                let k = 1.0 - a;
+                *d = [c[0] * a + d[0] * k, c[1] * a + d[1] * k, c[2] * a + d[2] * k, a + d[3] * k];
+            }
+        }
+    }
+
     /// Draws `pic` (cropped to `uv`, left, top, right, bottom as fractions) into the rectangle
     /// `rect` (x, y, width, height), bilinear, multiplied by `tint`.
     pub fn pic(&mut self, pic: &Pic, rect: [f32; 4], uv: [f32; 4], tint: [u8; 4]) {

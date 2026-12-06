@@ -189,6 +189,28 @@ pub struct Daylight {
     pub stars: f32,
     /// Added to the ambient light on surfaces at night, in place of street lamp pools.
     pub lamp_fill: [f32; 3],
+    pub grade: Grade,
+}
+
+/// What the climate file says about exposure and colour after the light is worked out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grade {
+    /// Lowest and highest exposure the picture may settle at: `min_scale` and `max_scale`
+    /// times `target_gray`.
+    pub bounds: [f32; 2],
+    /// How far the meter moves the exposure: 1 by day, 0 once it is dark (the night value is fitted).
+    pub weight: f32,
+    /// `bright_adaptation_speed`, `dark_adaptation_speed`.
+    pub adapt: [f32; 2],
+    /// `color_saturation`.
+    pub saturation: f32,
+}
+
+impl Default for Grade {
+    /// No meter, colours as they are.
+    fn default() -> Self {
+        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0 }
+    }
 }
 
 impl Daylight {
@@ -222,7 +244,8 @@ impl Daylight {
         let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
-        let natural = adapted * mix1("target_gray").max(0.01);
+        let gray = mix1("target_gray").max(0.01);
+        let natural = adapted * gray;
         let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
@@ -245,6 +268,12 @@ impl Daylight {
             sky_top,
             lamp_fill,
             stars,
+            grade: Grade {
+                bounds: [lo * gray, hi * gray],
+                weight: if hi > lo { 1.0 - dark } else { 0.0 },
+                adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
+                saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
+            },
         }
     }
 }

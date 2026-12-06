@@ -300,6 +300,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         {
             super::dash::note(p, u.get("dashboard_drawable_size"));
         }
+        if let Some((_, u)) = set.units.get("interior")
+            && let Some(p) = u.get("gps_path")
+        {
+            super::gps::note(p); // GPS screen hook (gps.rs)
+        }
     }
     paint = extra.paint.unwrap_or(paint);
     if extra.paint.is_none() && extra.first.is_empty() {
@@ -588,7 +593,8 @@ impl Materials {
         // game paints its live UI over. Until that UI is drawn they are dark screens (docs/truck-model.md).
         let screen = info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj") || t.ends_with("/truck/share/gps.tobj"));
         let dash = screen && !foreign && super::dash::enabled() && info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj"));
-        let tint = if dash { [1.0; 3] } else if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        let gps = screen && !foreign && super::gps::enabled() && info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/gps.tobj"));
+        let tint = if dash || gps { [1.0; 3] } else if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
         // What the effect needs beyond `dif.spec` (docs/materials.md sections 3.4, 4.7, 4.17,
         // 4.18 and 4.19; names and attributes from SCS Blender Tools `eut2/*/__init__.py`
         // and the SCS modding wiki's "Supported shaders" page).
@@ -673,6 +679,7 @@ impl Materials {
             // Plate pictures and the dash screen are made here, not read (plates.rs, dash.rs).
             Some(side) => Ok(super::plates::texture(vfs, side.starts_with("front"))),
             None if t.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() && !foreign => Ok(super::dash::placeholder()),
+            None if t.ends_with("/truck/share/gps.tobj") && super::gps::enabled() && !foreign => Ok(super::gps::placeholder()),
             None => texture(vfs, t),
         });
         let mut textures: HashMap<&str, SharedTexture> = HashMap::new();
@@ -681,7 +688,7 @@ impl Materials {
             match t {
                 Ok(t) => {
                     texture_bytes += t.bytes();
-                    let key = if foreign { path_hash(&format!("/play/other-game{path}")) } else if path.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() { super::dash::key() } else { path_hash(path) };
+                    let key = if foreign { path_hash(&format!("/play/other-game{path}")) } else if path.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() { super::dash::key() } else if path.ends_with("/truck/share/gps.tobj") && super::gps::enabled() { super::gps::key() } else { path_hash(path) };
                     textures.insert(path, SharedTexture { key, tex: Arc::new(t) });
                 }
                 Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
