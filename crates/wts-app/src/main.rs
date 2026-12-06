@@ -253,6 +253,8 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     }
                     ItemData::Model(m) => println!("model {} look {} variant {} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
                     ItemData::Terrain(t) => {
+                        let e = item.data.node_uids().get(1).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                        println!("  terrain end {:.1} {:.1} {:.1} offsets {:.2} {:.2} {:.2} | {:.2} {:.2} {:.2}", e[0], e[1], e[2], t.node0_offset.x, t.node0_offset.y, t.node0_offset.z, t.node1_offset.x, t.node1_offset.y, t.node1_offset.z);
                         println!("terrain at {:.1} {:.1} {:.1} len {:.1} seed {} spheres {} flags {:#x}", p[0], p[1], p[2], t.length, t.random_seed, t.vegetation_spheres.len(), item.header.flags);
                         for (name, s, q) in [("right", &t.right, &t.right_terrain), ("left", &t.left, &t.left_terrain)] {
                             let mut vals = q.quads.clone();
@@ -291,7 +293,28 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags)).collect::<Vec<_>>().join(" | ")),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
-                    ItemData::Road(r) => println!("road {} at {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x} material {}", r.road_look, p[0], p[1], p[2], r.length, r.road_flags, item.header.flags, r.road_material),
+                    ItemData::Road(r) => println!(
+                        "road {} at {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x} material {} | uid {:016x} template variants {} / {} looks {} / {} heights {} / {} edges {} {} {} {}",
+                        r.road_look,
+                        p[0],
+                        p[1],
+                        p[2],
+                        r.length,
+                        r.road_flags,
+                        item.header.flags,
+                        r.road_material,
+                        item.header.uid,
+                        r.right_template_variant,
+                        r.left_template_variant,
+                        r.right_template_look,
+                        r.left_template_look,
+                        r.right_road_height.to_f64(),
+                        r.left_road_height.to_f64(),
+                        r.right_edge_right,
+                        r.right_edge_left,
+                        r.left_edge_right,
+                        r.left_edge_left
+                    ),
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }

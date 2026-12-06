@@ -320,6 +320,73 @@ pub(crate) enum Side {
 /// road wins the depth test and the strip still meets its own road's edge.
 pub(crate) const GROUND_DROP: f64 = 0.03;
 
+/// Road centre line samples on a 32 m grid, for [`RoadIndex::press`].
+#[derive(Default)]
+pub(crate) struct RoadIndex {
+    /// Cell -> (x, z, surface height, half width) of each sample in it.
+    cells: HashMap<(i32, i32), Vec<[f64; 4]>>,
+}
+
+impl RoadIndex {
+    const CELL: f64 = 32.0;
+    /// Ground this far past a road's edge is still pressed: a ground triangle
+    /// that crosses the road has a corner within this distance.
+    const REACH: f64 = 24.0;
+    /// Ground higher than this above the road is a bank or a cliff and stays.
+    const BAND: f64 = 1.5;
+
+    /// Adds a road's centre line, sampled about every 4 m.
+    pub(crate) fn add(&mut self, a: &Node, b: &Node, length: f64, half: f64) {
+        let n = (length / 4.0).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let (p, _) = hermite(a, b, i as f64 / n as f64);
+            let cell = ((p.x / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32);
+            self.cells.entry(cell).or_default().push([p.x, p.z, p.y, half]);
+        }
+    }
+
+    /// Height to press a ground point at `w` down to, when it lies beside or
+    /// on a road and up to [`BAND`](Self::BAND) above that road's surface.
+    fn limit(&self, w: DVec3) -> Option<f64> {
+        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let mut best: Option<f64> = None;
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                let Some(v) = self.cells.get(&(cx + dx, cz + dz)) else { continue };
+                for s in v {
+                    let d2 = (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2);
+                    let reach = s[3] + Self::REACH;
+                    let top = s[2] - GROUND_DROP;
+                    if d2 < reach * reach && w.y > top && w.y < top + Self::BAND {
+                        best = Some(best.map_or(top, |b| b.min(top)));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Presses the ground of a terrain item or patch under nearby roads. Our
+    /// own rule, not a game rule: stock shows the road where our build of a
+    /// terrain item's far columns comes out a few decimetres above it (the
+    /// rest area on CA-190 at -95630, 3833), and what makes the stock ground
+    /// lower there is not known. Ground more than 1.5 m above the road stays.
+    pub(crate) fn press(&self, mesh: &mut Built) {
+        if self.cells.is_empty() {
+            return;
+        }
+        let anchor = mesh.anchor;
+        for b in mesh.batches.values_mut() {
+            for p in &mut b.pos {
+                let w = anchor + DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+                if let Some(y) = self.limit(w) {
+                    p[1] = (y - anchor.y) as f32;
+                }
+            }
+        }
+    }
+}
+
 /// The ground stand-in pieces of road templates and road edges. Their material
 /// samples `ter_trans_placeholder.tobj` (a flat green texture); the game draws
 /// them with the ground next to the road. Source: the texture's name and the
@@ -860,7 +927,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
     };
     clock.mark(&mut stage_ms, "templates");
-    let road_builds: Vec<Option<(Built, Built)>> = {
+    let road_builds: Vec<Option<(Built, Built, f32)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
@@ -897,7 +964,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
-            Some((out, side_terrain))
+            Some((out, side_terrain, half[0].max(half[1])))
         })
     };
     clock.mark(&mut stage_ms, "roads");
@@ -921,6 +988,17 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             patch(p, n, &mats, &mut out);
             out
         }));
+        // Roads win over the ground of terrain items and patches (see `RoadIndex::press`).
+        let mut index = RoadIndex::default();
+        for ((_, a, b, _), built) in roads.iter().zip(&road_builds) {
+            if let Some((.., half)) = built {
+                let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
+                index.add(a, b, dpos(a).distance(dpos(b)), half);
+            }
+        }
+        for mesh in &mut v {
+            index.press(mesh);
+        }
         v
     };
     clock.mark(&mut stage_ms, "terrain");
@@ -940,7 +1018,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let builds: Vec<Built> = road_builds
         .into_iter()
         .flatten()
-        .flat_map(|(r, t)| [(r, "road"), (t, "roadside")])
+        .flat_map(|(r, t, _)| [(r, "road"), (t, "roadside")])
         .chain(terrain_builds.into_iter().map(|b| (b, "terrain")))
         .chain(item_builds.into_iter().map(|b| (b, "items")))
         .chain(sidewalk_builds.into_iter().map(|b| (b, "sidewalk")))
