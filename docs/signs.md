@@ -53,8 +53,8 @@ baseline: the small capitals of `N<sub scale=0.8>ORTH</sub>`), `<sup scale=S>` (
 tops kept level). They nest (`<sub scale=0.9><sup scale=0.75>EXIT</sup></sub>`). `\r` is dropped.
 Texts of the form `@@fp_ca_diesel@@` are fuel prices (`fp`, state, grade). Regular is the
 state's `petrol_price` and diesel its `fuel_price` in `def/country.sii`, times 3.7854118 litres a
-gallon, cut to whole cents. No definition gives plus or premium, so those two lines are left
-empty.
+gallon, shown as the nearest price ending in nine tenths of a cent without that last digit.
+Plus and premium are 1.093 and 1.214 times regular (fitted, see the third parity pass).
 
 ### Drawing
 
@@ -142,9 +142,8 @@ In the cab picture of the drive check (`run/coord-shots/interior.png`):
 1. Letter weight. Our text is thinner than stock on every board. The cut is at 0.5 of the field;
    stock may cut lower or widen with distance. Needs a close stock picture of one line.
 2. The back of side boards draws green (above).
-3. Plus and premium fuel prices: no definition holds them. Stock ratios to regular at Barstow
-   were 1.093 and 1.215 in one picture; one picture is not enough to use them.
-4. Diesel is one cent over stock: the rounding rule is a guess.
+3. Plus and premium fuel prices: done in the third pass (factors fitted on three states).
+4. Diesel one cent over stock: done in the third pass (rounding rule from the state files).
 5. The numbering of the three align values (1, 2, 3) is a guess that fits the boards seen.
 6. Not built: the older `boards` kind of sign (road and city names; none within 4 km of the
    start), board swap offsets, override numbers 100, 102 and 104, hiding areas by model variant,
@@ -214,7 +213,7 @@ the effect says `nocull` (docs/materials.md), so a green face 5 mm from the gray
 through or fight with it. A general fix is back-face culling per material in the renderer, which
 is outside the sign code.
 
-### The bright green ground under signs: cause found, not fixed
+### The bright green ground under signs: cause (fixed in the third pass, below)
 
 `ots pick` on the green ground at the foot of the Barstow green board names a piece of the
 junction prefab's model with the material `/automat/90/903d975982b76827.mat`
@@ -285,3 +284,81 @@ chase picture is `<id>.play.png` next to the parity pictures. All four runs end 
 - `green390_back`: the lane heads away from the board, so this picture does not show the back.
   The TO / NORTH / 15 plates at right are drawn; bright green strip under the fence at right.
   A play picture of a board's back is still owed (`--at` takes no heading).
+
+## Third parity pass (2026-12-06, branch `claude/ots-signs3`)
+
+Spots: `bench/sign-spots3.json`. Pictures: `A:/dev/wts-parity/signs3` (`<id>.game.png`,
+`<id>.ours.png`, `<id>.side.png`; previews under `preview/`, ours before the fixes under `before/`).
+
+### 1. Green ground under signs: fixed
+
+The green pieces are in two kinds of model: the prefab's own model and the corner models placed
+at its nodes (the strip along the right kerb at `green390` is a corner model). Both now leave
+their stand-in pieces out of the placed model (`ModelWant::ground_swap`) and
+`sidewalk::stand_in_ground` draws the same triangles as ground: each takes the ground material
+of the nearest prefab node that has a painted grid, with ground texture coordinates. A node
+without a grid lists one material (token `0`) that is not its ground; it is skipped (it drew dry
+grass at the board's foot in the first try). A prefab none of whose nodes is painted keeps the
+green pieces: there is no ground to take. Which node's ground the game takes is our guess.
+`BUILDER_VERSION` went from 17 to 20 so cached sectors are rebuilt.
+
+`green390`, stock against ours after the change:
+- Foot of the board (left of centre): pale sand in both. Before: flat bright green.
+- Right kerb, lower right: pink gravel with a dark seam where two ground materials meet. The
+  stock frame has the route map over that corner, so this strip is not compared. Before: green.
+- Unchanged from pass 2: whites brighter and green lighter on the board, guard rail and road
+  marks as before.
+
+### 2. Board backs: none blank
+
+- `green320_back`: the back of the 320x150 board is plain gray in both pictures (stock upper
+  left next to the traffic light, ours left of centre). The two cameras differ by about 20 m
+  sideways at this spot; the board is still in both frames.
+- `blue270_back`: the stock truck came to rest 1 m behind the board: the back is a plain
+  blue-gray sheet with three ribs on two wooden posts. Our frame at that pose is inside a bush,
+  so ours is a free camera 5 m behind the same board (`preview/aron_and_blueback.ours.jpg`,
+  right half): plain gray-blue sheet, posts thin and near black where stock's are thick brown wood.
+- `green390_back` (pass 2): gray in both.
+No board checked shows a printed face or a blank hole from behind.
+
+### 3. Price totems: prices fixed, Vortex digits hidden by the model's glass (renderer)
+
+Prices. The state files give each price per litre and, in a comment, the gallon price to a
+tenth of a cent with the nearest price ending in nine tenths in brackets (`8.212 [8.209]`,
+`6.234 [6.239]`). The board shows the bracket price without its last digit. Plus and premium
+are not in any definition; they follow regular by a fixed factor. Read off stock boards:
+
+| State (totem, spot) | Regular | Plus | Premium | Diesel |
+|---|---|---|---|---|
+| California (Vortex, `totem2`) | 6.01 | 6.57 | 7.30 | 8.20 |
+| Colorado (NAF at Barstow, `totem_co`) | 4.30 | 4.70 | 5.22 | 5.86 |
+| Arizona (Vortex at Kingman, `totem_az`) | 4.57 | 5.00 | 5.55 | 6.23 |
+
+Any plus factor from 1.0928 to 1.0941 and any premium factor from 1.2137 to 1.2151 gives all
+six middle prices; we use 1.093 and 1.214. Diesel is about 1.36 times regular in all three
+states, so a rule that mixes regular and diesel fits as well; a state where that ratio differs
+would tell them apart. `signs::tests::fuel_prices_match_the_stock_boards` holds the table.
+
+`totem_co` after: ours reads 4.30, 4.70, 5.22, 5.86, the same as stock, with the small mark
+after each price. Differences left at that spot: two bright blue strips on the ground left and
+right of the totem in ours (another stand-in, not a sign; stock has sand there).
+
+Vortex totems (`totem2`, `totem_az`): ours shows four black boxes with no digits; stock shows
+white digits in them. The digits are there (`ots pick` names the font quad 5 mm in front of the
+pane; `preview/vortex_close.pair.jpg` shows the pane as its own material over the boxes). The
+pane is the model's `eut2.glass` piece. World glass is not drawn as glass: `effect_kind` in
+`crates/wts-render/src/scene.rs` has no glass case (it falls to `FX_DIF`) and `assemble` writes
+`k: [s.kind, 0, 0, 0]`, so the pane is a dark blended texture drawn over the text. Only truck
+models pack glass (`crates/wts-app/src/truck_model.rs`, `pack_env` with `glass_tint_color` and
+`glass_tint_opacity`). This material has tint 0.89 and opacity 0, which the glass shader would
+draw 11 % opaque. Not changed here (renderer file). The NAF and Aron totems have no pane and
+show their digits.
+
+### 4. The 13 partly drawn sign items within 4000 m of Barstow: 0 left
+
+All 13 were price totems. 11 lacked only the plus and premium lines. The two Aron totems also
+name areas `ml7` to `ml10`, which the model does not have (its locators stop at `ml6`), so
+nothing can be drawn there; `ots probe signs` lists them and counts the sign as whole.
+`ots probe signs -95800 12500 4000`: fully 1610, partly 0, not at all 0 (before: 1597 / 13 / 0
+of 1610; the count was 1612 in pass 1). No stock picture of an Aron totem: both poses tried
+ended behind trees. Ours: `preview/aron_and_blueback.ours.jpg`, left half, four price lines.
