@@ -112,3 +112,7 @@ The audio thread during the same run (WASAPI shared mode, 48,000 Hz, 480 frames 
   The mixer needs a filter per voice or per bus to do it properly.
 - Sounds are not placed in 3D: everything plays centered.
 - The real horn sample is looped whole; if it was not made to loop, the seam will click.
+
+A second run after merging main the same day also printed `PLAY PASS` and `SOUND PASS`:
+60.01 s, peak 0.345, RMS 0.095, 0 clipped, 0 gaps, pitch errors 0.68 (engine speed moving),
+0.08, 0.05, 0.01 and 0.01 Hz; 6,720 callbacks, mean 45.0 µs, worst 575.0 µs, 0 underruns.
