@@ -473,3 +473,6 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2drive4: two hours went to a Roma and Paris stall that main already had. Fix: when a drive that passed before fails, run it on main's own binary first, before reading the branch diff.
 - 2026-12-06 ets2drive4: the Duisburg wall was found by printing every field of the map item at the stall point; `height_offsets` was parsed and never used. Fix: when geometry sits wrong, list the item's unread fields before looking at physics.
 - 2026-12-06 ets2drive4: queued ten GPU jobs at once. Fix: two at a time (now a rule in AGENTS.md).
+- 2026-12-06 meshattrs: the first version gave every curve model and road template the extra streams; roads drew house textures and the vertex array grew 2 GiB. Fix: after a vertex-layout change, read the memory report and one road picture before the full picture set.
+- 2026-12-06 meshattrs: the defect row named `Built::cook`, but the houses are bend recipes (`bent.rs`), found only after reading three files. Fix: run `ots pick` on the faulty pixel first; "generated mesh" plus the effect name says which path built it.
+- 2026-12-06 meshattrs: bumping the sector package version makes every run rewrite the shared sector cache. Fix: pass `--sector-cache` with your own folder from the first run of such a branch.
