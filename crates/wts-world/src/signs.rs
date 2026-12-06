@@ -153,6 +153,8 @@ struct Db {
     /// `def/world/sign_stand*.sii` and `sign_board_model*.sii`.
     stands: BTreeMap<String, Unit>,
     board_models: BTreeMap<String, Unit>,
+    /// Lower-case state code to (petrol, diesel) dollars per litre, from `def/country.sii`.
+    fuel: HashMap<String, (f32, f32)>,
     area_sizes: HashMap<String, [f32; 2]>,
     template: Memo<Template>,
     board: Memo<Board>,
@@ -174,6 +176,10 @@ fn db(vfs: &Vfs) -> &'static Db {
             boards: wts_formats::defs::definitions(vfs, "def/sign", "boards"),
             stands: wts_formats::defs::definitions(vfs, "def/world", "sign_stand"),
             board_models: wts_formats::defs::definitions(vfs, "def/world", "sign_board_model"),
+            fuel: wts_formats::defs::units(vfs, "def/country.sii")
+                .iter()
+                .filter_map(|u| Some((u.get("country_code")?.to_ascii_lowercase(), (num(u.get("petrol_price")?)?, num(u.get("fuel_price")?)?))))
+                .collect(),
             area_sizes,
             template: Mutex::default(),
             board: Mutex::default(),
@@ -537,11 +543,22 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
             };
             // The line box (`vert_span`) is `font_size` metres tall.
             let m = size / f.span;
-            // `@@name@@` is filled in by the running game (fuel prices); there is nothing to print.
-            if text.contains("@@") {
-                out.problems.push(format!("text {text:?} is filled in by the game at run time"));
-                return;
-            }
+            // `@@name@@` is filled in by the running game. Fuel prices we can fill in too.
+            let filled;
+            let text = if text.contains("@@") {
+                match fuel_price(d, text) {
+                    Some(p) => {
+                        filled = p;
+                        &filled
+                    }
+                    None => {
+                        out.problems.push(format!("text {text:?} is filled in by the game at run time"));
+                        return;
+                    }
+                }
+            } else {
+                text
+            };
             let (lines, missing) = marked_up(text, &f);
             let step = size * (1.0 + line_spacing);
             let block = size + step * (lines.len() as f32 - 1.0);
@@ -584,6 +601,25 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
     if out.quads.len() > before {
         out.drawn += 1;
     }
+}
+
+/// US gallon in litres.
+const GALLON: f32 = 3.785_411_8;
+
+/// The price a gas station board shows for `@@fp_<state>_<grade>@@`: dollars per gallon, cut
+/// to cents. The state's `country_data` holds `petrol_price` (regular) and `fuel_price`
+/// (diesel) per litre; the comments in those files give the same gallon figures. The stock
+/// board at Barstow reads 6.01 and 8.2x from 1.58979 and 2.16938. The two middle grades
+/// (`plus`, `premium`) have no number in the definitions and are left out.
+fn fuel_price(d: &Db, text: &str) -> Option<String> {
+    let mut p = text.trim().strip_prefix("@@fp_")?.strip_suffix("@@")?.split('_');
+    let (petrol, diesel) = *d.fuel.get(p.next()?)?;
+    let litre = match p.next()? {
+        "regular" => petrol,
+        "diesel" => diesel,
+        _ => return None,
+    };
+    Some(format!("{:.2}", (litre * GALLON * 100.0).floor() / 100.0))
 }
 
 /// Splits sign text into lines of glyphs, each with its shift down from the line top (page
