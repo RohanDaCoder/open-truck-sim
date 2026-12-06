@@ -180,6 +180,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
             }
         }
+        "cab" => fly::play::cab_anim::probe(&Vfs::open(&c.game)?, &args)?,
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).
             let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
