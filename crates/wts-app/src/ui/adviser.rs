@@ -163,6 +163,8 @@ impl Adviser {
     }
 
     /// Sets the clock the panel shows: minutes of game time since Monday 0:00.
+    /// For the day and night work to call once it is merged.
+    #[allow(dead_code)]
     pub fn set_clock(&mut self, minutes: f64) {
         self.clock_min = minutes;
     }

@@ -705,16 +705,6 @@ pub struct Element {
     pub unit: Unit,
 }
 
-impl Element {
-    /// The rectangle in window pixels (x, y, width, height). `u` is pixels
-    /// per design unit; `shift` moves it in pixels (a widget anchored to the
-    /// right edge of a window wider or narrower than 16:10).
-    pub fn rect(&self, u: f32, window_h: f32, shift: f32) -> [f32; 4] {
-        let [l, r, t, b] = self.coords;
-        [l * u + shift, window_h - t * u, (r - l) * u, (t - b) * u]
-    }
-}
-
 /// The units of one `/ui/*.sii` layout script, in file order.
 pub struct Script {
     pub elements: Vec<Element>,
@@ -743,10 +733,6 @@ impl Script {
 
     pub fn by_id(&self, id: i32) -> Option<&Element> {
         self.elements.iter().find(|e| e.id == id && id != 0)
-    }
-
-    pub fn by_name(&self, suffix: &str) -> Option<&Element> {
-        self.elements.iter().find(|e| e.name.ends_with(suffix))
     }
 
     /// True when `e` is `ancestor` or sits under it.
