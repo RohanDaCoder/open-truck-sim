@@ -71,8 +71,11 @@ within 4% of the measured ones, and at 11:00 pm the ambient color matches.
    range together. Lumens and lux turn into scene units through one fitted factor (0.06). With
    it the lit road measures sRGB (51, 43, 24) against stock (53, 42, 18). No light casts a
    shadow, so lamps light the far side of walls and the inside of tree crowns. Model variants
-   are ignored, so a light on a hidden part still shines. Lamp light is faded out within 8.5 ft
-   of the camera to keep it off the cab interior. A lamp head still glows in the surfaces
+   are ignored, so a light on a hidden part still shines. The directed part of lamp light is
+   faded out within 8.5 ft of the camera to keep hard light off the cab interior. Since
+   2026-12-06 the lamp's `ambient_color` is not faded, and 0.3 of the lamp's light reaches
+   surfaces that near with no direction (`CAB_FILL` in `draw.frag`, fitted to the stock
+   10:00 pm seat picture: dashboard top sRGB 21, 19, 15 against stock 14, 13, 10). A lamp head still glows in the surfaces
    within 1 ft to 3 ft of the light, at about a quarter of the first strength now that the flare is drawn over it. A small flat warm fill
    (stock lamp color times 0.015) stays in the ambient light. `fly` has no map lights.
 7. **Glow.** Materials whose effect has `.lum`, or starts with `eut2.building`, add their own

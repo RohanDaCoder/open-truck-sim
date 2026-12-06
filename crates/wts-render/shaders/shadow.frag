@@ -6,6 +6,8 @@ layout(location = 3) flat in uint i_mat;
 
 void main() {
     Material M = mats[i_mat & ~HAS_EXTRAS];
+    // What is printed on a sign board lies a few millimetres over the panel and casts no shadow.
+    if (M.k.x == FX_SIGN || M.k.x == FX_MSDF) discard;
     if ((M.m.y & MAT_CUTOUT) != 0u && M.m.x != 0xFFFFFFFFu) {
         if (texture(sampler2D(textures[nonuniformEXT(M.m.x)], samp), i_uv).a < 0.05) discard;
     }

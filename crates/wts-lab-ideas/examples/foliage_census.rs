@@ -526,7 +526,7 @@ fn mip_alpha(format: Format, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>>
                 }
             }
         }
-        Format::Bc4 | Format::Bc5 | Format::Rg16 => return None,
+        Format::Bc4 | Format::Bc5 | Format::Rg16 | Format::Rgb9e5 => return None,
     }
     Some(out)
 }

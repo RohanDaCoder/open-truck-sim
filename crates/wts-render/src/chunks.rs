@@ -78,6 +78,12 @@ impl Ranges {
         }
     }
 
+    /// True when elements `start..start + n` are all free.
+    pub fn is_free(&self, start: u32, n: u32) -> bool {
+        let i = self.free.partition_point(|&(s, _)| s <= start);
+        i > 0 && u64::from(self.free[i - 1].0) + u64::from(self.free[i - 1].1) >= u64::from(start) + u64::from(n)
+    }
+
     pub fn used(&self) -> u32 {
         self.cap - self.free.iter().map(|f| f.1).sum::<u32>()
     }
@@ -209,5 +215,17 @@ mod tests {
         assert_eq!(r.alloc(0), Some(0));
         r.grow(8);
         assert_eq!(r.alloc(8), Some(0));
+    }
+
+    #[test]
+    fn is_free_covers_whole_spans_only() {
+        let mut r = Ranges::new(100);
+        let a = r.alloc(30).unwrap();
+        assert_eq!(r.alloc_back(10), Some(90));
+        // Free: 30..90.
+        assert!(r.is_free(30, 60) && r.is_free(40, 10) && r.is_free(89, 1));
+        assert!(!r.is_free(29, 2) && !r.is_free(80, 11) && !r.is_free(0, 1) && !r.is_free(95, 1));
+        r.free(a, 30);
+        assert!(r.is_free(0, 90) && !r.is_free(0, 91));
     }
 }

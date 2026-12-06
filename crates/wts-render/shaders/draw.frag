@@ -55,6 +55,8 @@ const float GLOW_CAB = 1.0;
 const float GLOW_CAB_LUM = 0.35;
 // How much brighter than the ground under it a lamp head shines (fitted; the flare is drawn over it).
 const float LAMP_HEAD = 8.0;
+// Share of a street lamp's light that fills the cab from the seat (fitted, see the map lights loop).
+const float CAB_FILL = 0.3;
 
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
@@ -98,6 +100,21 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         // The occlusion also scales the reflection (docs/materials.md section 4.17).
         env_strength = tex(M.m.z, i_uv12.xy).r;
         c.rgb *= env_strength;
+    } else if (kind == FX_MSDF) {
+        // Sign text: the font page is a multi-channel signed distance field (the effect is
+        // named `ui.font.msdf`). Coverage is the median channel against one half, scaled by
+        // how many screen pixels the field's range spans (Chlumsky, "Shape Decomposition for
+        // Multi-channel Distance Fields", 2015). The colour is the text colour alone.
+        float sd = max(min(base.r, base.g), min(max(base.r, base.g), base.b));
+        vec2 texels = vec2(textureSize(sampler2D(textures[nonuniformEXT(M.m.x)], samp), 0));
+        float px = max(0.5 * dot(M.spec.a / texels, 1.0 / max(fwidth(i_uv), vec2(1e-6))), 1.0);
+        c = vec4(M.tint.rgb, clamp((sd - 0.5) * px + 0.5, 0.0, 1.0));
+        base_a = 0.0;
+        return c;
+    } else if (kind == FX_SIGN) {
+        // Sign images and frames: texture times colour, alpha as stored.
+        base_a = 0.0;
+        return c;
     } else if (kind == FX_GLASS) {
         // Glass has no base colour: diffuse times tint (docs/materials.md section 4.18).
         c.rgb = M.tint.rgb * unpackUnorm4x8(M.k.w).rgb;
@@ -128,7 +145,8 @@ void main() {
     // their draw distance through a screen dither; the stock dither changes every frame
     // and is smoothed by its temporal pass, ours is fixed.
     if (PASS == 1u) {
-        if (c.a < 0.05) discard;
+        // Sign images are cut at half alpha: their soft edges would otherwise draw as a dark rim.
+        if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
         if ((M.m.y & MAT_VEG) != 0u) {
             float fade = clamp(5.0 - 5.0 * length(i_rel) / F.view.y, 0.0, 1.0);
             // Interleaved gradient noise (Jorge Jimenez, 2014).
@@ -247,7 +265,11 @@ void main() {
     // There are no shadows from these lights, so a lamp over the truck would light the cab's
     // inside through its roof. Surfaces within arm's reach of the camera take none of it: that
     // keeps the cab dark from the driver's seat, as in the stock picture.
+    // The lamps' `ambient_color` has no direction and reaches the cab too: the stock cab under a
+    // street lamp is lit evenly and warm, the roof lining included.
     float lamp_reach = smoothstep(1.2, 2.6, dist);
+    // Lamp light falling on level ground at this point, for what a vehicle's shiny parts reflect.
+    vec3 lamp_ground = vec3(0.0);
     for (uint i = 0u; i < F.lamp_n.x; ++i) {
         vec3 to = F.lamp_pos[i].xyz - i_cam;
         float d2 = dot(to, to), r2 = F.lamp_pos[i].w * F.lamp_pos[i].w;
@@ -262,9 +284,15 @@ void main() {
         // thins with the square of the distance, fading out over the range past the cut.
         if (cut < 0.0) fall *= min(1.0 / max(d2, 0.01), 16.0);
         float nl = max(dot(n, Ll), 0.0);
+        if (cut > 0.0) lamp_ground += (F.lamp_col[i].rgb * max(Ll.y, 0.0) * cone + F.lamp_amb[i].rgb) * fall;
+        body += c.rgb * F.lamp_amb[i].rgb * fall;
+        // Within arm's reach of the camera (the cab from the seat) a street lamp's light comes in
+        // through the windows and off the cab's own surfaces: CAB_FILL of it from no direction,
+        // fitted to the stock 10:00 pm cab picture at Barstow (dashboard top against the road).
+        if (cut > 0.0) body += c.rgb * F.lamp_col[i].rgb * (cone * fall * (1.0 - lamp_reach) * CAB_FILL);
         fall *= lamp_reach;
         vec3 lit = F.lamp_col[i].rgb * (cone * fall);
-        body += c.rgb * (lit * nl + F.lamp_amb[i].rgb * fall);
+        body += c.rgb * lit * nl;
         shine += lit * spec_c * pow(clamp(dot(n, normalize(Ll + V)), 0.0, 1.0), spec_exp) * min(10.0 * nl, 1.0);
 // The glowing part is as wide as the light is big: a metre for a tall street lamp, a
         // hand's width for a signal lamp.
@@ -277,8 +305,13 @@ void main() {
     // mapping to light units is not known.
     if ((M.m.y & MAT_CABGLOW) != 0u) {
         // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
-        float lum = float(M.m.y >> 16u);
-        body += c.rgb * base_a * ((lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) * F.lamps.x / F.sun_color.w);
+        float lum = float((M.m.y >> 16u) & 255u);
+        // A truck whose `backlight_with_lights` is false, and every screen, glows without the light switch.
+        float on = (M.m.y & MAT_GLOW_ON) != 0u ? 1.0 : F.lamps.x;
+        // By day the material's `luminance_output` (nits, stored over 10 in bits 24 and up), taking
+        // sunlit white paper (about 30,000 nits) as 21 scene units. The game's own scale is not known.
+        float day = float(M.m.y >> 24u) * (10.0 / 1400.0);
+        body += c.rgb * base_a * on * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
     }
     else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
     if ((M.m.y & MAT_LIGHT) != 0u) {
@@ -306,6 +339,9 @@ void main() {
         vec3 w = (ek & ENV_WEIGHT) != 0u ? vc2 : vec3(1.0);
         vec3 rd = reflect(-V, n);
         vec3 env = (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
+        // At night the road under the truck is lit by street lamps, and the stock cube map shows it.
+        // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
+        if ((ek & ENV_VEHICLE) != 0u) env += vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
         shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
     }
     // Lamps (docs/materials.md section 4.7, from SCS Blender Tools eut2/lamp/__init__.py,
@@ -365,6 +401,8 @@ void main() {
         vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
         col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
     }
+    // 15 = the pass: blue opaque, red cut-out, green blended, yellow cut-out after pre-pass.
+    if (F.flags.y == 15u) col = PASS == 0u ? vec3(0.0, 0.0, 1.0) : PASS == 1u ? vec3(1.0, 0.0, 0.0) : PASS == 2u ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 1.0, 0.0);
     // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
     if (F.flags.y == 13u) col = tonemap(body);
     if (F.flags.y == 14u) col = tonemap(shine);

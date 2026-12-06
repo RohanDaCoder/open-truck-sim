@@ -61,12 +61,20 @@ struct Shared {
     /// Requests on their way to the dispatch thread.
     inbox: Mutex<Vec<Cmd>>,
     stop: AtomicBool,
+    /// Called on the load job with each package, before `poll` can see it.
+    on_ready: std::sync::OnceLock<Box<dyn Fn(&Arc<SectorPackage>) + Send + Sync>>,
 }
 
 impl Shared {
     fn finish(&self, id: SectorId, pkg: anyhow::Result<SectorPackage>) {
         let pkg = match pkg {
-            Ok(p) => Some(Arc::new(p)),
+            Ok(p) => {
+                let p = Arc::new(p);
+                if let Some(hook) = self.on_ready.get() {
+                    hook(&p);
+                }
+                Some(p)
+            }
             Err(e) => {
                 eprintln!("sector {id:?}: {e:#}");
                 None
@@ -129,6 +137,13 @@ pub struct WorldLoader {
     outbox: Vec<Cmd>,
     /// Finished loads taken out of the shared queue, emptied every poll.
     taken: Vec<(SectorId, Option<Arc<SectorPackage>>)>,
+    /// Sectors asked for with [`WorldLoader::prefetch`] that the streamer has not asked for yet:
+    /// None while the load runs, the package once it is here.
+    prefetched: HashMap<SectorId, Option<Arc<SectorPackage>>>,
+    /// Prefetched packages the streamer has now asked for, reported at the next poll.
+    early: Vec<(SectorId, Arc<SectorPackage>)>,
+    /// After [`WorldLoader::drop_prefetched`]: a prefetched package nobody asked for is freed when it arrives.
+    prefetch_closed: bool,
     class: Arc<Mutex<Priority>>,
     dispatch: Option<JoinHandle<()>>,
 }
@@ -173,7 +188,7 @@ impl WorldLoader {
                 }
             }
         }
-        let shared = Arc::new(Shared { builder, io, done: Mutex::new(Vec::with_capacity(QUEUE)), inbox: Mutex::new(Vec::with_capacity(QUEUE)), stop: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { builder, io, done: Mutex::new(Vec::with_capacity(QUEUE)), inbox: Mutex::new(Vec::with_capacity(QUEUE)), stop: AtomicBool::new(false), on_ready: std::sync::OnceLock::new() });
         let class = Arc::new(Mutex::new(Priority::Background));
         let thread = {
             let (shared, jobs, class) = (shared.clone(), jobs.clone(), class.clone());
@@ -189,6 +204,9 @@ impl WorldLoader {
             log: Vec::with_capacity(8 * QUEUE),
             outbox: Vec::with_capacity(QUEUE),
             taken: Vec::with_capacity(QUEUE),
+            prefetched: HashMap::with_capacity(QUEUE),
+            early: Vec::with_capacity(QUEUE),
+            prefetch_closed: false,
             class,
             dispatch: Some(thread),
         }
@@ -204,6 +222,37 @@ impl WorldLoader {
     pub fn with_size_hint(mut self, bytes: u64) -> Self {
         self.hint = bytes;
         self
+    }
+
+    /// `hook` is called on the load job with every package from now on, before
+    /// [`SectorLoader::poll`] reports it. Set once; a second call is ignored.
+    pub fn set_on_ready(&self, hook: impl Fn(&Arc<SectorPackage>) + Send + Sync + 'static) {
+        let _ = self.shared.on_ready.set(Box::new(hook));
+    }
+
+    /// Starts loading a sector before the streamer asks for it (the start of
+    /// a drive: the sectors around the start load while the renderer and the
+    /// window are still being made). When the streamer asks, the package is
+    /// reported at the next poll, or when its load ends.
+    pub fn prefetch(&mut self, id: SectorId) {
+        if self.ready.contains_key(&id) || self.prefetched.contains_key(&id) || self.prefetch_closed {
+            return;
+        }
+        self.prefetched.insert(id, None);
+        self.outbox.push(Cmd::Load(id));
+        self.flush();
+    }
+
+    /// Frees the prefetched packages the streamer never asked for, now and as they arrive.
+    pub fn drop_prefetched(&mut self) {
+        self.prefetch_closed = true;
+        let held: Vec<SectorId> = self.prefetched.iter().filter(|(_, p)| p.is_some()).map(|(id, _)| *id).collect();
+        for id in held {
+            if let Some(Some(p)) = self.prefetched.remove(&id) {
+                self.outbox.push(Cmd::Drop(p));
+            }
+        }
+        self.flush();
     }
 
     /// A loaded sector's package.
@@ -256,6 +305,13 @@ impl SectorLoader for WorldLoader {
     }
 
     fn begin_load(&mut self, id: SectorId) {
+        match self.prefetched.remove(&id) {
+            // Here already: reported at the next poll.
+            Some(Some(p)) => return self.early.push((id, p)),
+            // Its load is running: reported when it ends, as any other.
+            Some(None) => return,
+            None => {}
+        }
         self.outbox.push(Cmd::Load(id));
         self.flush();
     }
@@ -278,10 +334,30 @@ impl SectorLoader for WorldLoader {
             std::mem::swap(&mut *done, &mut self.taken);
         }
         for (id, pkg) in self.taken.drain(..) {
+            // A prefetched sector the streamer has not asked for: kept until it does. One that
+            // failed is forgotten here; the streamer's own request will report the failure.
+            if self.prefetched.contains_key(&id) {
+                match pkg {
+                    Some(p) if self.prefetch_closed => {
+                        self.prefetched.remove(&id);
+                        self.outbox.push(Cmd::Drop(p));
+                    }
+                    Some(p) => {
+                        self.prefetched.insert(id, Some(p));
+                    }
+                    None => {
+                        self.prefetched.remove(&id);
+                    }
+                }
+                continue;
+            }
             let Some(p) = pkg else {
                 sink(LoaderEvent::Failed { id });
                 continue;
             };
+            self.early.push((id, p));
+        }
+        for (id, p) in self.early.drain(..) {
             let bytes = p.bytes();
             if self.log.len() < self.log.capacity() {
                 self.log.push(LoadRecord { id, cached: p.info.cached, ms: p.info.ms, bytes, items: p.info.items });

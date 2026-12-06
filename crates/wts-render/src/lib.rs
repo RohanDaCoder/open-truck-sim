@@ -39,8 +39,11 @@ pub mod occlusion;
 pub mod overlay;
 pub mod scene;
 pub mod shared;
+pub mod sky;
+pub mod sparse;
 pub mod timing;
 pub mod view;
+pub mod vram;
 pub mod weather;
 
 use std::collections::{HashMap, VecDeque};
@@ -86,6 +89,10 @@ fn ordered_spirv() -> &'static [u8] {
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
+/// Depth bias of the blended pass (unchanged from before; the decals' own pull is in the vertex
+/// stage, common.glsl `view_clip_mat`, docs/road-paint.md). Reverse-Z: positive is closer.
+const DECAL_BIAS: f32 = 4.0;
+const DECAL_SLOPE: f32 = 1.0;
 /// Camera passes: opaque, cut-out, blended.
 const CAMERA_BUCKETS: u32 = 3;
 /// Sun-shadow cascades, one command bucket each (after the camera buckets).
@@ -118,6 +125,14 @@ const UPLOAD_ORDER: [usize; 8] = [A_VERT, A_INDEX, A_MESHLET, A_MVERT, A_MTRI, A
 const TEX_SLOTS_MAX: u32 = 16384;
 /// The staging buffer. One frame copies at most `RenderConfig::upload_bytes_per_frame` of it.
 const STAGING: u64 = 8 << 20;
+/// The staging buffer of [`Renderer::flush_uploads`] (loading screens): each batch is one submit
+/// and one wait for the GPU, and through the 8 MiB buffer a start-up of a few gigabytes was
+/// several hundred such round trips in a row on the main thread (docs/threads.md). Made at the
+/// first flush that has something to copy, freed when the next frame is drawn.
+const FLUSH_STAGING: u64 = 256 << 20;
+/// Frames between sweeps for unused sparse-array pages, and the unused pages each array keeps.
+const TRIM_FRAMES: u64 = 256;
+const TRIM_KEEP: usize = 2;
 /// A job that belongs to no chunk (a shared texture).
 const NO_CHUNK: u32 = u32::MAX;
 
@@ -229,8 +244,10 @@ struct Pipes {
 }
 
 struct Arena {
+    /// For a sparse array: the buffer handle only (`sparse` owns it and its memory).
     buf: Buf,
     ranges: Ranges,
+    sparse: Option<sparse::SparseBuf>,
 }
 
 struct TexEntry {
@@ -364,6 +381,8 @@ pub struct Renderer {
     /// One vec4 per chunk slot: offset from the camera, visible flag.
     chunk_buf: Buf,
     staging: Buf,
+    /// See [`FLUSH_STAGING`].
+    flush_staging: Option<Buf>,
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
 
@@ -426,6 +445,7 @@ pub struct Renderer {
     dynamic: dynamic::Dynamic,
     movers: movers::Movers,
     mirrors: mirrors::Mirrors,
+    sky: sky::SkyState,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -459,6 +479,7 @@ fn vk_format(f: Format, srgb: bool) -> vk::Format {
         (Format::Bgra8, true) => F::B8G8R8A8_SRGB,
         (Format::Bgra8, false) => F::B8G8R8A8_UNORM,
         (Format::Rg16, _) => F::R16G16_UNORM,
+        (Format::Rgb9e5, _) => F::E5B9G9R9_UFLOAT_PACK32,
     }
 }
 
@@ -495,7 +516,7 @@ fn block(f: Format) -> (u32, u64) {
     match f {
         Format::Bc1 | Format::Bc4 => (4, 8),
         Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => (4, 16),
-        Format::Rgba8 | Format::Bgra8 | Format::Rg16 => (1, 4),
+        Format::Rgba8 | Format::Bgra8 | Format::Rg16 | Format::Rgb9e5 => (1, 4),
 
     }
 }
@@ -623,7 +644,16 @@ impl Renderer {
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
         let mut arenas = Vec::with_capacity(8);
         for a in 0..8 {
-            arenas.push(Arena { buf: ctx.buffer(16, Self::arena_usage(a), MemoryLocation::GpuOnly, ARENA_NAME[a])?, ranges: Ranges::new(0) });
+            if ctx.sparse && a <= A_MTRI {
+                // The mesh arrays: a buffer over the whole range one binding can span, memory as
+                // it fills. The free list starts empty and takes the sizes a whole buffer would
+                // (the reserve, then doubling), so every mesh lands at the address it had before.
+                let cap = Self::sparse_cap(a);
+                let s = ctx.sparse_buffer(u64::from(cap) * ELEM[a], Self::arena_usage(a), ARENA_NAME[a])?;
+                arenas.push(Arena { buf: Buf { buf: s.buf, alloc: None, size: u64::from(cap) * ELEM[a], tag: 0 }, ranges: Ranges::new(0), sparse: Some(s) });
+                continue;
+            }
+            arenas.push(Arena { buf: ctx.buffer(16, Self::arena_usage(a), MemoryLocation::GpuOnly, ARENA_NAME[a])?, ranges: Ranges::new(0), sparse: None });
         }
         let Ok(arenas) = <[Arena; 8]>::try_from(arenas) else { unreachable!() };
         let cmds = ctx.buffer((BUCKETS + mirrors::EXTRA_CMDS) * 24, storage | vk::BufferUsageFlags::INDIRECT_BUFFER, MemoryLocation::GpuOnly, "commands")?;
@@ -690,6 +720,7 @@ impl Renderer {
             stats_buf,
             chunk_buf,
             staging,
+            flush_staging: None,
             pool,
             set,
             tex: Vec::new(),
@@ -737,6 +768,7 @@ impl Renderer {
             dynamic: dynamic::Dynamic::default(),
             movers: movers::Movers::default(),
             mirrors: mirrors::Mirrors::default(),
+            sky: sky::SkyState::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -846,9 +878,9 @@ impl Renderer {
     pub fn gpu_memory(&self) -> GpuMemory {
         let report = self.ctx.alloc.as_ref().unwrap().generate_report();
         GpuMemory {
-            allocated: report.total_allocated_bytes,
-            reserved: report.total_capacity_bytes,
-            arena_capacity: (0..8).map(|a| u64::from(self.arenas[a].ranges.cap()) * ELEM[a]).sum(),
+            allocated: report.total_allocated_bytes + self.ctx.sparse_bytes,
+            reserved: report.total_capacity_bytes + self.ctx.sparse_bytes,
+            arena_capacity: (0..8).map(|a| self.arena_held(a)).sum(),
             arena_used: (0..8).map(|a| u64::from(self.arenas[a].ranges.used()) * ELEM[a]).sum(),
             texture_bytes: self.tex_bytes,
             textures: self.tex_ids.len() as u32,
@@ -938,7 +970,7 @@ impl Renderer {
             }
             // Reverse-Z: a positive bias means closer. Decals come toward the camera;
             // shadow casters go away from the sun.
-            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
+            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (DECAL_BIAS, DECAL_SLOPE) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
@@ -1073,11 +1105,20 @@ impl Renderer {
         (u64::from(u32::MAX) / ELEM[a]) as u32
     }
 
+    /// Elements of a sparse array: [`Self::arena_limit`] held to whole 64 KiB, so the
+    /// size the driver rounds up to still fits one binding.
+    fn sparse_cap(a: usize) -> u32 {
+        ((u64::from(u32::MAX) & !0xffff) / ELEM[a]) as u32
+    }
+
     /// Grows every scene array to at least `reserve`, so later chunks fit without a grow.
     pub fn reserve_arenas(&mut self, reserve: &ArenaReserve) -> Result<()> {
         for (a, &want) in reserve.as_array().iter().enumerate() {
             let want = want.min(Self::arena_limit(a));
-            if self.arenas[a].ranges.cap() < want {
+            if self.arenas[a].sparse.is_some() {
+                // Address range only: no memory is taken and nothing is copied.
+                self.arenas[a].ranges.grow(want.min(Self::sparse_cap(a)));
+            } else if self.arenas[a].ranges.cap() < want {
                 self.grow_arena(a, want)?;
             }
         }
@@ -1115,20 +1156,34 @@ impl Renderer {
     /// [`Renderer::alloc_range`]; `back` takes the range from the end of the free space.
     pub(crate) fn alloc_range_at(&mut self, a: usize, n: u32, min_cap: u32, back: bool) -> Result<u32> {
         let take = |r: &mut Ranges| if back { r.alloc_back(n) } else { r.alloc(n) };
-        if let Some(start) = take(&mut self.arenas[a].ranges) {
-            return Ok(start);
+        let sparse = self.arenas[a].sparse.is_some();
+        let mut start = take(&mut self.arenas[a].ranges);
+        if start.is_none() {
+            let r = &self.arenas[a].ranges;
+            let need = u64::from(r.high_water()) + u64::from(n);
+            let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
+            let limit = u64::from(if sparse { Self::sparse_cap(a) } else { Self::arena_limit(a) });
+            if need > limit {
+                bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
+            }
+            let cap = cap.min(limit);
+            if sparse {
+                // The buffer already spans the limit: only the free list grows, nothing is copied.
+                self.arenas[a].ranges.grow(cap as u32);
+            } else {
+                self.grow_arena(a, cap as u32)?;
+                self.arena_grows += 1;
+            }
+            start = take(&mut self.arenas[a].ranges);
         }
-        let r = &self.arenas[a].ranges;
-        let need = u64::from(r.high_water()) + u64::from(n);
-        let cap = if r.cap() == 0 { need.max(u64::from(min_cap)) } else { need.max(u64::from(r.cap()) * 2).max(u64::from(min_cap)) };
-        let limit = u64::from(Self::arena_limit(a));
-        if need > limit {
-            bail!("scene array {} is full: {need} elements needed, {limit} fit in the 4 GiB a storage buffer can span", ARENA_NAME[a]);
+        let start = start.ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))?;
+        if let Some(s) = self.arenas[a].sparse.as_mut() {
+            if let Err(e) = self.ctx.sparse_commit(s, u64::from(start) * ELEM[a], u64::from(n) * ELEM[a]) {
+                self.arenas[a].ranges.free(start, n);
+                return Err(e);
+            }
         }
-        let cap = cap.min(limit);
-        self.grow_arena(a, cap as u32)?;
-        self.arena_grows += 1;
-        take(&mut self.arenas[a].ranges).ok_or_else(|| anyhow::anyhow!("scene array {} is full", ARENA_NAME[a]))
+        Ok(start)
     }
 
     // ---- textures -----------------------------------------------------------
@@ -1483,18 +1538,26 @@ impl Renderer {
         Ok(())
     }
 
-    fn submit_wait(&self) -> Result<()> {
+    fn submit_wait(&mut self) -> Result<()> {
         self.submit()?;
         self.wait_submitted()
     }
 
     /// Hands the recorded frame to the GPU and returns at once.
-    fn submit(&self) -> Result<()> {
+    fn submit(&mut self) -> Result<()> {
+        // Sparse binds asked for since the last submit go first; this submit runs after them.
+        self.ctx.sparse_flush()?;
+        let bound = self.ctx.sparse_take_wait();
         let d = &self.ctx.device;
         unsafe {
             d.reset_fences(&[self.fence])?;
             let started = self.pass_timer.is_some().then(Instant::now);
-            d.queue_submit(self.ctx.queue, &[vk::SubmitInfo::default().command_buffers(&[self.cb])], self.fence)?;
+            let (cbs, stages) = ([self.cb], [vk::PipelineStageFlags::ALL_COMMANDS]);
+            let mut info = vk::SubmitInfo::default().command_buffers(&cbs);
+            if let Some(s) = bound.as_ref() {
+                info = info.wait_semaphores(std::slice::from_ref(s)).wait_dst_stage_mask(&stages);
+            }
+            d.queue_submit(self.ctx.queue, &[info], self.fence)?;
             if let (Some(t), Some(at)) = (&self.pass_timer, started) {
                 t.submit_ms.set(at.elapsed().as_secs_f64() * 1e3);
             }
@@ -1509,7 +1572,25 @@ impl Renderer {
         Ok(())
     }
 
+    /// Hands back the memory of sparse-array pages that have held nothing since the
+    /// sweep before. Only with the GPU idle.
+    fn trim_arenas(&mut self) -> Result<()> {
+        for a in 0..8 {
+            let Arena { ranges, sparse, .. } = &mut self.arenas[a];
+            let Some(s) = sparse.as_mut() else { continue };
+            let (elem, cap) = (ELEM[a], u64::from(ranges.cap()));
+            let ranges = &*ranges;
+            self.ctx.sparse_trim(s, TRIM_KEEP, |offset, bytes| {
+                let (first, end) = (offset / elem, (offset + bytes).div_ceil(elem).min(cap));
+                first >= end || ranges.is_free(first as u32, (end - first) as u32)
+            });
+        }
+        // Now, so a page taken here and wanted again next frame is unbound before it is bound.
+        self.ctx.sparse_flush()
+    }
+
     fn free_deferred(&mut self) {
+        self.ctx.sparse_settle();
         while let Some(b) = self.deferred.pop() {
             self.ctx.free_buffer(b);
         }
@@ -1538,7 +1619,18 @@ impl Renderer {
     /// Finishes every queued upload now, without drawing. For loading screens and tests.
     pub fn flush_uploads(&mut self) -> Result<()> {
         self.pump_streaming(f32::INFINITY);
-        self.flush_transfers(true)
+        if self.flush_staging.is_none() && !self.queue.is_empty() {
+            // Without it (no memory for it) the flush goes through the small buffer, as before.
+            self.flush_staging = self.ctx.buffer(FLUSH_STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "flush staging").ok();
+        }
+        if let Some(big) = &mut self.flush_staging {
+            std::mem::swap(&mut self.staging, big);
+        }
+        let done = self.flush_transfers(true);
+        if let Some(big) = &mut self.flush_staging {
+            std::mem::swap(&mut self.staging, big);
+        }
+        done
     }
 
     fn flush_transfers(&mut self, uploads: bool) -> Result<()> {
@@ -1547,7 +1639,7 @@ impl Renderer {
                 self.ctx.device.reset_command_buffer(self.cb, vk::CommandBufferResetFlags::empty())?;
                 self.ctx.device.begin_command_buffer(self.cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             }
-            self.record_transfers(if uploads { STAGING } else { 0 });
+            self.record_transfers(if uploads { u64::MAX } else { 0 });
             unsafe { self.ctx.device.end_command_buffer(self.cb)? };
             self.submit_wait()?;
         }
@@ -1565,7 +1657,7 @@ impl Renderer {
         let started = Instant::now();
         let d = &self.ctx.device;
         let cb = self.cb;
-        let budget = budget.min(STAGING);
+        let budget = budget.min(self.staging.size);
         unsafe {
             for (old, new, bytes) in self.grow_copies.drain(..) {
                 d.cmd_copy_buffer(cb, old, new, &[vk::BufferCopy::default().size(bytes)]);
@@ -1815,6 +1907,10 @@ impl Renderer {
             if let Some(t) = &self.pass_timer {
                 t.begin(d, cb);
             }
+        }
+        if let Some(big) = self.flush_staging.take() {
+            // Loading is over: frames copy through the small buffer.
+            self.ctx.free_buffer(big);
         }
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
         self.record_dynamic();
@@ -2087,9 +2183,25 @@ impl Renderer {
         let ml = |i: usize| if i < vn { &vl[i] } else { &mls[i - vn] };
         let v = &self.view;
         // Flares: a quad whose texture is not on the GPU yet adds nothing.
+        let ready = |slot: u32| -> u32 {
+            if slot != NO_TEXTURE && self.tex.get(slot as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq) {
+                slot
+            } else {
+                NO_TEXTURE
+            }
+        };
         let fl = &self.flares;
-        let flare = |i: usize| fl.get(i).filter(|f| self.tex.get(f.texture as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq));
+        let flare = |i: usize| fl.get(i).filter(|f| ready(f.texture) != NO_TEXTURE);
+        let sky = &self.sky;
         Frame {
+            sky_tex: [ready(sky.tex_a), ready(sky.tex_b), ready(sky.stars_tex), sky.blend.to_bits()],
+            sky_col: [sky.sky_color[0], sky.sky_color[1], sky.sky_color[2], sky.sun_opacity],
+            sky_bot: [sky.sky_bottom[0], sky.sky_bottom[1], sky.sky_bottom[2], sky.stars_color],
+            sun_halo: [sky.sun_halo[0], sky.sun_halo[1], sky.sun_halo[2], sky.moon_halo_scale],
+            moon_dir: [sky.moon_dir.x, sky.moon_dir.y, sky.moon_dir.z, sky.night_boost],
+            moon_col: [sky.moon_color[0], sky.moon_color[1], sky.moon_color[2], 0.0],
+            moon_halo: [sky.moon_halo[0], sky.moon_halo[1], sky.moon_halo[2], 0.0],
+            starmap_col: [sky.starmap_color[0], sky.starmap_color[1], sky.starmap_color[2], 0.0],
             flare_n: [fl.len() as u32, 0, 0, 0],
             flare_pos: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [(f.position[0] - cam.position[0]) as f32, (f.position[1] - cam.position[1]) as f32, (f.position[2] - cam.position[2]) as f32, f.texture as f32])),
             flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
@@ -2187,6 +2299,24 @@ impl Renderer {
     /// (`NO_TEXTURE` when there is no slot left). It stays for the life of the renderer.
     pub fn flare_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
         self.tex_acquire(key, tex, None)
+    }
+
+    /// Uploads a skybox or star-map texture to the bindless array for [`Renderer::set_sky`].
+    pub fn sky_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
+        self.tex_acquire(key, tex, None)
+    }
+
+    /// Sets the game skybox, halo, moon, and stars state (`sky::SkyState::default()` falls back to procedural).
+    pub fn set_sky(&mut self, sky: sky::SkyState) {
+        self.sky = sky;
+    }
+
+    /// True once every queued skybox / stars texture upload has completed on the GPU.
+    pub fn sky_ready(&self) -> bool {
+        [self.sky.tex_a, self.sky.tex_b, self.sky.stars_tex]
+            .into_iter()
+            .filter(|&s| s != NO_TEXTURE)
+            .all(|s| self.tex.get(s as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq))
     }
 
     /// Sets the map lights (street lamps) for the coming frames: at most `MAX_LAMPS`, the
@@ -2345,6 +2475,9 @@ impl Renderer {
         wts_trace::threads::section("render: free, read queries and stats");
         let t1 = Instant::now();
         self.free_deferred();
+        if self.frame_no % TRIM_FRAMES == 0 {
+            self.trim_arenas()?;
+        }
         self.frame_no += 1;
         let mut stamps = [0u64; STAMPS as usize];
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
@@ -2486,15 +2619,22 @@ impl Drop for Renderer {
             o.destroy(&mut self.ctx);
         }
         self.free_mirror_sheet();
-        let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None };
-        let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0 };
+        let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None, tag: 0 };
+        let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0, tag: 0 };
         for img in [&mut self.color, &mut self.depth, &mut self.shadow] {
             let i = std::mem::replace(img, no_img());
             self.ctx.free_image(i);
         }
         for a in 0..8 {
             let b = std::mem::replace(&mut self.arenas[a].buf, no_buf());
+            if let Some(s) = self.arenas[a].sparse.take() {
+                self.ctx.free_sparse(s);
+                continue;
+            }
             self.ctx.free_buffer(b);
+        }
+        if let Some(big) = self.flush_staging.take() {
+            self.ctx.free_buffer(big);
         }
         for buf in [&mut self.readback, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.staging] {
             let b = std::mem::replace(buf, no_buf());

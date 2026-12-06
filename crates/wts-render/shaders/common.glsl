@@ -40,11 +40,13 @@ const uint MAT_VEG = 8u;
 const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
 const uint MAT_CABGLOW = 128u; // glow that follows the vehicle light switch (dashboard backlight)
+const uint MAT_GLOW_ON = 512u; // with MAT_CABGLOW: glows whatever the light switch says (screens, `backlight_with_lights: false`)
 const uint MAT_LAMP = 64u;
+const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on walls): drawn a little toward the camera (view_clip_mat)
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
 const uint ENV_ON = 1u << 24, ENV_NOFRESNEL = 2u << 24, ENV_SCHLICK = 4u << 24, ENV_WEIGHT = 8u << 24, ENV_VEHICLE = 16u << 24, ENV_SOFT = 32u << 24;
 // Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
@@ -101,6 +103,14 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
     vec4 flare_uv[256];   // texture coordinates at the left bottom (xy) and right top (zw)
     vec4 flare_col[256];  // rgb colour added at full texture; w pull towards the camera (m)
+    uvec4 sky_tex;        // x: sky_a slot (~0 = none), y: sky_b slot, z: stars slot, w: floatBitsToUint(blend)
+    vec4 sky_col;         // rgb: sky_color; w: sun_opacity
+    vec4 sky_bot;         // rgb: sky_bottom_color; w: stars_color
+    vec4 sun_halo;        // rgb: sun_halo_color; w: moon_halo_scale
+    vec4 moon_dir;        // xyz: toward moon; w: night_boost
+    vec4 moon_col;        // rgb: moon_color
+    vec4 moon_halo;       // rgb: moon_halo_color
+    vec4 starmap_col;     // rgb: starmap_color
     vec4 weather;         // x wetness 0..1, y rain_intensity 0..1, z specular_strength, w env_strength
     vec4 weather2;        // x time_s, y shadow_strength, z rain_tex slot, w rain_alpha
 } F;
@@ -189,6 +199,18 @@ vec4 view_clip(vec3 rel) {
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
 }
 
+// Clip position of a vertex of material `mat`. Decals lie in the plane of the surface under them,
+// so their depth ties with it and the draw order picks the winner. The `decal` flavor (SCS Blender
+// Tools `eut2/*` presets with a DEPTH type; docs/road-paint.md) is drawn "after opaque geometry in
+// the same spot": here the vertex is moved toward the eye by DECAL_PULL of its distance, which
+// moves it in depth only (the screen position stays). Camera views only. The same shift in the
+// depth pre-pass and the colour pass, so the equal test of the cut-out pass still holds.
+const float DECAL_PULL = 6.0e-4;
+vec4 view_clip_mat(vec3 rel, uint mat) {
+    if ((mats[mat & 0x7FFFFFFFu].m.y & MAT_DECAL) != 0u && pc.bucket < SHADOW_BUCKET) rel *= 1.0 - DECAL_PULL;
+    return view_clip(rel);
+}
+
 // What a piece of mirror glass shows: the picture of the nearest mirror view of its kind
 // (0 far side, 1 driver's side), looked up through the mesh UV. `rel` is relative to the main
 // camera. Dark glass when there is no such view, and inside a mirror's own picture.
@@ -248,11 +270,55 @@ float sky_fbm(vec2 p) {
     return s;
 }
 
-// The sky towards `dir`, scene-linear: the fog colour (the stock dome shows it), the sun
-// glow, the sun disc times `disc`, and one cloud layer from value noise on a flat sheet.
-// Clouds and the sun disc are ours. Used by the sky pass and by reflections.
+// The sky towards `dir`, scene-linear. When `F.sky_tex.x != 0xFFFFFFFFu`, samples the game's
+// panoramic skybox texture (`skybox.pmd` `part=sky` UV) and star map (`stars.tobj` when night),
+// shaded by `sky_color`, `sun_halo_color`, sun disc, and moon. Otherwise falls back to `fog_color`
+// plus the procedural cloud layer. Used by sky.frag, mirrors, and vehicle reflections.
 vec3 sky_radiance(vec3 dir, float disc) {
     float rain = clamp(F.weather.y, 0.0, 1.0);
+    float clear_sun = 1.0 - 0.92 * rain;
+    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
+    if (F.sky_tex.x != 0xFFFFFFFFu) {
+        const float PI = 3.14159265359;
+        const float TAU = 6.28318530718;
+        float u = atan(dir.z, dir.x) / TAU;
+        if (u < 0.0) u += 1.0;
+        float polar = acos(clamp(dir.y, -1.0, 1.0));
+        // Matches asset/skybox/skybox.pmd `part=sky`: v=0 at zenith (+90 deg), v=1 at -1.65 deg.
+        float v = clamp(polar / (0.5 * PI + 0.029), 0.001, 0.999);
+        vec3 tex_col = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.x)], samp), vec2(u, v), 0.0).rgb;
+        if (F.sky_tex.y != 0xFFFFFFFFu && F.sky_tex.y != F.sky_tex.x) {
+            vec3 tex_b = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.y)], samp), vec2(u, v), 0.0).rgb;
+            tex_col = mix(tex_col, tex_b, uintBitsToFloat(F.sky_tex.w));
+        }
+        vec3 sky = tex_col * F.sky_col.rgb * F.moon_dir.w;
+        // Blend smoothly to fog below the sky dome bottom (-1 deg) for reflections/seams.
+        if (dir.y < 0.015) {
+            sky = mix(fog_color(dir), sky, smoothstep(-0.02, 0.015, dir.y));
+        }
+        // Star map at night (`stars.tobj` equirectangular; subtract 0.0165 canvas floor).
+        if (F.sky_tex.z != 0xFFFFFFFFu && F.sky_bot.w > 0.0 && dir.y > 0.0) {
+            float vs = clamp(polar / PI, 0.001, 0.999);
+            vec3 st = max(textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.z)], samp), vec2(u, vs), 0.0).rgb - vec3(0.0165), vec3(0.0));
+            sky += st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05)) * (1.0 - rain);
+        } else if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
+            vec3 g = dir * 190.0, cell = floor(g);
+            float h = sky_hash(cell.xy + cell.z * 37.0);
+            float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
+            sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
+        }
+        sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc * F.sky_col.w) * clear_sun;
+        sky += F.sun_halo.rgb * (pow(sd, 24.0) * 0.10) * clear_sun;
+        if (F.sun.w > 0.0 && dot(F.moon_col.rgb, vec3(1.0)) > 0.0) {
+            float md = max(dot(dir, F.moon_dir.xyz), 0.0);
+            sky += (F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0)) * (1.0 - rain);
+        }
+        if (rain > 0.001) {
+            sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
+        }
+        return sky;
+    }
+
     vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
     // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
     // for the game's sky and star textures (docs/day-night.md).
@@ -263,8 +329,6 @@ vec3 sky_radiance(vec3 dir, float disc) {
         float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
         sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
     }
-    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
-    float clear_sun = 1.0 - 0.92 * rain;
     sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06) * clear_sun;
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.

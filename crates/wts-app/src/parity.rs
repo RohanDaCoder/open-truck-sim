@@ -94,17 +94,32 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, rain: bool) -> Result<Vec<u8>> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool) -> Result<Vec<u8>> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
+    if let Some(h) = hours {
+        let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
+        let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
+        let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
+        let s = climate.sky_at(h, dl.exposure);
+        let mut sky_cache = wts_render::sky::SkyCache::new(2048);
+        let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+        r.set_daylight(Some(dl));
+        r.set_sky(sky);
+    }
     let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
     let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
     weather.init_gpu(&world.vfs, &mut r);
-    weather.frame(&mut r, Some(13.0), 0.25);
+    weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
     r.set_scene(&flat)?;
-    // The first frame warms the pipelines.
-    r.render(cam)?;
+    // The first frame warms the pipelines and drains pending skybox uploads.
+    for _ in 0..4 {
+        r.render(cam)?;
+        if r.sky_ready() {
+            break;
+        }
+    }
     r.render(cam)?;
     r.read_rgba()
 }
@@ -384,6 +399,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let ours_only = flag(&mut args, "--ours-only") || score_only;
     let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
     let size = file["size"].as_str().unwrap_or("1920x1080").to_string();
     let (w, h) = size.split_once('x').context("size WxH")?;
@@ -431,7 +447,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let cam = camera(&file, spot, &pose)?;
             if let Some(world) = &world {
                 let t = Instant::now();
-                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), rain)?;
+                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain)?;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
             }

@@ -1,0 +1,171 @@
+//! The job's route on the maps and its row on the route advisor
+//! (`docs/jobs.md`). The job (`freight.rs`) leaves here what is to be shown;
+//! the mini-map, the world map and the advisor read it while they draw.
+//!
+//! A frame formats text into fixed buffers and walks the line's points: no
+//! heap allocation. The line itself is built once per search, on a worker.
+
+use std::fmt::Write;
+use std::sync::{Arc, Mutex};
+
+use wts_freight::route::Line;
+use wts_render::overlay::{LineView, Overlay, TextBuf};
+
+/// The route's color. The game's files have no entry for it (`/def/map_data.sii`
+/// colors roads only); stock draws its route line red.
+const COLOR: [u8; 4] = [226, 48, 40, 255];
+/// Line pieces drawn at most in one map.
+const MAX_PIECES: usize = 2400;
+
+struct Shown {
+    line: Arc<Line>,
+    /// The segment the truck is on: the line is drawn from there.
+    segment: usize,
+    /// The row's text ("0h 12min  3.4 mi  Elegrid").
+    row: TextBuf<64>,
+    /// The destination's place on the map (x, z).
+    target: [f64; 2],
+}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+/// A world map view asked for by the job's scripted pictures: open or closed, centre (x, z), metres per design unit.
+static MAP_VIEW: Mutex<Option<(bool, [f64; 2], f64)>> = Mutex::new(None);
+
+/// A new route (or none).
+pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
+    if let Ok(mut g) = SHOWN.lock() {
+        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target });
+    }
+}
+
+/// This frame's progress: the segment the truck is on and the row's text parts.
+/// `hours` is the time left on the game's clock, `distance` what is left in `unit`.
+pub fn progress(segment: usize, hours: f64, distance: f64, unit: &str, name: &str) {
+    if let Ok(mut g) = SHOWN.lock()
+        && let Some(s) = g.as_mut()
+    {
+        s.segment = segment;
+        s.row.clear();
+        let minutes = (hours * 60.0).round().max(0.0) as u64;
+        let _ = write!(s.row, "{}h {:02}min   {distance:.1} {unit}   {name}", minutes / 60, minutes % 60);
+    }
+}
+
+/// The advisor row's text, when a route is up.
+pub fn row(out: &mut TextBuf<64>) -> bool {
+    match SHOWN.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(s) => {
+                out.clear();
+                let _ = out.write_str(s.row.as_str());
+                true
+            }
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Asks the advisor to open the world map on a view, or to close it.
+pub fn ask_map(open: bool, center: [f64; 2], scale: f64) {
+    if let Ok(mut g) = MAP_VIEW.lock() {
+        *g = Some((open, center, scale));
+    }
+}
+
+pub fn take_map() -> Option<(bool, [f64; 2], f64)> {
+    MAP_VIEW.lock().ok().and_then(|mut g| g.take())
+}
+
+/// The part of the segment `a`..`b` inside the rectangle (x, y, width, height), if any.
+fn clip(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-dx, a[0] - r[0]), (dx, r[0] + r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[1] + r[3] - a[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 < t1).then(|| ([a[0] + dx * t0, a[1] + dy * t0], [a[0] + dx * t1, a[1] + dy * t1]))
+}
+
+/// Draws the route from the truck on, over a map drawn with `view`, `half`
+/// pixels to each side of its middle, and the destination's mark.
+pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
+    let Ok(g) = SHOWN.try_lock() else { return };
+    let Some(s) = g.as_ref() else { return };
+    let pts = &s.line.pts;
+    if pts.len() < 2 {
+        return;
+    }
+    let (cos, sin) = (view.turn.cos(), view.turn.sin());
+    let to_px = |x: f32, z: f32| {
+        let (dx, dy) = ((x - view.center[0]) * view.zoom, (z - view.center[1]) * view.zoom);
+        [view.origin[0] + dx * cos - dy * sin, view.origin[1] + dx * sin + dy * cos]
+    };
+    // The line keeps inside the map by its own half width.
+    let inner = [view.clip[0] + half, view.clip[1] + half, (view.clip[2] - 2.0 * half).max(0.0), (view.clip[3] - 2.0 * half).max(0.0)];
+    let first = s.segment.min(pts.len() - 2);
+    // Points closer together on screen than `step` pixels are joined; the step grows until the pieces fit.
+    let mut step = 2.5f32;
+    loop {
+        let (mut last, mut pieces) = (to_px(pts[first][0], pts[first][1]), 0usize);
+        for (i, p) in pts.iter().enumerate().skip(first + 1) {
+            let q = to_px(p[0], p[1]);
+            if (q[0] - last[0]).hypot(q[1] - last[1]) >= step || i == pts.len() - 1 {
+                pieces += usize::from(clip(last, q, inner).is_some());
+                last = q;
+            }
+        }
+        if pieces <= MAX_PIECES {
+            break;
+        }
+        step *= (pieces as f32 / MAX_PIECES as f32).max(1.3);
+    }
+    let mut last = to_px(pts[first][0], pts[first][1]);
+    for (i, p) in pts.iter().enumerate().skip(first + 1) {
+        let q = to_px(p[0], p[1]);
+        if (q[0] - last[0]).hypot(q[1] - last[1]) < step && i != pts.len() - 1 {
+            continue;
+        }
+        if let Some((a, b)) = clip(last, q, inner) {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy).max(1e-6);
+            let (nx, ny) = (-dy / len * half, dx / len * half);
+            o.solid([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny]], COLOR);
+            // A square over the joint closes the notch a bend leaves between two pieces.
+            o.rect(b[0] - half, b[1] - half, 2.0 * half, 2.0 * half, COLOR);
+        }
+        last = q;
+    }
+    // The destination: a white square with a dark rim, when it is inside the map.
+    let t = to_px(s.target[0] as f32, s.target[1] as f32);
+    let d = half * 1.6;
+    if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
+        o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
+        o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
+        o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, COLOR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip;
+
+    #[test]
+    fn clip_keeps_the_part_inside() {
+        let r = [10.0, 10.0, 100.0, 50.0];
+        assert_eq!(clip([0.0, 20.0], [200.0, 20.0], r), Some(([10.0, 20.0], [110.0, 20.0])));
+        assert_eq!(clip([0.0, 0.0], [5.0, 100.0], r), None);
+        assert_eq!(clip([20.0, 20.0], [30.0, 30.0], r), Some(([20.0, 20.0], [30.0, 30.0])));
+    }
+}

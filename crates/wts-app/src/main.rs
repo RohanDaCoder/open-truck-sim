@@ -18,6 +18,7 @@
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
 //! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
+//! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -155,6 +156,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("parts: {}", names(&m.part_names));
             println!("variants: {}", names(&m.desc.variants));
             println!("looks: {}", names(&m.desc.looks));
+            // Where each piece lies: a model whose parts follow one another along Z is laid part by part.
+            for p in &m.pieces {
+                let (lo, hi) = p.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|k| lo[k].min(v[k])), std::array::from_fn(|k| hi[k].max(v[k]))));
+                println!("  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}", wts_formats::token_text(m.part_names[p.part]), p.material, p.indices.len() / 3);
+            }
             if std::env::var_os("WTS_PROBE_VERTS").is_some() {
                 for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
                     for i in 0..p.positions.len() {
@@ -206,6 +212,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 (F::Bc7, s) => (98 + u32::from(s), true),
                 (F::Rgba8 | F::Rg16, s) => (28 + u32::from(s), false),
                 (F::Bgra8, s) => (87 + 4 * u32::from(s), false),
+                (F::Rgb9e5, _) => (67, false),
             };
             let top = t.mips.first().context("no levels")?;
             let mut h = vec![0u32; 31];
@@ -255,6 +262,70 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             cities.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, p, w, h) in cities {
                 println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
+            }
+        }
+        "signs" => {
+            // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
+            let verbose = args.iter().any(|a| a == "-v");
+            let v: Vec<f64> = args.iter().filter(|a| *a != "-v").take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("signs X Z R [-v]")?;
+            let [x, z, r] = v[..] else { bail!("signs X Z R [-v]") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            // (fully, partly, not at all) before boards were built and now.
+            let (mut before, mut after) = ([0usize; 3], [0usize; 3]);
+            let (mut templated, mut legacy) = (0, 0);
+            let mut problems = std::collections::BTreeMap::<String, usize>::new();
+            for item in &loaded.items {
+                let ItemData::Sign(s) = &item.data else { continue };
+                let Some(p) = loaded.node_pos(s.node_uid) else { continue };
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                let pmd = defs.signs.get(&s.model.to_string()).and_then(|u| u.get("model_desc")).filter(|p| vfs.contains(p.trim_start_matches('/')));
+                let Some(pmd) = pmd else {
+                    before[2] += 1;
+                    after[2] += 1;
+                    *problems.entry(format!("sign model {} not found", s.model)).or_default() += 1;
+                    continue;
+                };
+                let res = wts_world::signs::resolve(&vfs, s, pmd);
+                legacy += usize::from(!s.boards.is_empty());
+                if !res.templated {
+                    before[0] += 1;
+                    after[0] += 1;
+                    continue;
+                }
+                templated += 1;
+                // A templated sign with nothing to show on its boards was whole before too.
+                before[if res.wanted == 0 { 0 } else { 1 }] += 1;
+                let whole = res.drawn == res.wanted && res.problems.is_empty();
+                after[if whole { 0 } else { 1 }] += 1;
+                if verbose || !whole {
+                    println!("{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads", if whole { "full   " } else { "partial" }, s.override_template.to_string_lossy(), p[0], p[1], p[2], res.drawn, res.wanted, res.quads.len());
+                }
+                if verbose && let Some(n) = loaded.node(s.node_uid) {
+                    // A camera 40 ft in front of the sign, looking at it (for `ots shot`).
+                    let q = glam::DQuat::from_xyzw(f64::from(n.rotation[1]), f64::from(n.rotation[2]), f64::from(n.rotation[3]), f64::from(n.rotation[0])).normalize();
+                    let f = q * glam::DVec3::Z;
+                    println!("    shot --at {:.1},{:.1},{:.1} --look {:.1},0", p[0] + f.x * 12.0, p[1] + 3.0, p[2] + f.z * 12.0, (-f.x).atan2(f.z).to_degrees());
+                }
+                for q in res.problems {
+                    if verbose {
+                        println!("    {q}");
+                    }
+                    let key = q.split(" of item ").next().unwrap_or(&q).split(" characters of ").next().unwrap_or(&q).to_string();
+                    *problems.entry(key).or_default() += 1;
+                }
+            }
+            println!("sign items within {r} m of {x} {z}: {} ({} with a template, {} with legacy boards)", before.iter().sum::<usize>(), templated, legacy);
+            println!("before: fully {} partly {} not at all {}", before[0], before[1], before[2]);
+            println!("after:  fully {} partly {} not at all {}", after[0], after[1], after[2]);
+            for (p, n) in problems {
+                println!("  x{n:<5} {p}");
             }
         }
         "near" => {
@@ -341,7 +412,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         println!("patch at {:.1} {:.1} {:.1} box {lo:.0?}..{hi:.0?} tess {}x{} mats {:?} grid {}x{} distinct {vals:x?} flags {:#x}", p[0], p[1], p[2], b.x_tessellation, b.z_tessellation, b.terrain.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), b.terrain.size_x, b.terrain.size_y, item.header.flags);
                     }
                     ItemData::Curve(c) => match &**c {
-                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
+                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} to {:.1?} (node rotations {:.3?}, flags {:x?}) len {:.1}: {}", p[0], p[1], p[2], loaded.node_pos(m.node_uids[1]), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.rotation).collect::<Vec<_>>(), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.flags).collect::<Vec<_>>(), m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} first part {} last part {} centre {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.first_part, s.last_part, s.center_part_variation, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
                     ItemData::Road(r) => println!(
@@ -366,6 +437,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         r.left_edge_right,
                         r.left_edge_left
                     ),
+                    ItemData::Sign(s) => {
+                        let u = defs.signs.get(&s.model.to_string());
+                        println!("Sign {} [{}] at {:.1} {:.1} {:.1} look {} variant {} template {:?} flags {:#x}", s.model, u.and_then(|u| u.get("model_desc")).unwrap_or("?"), p[0], p[1], p[2], s.look, s.variant, s.override_template.to_string_lossy(), item.header.flags);
+                        for b in &s.boards {
+                            println!("  legacy board road {} city {} {}", b.road, b.city1, b.city2);
+                        }
+                        for b in s.board_overrides.0.iter().flatten() {
+                            println!("  board override area {} offset {:?} board {:?}", b.area_name, b.offset, b.board.map(|t| t.to_string()));
+                        }
+                        for o in &s.overrides {
+                            println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
+                        }
+                    }
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
@@ -740,6 +824,7 @@ fn main() -> Result<()> {
         "parity" => parity::parity(&c, args),
         "pick" => pick::pick(&c, args),
         "worldmap" => worldmap::worldmap(args),
+        "jobs" => fly::play::freight::jobs(&c, args),
         "logo" => logo::logo(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
