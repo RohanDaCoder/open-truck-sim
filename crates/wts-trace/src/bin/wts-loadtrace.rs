@@ -173,6 +173,8 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
                     zstd.entry(last.get(&e.thread).copied().unwrap_or("?")).or_default().push(e);
                 }
             }
+            // Grouped pack reads (`Store::read_many`); a trace from before them has none.
+            let grouped = t.ev.iter().any(|e| e.kind == 'S' && e.name == "pack read");
             let mut children = 0.0;
             for (kind, store, decode) in [("model", "store mesh", "model decode"), ("texture", "store texture", "texture decode")] {
                 let page = agg(store, a, b, &all);
@@ -183,9 +185,18 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
                 let d = agg(decode, a, b, &all);
                 children += d.cpu;
                 let (page_cpu, page_bytes) = (page.cpu, page.v[2]);
-                sub(&mut rows, &format!("    {kind}s: page-in of mapped pack ranges (stored bytes)"), page, page_bytes);
+                // With grouped reads the blobs are in the read buffer already: the decode scope holds no page-in.
+                let in_decode = if grouped { 0.0 } else { page_cpu };
+                if grouped {
+                    let read = agg("pack read", a, b, &|e| e.text == kind);
+                    children += read.cpu + page_cpu;
+                    let bytes = read.v[2];
+                    sub(&mut rows, &format!("    {kind}s: grouped pack reads (bytes read, gaps included)"), read, bytes);
+                } else {
+                    sub(&mut rows, &format!("    {kind}s: page-in of mapped pack ranges (stored bytes)"), page, page_bytes);
+                }
                 rows.push((format!("        {kind}s: zstd (stored bytes in)"), Row { wall: union_ms(z.iter().map(|e| (e.t0, e.t1)).collect()), cpu: z_cpu, bytes: z_in, count: z.len() as f64, faults: NA }));
-                rows.push((format!("        {kind}s: copy out of the decode buffer (decoded bytes)"), Row { wall: NA, cpu: d.cpu - page_cpu - z_cpu, bytes: z_out, count: d.count, faults: NA }));
+                rows.push((format!("        {kind}s: copy out of the decode buffer (decoded bytes)"), Row { wall: NA, cpu: d.cpu - in_decode - z_cpu, bytes: z_out, count: d.count, faults: NA }));
             }
             for (recipe, label) in [(0u64, "generated meshes, baked (copy; stored bytes)"), (1, "generated meshes, curve recipes (bend; recipe bytes)")] {
                 let g = agg("generated mesh", a, b, &|e| e.v[0] == recipe);
@@ -194,15 +205,31 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
                 nums.push((format!("generated mesh vertices, {}", if recipe == 1 { "curve recipes" } else { "baked" }), g.v[1]));
                 sub(&mut rows, &format!("    {label}"), g, bytes);
             }
-            let mat = agg("material info", a, b, &all);
+            // One scope a name before the grouped reads, one a sector with them
+            // (number 0: the names it resolved; its read and decode are inside it).
+            let mut mat = agg("material info", a, b, &all);
             children += mat.cpu;
             let vfs = agg("vfs read", a, b, &all);
-            sub(&mut rows, "    material info (.mat read from the game archives; stored bytes)", mat, vfs.v[1]);
+            let vfs_bytes = vfs.v[1];
+            if grouped {
+                mat.count = mat.v[0];
+                let read = agg("pack read", a, b, &|e| e.text == "material");
+                let bytes = read.v[2];
+                sub(&mut rows, "    material info from the cooked cache (names resolved)", mat, NA);
+                sub(&mut rows, "        materials: grouped pack reads (bytes read, gaps included)", read, bytes);
+            } else {
+                sub(&mut rows, "    material info (names resolved; .mat bytes stored in the game archives)", mat, vfs_bytes);
+            }
+            sub(&mut rows, "    game archive files read while the sectors load (stored bytes; 0 = cooked cache only)", vfs, vfs_bytes);
             rows.push(("        prepare remainder (instances, draws, lookups, waits)".into(), Row { wall: NA, cpu: prep_cpu - children, bytes: NA, count: NA, faults: NA }));
             let main: Vec<Agg> = ["add chunk", "place chunks (pump)", "upload: copy to staging", "gpu submit + wait"].iter().map(|n| agg(n, a, t_drawn, &all)).collect();
             let main_wall: f64 = main.iter().map(|m| m.wall).sum();
+            let main_cpu: f64 = main.iter().map(|m| m.cpu).sum();
+            // The four scopes do not overlap, so this row is the sum of the four under it
+            // and equals "path: main-thread upload work" below.
+            rows.push(("    main thread: upload work, total of the four rows below".into(), Row { wall: main_wall, cpu: main_cpu, bytes: NA, count: NA, faults: NA }));
             let (up, tex) = (main[2].v[0], main[2].v[1]);
-            for (m, label) in main.into_iter().zip(["main thread: add chunk", "main thread: place chunks in the scene arrays", "main thread: copy to staging (bytes uploaded)", "main thread: GPU submit and wait"]) {
+            for (m, label) in main.into_iter().zip(["    main thread: add chunk", "    main thread: place chunks in the scene arrays", "    main thread: copy to staging (bytes uploaded)", "    main thread: GPU submit and wait"]) {
                 let bytes = if label.contains("staging") { up } else { NA };
                 sub(&mut rows, label, m, bytes);
             }
@@ -263,6 +290,32 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
     nums.push(("hard page faults, process start to first frame".into(), faults_at(t_first)));
     nums.push(("hard page faults during the streaming stage".into(), faults_at(t_drawn) - faults_at(t_req)));
 
+    // Read requests while the sectors load, by where they go. A page-in of a
+    // mapped range is not a request: the OS reads it fault by fault.
+    let window = |e: &&Ev| e.kind == 'S' && e.t0 >= t_req && e.t1 <= t_first;
+    let pack: Vec<&Ev> = t.ev.iter().filter(window).filter(|e| e.name == "pack read").collect();
+    let archive: Vec<&Ev> = t.ev.iter().filter(window).filter(|e| e.name == "vfs read").collect();
+    let archive_files: HashSet<(&str, u64)> = archive.iter().map(|e| (e.text.as_str(), e.v[0])).collect();
+    let in_window = touched.iter().filter(|e| e.t0 >= t_req).count();
+    nums.push(("requests while the sectors load: sector cache files".into(), reads.iter().filter(|e| e.t0 >= t_req).count() as f64));
+    nums.push(("requests while the sectors load: game archive file reads (0 = cooked cache only)".into(), archive.len() as f64));
+    nums.push(("requests while the sectors load: distinct game archive files".into(), archive_files.len() as f64));
+    nums.push(("requests while the sectors load: game archive MiB (stored)".into(), archive.iter().map(|e| e.v[1] as f64).sum::<f64>() / 1048576.0));
+    nums.push(("requests while the sectors load: grouped pack reads".into(), pack.len() as f64));
+    nums.push(("requests while the sectors load: grouped pack reads, MiB (gaps included)".into(), pack.iter().map(|e| e.v[2] as f64).sum::<f64>() / 1048576.0));
+    for kind in ["material", "model", "texture"] {
+        let of: Vec<&&Ev> = pack.iter().filter(|e| e.text == kind).collect();
+        nums.push((format!("grouped pack reads, {kind}s: reads"), of.len() as f64));
+        nums.push((format!("grouped pack reads, {kind}s: blobs"), of.iter().map(|e| e.v[3] as f64).sum()));
+        nums.push((format!("grouped pack reads, {kind}s: MiB (gaps included)"), of.iter().map(|e| e.v[2] as f64).sum::<f64>() / 1048576.0));
+    }
+    nums.push(("requests while the sectors load: all explicit reads (sector files + archive files + pack reads)".into(), (reads.iter().filter(|e| e.t0 >= t_req).count() + archive.len() + pack.len()) as f64));
+    nums.push(("while the sectors load: pack blobs used (paged in from a mapping, or cut out of a grouped read)".into(), in_window as f64));
+    nums.push(("materials: names resolved while the sectors load".into(), {
+        let m: Vec<&Ev> = t.ev.iter().filter(window).filter(|e| e.name == "material info").collect();
+        if pack.is_empty() { m.len() as f64 } else { m.iter().map(|e| e.v[0] as f64).sum() }
+    }));
+
     // ---- the slice: what the sectors within the object distance used
     let sector_of = |e: &Ev| prepares.iter().find(|p| p.thread == e.thread && e.t0 >= p.t0 && e.t0 <= p.t1).map(|p| p.text.as_str());
     let mut users: HashMap<(&str, u64), HashSet<&str>> = HashMap::new();
@@ -273,7 +326,7 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
         let kind = match (e.kind, e.name.as_str()) {
             ('U', "model use") | ('T', "store mesh") => "model",
             ('U', "texture use") | ('T', "store texture") => "texture",
-            ('U', "material use") | ('S', "vfs read") => "material",
+            ('U', "material use") | ('S', "vfs read") | ('T', "store material") => "material",
             _ => continue,
         };
         if e.kind == 'U' {
@@ -281,9 +334,9 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
             if let Some(s) = sector_of(e) {
                 users.entry((kind, e.v[0])).or_default().insert(s);
             }
-        } else if let Some(key) = last_key.get(&(e.thread, kind)) {
+        } else if let Some(key) = (if e.kind == 'T' { u64::from_str_radix(&e.text, 16).ok() } else { None }).or_else(|| last_key.get(&(e.thread, kind)).copied()) {
             let range = if e.kind == 'T' { (format!("pack {}", e.v[0]), e.v[1], e.v[2]) } else { (e.text.clone(), e.v[0], e.v[1]) };
-            ranges.entry((kind, *key)).or_default().push(range);
+            ranges.entry((kind, key)).or_default().push(range);
         }
     }
     let mut seen: HashSet<(String, u64)> = HashSet::new();
@@ -321,7 +374,7 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
         all_b += s[0];
         need_b += s[2];
     }
-    nums.push(("slice: MiB read for the start set (sector files + pack ranges + .mat)".into(), all_b / 1048576.0));
+    nums.push(("slice: MiB read for the start set (sector files + pack ranges + materials)".into(), all_b / 1048576.0));
     nums.push(("slice: MiB the sectors within 4000 m use".into(), need_b / 1048576.0));
     nums.push(("slice: wasted share of bytes, percent".into(), (1.0 - need_b / all_b) * 100.0));
     let defs = agg("vfs read", 0, t_req, &all);
@@ -362,6 +415,8 @@ fn analyze(t: &Trace) -> (Vec<(String, Row)>, Vec<(String, f64)>) {
     let finish = (upload_start + upload).max(pre + world + jobs + tail);
     nums.push(("path: critical path with the renderer beside world setup and sector jobs, ms".into(), finish + frame));
     nums.push(("path: measured total, ms".into(), t.pre_main_ms + t_first as f64 / 1e6));
+    // Taken run by run: the median of this is not the difference of the two medians above.
+    nums.push(("path: saving of that critical path against the measured total, ms".into(), t.pre_main_ms + t_first as f64 / 1e6 - (finish + frame)));
     (rows, nums)
 }
 
