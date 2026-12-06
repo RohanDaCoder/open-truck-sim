@@ -242,6 +242,8 @@ struct Assets {
     missing_textures: AtomicU32,
     /// Material names a sector used that the cooked cache does not hold (drawn hidden).
     missing_materials: AtomicU32,
+    /// Their names, for the end-of-run report (filled only on a miss).
+    missing_material_names: Mutex<std::collections::BTreeSet<String>>,
     /// `--gpu-bend`: recipes are drawn from their straight pieces.
     gpu_bend: bool,
     generated: Generated,
@@ -542,11 +544,12 @@ impl Assets {
                 eprintln!("ots: cooked cache read failed: {e:#}");
             }
             let mut known = self.materials.lock().unwrap();
-            for (rec, key) in recs.iter_mut().zip(&keys) {
+            for (i_missing, (rec, key)) in recs.iter_mut().zip(&keys).enumerate() {
                 if rec.is_none() {
                     // Not in the cache, or its `.mat` did not parse: hidden, as a
                     // material that would not load from the archives was.
                     self.missing_materials.fetch_add(1, Ordering::Relaxed);
+                    self.missing_material_names.lock().unwrap().insert(names[i_missing].clone());
                     *rec = Some(Arc::new(MatRec::of(MaterialInfo::hidden())));
                 }
                 known.entry(*key).or_insert_with(|| rec.clone().unwrap());
@@ -1004,6 +1007,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         missing_models: AtomicU32::new(0),
         missing_textures: AtomicU32::new(0),
         missing_materials: AtomicU32::new(0),
+        missing_material_names: Default::default(),
         gpu_bend,
         generated: Generated { bend_audit: bend_audit.then(Default::default), ..Default::default() },
     });

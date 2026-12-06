@@ -112,7 +112,9 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         float sd = max(min(base.r, base.g), min(max(base.r, base.g), base.b));
         vec2 texels = vec2(textureSize(sampler2D(textures[nonuniformEXT(M.m.x)], samp), 0));
         float px = max(0.5 * dot(M.spec.a / texels, 1.0 / max(fwidth(i_uv), vec2(1e-6))), 1.0);
-        c = vec4(M.tint.rgb, clamp((sd - 0.5) * px + 0.5, 0.0, 1.0));
+        // The cut is MSDF_CUT, not one half: stock strokes are about 1.3 times as wide as the
+        // half contour of the same page (docs/signs.md, "Letter weight"; fitted to a stock picture).
+        c = vec4(M.tint.rgb, clamp((sd - MSDF_CUT) * px + 0.5, 0.0, 1.0));
         base_a = 0.0;
         return c;
     } else if (kind == FX_SIGN) {
@@ -157,6 +159,8 @@ void main() {
             if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
         }
     }
+    // Board sheets (text, images, frames) face the reader only; from behind the panel shows.
+    if ((M.k.x == FX_SIGN || M.k.x == FX_MSDF) && dot(i_nrm, i_rel) > 0.0) discard;
     // Glass keeps every pixel: its base alpha is a specular map, not coverage.
     // Vehicle glass is one-sided (SCS Blender Tools eut2/glass/__init__.py turns back-face culling
     // on): a pane has an outer and an inner sheet, and each is seen from its own side only.

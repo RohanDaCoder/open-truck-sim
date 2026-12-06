@@ -248,7 +248,9 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
                 }
                 quoted(&text, |s| {
                     let low = s.to_ascii_lowercase();
-                    if low.ends_with(".pmd") || low.ends_with(".mat") || low.ends_with(".tobj") {
+                    // A sign text names its font in quotes (`"/font/lcd_italic.font"`), and
+                    // that file can lie outside the folders walked: its pages are read below.
+                    if low.ends_with(".pmd") || low.ends_with(".mat") || low.ends_with(".tobj") || low.ends_with(".font") {
                         if low.starts_with('/') { paths.push(normalize(&low)) } else { relative += 1 }
                     }
                 });
@@ -256,6 +258,20 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
             (paths, relative)
         })
         .collect();
+    // Quoted fonts: swap each for its page materials (once per font).
+    let mut found = found;
+    let mut fonts_read = std::collections::HashSet::new();
+    for (paths, _) in &mut found {
+        let fonts: Vec<String> = paths.iter().filter(|p| p.ends_with(".font")).cloned().collect();
+        paths.retain(|p| !p.ends_with(".font"));
+        for font in fonts {
+            if fonts_read.insert(font.clone())
+                && let Ok(bytes) = vfs.read(font.trim_start_matches('/'))
+            {
+                paths.extend(font_pages(&String::from_utf8_lossy(&bytes)));
+            }
+        }
+    }
     let mut named_in = HashMap::new();
     for (f, (paths, _)) in files.iter().zip(&found) {
         for p in paths {
