@@ -4,7 +4,7 @@
 //! ots worldmap --out FILE.png [--layout geo|side] [--proj plate|conic]
 //!              [--width 7680] [--height N] [--ats DIR] [--ets2 DIR]
 //!              [--caption-at FX,FY] [--no-caption] [--fit-report]
-//!              [--coast DIR] [--no-coast]
+//!              [--coast DIR] [--no-coast] [--poster]
 //! ```
 //!
 //! Everything drawn is read from the two installs: roads and ferries from the
@@ -960,6 +960,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let no_route = flag(&mut args, "--no-route");
     let coast_dir = PathBuf::from(take(&mut args, "--coast").unwrap_or_else(|| COAST_DIR.into()));
     let no_coast = flag(&mut args, "--no-coast");
+    let poster = flag(&mut args, "--poster");
     let list = flag(&mut args, "--fit-report");
     ensure!(args.is_empty(), "worldmap: unknown arguments {args:?}");
 
@@ -1018,7 +1019,9 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     // Roads into coverage planes; road pixels seed the country field.
     let mut planes: Vec<Plane> = (0..8).map(|_| Plane::new(w, h)).collect(); // local, main, highway, highway rim, ferry, sea links, trip, trip rim
     let mut label = vec![0u8; w * h];
-    let half = [0.5 * s, 0.75 * s, 1.25 * s];
+    // The poster look: fewer, heavier marks that still read when the picture is shown small.
+    let half = if poster { [0.3 * s, 0.7 * s, 1.8 * s] } else { [0.5 * s, 0.75 * s, 1.25 * s] };
+    let (sea_w, trip_w, port_k) = if poster { (1.5 * s, 3.4 * s, 1.6) } else { (0.7 * s, 1.7 * s, 1.0) };
     let mut sums = vec![[0.0f64; 3]; 256];
     let mut spans = vec![[f32::MAX, f32::MAX, f32::MIN, f32::MIN]; 256];
     for (gi, g) in games.iter().enumerate() {
@@ -1106,7 +1109,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             .collect();
         for (k, pair) in line.windows(2).enumerate() {
             if k % 3 != 2 {
-                planes[5].line(pair[0], pair[1], 0.7 * s);
+                planes[5].line(pair[0], pair[1], sea_w);
             }
         }
         sea_report.push_str(&format!("  sea link {} - {}: {:.0} nautical miles on the globe\n", ca.name, cb.name, angle * EARTH / 1852.0));
@@ -1173,16 +1176,16 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                             if (q[0] - a[0]).abs() + (q[1] - a[1]).abs() < 0.35 && k + 1 < pts.len() {
                                 continue;
                             }
-                            planes[6].line(a, q, 1.7 * s);
-                            planes[7].line(a, q, 3.0 * s);
+                            planes[6].line(a, q, trip_w);
+                            planes[7].line(a, q, trip_w + 1.4 * s);
                         }
                         last = Some(q);
                     }
                 }
             }
             for pair in sea[*li].3.windows(2) {
-                planes[6].line(pair[0], pair[1], 1.7 * s);
-                planes[7].line(pair[0], pair[1], 3.0 * s);
+                planes[6].line(pair[0], pair[1], trip_w);
+                planes[7].line(pair[0], pair[1], trip_w + 1.4 * s);
             }
             sea_report.push_str(&format!("  {}\n  trip search: {:.0} ms for {} road routes\n", trip_text.as_deref().unwrap_or(""), t_route.elapsed().as_secs_f64() * 1e3, sea.len() * 2));
         }
@@ -1202,7 +1205,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             }
             Ok(land) => {
                 // Lakes under a fifth of a degree across are specks at this size.
-                let lakes: Vec<Shape> = read_shapes(&coast_dir.join("ne_10m_lakes.geojson")).unwrap_or_default().into_iter().filter(|s| (s.bbox[2] - s.bbox[0]).max(s.bbox[3] - s.bbox[1]) >= 0.2).collect();
+                let lakes: Vec<Shape> = read_shapes(&coast_dir.join("ne_10m_lakes.geojson")).unwrap_or_default().into_iter().filter(|s| (s.bbox[2] - s.bbox[0]).max(s.bbox[3] - s.bbox[1]) >= if poster { 0.6 } else { 0.2 }).collect();
                 let (mut mask, mut line) = (Plane::new(w, h), Plane::new(w, h));
                 let r = 0.3 * s;
                 let dry = |mask: &mut Plane, lake: &Plane| {
@@ -1336,7 +1339,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                 grid.line(to_px(p.globe(f64::from(lat), f64::from(lon))), to_px(p.globe(f64::from(lat), f64::from(lon + 1))), 0.3 * s);
             }
         }
-        img.layer(&grid.v, GRID, 0.8);
+        img.layer(&grid.v, GRID, if poster { 0.45 } else { 0.8 });
     }
     // Land reaches this far from a road, in pixels: about 65 real miles in the geo layout at full width.
     let reach = if layout == Layout::Geo { 48.0 * s } else { 60.0 * s };
@@ -1364,11 +1367,12 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             }
             // A slight change of shade from one country or state to the next.
             let tone = (i32::from(label[i] & 127) * 5 % 4 - 1) * 3;
-            let c = [(i32::from(LAND[0]) + tone) as u8, (i32::from(LAND[1]) + tone) as u8, (i32::from(LAND[2]) + tone) as u8];
+            let lift = if poster { 9 } else { 0 } + tone;
+            let c = [(i32::from(LAND[0]) + lift) as u8, (i32::from(LAND[1]) + lift) as u8, (i32::from(LAND[2]) + lift) as u8];
             img.blend(x, y, c, a);
             let edge = (x + 1 < w && label[i + 1] != label[i] && land_at(dist[i + 1]) > 0.0) || (y + 1 < h && label[i + w] != label[i] && land_at(dist[i + w]) > 0.0);
             if edge {
-                img.blend(x, y, BORDER, 0.75 * a);
+                img.blend(x, y, BORDER, if poster { 0.4 } else { 0.75 } * a);
             }
         }
     }
@@ -1410,11 +1414,11 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     for (gi, g) in games.iter().enumerate() {
         for (id, c) in &g.countries {
             let lab = usize::from(*id | (gi as u8) << 7);
-            if *id > 127 || sums[lab][2] < 1.0 {
+            if poster || *id > 127 || sums[lab][2] < 1.0 {
                 continue;
             }
             let name = c.name.to_uppercase();
-            let px = 1.5 * s;
+            let px = if poster { 2.3 } else { 1.5 } * s;
             let gap = 3.0 * s;
             let tw = font.width(px, gap, &name);
             let sp = spans[lab];
@@ -1434,11 +1438,18 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let navigation = wts_formats::defs::units(&ats_vfs, "/def/map_data.sii").iter().find_map(|u| u.get("navigation_color").and_then(crate::ui::hex_color)).map_or([207, 12, 12], |c| [c[0], c[1], c[2]]);
     let dim = |k: f32| [(f32::from(road[0]) * k) as u8, (f32::from(road[1]) * k) as u8, (f32::from(road[2]) * k) as u8];
     img.layer(&planes[4].v, FERRY, 0.5);
-    img.layer(&planes[0].v, dim(0.62), 0.85);
+    if poster {
+        // A soft light around the highways and the trip.
+        img.layer(&blur(&planes[2].v, w, h, (5.0 * s) as usize, 2.6), road, 0.5);
+    }
+    img.layer(&planes[0].v, dim(0.62), if poster { 0.55 } else { 0.85 });
     img.layer(&planes[1].v, dim(0.82), 1.0);
     img.layer(&planes[3].v, INK, 0.7);
     img.layer(&planes[2].v, road, 1.0);
     img.layer(&planes[5].v, SEA, 0.95);
+    if poster {
+        img.layer(&blur(&planes[6].v, w, h, (9.0 * s) as usize, 2.2), navigation, 0.7);
+    }
     img.layer(&planes[7].v, INK, 0.85);
     img.layer(&planes[6].v, navigation, 1.0);
     let t_paint = t.elapsed();
@@ -1458,25 +1469,37 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         for c in &g.cities {
             let at = to_px(places[gi].place(c.country, c.x, c.z));
             let (r, px) = if c.population >= 500_000.0 { (4.2, 1.05) } else if c.population >= 100_000.0 { (3.3, 0.88) } else { (2.6, 0.74) };
+            if poster {
+                // Names for the ends of the trip, the ports, and the largest cities of each game; a small dot for the rest.
+                let ends = route_arg.split(',').any(|t| t == c.token) || SEA_LINKS.iter().any(|(a, b)| *a == c.token || *b == c.token);
+                let rank = g.cities.iter().filter(|o| o.population > c.population).count();
+                let named = ends || rank < 24;
+                let (r, px) = if named { (4.6, 2.2) } else { (1.5, 0.0) };
+                dots.push(Dot { at, r: r * s, px: px * s, name: c.name.clone(), population: if ends { f64::MAX } else { c.population } });
+                continue;
+            }
             dots.push(Dot { at, r: r * s, px: px * s, name: c.name.clone(), population: c.population });
         }
     }
     dots.sort_by(|a, b| b.population.total_cmp(&a.population).then(a.name.cmp(&b.name)));
     let mut taken: Vec<[f32; 4]> = dots.iter().map(|d| [d.at[0] - d.r - 1.0, d.at[1] - d.r - 1.0, d.at[0] + d.r + 1.0, d.at[1] + d.r + 1.0]).collect();
     for d in &dots {
-        img.disc(d.at[0], d.at[1], d.r + 1.3 * s, INK, 0.9);
-        img.disc(d.at[0], d.at[1], d.r, TEXT, 1.0);
+        img.disc(d.at[0], d.at[1], d.r + 1.3 * s, INK, if d.px == 0.0 { 0.5 } else { 0.9 });
+        img.disc(d.at[0], d.at[1], d.r, TEXT, if d.px == 0.0 { 0.8 } else { 1.0 });
     }
     // Ports of the sea links.
     for (_, _, _, line) in &sea {
         for p in [line[0], line[line.len() - 1]] {
-            img.disc(p[0], p[1], 7.0 * s, INK, 0.9);
-            img.disc(p[0], p[1], 5.6 * s, SEA, 1.0);
-            img.disc(p[0], p[1], 2.6 * s, INK, 1.0);
+            img.disc(p[0], p[1], 7.0 * s * port_k, INK, 0.9);
+            img.disc(p[0], p[1], 5.6 * s * port_k, SEA, 1.0);
+            img.disc(p[0], p[1], 2.6 * s * port_k, INK, 1.0);
         }
     }
     let mut unnamed: Vec<String> = Vec::new();
     for (di, d) in dots.iter().enumerate() {
+        if d.px == 0.0 {
+            continue;
+        }
         let tw = font.width(d.px, 0.0, &d.name);
         let th = 15.0 * d.px;
         let off = d.r + 3.0 * s;
@@ -1510,11 +1533,11 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         let (fx, fy) = match (&caption_at, layout) {
             (Some(v), _) => (v[0] as f32, v[1] as f32),
             // The middle of the ocean between the two maps.
-            (None, Layout::Geo) => (((boxes[0][2] + boxes[1][0]) / 2.0 * scale + origin[0]) as f32 / w as f32, 0.66),
+            (None, Layout::Geo) => (((boxes[0][2] + boxes[1][0]) / 2.0 * scale + origin[0]) as f32 / w as f32, if poster { 0.6 } else { 0.66 }),
             (None, Layout::Side) => (((boxes[0][2] + boxes[1][0]) / 2.0 * scale + origin[0]) as f32 / w as f32, 0.9),
         };
-        let sizes: Vec<f32> = (0..caption.len()).map(|i| match i { 0 => 4.6 * s, 1 => 1.5 * s, _ => 1.25 * s }).collect();
-        let gaps: Vec<f32> = (0..caption.len()).map(|i| if i == 0 { 9.0 * s } else { 0.0 }).collect();
+        let sizes: Vec<f32> = (0..caption.len()).map(|i| match (i, poster) { (0, false) => 4.6 * s, (1, false) => 1.5 * s, (_, false) => 1.25 * s, (0, true) => 8.5 * s, (1, true) => 2.7 * s, (_, true) => 2.0 * s }).collect();
+        let gaps: Vec<f32> = (0..caption.len()).map(|i| if i == 0 { s * if poster { 17.0 } else { 9.0 } } else { 0.0 }).collect();
         let mut y = fy * h as f32;
         for (i, line) in caption.iter().enumerate() {
             let tw = font.width(sizes[i], gaps[i], line) - gaps[i];
@@ -1581,4 +1604,33 @@ fn group(n: usize) -> String {
 fn unit(ll: [f64; 2]) -> [f64; 3] {
     let (lat, lon) = (ll[0].to_radians(), ll[1].to_radians());
     [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
+}
+
+/// Two box blurs of a coverage plane, each `r` pixels to either side, then a gain.
+fn blur(src: &[u8], w: usize, h: usize, r: usize, gain: f32) -> Vec<u8> {
+    let r = r.max(1);
+    let n = (2 * r + 1) as u32;
+    let pass = |src: &[u32], len: usize, lines: usize, step: usize, stride: usize| -> Vec<u32> {
+        let mut out = vec![0u32; src.len()];
+        for l in 0..lines {
+            let at = |k: usize| src[l * stride + k * step];
+            let mut sum: u32 = (0..=r.min(len - 1)).map(at).sum();
+            for k in 0..len {
+                out[l * stride + k * step] = sum / n;
+                if k + r + 1 < len {
+                    sum += at(k + r + 1);
+                }
+                if k >= r {
+                    sum -= at(k - r);
+                }
+            }
+        }
+        out
+    };
+    let mut v: Vec<u32> = src.iter().map(|&x| u32::from(x) * 256).collect();
+    for _ in 0..2 {
+        v = pass(&v, w, h, 1, w);
+        v = pass(&v, h, w, w, 1);
+    }
+    v.iter().map(|&x| ((x as f32 / 256.0) * gain).min(255.0) as u8).collect()
 }

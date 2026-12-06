@@ -257,3 +257,31 @@ right: ferry lines now cross open water. Faults seen with the coast on (position
 6. The game compresses seas (the Channel, the Kattegat), so in the side layout Great Britain
    sits closer to France than its coast shape suggests; coast lines of the two zones do not
    overlap in the picture but the gap between them is not to scale.
+
+### Poster look (2026-12-05)
+
+`--poster` draws the same data with fewer, heavier marks so the picture still reads when shown
+small: highways 1.4 times wider with a soft light around them, local roads fainter, names only
+for the 24 largest cities of each game plus the trip's ends and the sea-link ports (at twice the
+size), small dots for the other cities, no country or state names, a title almost twice as
+large, a thicker trip line with a glow, larger port rings, fainter borders and grid, and no
+lakes under 0.6 degrees. 2.6 s at 3840 x 2160.
+
+```
+ots worldmap --poster --out run/teaser/worldmap_poster_3840x2160.png --width 3840 --height 2160
+ots worldmap --poster --out run/teaser/worldmap_poster_7680.png
+```
+
+Faults seen (positions in the 3840 x 2160 picture):
+1. The trip and two sea links still cross the eastern US and Newfoundland (x 800-1750,
+   y 950-1650); the Reykjavik link crosses Labrador and the tip of Greenland.
+2. Houston and Galveston port rings touch (x 795-810, y 1690-1700) and Galveston has no name;
+   nine other large cities have a dot and no name where names would collide (Amsterdam,
+   Brussel, București, Colorado Springs, Fort Worth, Kansas City, Oklahoma City,
+   Санкт-Петербург, София).
+3. In the Ruhr, Benelux and the US Midwest the highway glow merges into one bright patch
+   (x 3050-3250, y 950-1100; x 750-950, y 1250-1450).
+4. The maps still fill under half of the width; the Atlantic takes the middle third.
+5. In-game ferry lines are faint next to the heavier roads (Iceland to Denmark, the Baltic).
+6. The caption's trip line gives road distance in game miles (84 mi, 39 mi) next to real
+   nautical miles, which reads as a mismatch.
