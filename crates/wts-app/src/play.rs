@@ -125,6 +125,7 @@ Keyboard                         Gamepad
   P             parking brake
   R             reset: back on the nearest lane
   F12           save a picture to the shots folder
+  L             lights: parking lights and low beam
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
@@ -415,6 +416,8 @@ struct App {
     quit: bool,
     reset: bool,
     shot: bool,
+    /// Parking lights and low beam (key L).
+    lights: bool,
     resized: bool,
 }
 
@@ -443,6 +446,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
                         PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
@@ -758,7 +762,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, shot: false, resized: false };
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -983,6 +987,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(t) = traffic.as_mut() {
             t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed); // traffic hook 4 of 7
         }
+        let lights = f32::from(u8::from(app.lights));
+        f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -1076,9 +1082,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // traffic hook 6 of 7
             skip_frame = true;
         }
-        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65));
+        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
-            let name = if script { ["chase.png", "interior.png"][shots_taken.min(1) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
+            let name = if script { ["chase.png", "interior.png", "chase-brake.png"][shots_taken.min(2) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
             hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
             shots_taken += 1;

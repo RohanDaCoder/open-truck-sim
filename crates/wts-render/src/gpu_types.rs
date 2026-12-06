@@ -66,6 +66,34 @@ pub const FX_LEAVES: u32 = 7;
 /// `grass`: lit as the ground under it (normal straight up).
 pub const FX_GRASS: u32 = 8;
 
+/// `glass`: see-through, tinted, with the environment reflection (always has `ENV_ON`).
+pub const FX_GLASS: u32 = 9;
+/// `truckpaint`: base times vertex colour times the paint colour (already in `tint`).
+pub const FX_PAINT: u32 = 10;
+/// `lamp`: `dif.spec` plus the base colour where the mask (second layer, UV 1) says a lamp is lit.
+pub const FX_LAMP: u32 = 11;
+
+/// Bits 24.. of `Material::k[1]`: the material reflects the environment.
+pub const ENV_ON: u32 = 1 << 24;
+/// No Fresnel term (`nofresnel` effects).
+pub const ENV_NOFRESNEL: u32 = 2 << 24;
+/// Schlick's Fresnel from the bias alone (glass, truckpaint) instead of bias + scale * (1 - cos).
+pub const ENV_SCHLICK: u32 = 4 << 24;
+/// The reflection is multiplied by the vertex colour times 2 (`weight` effects, truckpaint).
+pub const ENV_WEIGHT: u32 = 8 << 24;
+
+/// `Material::k[1..4]` of a material that reflects the environment or is glass:
+/// `[env_factor as 3 bytes of 0..2 | flags, Fresnel bias and scale as 16 bits of 0..4 each,
+/// glass tint and opacity as 4 bytes of 0..1]`. Unpacked in `shaders/draw.frag`.
+pub fn pack_env(env_factor: [f32; 3], flags: u32, fresnel: [f32; 2], tint: [f32; 4]) -> [u32; 3] {
+    let b = |v: f32, top: f32, max: f32| ((v / top).clamp(0.0, 1.0) * max).round() as u32;
+    [
+        b(env_factor[0], 2.0, 255.0) | b(env_factor[1], 2.0, 255.0) << 8 | b(env_factor[2], 2.0, 255.0) << 16 | flags,
+        b(fresnel[0], 4.0, 65535.0) | b(fresnel[1], 4.0, 65535.0) << 16,
+        b(tint[0], 1.0, 255.0) | b(tint[1], 1.0, 255.0) << 8 | b(tint[2], 1.0, 255.0) << 16 | b(tint[3], 1.0, 255.0) << 24,
+    ]
+}
+
 pub const MAT_CUTOUT: u32 = 1;
 pub const MAT_BLEND: u32 = 2;
 pub const MAT_WATER: u32 = 4;
@@ -95,7 +123,8 @@ pub struct Frame {
     pub shadow_info: [[f32; 4]; 4],
     pub sun_color: [f32; 4],
     pub sky_amb: [f32; 4],
-    pub ground_amb: [f32; 4],
+    /// Lamp states of the moving object, 0 to 1: parking lights, low beam, brake, reverse.
+    pub lamps: [f32; 4],
     /// object draw distance, vegetation draw distance, smallest radius drawn (px), vegetation LOD scale
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance

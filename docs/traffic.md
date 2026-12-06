@@ -93,7 +93,7 @@ Two findings that correct earlier notes:
 | Result | `PLAY PASS` with and without `--traffic` |
 | Vehicles | 24 at once (pool 32); 64 spawned, 40 taken out as far, 0 stuck |
 | Most standing at a signal | 7 |
-| Smallest bumper gap | 2.43 m |
+| Smallest bumper gap | 2.43 m; 0.21 m in a later run at 14 fps under load (a merge at a junction; no overlap) |
 | Step time | 1,799 steps, 39 µs mean per step; slowest job 231 µs (1,310 µs in an earlier run under load) |
 | Headless, 180 s | 5,400 steps, 14.8 µs mean, 86.9 µs worst |
 | Signals | 137 with 357 lenses in 2,500 m, read in 0.02 s |
@@ -155,6 +155,8 @@ player parked beside the junction, and a video of one full cycle for the signal 
 - `WorldDefs::semaphore_pmd` picks `model[id]` and is off by one for profiles that carry a
   `model: N` count line. Fixing it changes cooked sectors, so the sector cache must be dropped.
 - Profile `model_offset[]` is ignored.
+- AI vehicles use the plain material reading. The glass, paint and lamp shading that the truck-looks
+  work added lives inside `truck_model.rs`; move it to a shared function and use it here.
 - AI trucks need trailers; cars need see-through glass and lamps (the truck-looks work has both for
   the player's truck).
 - Stop at the painted stop line; give way at unsignalled junctions.

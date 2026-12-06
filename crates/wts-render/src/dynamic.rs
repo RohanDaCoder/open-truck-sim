@@ -65,6 +65,17 @@ impl Renderer {
         Ok(id)
     }
 
+    /// The chunk slot of the moving object, if there is one.
+    pub(crate) fn dynamic_slot(&self) -> Option<u32> {
+        self.dynamic.chunk.map(|id| id.slot)
+    }
+
+    /// Which of the object's lamps are lit, 0 to 1 each: parking lights, low
+    /// beam, brake, reverse. Read by `eut2.lamp` materials (`shaders/draw.frag`).
+    pub fn set_lamps(&mut self, parking: f32, low_beam: f32, brake: f32, reverse: f32) {
+        self.lamps = [parking, low_beam, brake, reverse];
+    }
+
     /// Takes the moving object out and frees its copy buffer.
     pub fn remove_dynamic(&mut self) {
         if let Some(id) = self.dynamic.chunk.take() {

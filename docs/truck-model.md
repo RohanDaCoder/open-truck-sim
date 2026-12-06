@@ -21,7 +21,7 @@ Numbers below are for the Kenworth W900 on the 6x4 mid chassis, ATS 1.5x install
 | `def/vehicle/{f,r}_{tire,disc,hub,nuts}/<name>.sii` (`accessory_wheel_data`, `accessory_rim_data`) | `model`, `look` |
 | `def/camera/units/interior_<truck>.sui` | `head_offset`, `camera_fov`, `mouse_up_down_default` |
 | Each model's `.pmd` and `.pmg` | pieces, parts, variants, looks, materials, locators |
-| Each material's `.mat` and its base `.tobj` | effect, diffuse color, class, base texture |
+| Each material's `.mat` and its `.tobj` files | effect, diffuse and specular color, class, base texture, `texture_mask` or `texture_oclu`, `env_factor`, `fresnel`, glass tint |
 
 How the set is put together:
 
@@ -49,10 +49,74 @@ part records).
 - Chase view: chassis, cabin, exterior addons, the cab's inside as seen through the windows.
 - Interior view: the interior model and interior addons in place of the cabin shell, camera at
   the driver's head. The steering wheel turns with the steering input.
-- Materials: the same reading as world models (`wts_render::scene::material_info`). Materials
-  with a `truckpaint` effect are multiplied by the paint job's `base_color`.
+- Materials: the same reading as world models (`wts_render::scene::material_info`), plus the
+  paint, glass, reflection and lamp handling in "Looks" below.
 - Loading: read and cooked in memory on the job system in 0.12 to 0.19 s. Nothing is written to
   the cook cache and its version is unchanged.
+
+## Looks: paint, glass, reflections, lamps
+
+Formulas are in `docs/materials.md` (3.4, 4.7, 4.17, 4.18, 4.19), written from the SCS Blender
+Tools shader graphs. The GLSL is `crates/wts-render/shaders/draw.frag`; the sky it reflects is
+`env_radiance` in `common.glsl`.
+
+- Vertex extras: the truck's vertices now carry vertex color and the second and third UV sets,
+  as world chunks do. `SharedChunk::draw_extras` records where they sit.
+- Paint (`truckpaint`): base texture times the paint job's `base_color`, the material's own
+  specular, and a sky reflection with the material's `env_factor` and `fresnel`. The default W900
+  paint job is `color3` ("lilly white", `base_color` 0.6), so a white cab is the stock default.
+- Glass (`eut2.glass`): drawn in the blend pass after the opaque pass and the sky. Tint color and
+  `glass_tint_opacity` set how much of the scene behind is covered; the sky reflection is added on
+  top with the material's `fresnel`. The W900 glass has tint opacity 0, so only the reflection
+  covers the view. Seen from outside and from the seat.
+- Reflections (`add.env` effects): the reflected direction looks up the engine's own procedural
+  sky (clouds, sun glow, a flat ground color below the horizon). Strength is `env_factor` times
+  specular times base alpha times Fresnel; `weight` variants scale by vertex color alpha, `oclu`
+  variants by the occlusion map's red channel.
+- Lamps (`eut2.lamp`): base color times the mask at the second UV set is added on top of the lit
+  surface. The UV tile picks the corner of the truck and the mask channel picks the lamp (4.7).
+  `Renderer::set_lamps` sets four states: parking, low beam, brake, reverse. In `ots play` the
+  brake pedal lights the brake lamps, reverse gear the reverse lamps, and key L (or the
+  `OTS_LIGHTS` variable) the parking and low-beam faces. No light is cast on the road.
+- Texture sharpness: the moving object's textures were streamed by the distance to sector (0,0),
+  so they stayed at the coarsest mip and the mudflap lettering was a smear. They now load at full
+  size.
+- Debug views: `WTS_DEBUG=11` paints lamp surfaces with the UV tile (red), mask green and mask
+  alpha; `WTS_DEBUG=12` paints the mask color.
+
+The scripted run saves a third picture, `chase-brake.png`, 6 s before the end while the driver
+brakes.
+
+## Compared with the stock game (2026-12-05)
+
+Stock pictures: `A:/dev/wts-parity/set/barstow.game.png` (chase view) and the interior shot from
+the M0 runs. The stock profile's W900 has a red paint job, a different cab and a black interior,
+so color and cab shape are not comparable. Differences by position, worst first:
+
+Chase view, from behind:
+1. Sleeper back wall: stock shows a glossy clear coat with streaked reflections of the scene;
+   ours is an even pale gray with no visible reflection.
+2. Exhaust stacks, both sides of the cab: stock chrome is dark and mirror-like; ours is pale and
+   close to matte, because the sunlit diffuse term is as bright as the reflection.
+3. Center of the sleeper back: stock has the red and blue trailer air lines; ours has none.
+4. Ground under the truck: stock has a dark contact shadow; ours has none.
+5. Brake lamps, outer pair above the mudflaps: ours light as a small bright spot with a dim
+   ring and no glow around it. No stock picture with the brakes on was taken, so brightness and
+   shape are unjudged.
+6. Frame, fuel tanks and fifth wheel: stock shows surface relief from normal maps; ours is
+   smooth.
+
+Interior view:
+1. Left mirror, upper left: stock shows a live mirror picture; ours is a black rectangle.
+2. Air cleaner, lower left outside the door: stock is mirror chrome; ours is light gray with the
+   perforation pattern and little reflection.
+3. Hood, center: stock paint is glossy with highlights; ours is near white with no detail.
+4. Gauges: stock has needles and lit faces; ours has faces only. The dashboard screen and GPS
+   show their placeholder words.
+5. Door window, left: stock has glass in a frame; ours has no door glass (animated model, not
+   drawn).
+6. Whole cab: ours is brighter and flatter than stock; stock has darker shading under the
+   roof console and around the windshield.
 
 ## Assumptions not yet checked against the game
 
@@ -61,16 +125,20 @@ part records).
 - The steering wheel turns 900 degrees lock to lock, about its own Z axis. The range and the
   direction have not been compared with the game.
 - The paint color is applied as a plain multiply.
+- Reflections use the engine's sky in place of the game's `vehicle_reflection` cube map, so
+  their color and brightness are ours.
+- Lamp brightness (20 over the exposure) is picked by eye; the game's value is not known.
+- Parking and low-beam lamps with key L were not checked in a picture from the front.
 
 ## Still missing
 
 | What | Why |
 | --- | --- |
-| Paint job mask and paint shading | `paint_job_mask` is not applied; `truckpaint` has no flake, clear coat or reflection |
-| Chrome and reflections | no environment map on moving objects; stacks, tanks, grille and bumper come out flat gray |
-| Glass | `eut2.glass` and decal materials are drawn without blending: the windshield and sleeper window are opaque black from outside |
+| Paint job mask, flake, clear coat | `paint_job_mask` is not applied (the default paint job has none); no flake layer; the clear coat is only the sky reflection |
+| Mirror-like chrome | reflections use the procedural sky, not the game's cube map, and no normal maps (`tsnmap`) are applied; the bumper, air cleaners and stacks read pale and matte in sunlight |
 | Door windows, wipers | `windows_model` and `wiper_model` are animated models; not drawn |
-| Lights | `eut2.lamp` materials are drawn unlit; no headlight, tail light or marker light state |
+| Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
+| Contact shadow | the truck casts no shadow on the ground |
 | Mirrors | `eut2.reflective` mirror faces are black; there is no mirror pass |
 | Gauges, dashboard screen, GPS | the placeholder textures show; no needles, no UI |
 | Animated interior | `animated_model` (steering column, sticks, pedals) is skinned; not drawn |

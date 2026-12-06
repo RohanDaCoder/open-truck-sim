@@ -3065,6 +3065,7 @@ dependencies = [
  "wts-render",
  "wts-stream",
  "wts-trace",
+ "wts-traffic",
  "wts-world",
 ]
 
