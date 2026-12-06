@@ -10,7 +10,7 @@ layout(location = 4) out vec4 o_col;
 layout(location = 5) out vec4 o_uv12;
 
 void main() {
-    uint at = pc.bucket * uint(F.params.w) + uint(gl_DrawID);
+    uint at = cmd_base(pc.bucket) + uint(gl_DrawID);
     DrawItem d = draws[cmds[at * 6u + 5u]];
     Instance I = inst[d.a.x];
     vec3 pos, nrm;

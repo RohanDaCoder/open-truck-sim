@@ -34,11 +34,13 @@ pub(crate) struct Dynamic {
     locals: Vec<(Vec3, f32, Mat3)>,
     origin: DVec3,
     rotation: Quat,
+    /// Per instance: 0 drawn in every view, 1 not in mirror views, 2 in mirror views alone.
+    seen: Vec<u8>,
 }
 
 impl Default for Dynamic {
     fn default() -> Self {
-        Dynamic { chunk: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO, rotation: Quat::IDENTITY }
+        Dynamic { chunk: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO, rotation: Quat::IDENTITY, seen: Vec::new() }
     }
 }
 
@@ -56,6 +58,7 @@ impl Renderer {
         }
         let col = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
         self.dynamic.locals = chunk.flat.instances.iter().map(|i| (col(i.hi), i.hi[3], Mat3::from_cols(col(i.c0), col(i.c1), col(i.c2)))).collect();
+        self.dynamic.seen = vec![0; n];
         if self.dynamic.buf.is_none() {
             self.dynamic.buf = Some(self.ctx.buffer(MAX_DYNAMIC_INSTANCES as u64 * ELEM[A_INST], vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "dynamic instances")?);
         }
@@ -102,6 +105,14 @@ impl Renderer {
         }
     }
 
+    /// Which views draw one instance: 0 every view, 1 not the mirror views, 2 the mirror views
+    /// alone (the cab's outside, seen in the mirrors from the driver's seat). Sun shadows follow the camera view.
+    pub fn set_dynamic_seen(&mut self, index: usize, seen: u8) {
+        if let Some(s) = self.dynamic.seen.get_mut(index) {
+            *s = seen;
+        }
+    }
+
     /// The object's chunk slot and instance range, once everything it needs has been recorded for upload.
     fn dynamic_range(&self) -> Option<(u32, u32, u32)> {
         let id = self.dynamic.chunk?;
@@ -117,12 +128,12 @@ impl Renderer {
         let (Some(buf), true) = (self.dynamic.buf.as_mut(), n > 0) else { return };
         let rot = Mat3::from_quat(self.dynamic.rotation);
         let out: &mut [Instance] = bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
-        for (o, (pos, scale, basis)) in out.iter_mut().zip(&self.dynamic.locals) {
+        for ((o, (pos, scale, basis)), seen) in out.iter_mut().zip(&self.dynamic.locals).zip(&self.dynamic.seen) {
             let p = rot * *pos;
             let b = rot * *basis;
             *o = Instance {
                 hi: [p.x, p.y, p.z, *scale],
-                lo: [0.0, 0.0, 0.0, (slot + 1) as f32],
+                lo: [f32::from(*seen), 0.0, 0.0, (slot + 1) as f32],
                 c0: [b.x_axis.x, b.x_axis.y, b.x_axis.z, 0.0],
                 c1: [b.y_axis.x, b.y_axis.y, b.y_axis.z, 0.0],
                 c2: [b.z_axis.x, b.z_axis.y, b.z_axis.z, 0.0],
