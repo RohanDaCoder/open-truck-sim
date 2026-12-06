@@ -51,6 +51,12 @@ impl CurveRec {
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array() }
     }
 
+    /// The straight line from `p0` to `p1`.
+    pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
+        let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
+        CurveRec { p0, m0: m, p1, m1: m }
+    }
+
     /// Point and tangent at `t`.
     pub fn at(&self, t: f64) -> (DVec3, DVec3) {
         let (p0, m0, p1, m1) = (DVec3::from(self.p0), DVec3::from(self.m0), DVec3::from(self.p1), DVec3::from(self.m1));
