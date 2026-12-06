@@ -192,7 +192,7 @@ fn bend_curve(
     look: u64,
     sub: &wts_formats::map::items::Subcurve,
     memo: &PieceMemo,
-    cells: &mut HashMap<(i32, i32), Built>,
+    cells: &mut HashMap<(i32, i32, bool), Built>,
 ) {
     let model = &def.model;
     let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
@@ -240,8 +240,13 @@ fn bend_curve(
     let copies = if fixed > 0.1 { (len / fixed).round() as usize } else { (len / span).round() as usize }.clamp(1, 4000);
     let cover = if fixed > 0.1 { (span / len).min(1.0 / copies as f64) } else { 1.0 / copies as f64 };
     let mid = (dpos(a) + dpos(b)) * 0.5;
-    let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32);
-    let out = cells.entry(key).or_insert_with(|| Built::new(crate::build::MeshClass::Item, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
+    // Bridge bottoms (`/bridge/*_bottom_*` models) dress the deck from below and are no obstacle: their pier
+    // caps are laid at the scale of the item and can hang over a ramp that the map routes under the bridge
+    // (Stockholm 24551, -48462; docs/ets2.md "Drivability pass 3"). Own class, so the obstacle build skips them.
+    let decor = model.path.contains("/bridge/") && model.path.contains("_bottom");
+    let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32, decor);
+    let class = if decor { crate::build::MeshClass::Decor } else { crate::build::MeshClass::Item };
+    let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
     // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
     let curve = CurveRec::from_nodes(a, b);
     let mut params_of: HashMap<(u32, u32), u32> = HashMap::new();
@@ -561,7 +566,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let all_pieces: Vec<(&Model, usize)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i))).collect();
     let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i)| memo.get(m, *i));
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
-    let mut cells: HashMap<(i32, i32), Built> = HashMap::new();
+    let mut cells: HashMap<(i32, i32, bool), Built> = HashMap::new();
     for c in &curves {
         let len = arc_length(c.a, c.d);
         if len < 0.5 {
