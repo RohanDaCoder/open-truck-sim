@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3, Quat, Vec3};
 use wts_cook::cache::CookedModel;
+use wts_cook::mesh::VertexExtra;
 use wts_cook::{Cache, CookedMesh, MeshInput, cook_mesh};
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::files::DataPayload;
@@ -233,9 +234,33 @@ pub(crate) struct Batch {
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
     pub(crate) idx: Vec<u32>,
+    /// Vertex colour and UV sets 1 and 2 of the vertices that came from a
+    /// model piece with any of them (see [`Batch::extra`]). Shorter than
+    /// `pos` or empty when the rest have none.
+    pub(crate) ext: Vec<VertexExtra>,
 }
 
 impl Batch {
+    /// The cooker's stand-in for a vertex without colour or more UV sets.
+    fn plain(uv: [f32; 2]) -> VertexExtra {
+        VertexExtra { color: [128; 4], uv1: uv, uv2: uv, spare: 0 }
+    }
+
+    /// Sets the colour and UV sets 1 and 2 of the vertex pushed last.
+    pub(crate) fn extra(&mut self, e: VertexExtra) {
+        let last = self.pos.len() - 1;
+        self.ext.truncate(last);
+        while self.ext.len() < last {
+            self.ext.push(Self::plain(self.uv[self.ext.len()]));
+        }
+        self.ext.push(e);
+    }
+
+    /// One extra per vertex, for a mesh where some batch has any.
+    fn extras(&self) -> Vec<VertexExtra> {
+        (0..self.pos.len()).map(|i| self.ext.get(i).copied().unwrap_or_else(|| Self::plain(self.uv[i]))).collect()
+    }
+
     fn grid(&mut self, cols: usize, rows: usize, verts: impl IntoIterator<Item = ([f32; 3], [f32; 3], [f32; 2])>) {
         let base = self.pos.len() as u32;
         for (p, n, t) in verts {
@@ -310,7 +335,13 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
+        let mut mesh = cook_mesh(&inputs);
+        // The cooker keeps the batch order and the vertex order, and skips a batch without a triangle.
+        if self.batches.values().any(|x| !x.ext.is_empty()) {
+            mesh.extras = self.batches.values().filter(|x| !x.pos.is_empty() && x.idx.len() >= 3).flat_map(Batch::extras).collect();
+            debug_assert_eq!(mesh.extras.len(), mesh.vertices.len());
+        }
+        (mesh, self.batches.keys().cloned().collect())
     }
 }
 
@@ -543,6 +574,11 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
                 batch.pos.push((world - out.anchor).as_vec3().to_array());
                 batch.nrm.push(nn.as_vec3().to_array());
                 batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
+                // A stand-in ground material has its own UV; the piece's other streams do not fit it.
+                if ground.is_none() && !(piece.colors.is_empty() && piece.uv1.is_empty() && piece.uv2.is_empty()) {
+                    let uv1 = piece.uv1.get(i).copied().unwrap_or(piece.uvs[i]);
+                    batch.extra(VertexExtra { color: piece.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: piece.uv2.get(i).copied().unwrap_or(uv1), spare: 0 });
+                }
             }
             batch.idx.extend(piece.indices.iter().map(|i| base + i));
         }

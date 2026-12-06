@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, oct_encode};
+use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
 use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 use wts_formats::map::Node;
 use wts_formats::map::kdop::{node_forward, node_position};
@@ -155,6 +155,9 @@ pub struct SourcePiece {
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
     pub uv: Vec<[f32; 2]>,
+    /// Vertex colour and UV sets 1 and 2, one per vertex, or empty when the
+    /// model piece has none of them (then the base layer of its effect is all it needs).
+    pub ext: Vec<VertexExtra>,
     /// Every LOD's triangles, vertex numbers within the piece.
     pub indices: Vec<u32>,
     pub meshlet_vertices: Vec<u32>,
@@ -171,6 +174,13 @@ pub struct SourcePiece {
 impl SourcePiece {
     /// Cooks one model piece (LODs and meshlets from `wts_cook::cook_mesh`).
     pub fn cook(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Self {
+        Self::cook_ex(positions, normals, uvs, indices, PieceExtra::default())
+    }
+
+    /// [`Self::cook`] with the piece's optional streams. The cooker keeps the
+    /// vertex order, so an extra sits at its vertex's number; the defaults for
+    /// a missing stream are the cooker's (`wts_cook::cook_mesh_ex`).
+    pub fn cook_ex(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32], e: PieceExtra<'_>) -> Self {
         let n = positions.len();
         let m = cook_mesh(&[MeshInput { material: 0, part: 0, positions, normals, uvs, indices }]);
         let mut out = SourcePiece {
@@ -179,6 +189,14 @@ impl SourcePiece {
             uv: (0..n).map(|i| uvs.get(i).copied().unwrap_or([0.0; 2])).collect(),
             ..Default::default()
         };
+        if !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty() {
+            out.ext = (0..n)
+                .map(|i| {
+                    let uv1 = e.uv1.get(i).copied().unwrap_or(out.uv[i]);
+                    VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
+                })
+                .collect();
+        }
         let Some(sub) = m.submeshes.first() else { return out };
         out.lod_count = sub.lod_count;
         for (l, lod) in sub.lods.iter().enumerate() {
@@ -194,7 +212,7 @@ impl SourcePiece {
     /// Memory the piece holds, bytes.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
+        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.ext[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
     }
 }
 
@@ -213,7 +231,7 @@ impl PieceMemo {
             return p;
         }
         let piece = &model.pieces[index];
-        let cooked = Arc::new(SourcePiece::cook(&piece.positions, &piece.normals, &piece.uvs, &piece.indices));
+        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 }));
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
             return p;
@@ -347,6 +365,9 @@ impl BentMesh {
         out.meshlet_triangles.clear();
         out.meshlets.clear();
         out.submeshes.clear();
+        out.extras.clear();
+        // The renderer takes extras for every vertex of a mesh or for none.
+        let extras = self.segments.iter().any(|s| !pieces[s.piece as usize].ext.is_empty());
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
@@ -364,6 +385,11 @@ impl BentMesh {
                     let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
                     Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
                 }));
+                if extras && piece.ext.is_empty() {
+                    out.extras.extend(piece.uv.iter().map(|uv| VertexExtra { color: [128; 4], uv1: *uv, uv2: *uv, spare: 0 }));
+                } else if extras {
+                    out.extras.extend_from_slice(&piece.ext);
+                }
             }
             let verts = &out.vertices[vertex_base..];
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -466,6 +492,41 @@ mod tests {
 
     fn straight(len: f64) -> CurveRec {
         CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len] }
+    }
+
+    /// A piece with colour and a second UV set keeps them through the bend, at
+    /// its vertex numbers; a piece without them in the same mesh gets the
+    /// cooker's stand-ins, and a mesh of plain pieces gets no extras at all.
+    #[test]
+    fn colour_and_uv_sets_follow_the_vertices() {
+        wts_trace::init("test");
+        let plain = Arc::new(strip());
+        let (pos, nrm, uv, idx) = (plain.pos.clone(), plain.nrm.clone(), plain.uv.clone(), [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
+        let colors: Vec<[u8; 4]> = (0..6).map(|i| [i as u8 * 10, 1, 2, 255]).collect();
+        let uv1: Vec<[f32; 2]> = (0..6).map(|i| [i as f32, 7.0]).collect();
+        let tinted = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &uv1, uv2: &[] }));
+        assert!(plain.ext.is_empty());
+        assert_eq!(tinted.ext.len(), 6);
+        let params = BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 2, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(4.0), ..Default::default() };
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &plain, 0);
+        b.add("/m/a.mat", id, &tinted, 1);
+        let pieces = [plain.clone(), tinted.clone()];
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |p| pieces.iter().position(|q| Arc::ptr_eq(p, q)).unwrap() as u32);
+        let mut out = CookedMesh::default();
+        mesh.expand(&pieces, &mut out);
+        assert_eq!((out.vertices.len(), out.extras.len()), (12, 12));
+        for i in 0..6 {
+            assert_eq!((out.extras[i].color, out.extras[i].uv1, out.extras[i].uv2), ([128; 4], uv[i], uv[i]));
+            assert_eq!((out.extras[6 + i].color, out.extras[6 + i].uv1, out.extras[6 + i].uv2), (colors[i], uv1[i], uv1[i]));
+        }
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &plain, 0);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        mesh.expand(&[plain], &mut out);
+        assert_eq!((out.vertices.len(), out.extras.len()), (6, 0));
     }
 
     #[test]
