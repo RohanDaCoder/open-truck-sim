@@ -271,6 +271,7 @@ impl MapData {
                 }
             }
         }
+        super::route::draw(o, &view, 2.5 * u); // freight hook (ui/route.rs): the job's route
         if let Some(img) = arrow {
             let size = 41.0 * u;
             turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size], 0.0);
@@ -303,6 +304,11 @@ impl WorldMap {
                 self.placed = true;
             }
         }
+    }
+
+    /// Freight hook: opens or closes the map on a given view (the job's scripted pictures).
+    pub fn show(&mut self, open: bool, center: [f64; 2], scale: f64) {
+        (self.open, self.center, self.scale, self.placed) = (open, center, scale, true);
     }
 
     /// Moves the view `east` and `south` metres and sets the scale (for pictures).
@@ -381,7 +387,8 @@ impl WorldMap {
                 o.lines(first, count, &view);
             }
         }
-        let to_px = |x: f64, z: f64| [origin[0] + ((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
+        super::route::draw(o, &view, 3.0 * u); // freight hook (ui/route.rs): the job's route
+        let to_px = |x: f64, z: f64| [origin[0] +((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
         if let Some(font) = font {
             let px = font.scale * u * 1.05;
             let line = font.vert_span * px;

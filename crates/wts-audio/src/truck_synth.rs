@@ -434,41 +434,38 @@ pub struct ShotCounts {
     pub synth: u32,
 }
 
-/// The synthesized truck. See the module text for what each layer follows.
-pub struct SynthTruck {
+/// Selectable layers for offline measurement (`level_compare`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynthLayer {
+    Engine,
+    Tire,
+    Wind,
+    Turbo,
+    Jake,
+}
+
+/// Shared one-shot playback (gear clunk, parking brake, air hiss, blinker, horn).
+pub(crate) struct OneShots {
     bank: Arc<SynthBank>,
     real: Arc<OnceLock<RealSamples>>,
-    voices: Option<[VoiceId; LOOPS]>,
-    sent: [(f32, f32); LOOPS],
     blinker: Option<VoiceId>,
     horn: Option<VoiceId>,
-    /// Followers of the state: engine load, cab (0 outside, 1 inside), turbo speed.
-    load: f32,
-    cab: f32,
-    spool: f32,
     started: bool,
     last_gear: i32,
     last_parking: bool,
-    /// Highest brake pressure since the pedal went down, and seconds since the last hiss.
     brake_peak: f32,
     since_hiss: f32,
     variant: usize,
     pub shots: ShotCounts,
 }
 
-impl SynthTruck {
-    /// `real` is filled by a loader thread whenever it is done (or never).
-    pub fn new(bank: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> SynthTruck {
-        SynthTruck {
+impl OneShots {
+    pub fn new(bank: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> Self {
+        Self {
             bank,
             real,
-            voices: None,
-            sent: [(-1.0, -1.0); LOOPS],
             blinker: None,
             horn: None,
-            load: 0.0,
-            cab: 0.0,
-            spool: 0.0,
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -477,11 +474,6 @@ impl SynthTruck {
             variant: 0,
             shots: ShotCounts::default(),
         }
-    }
-
-    /// A level that differs between the cab and outside.
-    fn seat(&self, outside: f32, inside: f32) -> f32 {
-        outside + (inside - outside) * self.cab
     }
 
     fn shot(&mut self, audio: &mut Handle, real: Option<Sample>, synth: &Arc<Sound>, gain: f32) {
@@ -498,12 +490,116 @@ impl SynthTruck {
         audio.play(sound, VoiceParams { gain: gain * level, ..VoiceParams::default() }, false);
     }
 
-    fn air_hiss(&mut self, audio: &mut Handle, gain: f32) {
-        self.variant = self.variant.wrapping_add(1);
-        let real = self.real.get().and_then(|r| if r.air.is_empty() { None } else { Some(r.air[self.variant % r.air.len()].clone()) });
-        let hiss = self.bank.hiss.clone();
-        self.shot(audio, real, &hiss, gain * self.seat(1.0, 0.45));
-        self.since_hiss = 0.0;
+    pub fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32, cab: f32) {
+        let seat = |out: f32, ins: f32| out + (ins - out) * cab;
+        if !self.started {
+            self.started = true;
+            (self.last_gear, self.last_parking) = (s.gear, s.parking_brake);
+        }
+        self.since_hiss += dt;
+        if s.gear != self.last_gear {
+            self.last_gear = s.gear;
+            self.variant = self.variant.wrapping_add(1);
+            let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
+            let clunk = self.bank.clunk.clone();
+            self.shot(audio, real, &clunk, 0.5 * seat(0.6, 1.0));
+        }
+        if s.parking_brake != self.last_parking {
+            self.last_parking = s.parking_brake;
+            let real = self.real.get().and_then(|r| r.parking.clone());
+            let parking = self.bank.parking.clone();
+            self.shot(audio, real, &parking, 0.7 * seat(0.5, 1.0));
+        }
+        let brake = s.brake.clamp(0.0, 1.0);
+        self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
+        let released = brake <= 0.05 && self.brake_peak >= 0.25;
+        if (released || s.air_release) && self.since_hiss > 0.4 {
+            let gain = if s.air_release { 0.8 } else { 0.35 + 0.45 * self.brake_peak };
+            self.variant = self.variant.wrapping_add(1);
+            let real = self.real.get().and_then(|r| if r.air.is_empty() { None } else { Some(r.air[self.variant % r.air.len()].clone()) });
+            let hiss = self.bank.hiss.clone();
+            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * seat(1.0, 0.45));
+            self.since_hiss = 0.0;
+        }
+        if brake <= 0.05 {
+            self.brake_peak = 0.0;
+        }
+        let blink_gain = seat(0.05, 0.5);
+        match (s.turn_signal != TurnSignal::Off, self.blinker) {
+            (true, None) => {
+                let (sound, level) = self.real.get().and_then(|r| r.blinker.clone()).unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
+                self.blinker = audio.play(&sound, VoiceParams { gain: blink_gain * level, ..VoiceParams::default() }, true);
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.01).ok();
+                self.blinker = None;
+            }
+            _ => {}
+        }
+        match (s.horn, self.horn) {
+            (true, None) => {
+                let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
+                self.horn = audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.5), ..VoiceParams::default() }, true);
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.06).ok();
+                self.horn = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn stop(&mut self, audio: &mut Handle) {
+        for id in self.blinker.take().into_iter().chain(self.horn.take()) {
+            audio.stop(id, 0.05).ok();
+        }
+    }
+
+    pub fn report(&self) -> String {
+        format!("one-shots played: {} from real samples, {} synthesized", self.shots.real, self.shots.synth)
+    }
+}
+
+/// The synthesized truck. See the module text for what each layer follows.
+pub struct SynthTruck {
+    bank: Arc<SynthBank>,
+    voices: Option<[VoiceId; LOOPS]>,
+    sent: [(f32, f32); LOOPS],
+    oneshots: OneShots,
+    /// Followers of the state: engine load, cab (0 outside, 1 inside), turbo speed.
+    load: f32,
+    cab: f32,
+    spool: f32,
+    started: bool,
+    pub shots: ShotCounts,
+    solo: Option<SynthLayer>,
+}
+
+impl SynthTruck {
+    /// `real` is filled by a loader thread whenever it is done (or never).
+    pub fn new(bank: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> SynthTruck {
+        SynthTruck {
+            bank: bank.clone(),
+            voices: None,
+            sent: [(-1.0, -1.0); LOOPS],
+            oneshots: OneShots::new(bank, real),
+            load: 0.0,
+            cab: 0.0,
+            spool: 0.0,
+            started: false,
+            shots: ShotCounts::default(),
+            solo: None,
+        }
+    }
+
+    /// Isolates a single synthesized layer for offline measurement.
+    pub fn set_solo(&mut self, solo: Option<SynthLayer>) {
+        self.solo = solo;
+    }
+
+    /// A level that differs between the cab and outside.
+    fn seat(&self, outside: f32, inside: f32) -> f32 {
+        outside + (inside - outside) * self.cab
     }
 }
 
@@ -521,14 +617,12 @@ impl TruckSound for SynthTruck {
         if !self.started {
             self.started = true;
             (self.load, self.cab) = (load_now, cab_now);
-            (self.last_gear, self.last_parking) = (s.gear, s.parking_brake);
         }
         // The pedal moves faster than an engine's sound does.
         self.load += (load_now - self.load) * toward(0.15);
         self.cab += (cab_now - self.cab) * toward(0.12);
         let boost = if s.turbo >= 0.0 { s.turbo.min(1.0) } else { self.load * ((rpm - 900.0) / 800.0).clamp(0.0, 1.0) };
         self.spool += (boost - self.spool) * toward(if boost > self.spool { 0.7 } else { 0.35 });
-        self.since_hiss += dt;
 
         // ---- the loops
         let running = if s.engine_on { (rpm / 300.0).min(1.0) } else { 0.0 };
@@ -543,14 +637,15 @@ impl TruckSound for SynthTruck {
             Surface::Rumble => (2.2, 0.5),
         };
         let jake = s.engine_brake.clamp(0.0, 1.0) * ((rpm - 800.0) / 400.0).clamp(0.0, 1.0) * running;
-        // (gain outside, gain in the cab, pitch) per layer.
+        // (gain outside, cab attenuation factor, pitch) per layer.
+        // Calibrated against ATS FMOD banks (`level_compare`) and `interior_sound_volume = 0.25`.
         let layers = [
-            (LOW, 0.55 * level * (1.0 - 0.6 * self.load), 0.85, pitch),
-            (HIGH, 0.75 * level * self.load, 0.85, pitch),
-            (ROUGH, 0.30 * running * ((1100.0 - rpm) / 450.0).clamp(0.12, 1.0) * (1.0 - 0.5 * self.load), 0.85, pitch),
-            (JAKE, 0.7 * jake, 0.8, pitch),
-            (TIRE, 0.3 * (mph / 65.0).min(1.5) * tire_level, 0.6, (0.6 + mph / 100.0) * tire_pitch),
-            (WIND, 0.25 * (mph / 70.0).powi(2).min(1.5), 0.5, 0.8 + mph / 150.0),
+            (LOW, 1.57 * level * (1.0 - 0.6 * self.load), 0.28, pitch),
+            (HIGH, 2.14 * level * self.load, 0.28, pitch),
+            (ROUGH, 0.85 * running * ((1100.0 - rpm) / 450.0).clamp(0.12, 1.0) * (1.0 - 0.5 * self.load), 0.28, pitch),
+            (JAKE, 0.7 * jake, 0.30, pitch),
+            (TIRE, 0.235 * (mph / 60.0).clamp(0.0, 2.0).sqrt() * tire_level, 0.60, (0.6 + mph / 100.0) * tire_pitch),
+            (WIND, 0.312 * (mph / 60.0).clamp(0.0, 2.0).powf(0.90), 0.30, 0.8 + mph / 150.0),
         ];
         let mut want = [(0.0f32, 1.0f32); LOOPS];
         for (at, gain, cab_level, pitch) in layers {
@@ -558,6 +653,20 @@ impl TruckSound for SynthTruck {
             want[at + 1] = (gain * cab_level * self.cab, pitch);
         }
         want[TURBO] = (0.10 * self.spool * self.spool * running * self.seat(1.0, 0.35), 0.5 + 1.5 * self.spool * (rpm / 1800.0).min(1.3));
+        if let Some(solo) = self.solo {
+            let keep = |idx: usize| match solo {
+                SynthLayer::Engine => matches!(idx, LOW | 1 | HIGH | 3 | ROUGH | 5),
+                SynthLayer::Jake => matches!(idx, JAKE | 7),
+                SynthLayer::Tire => matches!(idx, TIRE | 9),
+                SynthLayer::Wind => matches!(idx, WIND | 11),
+                SynthLayer::Turbo => idx == TURBO,
+            };
+            for (k, w) in want.iter_mut().enumerate() {
+                if !keep(k) {
+                    w.0 = 0.0;
+                }
+            }
+        }
         let params = |(gain, pitch): (f32, f32)| VoiceParams { gain, pitch, ..VoiceParams::default() };
         match self.voices {
             None => {
@@ -586,66 +695,78 @@ impl TruckSound for SynthTruck {
             }
         }
 
-        // ---- events
-        if s.gear != self.last_gear {
-            self.last_gear = s.gear;
-            self.variant = self.variant.wrapping_add(1);
-            let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
-            let clunk = self.bank.clunk.clone();
-            self.shot(audio, real, &clunk, 0.5 * self.seat(0.6, 1.0));
-        }
-        if s.parking_brake != self.last_parking {
-            self.last_parking = s.parking_brake;
-            let real = self.real.get().and_then(|r| r.parking.clone());
-            let parking = self.bank.parking.clone();
-            self.shot(audio, real, &parking, 0.7 * self.seat(0.5, 1.0));
-        }
-        // The service brake lets its air go when the pedal comes up.
-        let brake = s.brake.clamp(0.0, 1.0);
-        self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
-        let released = brake <= 0.05 && self.brake_peak >= 0.25;
-        if (released || s.air_release) && self.since_hiss > 0.4 {
-            let gain = if s.air_release { 0.8 } else { 0.35 + 0.45 * self.brake_peak };
-            self.air_hiss(audio, gain * s.air_pressure.clamp(0.0, 1.0));
-        }
-        if brake <= 0.05 {
-            self.brake_peak = 0.0;
-        }
-
-        // ---- held sounds
-        let blink_gain = self.seat(0.05, 0.5);
-        match (s.turn_signal != TurnSignal::Off, self.blinker) {
-            (true, None) => {
-                let (sound, level) = self.real.get().and_then(|r| r.blinker.clone()).unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
-                self.blinker = audio.play(&sound, VoiceParams { gain: blink_gain * level, ..VoiceParams::default() }, true);
-            }
-            (false, Some(id)) => {
-                audio.stop(id, 0.01).ok();
-                self.blinker = None;
-            }
-            _ => {}
-        }
-        match (s.horn, self.horn) {
-            (true, None) => {
-                let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
-                self.horn = audio.play(&sound, VoiceParams { gain: 0.8 * level * self.seat(1.0, 0.5), ..VoiceParams::default() }, true);
-            }
-            (false, Some(id)) => {
-                audio.stop(id, 0.06).ok();
-                self.horn = None;
-            }
-            _ => {}
+        if self.solo.is_none() {
+            self.oneshots.update(audio, s, dt, self.cab);
+            self.shots = self.oneshots.shots;
         }
     }
 
     fn report(&self) -> String {
-        format!("one-shots played: {} from real samples, {} synthesized", self.shots.real, self.shots.synth)
+        self.oneshots.report()
     }
 
     fn stop(&mut self, audio: &mut Handle) {
-        for id in self.voices.take().into_iter().flatten().chain(self.blinker.take()).chain(self.horn.take()) {
+        for id in self.voices.take().into_iter().flatten() {
             audio.stop(id, 0.05).ok();
         }
+        self.oneshots.stop(audio);
         self.sent = [(-1.0, -1.0); LOOPS];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::{self, Config};
+    use crate::truck_sound::Surface;
+
+    fn render_rms_and_peak(mph: f32, in_cab: bool, solo: Option<SynthLayer>) -> (f32, f32) {
+        let bank = Arc::new(SynthBank::new(6));
+        let real = Arc::new(OnceLock::new());
+        let mut truck = SynthTruck::new(bank, real);
+        truck.set_solo(solo);
+        let (mut audio, mut mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+        let speed = mph / MPH;
+        let state = TruckSoundState {
+            engine_on: true,
+            rpm: if mph < 45.0 { 1150.0 } else { 1400.0 },
+            throttle: 0.4,
+            engine_load: 0.4,
+            turbo: 0.35,
+            speed,
+            gear: 10,
+            surface: Surface::Asphalt,
+            in_cab,
+            ..TruckSoundState::default()
+        };
+        let per_tick = (RATE / 60) as usize;
+        let mut pcm = vec![0.0f32; 180 * per_tick * 2];
+        for i in 0..180 {
+            truck.update(&mut audio, &state, 1.0 / 60.0);
+            mix.render(&mut pcm[i * per_tick * 2..(i + 1) * per_tick * 2]);
+            audio.collect();
+        }
+        truck.stop(&mut audio);
+        let tail = &pcm[(60 * per_tick * 2)..];
+        let mut sum2 = 0.0f64;
+        let mut peak = 0.0f32;
+        for &s in tail {
+            sum2 += f64::from(s) * f64::from(s);
+            peak = peak.max(s.abs());
+        }
+        let rms_db = (20.0 * (sum2 / tail.len() as f64).sqrt().max(1e-6).log10()) as f32;
+        (rms_db, peak)
+    }
+
+    #[test]
+    fn calibrated_layers_scale_and_attenuate_without_clipping() {
+        for solo in [None, Some(SynthLayer::Engine), Some(SynthLayer::Tire), Some(SynthLayer::Wind)] {
+            let (ext_30, pk_30) = render_rms_and_peak(30.0, false, solo);
+            let (ext_60, pk_60) = render_rms_and_peak(60.0, false, solo);
+            let (cab_60, _) = render_rms_and_peak(60.0, true, solo);
+            assert!(pk_30 < 0.99 && pk_60 < 0.99, "clipped at solo={solo:?}: pk_30={pk_30} pk_60={pk_60}");
+            assert!(ext_60 > ext_30, "60 mph must exceed 30 mph for solo={solo:?}: {ext_60} vs {ext_30}");
+            assert!(ext_60 - cab_60 >= 8.0, "cab attenuation < 8 dB for solo={solo:?}: ext={ext_60} cab={cab_60}");
+        }
     }
 }

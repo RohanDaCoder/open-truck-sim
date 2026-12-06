@@ -100,6 +100,21 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         // The occlusion also scales the reflection (docs/materials.md section 4.17).
         env_strength = tex(M.m.z, i_uv12.xy).r;
         c.rgb *= env_strength;
+    } else if (kind == FX_MSDF) {
+        // Sign text: the font page is a multi-channel signed distance field (the effect is
+        // named `ui.font.msdf`). Coverage is the median channel against one half, scaled by
+        // how many screen pixels the field's range spans (Chlumsky, "Shape Decomposition for
+        // Multi-channel Distance Fields", 2015). The colour is the text colour alone.
+        float sd = max(min(base.r, base.g), min(max(base.r, base.g), base.b));
+        vec2 texels = vec2(textureSize(sampler2D(textures[nonuniformEXT(M.m.x)], samp), 0));
+        float px = max(0.5 * dot(M.spec.a / texels, 1.0 / max(fwidth(i_uv), vec2(1e-6))), 1.0);
+        c = vec4(M.tint.rgb, clamp((sd - 0.5) * px + 0.5, 0.0, 1.0));
+        base_a = 0.0;
+        return c;
+    } else if (kind == FX_SIGN) {
+        // Sign images and frames: texture times colour, alpha as stored.
+        base_a = 0.0;
+        return c;
     } else if (kind == FX_GLASS) {
         // Glass has no base colour: diffuse times tint (docs/materials.md section 4.18).
         c.rgb = M.tint.rgb * unpackUnorm4x8(M.k.w).rgb;
@@ -130,7 +145,8 @@ void main() {
     // their draw distance through a screen dither; the stock dither changes every frame
     // and is smoothed by its temporal pass, ours is fixed.
     if (PASS == 1u) {
-        if (c.a < 0.05) discard;
+        // Sign images are cut at half alpha: their soft edges would otherwise draw as a dark rim.
+        if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
         if ((M.m.y & MAT_VEG) != 0u) {
             float fade = clamp(5.0 - 5.0 * length(i_rel) / F.view.y, 0.0, 1.0);
             // Interleaved gradient noise (Jorge Jimenez, 2014).
@@ -365,6 +381,8 @@ void main() {
         vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
         col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
     }
+    // 15 = the pass: blue opaque, red cut-out, green blended, yellow cut-out after pre-pass.
+    if (F.flags.y == 15u) col = PASS == 0u ? vec3(0.0, 0.0, 1.0) : PASS == 1u ? vec3(1.0, 0.0, 0.0) : PASS == 2u ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 1.0, 0.0);
     // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
     if (F.flags.y == 13u) col = tonemap(body);
     if (F.flags.y == 14u) col = tonemap(shine);

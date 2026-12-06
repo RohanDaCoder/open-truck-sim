@@ -25,7 +25,7 @@ fn to_rgba(format: Format, data: &[u8]) -> Vec<u8> {
 /// Cooks one decoded texture.
 pub fn cook_texture(t: &Texture) -> Result<CookedTexture> {
     wts_trace::span!("cook_texture");
-    if t.format.is_bc() {
+    if t.format.is_bc() || t.format == Format::Rgb9e5 {
         return Ok(as_it_is(t));
     }
 

@@ -437,8 +437,8 @@ impl Truck {
         }
         let tilt = Vec3::new(tuning.tilt, 1.0, tuning.tilt);
         let mut bodies = [
-            Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.c.com, inv_mass: 1.0 / self.c.mass, inv_inertia: self.c.inv_inertia * tilt },
-            Body { rot: Quat::IDENTITY, linvel: Vec3::ZERO, angvel: Vec3::ZERO, com_w: Vec3::ZERO, inv_mass: 0.0, inv_inertia: Vec3::ZERO },
+            Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.c.com, inv_mass: 1.0 / (self.c.mass + self.c.cabin), inv_mass_up: 0.0, inv_inertia: self.c.inv_inertia * tilt },
+            Body { rot: Quat::IDENTITY, linvel: Vec3::ZERO, angvel: Vec3::ZERO, com_w: Vec3::ZERO, inv_mass: 0.0, inv_mass_up: 0.0, inv_inertia: Vec3::ZERO },
         ];
         let mut origins = [self.pos, Vec3::ZERO];
         if let Some(t) = &self.trailer {

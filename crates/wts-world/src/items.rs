@@ -381,6 +381,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let mut buildings: Vec<Bld<'_>> = Vec::new();
     let mut curves: Vec<Crv<'_>> = Vec::new();
     let mut single_curves = Vec::new();
+    let mut sign_builds: Vec<Built> = Vec::new();
     for item in &map.items {
         match &item.data {
             ItemData::Buildings(b) => {
@@ -425,6 +426,42 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
+                // The boards of a templated sign: shields, arrows, frames and text (signs.rs).
+                let r = crate::signs::resolve(vfs, s, pmd);
+                if debug {
+                    for p in &r.problems {
+                        eprintln!("SIGN {pmd}: {p}");
+                    }
+                }
+                // The template's posts and board panels, set in the sign model's frame.
+                let rot = dquat(node.rotation).as_quat();
+                for m in &r.models {
+                    let at = DVec3::from(node_position(node)) + (rot * m.position).as_dvec3();
+                    out.wants.push(ModelWant {
+                        pmd: m.pmd.clone(),
+                        look: wts_formats::token(&m.look),
+                        variant: wts_formats::token(&m.variant),
+                        parts: Vec::new(),
+                        tints: Vec::new(),
+                        instance: Instance { position: at.to_array(), basis: basis(rot * m.rotation, Vec3::ONE) },
+                    });
+                }
+                if !r.quads.is_empty() {
+                    let mut b = Built::new(crate::build::MeshClass::Item, DVec3::from(node_position(node)));
+                    for q in &r.quads {
+                        let batch = b.batches.entry(q.material.clone()).or_default();
+                        let base = batch.pos.len() as u32;
+                        let n = (rot * q.normal).to_array();
+                        for (c, uv) in q.corners.iter().zip(q.uvs) {
+                            batch.pos.push((rot * *c).to_array());
+                            batch.nrm.push(n);
+                            batch.uv.push(uv);
+                        }
+                        batch.idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    }
+                    sign_builds.push(b);
+                    *out.counts.entry("SignBoard").or_default() += 1;
+                }
             }
             ItemData::FarModel(f) => {
                 let anchor = f.node_uids.first().and_then(|u| map.node(*u));
@@ -598,6 +635,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let mut cells: Vec<_> = cells.into_iter().collect();
     cells.sort_by_key(|c| c.0);
     out.builds = cells.into_iter().map(|c| c.1).collect();
+    out.builds.extend(sign_builds);
     out
 }
 

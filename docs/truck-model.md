@@ -276,16 +276,9 @@ Cab by day, wheel straight and at full right lock (`side-day-cab-wheel.jpg`):
 
 ### Not done, with what was found
 
-- Dash computer and GPS. They are the game's UI drawn into a texture: `dashboard_path`
-  (`/ui/dashboard/kenworth_w900.sii`, a 400 by 230 layout of `ui::text_common` widgets with ids;
-  `dashboard_drawable_size` 256 by 128) and `gps_path` (`/ui/gps.sii`), both named in the
-  interior's `computers.sui`. The speedometer and tachometer displays are parts of the same
-  texture. It needs text drawn into a texture each time a value changes. `ui/mod.rs` already
-  reads these scripts and the game's fonts, for the 2D overlay only.
-- License plates. The chassis locators `f_lp` and `r_plate_*` carry the hookups `license.plate`
-  and `license.plate_rear`; `def/country/<name>/license_plates.sii` gives the text templates and
-  `background_front: truck_front`, `background_rear: truck_rear`. The plate model was not found
-  yet, and the text needs the same draw-into-texture step.
+- Dash computer main screen and license plates: done (2026-12-06), see "Dash screens and license
+  plates" below. The GPS map screen (`/ui/gps.sii`), the cruise icon and the warning group are
+  not drawn.
 - Stock pictures with lights on. The bridge has no input for the light switch (its buttons are
   `engine`, `parkingbrake`, the cameras, the blinkers and a few more), so stock low beams, the
   lit dashboard and vehicle flares are still unjudged.
@@ -309,6 +302,33 @@ The one quiet run (branch, night, 5.72 ms) is under the 9.91 ms that main measur
 mirror pass. A paired timing with the GPU free is owed; the owner's GPU limit on 2026-12-06
 postponed it. The shader change adds one accumulator and one multiply per lamp in the lamp
 loop and one term to the vehicle reflection.
+
+## Dash screens and license plates (2026-12-06)
+
+Code: `crates/wts-app/src/cpu_ui.rs` (CPU painter), `dash.rs`, `plates.rs`; hooks in `truck_model.rs`
+and `play.rs`. Off switches: `OTS_DASH=0`, `OTS_PLATES=0`.
+
+- Dash: the interior's `dashboard_path` (`/ui/dashboard/kenworth_w900.sii`, 400 by 230, y up) and
+  `dashboard_drawable_size` (256 by 128) are read at run time, templates from
+  `/ui/template/dashboard_text.kenworth_w900.sii`. The game's MSDF fonts are decoded on the CPU
+  (median of r, g, b, edge at 0.5), painted 2x and reduced, then swapped into the screen material's
+  texture with the new `Renderer::replace_texture` (the streaming swap path; at most 4 small
+  uploads a second, only when a shown value changes). Page 7 (clock) is shown; `OTS_DASH_PAGE=1..7`.
+- Live: gear, compass, clock (13:00 when there is no day clock), odometer and trip meter (distance
+  since start). Fixed: outside temperature 70 F, engine hours 0. Not drawn: cruise icon, warning
+  group. Which widget shows which quantity is guessed from widget names (the files do not say).
+- Plates: model `/vehicle/truck/share/lp_proxy.pmd` (0.32 by 0.16 m quad, placeholder picture) at
+  `f_lp` and the rear locator. Text from `/def/country/california/license_plates.sii` type `truck`
+  (fixed seed, "FP51151"), background from `/material/ui/lp/california/`, font
+  `/font/license_plate/california.font`. Text placement (centered, 46 percent character height) is a
+  guess. The plate stands 2 cm off its locator.
+- Rear plate gotcha: the chassis `r_lp` locator lies inside the rear bumper accessory, which hid the
+  plate. The bumper model carries its own `r_lp`; the truck model registers it as `r_bumper:r_lp`
+  and the plate prefers it, then `lp`, `r_lp`, `r_plate_l`.
+- UI pictures are V-flipped: the screen mesh and the plate quad run V bottom up, so the painted
+  pictures are flipped before upload.
+- Not checked: GPS screen, night look of the screen, other states, trailer plates, other trucks,
+  side-by-side with stock.
 
 ## Assumptions not yet checked against the game
 

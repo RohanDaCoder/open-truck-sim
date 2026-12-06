@@ -207,7 +207,12 @@ fn run() -> Result<i32> {
             let vfs = Vfs::open(&a.game)?;
             let opened = start.elapsed().as_secs_f64();
             let cache = a.opts.cache.clone();
-            let roots = if a.defs.is_empty() { vec!["def/world".to_string()] } else { a.defs.clone() };
+            // The world never comes without its sign boards: their atlases, frames and
+            // fonts are named only under def/sign and font/sign.
+            let mut roots = if a.defs.is_empty() { vec!["def/world".to_string()] } else { a.defs.clone() };
+            if roots.iter().any(|r| r == "def/world") {
+                roots.extend(all::MAP_ROOTS.iter().map(|r| r.to_string()).filter(|r| !a.defs.contains(r) && r != "def/world"));
+            }
             let sum = all::cook_all_roots(&vfs, a.opts, &roots, true)?;
             println!("{} archives mounted, {} not mounted", vfs.archive_names().len(), sum.skipped_archives.len());
             for (name, why) in &sum.skipped_archives {

@@ -63,6 +63,8 @@ struct Item {
     id: i32,
     layer: i32,
     coords: [f32; 4],
+    /// Freight hook: where the unit sits while a job's route is up (the script's own place; `coords` is the place without the destination row).
+    routed: [f32; 4],
     kind: Kind,
 }
 
@@ -103,7 +105,7 @@ const PANEL_ALPHA: u8 = 158;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
-const HIDDEN: [i32; 11] = [1770, 1108, 1104, 1103, 1107, 1106, 1200, 2311, 2312, 2313, 2110];
+const HIDDEN: [i32; 10] = [1770, 1108, 1104, 1103, 1107, 1106, 2311, 2312, 2313, 2110];
 
 impl Adviser {
     pub fn new(vfs: &Arc<Vfs>, game: &Path, o: &mut Overlay, r: &mut Renderer, graph: &Graph, rpm_limit: f32, metric: bool) -> Result<Adviser> {
@@ -143,7 +145,12 @@ impl Adviser {
                 let kind = match e.kind.as_str() {
                     "ui::text_common" => {
                         let template = e.unit.get("look_template").unwrap_or("");
-                        if template == "txt.window.bcg_rect4" {
+                        if e.id == 1200 {
+                            // Freight hook: the destination row. Its value is the row's own markup (the icon, then a sample time); the text after the last tag is ours.
+                            let own = value[0].rfind('>').map_or(String::new(), |i| value[0][..=i].to_string());
+                            let Some(text) = assets.template(template).map(|t| t.replace("%0", &format!("{own}%0"))) else { continue };
+                            Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
+                        } else if template == "txt.window.bcg_rect4" {
                             {
                                 // The script's color is opaque; the game shows the panel see-through.
                                 // 62% is measured from a stock picture, not read from a file.
@@ -175,13 +182,14 @@ impl Adviser {
                     _ => continue,
                 };
                 let mut coords = e.coords;
+                let routed = e.coords;
                 if matches!(kind, Kind::Map) {
                     coords[3] -= grow;
                 } else if zoom_group.as_deref().is_some_and(|g| script.under(e, g)) {
                     coords[2] -= grow;
                     coords[3] -= grow;
                 }
-                items.push(Item { widget, id: e.id, layer, coords, kind });
+                items.push(Item { widget, id: e.id, layer, coords, routed, kind });
             }
         }
         anyhow::ensure!(items.iter().any(|i| matches!(i.kind, Kind::Map)), "the route advisor script has no map unit");
@@ -276,11 +284,17 @@ impl Adviser {
         }
         let parking = s.flags & 2 != 0 || self.lamp_test;
 
+        // Freight hook (ui/route.rs): with a job's route up, the destination row shows and the map makes room for it.
+        let mut route_row: TextBuf<64> = TextBuf::new();
+        let has_route = super::route::row(&mut route_row);
+        if let Some((open, center, scale)) = super::route::take_map() {
+            self.world.show(open, center, scale);
+        }
         let assets = &self.assets;
         let mut lamp_x = 0.0f32;
         for item in &self.items {
             let shift = if item.widget == Widget::Gps { right } else { 0.0 };
-            let [l, r, t, b] = item.coords;
+            let [l, r, t, b] = if has_route { item.routed } else { item.coords };
             let mut rect = [l * u + shift, h - t * u, (r - l) * u, (t - b) * u];
             if item.widget == Widget::Lamps {
                 // The lamp bar holds only the lamps that are on, packed from the left.
@@ -313,6 +327,8 @@ impl Adviser {
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
                         1401 => args[0] = "F5",
+                        1200 if !has_route => continue,
+                        1200 => args[0] = route_row.as_str(),
                         2302 => args[0] = gear.as_str(),
                         2403 => args = ["1.0", white, "", ""],
                         _ => {}

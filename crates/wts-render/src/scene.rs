@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default)]
@@ -54,7 +54,12 @@ pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
     let e = effect;
     // `tg1`: the second layer's UV is generated from the world position, which
     // the shader does not do yet; such a material draws its base layer only.
-    let kind = if e.contains(".tg1") {
+    // Sign boards (wts-world signs.rs): font pages and atlas or frame images.
+    let kind = if e.starts_with("ui.font.msdf") {
+        FX_MSDF
+    } else if e.starts_with("ui.") || e == "ui" {
+        FX_SIGN
+    } else if e.contains(".tg1") {
         FX_DIF
     } else if e.contains(".amod.") {
         FX_AMOD
@@ -174,8 +179,18 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     let light = (e.contains("light.tex") || e.contains("lightmap.night")) && m.base_texture().is_some();
     let glow = if e.contains(".lum") || e.starts_with("eut2.building") { MAT_GLOW } else { 0 };
     let class = if light { MAT_BLEND | MAT_LIGHT } else { class | glow };
+    // Sign text is blended (smooth glyph edges); images and frames are cut out so they hide
+    // each other by depth. The distance field's range is twice the padding in `aux[0]`
+    // (width, height, padding), carried where other effects keep their shininess.
+    let class = match kind {
+        FX_MSDF => MAT_BLEND,
+        FX_SIGN => MAT_CUTOUT,
+        _ => class,
+    };
+    let range = m.attribute("aux").or_else(|| m.attribute("aux[0]")).and_then(|v| v.get(2).copied()).filter(|p| *p > 0.0).map_or(5.5, |p| 2.0 * p);
+    let specular = if kind == FX_MSDF || kind == FX_SIGN { [0.0; 3] } else { specular };
     MaterialInfo {
-        flags: class | veg,
+        flags: class | veg | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,
@@ -183,7 +198,7 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         layers: slots.map(|s| if s.is_empty() { None } else { m.texture(s).map(str::to_string) }),
         add_ambient: one("add_ambient", 0.0),
         specular,
-        shininess: one("shininess", 1.0),
+        shininess: if kind == FX_MSDF { range } else { one("shininess", 1.0) },
     }
 }
 
