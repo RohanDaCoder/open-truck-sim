@@ -660,6 +660,175 @@ so it takes the compiled defaults of spec 5.2.
 Not explained from the recordings and not worked on: `steer_step` (one-digit rounding, as
 above), coast-down (stock's scatter between launches), the first upshift tie (waits for item 3).
 
+## Pass 4, 2026-12-06: the three behavior specs in, the fitted tire and brake constants out
+
+Result first: worse than pass 3. 240 of 336 rows are within 2.5 %, 96 are outside (pass 3: 266
+and 70). Every row that went outside is a braking row, and ours now stops shorter than stock in
+all of them. The fitted constants of pass 2 that hid this are gone, so the gap is now two open
+questions (brake heat between cold and the 200 degree limit, and how soon a rear wheel locks
+again under ABS, both below) and no longer five constants.
+
+The spec owner answered the three questions of pass 3 in `brake-torque.md`, `mass-and-centre.md`
+and `tire-slip.md` (RE notes, outside the repo). `wts-drive` now follows them:
+
+- **Brakes.** Torque as before (it was already the spec's: 21000 N m a wheel, 1.1 and 0.9 by axle,
+  the curve on the wheel's own speed, fade to half at 200 degrees). The warming rate is the data
+  file's 4.0 (`brake_heat` 1.3 removed). The brakes heat from the pedal before the ABS gates.
+- **Mass.** The chassis body is the kerb weights plus fuel in whole 2 kg. Its centre of mass sits
+  where the axles carry their `kerb_weight[]` (56.2 % front on the W900), at `cog_height / 2`, and
+  the pitch and yaw inertia carry the `m * z_cg²` term. `kerb_balance` is removed. Fuel is 72 % of
+  the tank, the bench truck's fill as the spec reads it from stock's parked spring travel (was
+  50 %, ours).
+- **Cabin.** Its 650 kg no longer rests on the wheel springs. The chassis still has to move it:
+  along its up axis the chassis moves its own mass, along and across it its mass plus the
+  cabin's. The cabin's own springs and joint are not simulated, and the pull acts at the chassis
+  centre of mass (the joint's place was not read), so the cabin adds no pitch torque in a stop.
+  The fifth-wheel solve uses the same two masses, and `drive_test` now expects the wheels to
+  carry the weight less the cabin.
+- **Tire load.** The tire sees the spring force after the anti-roll transfer. Damper, bump-stop
+  boost and tilt fade act on the chassis only.
+- **Tire.** The surface defaults of `/material/material.db`: static 0.9 along and 0.85 across,
+  kinetic 0.75 and 0.79, slip term 0.1 s/m (`mu_static` 0.57, `mu_static_steered` 1.1,
+  `mu_kinetic` 0.8 and `tire_viscous` 0.6 removed). The zero-crossing latch presets the bristle
+  from the lateral pair. The bristle equations did not change: they were the spec's already.
+
+Still fitted, all on the drivetrain and input side and none touched in this pass: `start_accel`
+8.7, `throttle_follow` 0.5, `rolling_radius` 0.988, `launch_rpm` 900, pull-away wait 14 frames,
+brake input delay 2 ticks.
+
+### Rows outside 2.5 %, by group
+
+| group | pass 3 | pass 4 |
+|---|---:|---:|
+| Full stops with ABS at brake intensity 1 | 29 | 39 |
+| Half pedal with ABS at brake intensity 1 | 6 | 25 |
+| Brake intensity 0.5, 2.0 and 3.0, full and half pedal | 20 | 20 |
+| `steer_step`, steering used and sideways move | 6 | 6 |
+| ABS off | 5 | 5 |
+| Coast-down in gear | 4 | 1 |
+| all | 70 | 96 |
+
+Groups are by label and script here, so the two "first upshift" rows of pass 3's table sit in
+the full and half stop groups (they are run-up rows of `truck-stability-0`); that is why the
+pass 3 column reads 29 and 6 where pass 3's own table had 28 and 5 plus 2. 13 rows moved inside
+and 39 moved outside.
+
+| number, default label | stock | pass 3 | pass 4 |
+|---|---:|---:|---:|
+| 0 to 60 mph, s | 21.95 | 22.08 | 22.24 |
+| full-brake stop from 60 mph, cold, ft | 107.9 | 110.9 | 104.2 |
+| mean deceleration of that stop, g | 1.119 | 1.089 | 1.159 |
+| peak deceleration over 0.25 s, g | 1.325 | 1.238 | 1.397 |
+| half-pedal stop, first braking of the launch, ft | 155.1 | 152.4 | 141.0 |
+| full-brake stop, ABS off, ft | 90.4 | 90.2 | 90.6 |
+| half-pedal stop on brakes at the 200 degree limit (`default-r2`), ft | 192.7 | 190.9 | 191.9 |
+
+Moved inside (13): the first upshift is 5>9 in every label now (the two 0 to 60 mph rows of
+`truck-stability-0`), the full stop of `truck-stability-0` on distance, time and mean and of
+brake intensity 3.0 on distance and mean, both ABS-off peaks, three coast-down rows, one onset
+row.
+
+### The 39 rows that passed and now fail
+
+All are braking rows and all say ours brakes harder than stock (the five "time from brake on to
+0.5 g" rows among them are one or two ticks of 1/60 s).
+
+| label | script | rows | stopping distance against stock |
+|---|---|---:|---:|
+| `default` | `brake_half` (first braking of the launch) | 3 | -9.1 % |
+| `default` | `brake_full` (stopping time) | 1 | -3.4 % (was outside already) |
+| `motor-brake-auto-1`, `retarder-auto-1` | `brake_half` | 10 | -6.2 %, -6.5 % |
+| `truck-stability-0`, `truck-stability-1` | `brake_half` | 7 | -5.8 %, -8.0 % |
+| `hardcore-simulation-1`, `suspension-stiffness-0`, `trailer-stability-1` | `brake_full` | 10 | -5.0 %, -4.9 %, -4.5 % |
+| `retarder-auto-1`, `trailer-stability-0` | `brake_full` (stopping time) | 2 | -4.2 %, -4.0 % |
+| `truck-stability-0`, `truck-stability-1` | `brake_full` (peak) | 2 | -0.4 %, -13.5 % |
+| `abs-0` | `brake_full` (time, -2.6 %), `brake_half` (onset) | 2 | +0.2 %, -3.2 % |
+| brake intensity 2.0 and 3.0 | `brake_half` (onset, peak) | 2 | -6.5 %, -15.7 % |
+
+Why: pass 2 matched these stops with two fitted constants, rear static friction 0.57 (the rear
+tires could not carry their share) and brake warming at 1.3 times the data file's rate. Both
+are out. With the spec's values ours stops 3 to 9 % shorter wherever the brakes are between
+cold and the limit:
+
+- Stops on brakes at the 200 degree limit are inside (`default-r2` half stop -0.4 %, brake
+  intensity 0.5 half stop -0.8 %). So the torque, the 1.1 and 0.9 split, the speed curve and
+  the fade of 0.5 at the limit are right.
+- The ABS-off full stop is inside on distance, mean and peak (+0.2 %, -0.3 %, -0.7 %). So the
+  sliding law and the new weight split are right. Pass 3's trial of the kerb-weight centre of
+  mass alone gave 107 rows outside; the difference is the rest of the specs.
+- The spec owner's own check of the warm half stop came out 7 % over stock's force
+  (`brake-torque.md` 6.1). Ours is 5.9 % short on distance in that stop.
+- One trial with the warming rate back at 1.3 times and nothing else changed: 72 rows outside,
+  the cold full stop +0.2 %. That is a diagnosis and it is not in the code. It says stock's
+  brakes run hotter in the middle of a stop than 4 degrees a metre of full pedal gives. The
+  first half-pedal stop of a launch stays 8.9 % short even then, so heat is not all of it.
+
+### The unexplained rolling grip (`tire-slip.md` section 7)
+
+The spec lists one stock behavior it cannot explain: a rolling wheel carries 1.2 to 1.4 times
+its spring load without sliding, where the friction curve allows 0.9. No row fails because of
+it. Solved the way spec 5.4 writes them (backward Euler on wheel speed and bristle, the
+sliding ratio from the slip at the start of the sub-step), the spec's own equations do this:
+
+| our truck, wheel slip in the stop (road speed less rim speed) | front, largest | worst rear wheel |
+|---|---:|---:|
+| full pedal, ABS on | 0.04 m/s | locks in turn, over 1 m/s on 54 of 127 ticks |
+| full pedal, ABS off | 0.04 m/s | locked, over 1 m/s on 93 of 113 ticks |
+| half pedal after a full stop, ABS on | 0.01 m/s | 0.04 m/s |
+| half pedal after a full stop, ABS off | 0.01 m/s | 0.04 m/s |
+
+The front wheels carry about 1.4 times their spring load at full pedal (by the torque formula
+44 kN at the road a wheel at 20 m/s, on 31 kN of spring load) and stock's carry 1.42. The cause is the bristle damping term in the wheel's
+own equation (`tire-slip.md` 4.3): it lets the deflection pass the friction curve while the
+slip stays near zero. So the spec's reading "a braked wheel over 0.9 settles at several m/s of
+slip" (4.2) is not what its equations give in discrete time.
+
+The named tuning value asked for exists and is off: `Tuning::rolling_hold` (0). Set above 0.9
+it treats a tire that has not broken away as having no slip along the wheel until its bristle
+carries that ratio, then lets it slide by the spec's law. All labels with it at 1.2, 1.4, 1.55
+and 1.7: 101, 101, 100 and 101 rows outside, against 96 with it off. Nothing else was fitted
+around it.
+
+One difference is left that the specs do not cover. At half pedal with ABS off stock's rear
+wheels break away (at about 1.7 times load) and run 6 m/s slower than the road; ours keep
+rolling, at about 1.4 times load by the torque formula.
+
+### What stock's wheels do that ours still do not
+
+Full pedal with ABS, a rear wheel's cycle, ours from `drive_scripts --trace`:
+
+| | stock (pass 3, item 2) | ours, pass 4 | ours with `rolling_hold` 1.55 |
+|---|---|---|---|
+| road speed to zero | 2 frames | 2 to 3 frames | 1 to 2 frames |
+| back to road speed | 6 frames, almost linear | 6 to 8 frames, almost linear (about 390 rad/s², stock about 430) | 1 frame |
+| rolling before the next dive | 5 to 9 frames | 2 to 5 frames | about 10 frames |
+| left and right | each wheel on its own timing | both wheels of an axle together, the two axles in turn | the same |
+
+- The lock and the climb now look like stock's, with the wheel step at real speed. Three times
+  real speed (the other reading of `tire-slip.md` section 5) was not tried; it would make both
+  three times faster than stock's.
+- Ours dives again sooner, so a rear wheel spends more of the stop sliding. By the sliding law
+  a sliding wheel at speed grips harder than a rolling one, so this adds brake force. It is
+  the spec's open item 4 (why stock's rear wheels wait 5 to 9 frames).
+- Left and right lock together in ours because nothing differs between the sides on a level
+  strip.
+
+For the spec owner, in order: (1) where the brake temperature is advanced and with which step
+length, and the ambient value (the measurements want about 1.3 times the heating of the read
+formula, and the cold half stop wants more); (2) open item 4 of `tire-slip.md`, the wait
+before a rear wheel dives again; (3) the place of the cabin joint, to put the cabin's pull at
+the right height.
+
+### Checked and not checked
+
+- `drive_test`: all checks pass, 0 allocations in `Truck::tick`, 13 replay hashes identical;
+  trailer rows settle and stop straight (loaded 174 ft, empty 104 ft from 60 mph).
+- `just drive-check` (scripted Barstow drive): see the lines in `docs/process.md` for this pass.
+- Not checked: any stock comparison with a trailer; a second truck; the lateral side (0.85 and
+  0.79 are in, `steer_step` rows did not move); rain; the cabin's own motion, which is not
+  simulated; the 0.018 s channel offset of `tire-slip.md` section 6 changes how stock's wheel
+  recordings are read and no row of the table.
+
 ## Repeat tolerance
 
 The stock game does not repeat a run bit for bit. Two launches of the same five scripts at

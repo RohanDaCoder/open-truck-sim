@@ -63,7 +63,7 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 | | Chase and cab cameras | Works |
 | | Collisions with the world | Works |
 | | Wheels, pedals, shifters and force feedback | Partly: tested with a simulated wheel only |
-| | Truck behavior matched to the stock game | Partly: 266 of 336 measured rows are within 2.5% of stock |
+| | Truck behavior matched to the stock game | Partly: 240 of 336 measured rows are within 2.5% of stock |
 | **M3** | Day and night clock, headlights | Partly: night is too dark and street lamps cast no light |
 | | Sky and clouds | Partly |
 | | Lit lamps on vehicles, signals and signs | Partly |
@@ -92,7 +92,7 @@ A milestone counts as done only when its outside check passes, for example a sid
 |---|---|---|
 | Scripted 60 s drive at Barstow, day | 506 fps mean, 99th percentile frame 5.25 ms | 1920x1080, development PC, other work running on the same GPU |
 | Same drive at night with trailer and headlights | 295 fps mean, 99th percentile frame 5.69 ms | Same conditions |
-| Truck behavior rows within 2.5% of stock | 266 of 336 | Speed, braking and turning traces recorded in the real game |
+| Truck behavior rows within 2.5% of stock | 240 of 336 | Speed, braking and turning traces recorded in the real game |
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 23.1 | Lower is closer. A perfect match is 0 |
 | Automated tests | 203 | |
 
