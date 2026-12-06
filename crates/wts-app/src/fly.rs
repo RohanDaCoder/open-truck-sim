@@ -48,13 +48,14 @@ use glam::{DVec3, Quat};
 use wts_bench::gate;
 use wts_bench::route::{METERS_PER_MILE, Route};
 use wts_bench::runner::{FrameLog, SystemLog};
-use wts_cook::blob::{MeshView, TextureView, path_hash};
-use wts_cook::{CookedMesh, CookedTexture, Decoder, Store};
+use wts_cook::blob::{MaterialView, MeshView, TextureView, path_hash};
+use wts_cook::store::{KIND_MATERIAL, KIND_MESH, KIND_TEXTURE};
+use wts_cook::{CookedMesh, CookedTexture, Decoder, Reader, Store};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
-use wts_render::scene::material_info;
+use wts_render::scene::{MaterialInfo, material_info_of};
 use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
 use wts_world::sector::SectorPackage;
@@ -180,16 +181,63 @@ struct MatRec {
     shininess: f32,
 }
 
+impl MatRec {
+    fn of(i: MaterialInfo) -> Self {
+        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, mask: i.mask, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess }
+    }
+}
+
+/// The assets of one kind that are in memory or on their way there.
+struct Shelf<T> {
+    slots: Mutex<HashMap<u64, Slot<T>>>,
+    /// Signalled when a job has loaded an asset it claimed, or has given up.
+    done: Condvar,
+}
+
+enum Slot<T> {
+    /// Alive for as long as a chunk or the renderer holds it.
+    Have(Weak<T>),
+    /// A job is reading and decoding it.
+    Loading,
+}
+
+impl<T> Default for Shelf<T> {
+    fn default() -> Self {
+        Shelf { slots: Mutex::new(HashMap::new()), done: Condvar::new() }
+    }
+}
+
+/// The assets a job said it would load. Dropping it frees the ones still
+/// marked as loading (not in the cache, would not decode, or the job
+/// panicked), so no other job waits for them for ever.
+struct Claims<'a, T> {
+    shelf: &'a Shelf<T>,
+    keys: Vec<u64>,
+}
+
+impl<T> Drop for Claims<'_, T> {
+    fn drop(&mut self) {
+        let mut slots = self.shelf.slots.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &self.keys {
+            if matches!(slots.get(key), Some(Slot::Loading)) {
+                slots.remove(key);
+            }
+        }
+        drop(slots);
+        self.shelf.done.notify_all();
+    }
+}
+
 /// What the chunk jobs share: the cooked store and what is already in memory.
 struct Assets {
-    vfs: Arc<Vfs>,
     store: Store,
     materials: Mutex<HashMap<u64, Arc<MatRec>>>,
-    /// Alive for as long as a chunk or the renderer holds them.
-    textures: Mutex<HashMap<u64, Weak<CookedTexture>>>,
-    models: Mutex<HashMap<u64, Weak<CookedMesh>>>,
+    textures: Shelf<CookedTexture>,
+    models: Shelf<CookedMesh>,
     missing_models: AtomicU32,
     missing_textures: AtomicU32,
+    /// Material names a sector used that the cooked cache does not hold (drawn hidden).
+    missing_materials: AtomicU32,
     /// `--gpu-bend`: recipes are drawn from their straight pieces.
     gpu_bend: bool,
     generated: Generated,
@@ -224,29 +272,170 @@ fn mesh_bytes(m: &CookedMesh) -> u64 {
 }
 
 thread_local! {
-    static DECODER: std::cell::RefCell<Option<Decoder>> = const { std::cell::RefCell::new(None) };
+    static DECODER: std::cell::RefCell<Option<(Decoder, Reader)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn with_decoder<R>(f: impl FnOnce(&mut Decoder) -> R) -> Option<R> {
+fn with_decoder<R>(f: impl FnOnce(&mut Decoder, &mut Reader) -> R) -> Option<R> {
     DECODER.with(|d| {
         let mut d = d.borrow_mut();
         if d.is_none() {
-            *d = Decoder::new().ok();
+            *d = Decoder::new().ok().map(|dec| (dec, Reader::new()));
         }
-        d.as_mut().map(f)
+        d.as_mut().map(|(dec, reader)| f(dec, reader))
     })
 }
 
+/// The names of one asset kind in the load trace.
+struct Kind {
+    kind: u8,
+    used: &'static str,
+    decode: &'static str,
+}
+
+const MODELS: Kind = Kind { kind: KIND_MESH, used: "model use", decode: "model decode" };
+const TEXTURES: Kind = Kind { kind: KIND_TEXTURE, used: "texture use", decode: "texture decode" };
+
 impl Assets {
-    fn model(&self, pmd: &str, key: u64) -> Option<Arc<CookedMesh>> {
-        wts_trace::load::note("model use", key);
-        if let Some(m) = self.models.lock().unwrap().get(&key).and_then(Weak::upgrade) {
-            return Some(m);
+    /// One asset per path, from memory or from the cooked cache. Everything
+    /// the list needs from the cache comes in grouped reads
+    /// (`Store::read_many`), each path once. `None` in: nothing asked for.
+    /// `None` out: not in the cache, or its blob would not decode.
+    fn fetch<T>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, make: impl Fn(&[u8]) -> Option<T>) -> Vec<Option<Arc<T>>> {
+        let out = self.load(k, paths, shelf, &make, true);
+        let lost = paths.iter().zip(&out).filter(|(p, v)| p.is_some() && v.is_none()).count();
+        missing.fetch_add(lost as u32, Ordering::Relaxed);
+        out
+    }
+
+    /// [`Assets::fetch`] without the count. Sector jobs run side by side and
+    /// share most of their textures and models, so a job claims what it is
+    /// about to load a few megabytes at a time: no asset is loaded twice, and
+    /// no job sits on a long list while the others have nothing to do.
+    fn load<T>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &dyn Fn(&[u8]) -> Option<T>, first_try: bool) -> Vec<Option<Arc<T>>> {
+        /// One claim: at most this many stored bytes and blobs.
+        const CLAIM_BYTES: u64 = 4 << 20;
+        const CLAIM_BLOBS: usize = 64;
+        let keys: Vec<u64> = paths.iter().map(|p| p.map_or(0, path_hash)).collect();
+        let mut out: Vec<Option<Arc<T>>> = paths.iter().map(|_| None).collect();
+        // Key -> the first place in the list that names it.
+        let mut first: HashMap<u64, usize> = HashMap::new();
+        // What is not in memory yet, in pack order, so that a claim is a few neighbouring reads.
+        let mut todo = Vec::new();
+        {
+            let slots = shelf.slots.lock().unwrap();
+            for (i, path) in paths.iter().enumerate() {
+                let Some(path) = path else { continue };
+                if first_try {
+                    wts_trace::load::note(k.used, keys[i]);
+                }
+                if first.contains_key(&keys[i]) {
+                    continue;
+                }
+                first.insert(keys[i], i);
+                if let Some(Slot::Have(held)) = slots.get(&keys[i]) {
+                    out[i] = held.upgrade();
+                }
+                if out[i].is_none() {
+                    if let Some(e) = self.store.find(path).filter(|e| e.kind == k.kind) {
+                        todo.push((i, *e));
+                    }
+                }
+            }
         }
-        wts_trace::span!("decode model");
-        let _load = wts_trace::load::scope("model decode").text(|| pmd.to_string());
-        let mesh = with_decoder(|dec| {
-            let v = MeshView::new(self.store.mesh(pmd, dec)?)?;
+        todo.sort_by_key(|(_, e)| (e.pack, e.offset));
+        let mut wait = Vec::new();
+        let mut claims = Claims { shelf, keys: Vec::new() };
+        let mut next = 0;
+        let mut batch = Vec::new();
+        let mut entries = Vec::new();
+        while next < todo.len() {
+            batch.clear();
+            entries.clear();
+            let mut bytes = 0;
+            {
+                let mut slots = shelf.slots.lock().unwrap();
+                while next < todo.len() && bytes < CLAIM_BYTES && batch.len() < CLAIM_BLOBS {
+                    let (i, e) = todo[next];
+                    next += 1;
+                    match slots.get(&keys[i]) {
+                        Some(Slot::Loading) => {
+                            wait.push(i);
+                            continue;
+                        }
+                        Some(Slot::Have(held)) => {
+                            out[i] = held.upgrade();
+                            if out[i].is_some() {
+                                continue;
+                            }
+                        }
+                        None => {}
+                    }
+                    slots.insert(keys[i], Slot::Loading);
+                    claims.keys.push(keys[i]);
+                    bytes += u64::from(e.stored_len);
+                    batch.push(i);
+                    entries.push(e);
+                }
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let read = with_decoder(|dec, reader| {
+                self.store.read_many(&entries, reader, |n, stored| {
+                    let i = batch[n];
+                    let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
+                    out[i] = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new);
+                    // Handed over at once, for a job that waits for this one asset.
+                    if let Some(v) = &out[i] {
+                        shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(v)));
+                        shelf.done.notify_all();
+                    }
+                })
+            });
+            if let Some(Err(e)) = read {
+                eprintln!("ots: cooked cache read failed: {e:#}");
+            }
+        }
+        // What did not load stops being claimed here.
+        drop(claims);
+        if !wait.is_empty() {
+            let mut left = wait.clone();
+            let mut slots = shelf.slots.lock().unwrap();
+            loop {
+                left.retain(|i| matches!(slots.get(&keys[*i]), Some(Slot::Loading)));
+                if left.is_empty() {
+                    break;
+                }
+                slots = shelf.done.wait(slots).unwrap();
+            }
+            for i in &wait {
+                if let Some(Slot::Have(held)) = slots.get(&keys[*i]) {
+                    out[*i] = held.upgrade();
+                }
+            }
+            drop(slots);
+            // Rare: the other job could not load it, or has let go of it already.
+            let again: Vec<usize> = wait.into_iter().filter(|i| out[*i].is_none()).collect();
+            if !again.is_empty() && first_try {
+                let retry: Vec<Option<&str>> = again.iter().map(|i| paths[*i]).collect();
+                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false)) {
+                    out[*i] = v;
+                }
+            }
+        }
+        for i in 0..paths.len() {
+            if paths[i].is_some() && out[i].is_none() {
+                out[i] = first.get(&keys[i]).filter(|j| **j != i).and_then(|j| out[*j].clone());
+            }
+        }
+        out
+    }
+
+    fn models(&self, pmds: &[String]) -> Vec<Option<Arc<CookedMesh>>> {
+        let paths: Vec<Option<&str>> = pmds.iter().map(|p| Some(p.as_str())).collect();
+        self.fetch(&MODELS, &paths, &self.models, &self.missing_models, |blob| {
+            wts_trace::span!("decode model");
+            let v = MeshView::new(blob)?;
             Some(CookedMesh {
                 vertices: v.vertices().to_vec(),
                 indices: v.indices().to_vec(),
@@ -259,26 +448,12 @@ impl Assets {
                 ..Default::default()
             })
         })
-        .flatten();
-        let Some(mesh) = mesh else {
-            self.missing_models.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
-        let mesh = Arc::new(mesh);
-        self.models.lock().unwrap().insert(key, Arc::downgrade(&mesh));
-        Some(mesh)
     }
 
-    pub(crate) fn texture(&self, tobj: &str) -> Option<SharedTexture> {
-        let key = path_hash(tobj);
-        wts_trace::load::note("texture use", key);
-        if let Some(tex) = self.textures.lock().unwrap().get(&key).and_then(Weak::upgrade) {
-            return Some(SharedTexture { key, tex });
-        }
-        wts_trace::span!("decode texture");
-        let _load = wts_trace::load::scope("texture decode").text(|| tobj.to_string());
-        let tex = with_decoder(|dec| {
-            let v = TextureView::new(self.store.texture(tobj, dec)?)?;
+    fn textures(&self, tobjs: &[Option<&str>]) -> Vec<Option<Arc<CookedTexture>>> {
+        self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, |blob| {
+            wts_trace::span!("decode texture");
+            let v = TextureView::new(blob)?;
             Some(CookedTexture {
                 width: v.header.width,
                 height: v.header.height,
@@ -288,31 +463,70 @@ impl Assets {
                 mips: (0..v.header.mip_count as usize).map(|l| v.mip(l).to_vec()).collect(),
             })
         })
-        .flatten();
-        let Some(tex) = tex else {
-            self.missing_textures.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
-        let tex = Arc::new(tex);
-        self.textures.lock().unwrap().insert(key, Arc::downgrade(&tex));
-        Some(SharedTexture { key, tex })
     }
 
-    fn material(&self, path: &str) -> SharedMaterial {
-        let key = path_hash(path);
-        wts_trace::load::note("material use", key);
-        let known = self.materials.lock().unwrap().get(&key).cloned();
-        let rec = known.unwrap_or_else(|| {
-            let _load = wts_trace::load::scope("material info").text(|| path.to_string());
-            let i = material_info(&self.vfs, path);
-            let rec = Arc::new(MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, mask: i.mask, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess });
-            self.materials.lock().unwrap().insert(key, rec.clone());
-            rec
-        });
-        let texture = if rec.hidden { None } else { rec.texture.as_deref().and_then(|t| self.texture(t)) };
-        let mask = if rec.hidden { None } else { rec.mask.as_deref().and_then(|t| self.texture(t)) };
-        let shading = SharedShading { kind: rec.kind, mask, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
-        SharedMaterial { key, flags: rec.flags, tint: rec.tint, texture, hidden: rec.hidden, shading }
+    /// A sector's materials with their textures. Nothing here opens a game
+    /// archive: a material is the blob the cook made of its `.mat`. A name
+    /// may carry a `#rrggbb` suffix (a terrain colour), so several names can
+    /// share one blob.
+    fn materials(&self, names: &[String]) -> Vec<SharedMaterial> {
+        let split: Vec<(&str, Option<&str>)> = names.iter().map(|n| n.rsplit_once('#').map_or((n.as_str(), None), |(p, h)| (p, Some(h)))).collect();
+        let keys: Vec<u64> = names.iter().map(|n| path_hash(n)).collect();
+        let mut recs: Vec<Option<Arc<MatRec>>> = {
+            let known = self.materials.lock().unwrap();
+            keys.iter().map(|k| known.get(k).cloned()).collect()
+        };
+        let mut want = Vec::new();
+        for (i, (file, _)) in split.iter().enumerate() {
+            wts_trace::load::note("material use", path_hash(file));
+            if recs[i].is_none() {
+                if let Some(e) = self.store.find(file).filter(|e| e.kind == KIND_MATERIAL) {
+                    want.push((i, *e));
+                }
+            }
+        }
+        let unknown = recs.iter().filter(|r| r.is_none()).count();
+        if unknown > 0 {
+            let _load = wts_trace::load::scope("material info").values(unknown as u64, want.len() as u64, 0);
+            let entries: Vec<_> = want.iter().map(|w| w.1).collect();
+            let read = with_decoder(|dec, reader| {
+                self.store.read_many(&entries, reader, |n, stored| {
+                    let (i, e) = &want[n];
+                    let (file, hex) = split[*i];
+                    if let Some(v) = self.store.decode(e, stored, dec).ok().and_then(MaterialView::new) {
+                        recs[*i] = Some(Arc::new(MatRec::of(material_info_of(&v.to_material(file), hex))));
+                    }
+                })
+            });
+            if let Some(Err(e)) = read {
+                eprintln!("ots: cooked cache read failed: {e:#}");
+            }
+            let mut known = self.materials.lock().unwrap();
+            for (rec, key) in recs.iter_mut().zip(&keys) {
+                if rec.is_none() {
+                    // Not in the cache, or its `.mat` did not parse: hidden, as a
+                    // material that would not load from the archives was.
+                    self.missing_materials.fetch_add(1, Ordering::Relaxed);
+                    *rec = Some(Arc::new(MatRec::of(MaterialInfo::hidden())));
+                }
+                known.entry(*key).or_insert_with(|| rec.clone().unwrap());
+            }
+        }
+        let recs: Vec<Arc<MatRec>> = recs.into_iter().flatten().collect();
+        // Base textures, then the leaves masks, fetched as one batch.
+        let n = recs.len();
+        let mut tobjs: Vec<Option<&str>> = recs.iter().map(|r| r.texture.as_deref().filter(|_| !r.hidden)).collect();
+        tobjs.extend(recs.iter().map(|r| r.mask.as_deref().filter(|_| !r.hidden)));
+        let textures = self.textures(&tobjs);
+        let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
+        recs.iter()
+            .zip(&keys)
+            .enumerate()
+            .map(|(i, (rec, key))| {
+                let shading = SharedShading { kind: rec.kind, mask: shared(n + i), add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+                SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
+            })
+            .collect()
     }
 }
 
@@ -324,9 +538,9 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
     let mut map = Vec::with_capacity(pkg.models.len() + generated);
-    for path in &pkg.models {
+    for (path, mesh) in pkg.models.iter().zip(assets.models(&pkg.models)) {
         let key = path_hash(path);
-        match assets.model(path, key) {
+        match mesh {
             Some(mesh) => {
                 map.push(meshes.len() as u32);
                 meshes.push(SharedMesh { key, data: mesh });
@@ -381,7 +595,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets) -> SharedChunk {
     g.bytes.fetch_add(bytes, Ordering::Relaxed);
     g.worst_bytes.fetch_max(bytes, Ordering::Relaxed);
     g.recipe_bytes.fetch_add(recipe_bytes, Ordering::Relaxed);
-    let materials: Vec<SharedMaterial> = pkg.materials.iter().map(|m| assets.material(m)).collect();
+    let materials = assets.materials(&pkg.materials);
     let (bent_slots, bent_draws) = layout.as_ref().map_or((0, 0), |(b, slots)| (*slots, b.draws.len()));
     let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len() + bent_slots, pkg.draws.len() + bent_draws);
     for i in &pkg.instances {
@@ -679,13 +893,13 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let streamer = Streamer::new(&index, cfg.clone());
     let loader = WorldLoader::new(builder, &jobs, Some(io.clone()));
     let assets = Arc::new(Assets {
-        vfs,
         store: Store::open(&store_index)?,
         materials: Mutex::new(HashMap::new()),
-        textures: Mutex::new(HashMap::new()),
-        models: Mutex::new(HashMap::new()),
+        textures: Shelf::default(),
+        models: Shelf::default(),
         missing_models: AtomicU32::new(0),
         missing_textures: AtomicU32::new(0),
+        missing_materials: AtomicU32::new(0),
         gpu_bend,
         generated: Generated::default(),
     });
@@ -1107,7 +1321,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     );
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames, {} sectors {:?}", late.len(), late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>());
     println!(
-        "renderer at the end of the flight: {shared_meshes} shared meshes, {shared_mats} shared materials, {} textures at {:.0} MiB of {:.0} MiB full (budget {:.0} MiB, bias {}, {} mip changes); scene array grows after the reserve: {}; chunks not placed: {}; models not in the store: {}, textures not in the store: {}",
+        "renderer at the end of the flight: {shared_meshes} shared meshes, {shared_mats} shared materials, {} textures at {:.0} MiB of {:.0} MiB full (budget {:.0} MiB, bias {}, {} mip changes); scene array grows after the reserve: {}; chunks not placed: {}; models not in the store: {}, textures not in the store: {}, materials not in the store: {}",
         tex_flight.textures,
         mib(tex_flight.resident_bytes),
         mib(tex_flight.full_bytes),
@@ -1118,6 +1332,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.stream_errors(),
         f.assets.missing_models.load(Ordering::Relaxed),
         f.assets.missing_textures.load(Ordering::Relaxed),
+        f.assets.missing_materials.load(Ordering::Relaxed),
     );
     let names = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
     let reserved = [reserve.vertices.min(Renderer::arena_limit(0)), reserve.indices, reserve.meshlets, reserve.meshlet_vertices, reserve.meshlet_triangles, reserve.draws, reserve.instances, reserve.materials];
