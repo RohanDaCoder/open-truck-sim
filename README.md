@@ -96,7 +96,12 @@ A milestone counts as done only when its outside check passes, for example a sid
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 23.1 | Lower is closer. A perfect match is 0 |
 | Automated tests | 203 | |
 
-These come from one PC. No number here is a comparison with the stock game's frame rate. That run has not been done on a quiet machine yet.
+These come from one PC. The one frame-time comparison with the stock game so far is in [docs/optimizations.md](docs/optimizations.md): stock was faster at that spot, and a run at matched settings is owed.
+
+### What made it faster, and what did not
+
+[docs/optimizations.md](docs/optimizations.md) ranks the performance techniques measured on real game content so far, with the dead ends and the one frame-time comparison against stock ATS (stock was faster at that spot).
+It is written for SCS engineers, modders and other engine writers. The ideas and measurements are free for anyone to use, and the performance crates may be used in open or closed software (see [COPYRIGHT.md](COPYRIGHT.md)).
 
 ### Where the code is
 
