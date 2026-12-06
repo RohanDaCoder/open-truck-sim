@@ -18,14 +18,14 @@ use wts_jobs::Jobs;
 use wts_nav::query::{Hit, RouteScratch};
 use wts_nav::{Graph, eflag};
 
-use crate::defs::{DRAWN_TRAILER, Defs};
+use crate::defs::Defs;
 use crate::sites::{Site, Spot, spot};
 
 /// Offers generated per yard.
 pub const PER_YARD: usize = 8;
 /// A short haul goes to one of this many nearest yards that take the cargo.
 pub const NEAR: usize = 4;
-/// How far along an unloading place's axis, either way, the road is looked for, metres.
+/// How far out along an unloading place's axis (the way its node faces) the road is looked for, metres.
 pub const APPROACH_M: f64 = 34.0;
 /// How far in front of the waiting trailer the road is looked for, metres.
 pub const LEAVE_M: f64 = 20.0;
@@ -81,13 +81,13 @@ pub fn is_unload(s: &Spot) -> bool {
 }
 
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
-/// places, the one with a lane nearest to a point [`APPROACH_M`] along its
-/// axis, in front of it or behind it (a place a truck can pull through),
-/// which is where a truck turns off the road to it.
+/// places, the one with a lane nearest to a point [`APPROACH_M`] out along its
+/// axis, which is where a truck turns off the road to back in.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     let mut best: Option<(Hit, Option<usize>)> = None;
     for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s)) {
-        for m in [-APPROACH_M, APPROACH_M] {
+        // Only the side the node faces: a trailer is backed in from there.
+        for m in [APPROACH_M] {
             if let Some(hit) = graph.nearest_with(before(s, m), 1.0, eflag::FROM_MAIN)
                 && best.is_none_or(|b| hit.distance < b.0.distance)
             {
@@ -151,7 +151,7 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
         let (to, unload) = arrive(graph, &sites[p.dest])?;
         let road_m = road_m(graph, from, to)?;
         let map_km = road_m * scale / 1000.0;
-        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.trailers[trailer].name == DRAWN_TRAILER, from, to, pickup, unload })
+        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.drawable(trailer), from, to, pickup, unload })
     });
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
     out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));

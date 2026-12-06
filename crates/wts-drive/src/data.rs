@@ -645,6 +645,8 @@ pub struct TrailerChoice<'a> {
     pub definition: &'a str,
     /// The `accessory_wheel_data` file of its tires.
     pub tire: &'a str,
+    /// The `accessory_trailer_body_data` file.
+    pub body: &'a str,
 }
 
 impl Default for TrailerChoice<'_> {
@@ -654,6 +656,7 @@ impl Default for TrailerChoice<'_> {
             chassis: "def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii",
             definition: "def/vehicle/trailer_defs/scs.box.single_53.dryvan.sii",
             tire: "def/vehicle/trailer_wheel/r_tire/1.sii",
+            body: "def/vehicle/trailer_owned/scs.box/body/dryvan_53.sii",
         }
     }
 }

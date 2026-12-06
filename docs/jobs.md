@@ -8,7 +8,7 @@ uncoupled. There are no menus, no money that carries over and no time limit yet.
 Code: `crates/wts-freight` (data, offers, route line, parking check; no window, no GPU),
 `crates/wts-app/src/freight.rs` (the two commands and the scripted driver),
 `crates/wts-app/src/ui/route.rs` (the line on the maps and the advisor row). `play.rs` holds
-seven hooks marked `freight hook`.
+eight hooks marked `freight hook`.
 
 ## What is read from the install
 

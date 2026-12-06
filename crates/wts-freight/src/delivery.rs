@@ -1,25 +1,33 @@
 //! Is the trailer parked in an unloading place, and the state of a delivery.
 //!
 //! The place is a map node: a position and a direction. How close the game
-//! wants the trailer is not in a public source, so the tolerance here is ours:
-//! the middle of the trailer's body within [`Tolerance::side_m`] of the
-//! place's axis and [`Tolerance::along_m`] of the node along it, the trailer
-//! along the node's axis within [`Tolerance::yaw_deg`], nose in or tail in (a
-//! trailer pulled in forward counts, so that a run without reversing can
-//! deliver), standing still.
+//! wants the trailer is not in a public source, so the tolerance here is ours.
+//! What the map itself shows (top views of the docks at Barstow, `docs/jobs.md`):
+//! the node of a dock stands within 2 m of the building wall, and the way it
+//! faces points away from the wall, out over the lot. So the node is where the
+//! trailer's tail goes and the trailer's nose points the way the node faces:
+//! the trailer is backed in. The check is the trailer's tail within
+//! [`Tolerance::side_m`] of the node's axis and from [`Tolerance::past_m`]
+//! beyond the node (into the dock) to [`Tolerance::along_m`] short of it, the
+//! trailer's own axis within [`Tolerance::yaw_deg`] of the node's direction
+//! with the nose out (a trailer pulled in nose first does not count), the
+//! truck standing still.
 
 use crate::sites::Spot;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tolerance {
     pub side_m: f32,
+    /// Metres the tail may stand short of the node (outside), along its direction.
     pub along_m: f32,
+    /// Metres the tail may stand past the node (into the dock).
+    pub past_m: f32,
     pub yaw_deg: f32,
     /// The truck counts as standing below this, m/s.
     pub speed: f32,
 }
 
-pub const TOLERANCE: Tolerance = Tolerance { side_m: 1.5, along_m: 3.0, yaw_deg: 15.0, speed: 0.3 };
+pub const TOLERANCE: Tolerance = Tolerance { side_m: 1.5, along_m: 3.0, past_m: 1.5, yaw_deg: 15.0, speed: 0.3 };
 
 /// The yard counts as reached this close to its unloading place, metres.
 pub const ARRIVE_M: f64 = 80.0;
@@ -29,25 +37,25 @@ pub const ARRIVE_M: f64 = 80.0;
 pub struct Fit {
     /// Metres right (+) or left (-) of the place's axis.
     pub side: f32,
-    /// Metres past (+) or short of (-) the node along the place's direction.
+    /// Metres the tail is short of the node (+, outside) or past it (-, in the dock), along the node's direction.
     pub along: f32,
-    /// Degrees between the trailer's axis and the place's, 0 to 90: either end may lead.
+    /// Degrees between the trailer's nose direction and the node's, 0 to 180: 0 is tail in, 180 nose in.
     pub yaw_deg: f32,
 }
 
 impl Fit {
-    /// `center` is the middle of the trailer's body (x, z), `forward` its direction (x, z).
-    pub fn of(spot: &Spot, center: [f64; 2], forward: [f64; 2]) -> Fit {
-        let (dx, dz) = (center[0] - spot.position[0], center[1] - spot.position[2]);
-        let [hx, hz] = spot.heading;
-        let len = forward[0].hypot(forward[1]).max(1e-9);
-        let cos = ((forward[0] * hx + forward[1] * hz) / len).clamp(-1.0, 1.0);
+    /// `tail` is the middle of the trailer's rear end (x, z), `nose` the direction from the tail to the front (x, z).
+    pub fn of(spot: &Spot, tail: [f64; 2], nose: [f64; 2]) -> Fit {
+        let (dx, dz) = (tail[0] - spot.position[0], tail[1] - spot.position[2]);
+        let [hx, hz] = spot.axis();
+        let len = nose[0].hypot(nose[1]).max(1e-9);
+        let cos = ((nose[0] * hx + nose[1] * hz) / len).clamp(-1.0, 1.0);
         // Right of a direction (x, z) on a map with z south is (-z, x).
-        Fit { side: (dx * -hz + dz * hx) as f32, along: (dx * hx + dz * hz) as f32, yaw_deg: cos.abs().acos().to_degrees() as f32 }
+        Fit { side: (dx * -hz + dz * hx) as f32, along: (dx * hx + dz * hz) as f32, yaw_deg: cos.acos().to_degrees() as f32 }
     }
 
     pub fn inside(&self, t: &Tolerance) -> bool {
-        self.side.abs() <= t.side_m && self.along.abs() <= t.along_m && self.yaw_deg <= t.yaw_deg
+        self.side.abs() <= t.side_m && self.along <= t.along_m && self.along >= -t.past_m && self.yaw_deg <= t.yaw_deg
     }
 }
 
@@ -82,21 +90,28 @@ pub fn step(stage: Stage, to_place_m: f64, best: Option<Fit>, coupled: bool, tru
 mod tests {
     use super::*;
 
+    /// A dock node at (100, 200) facing north (-z): the wall is to the south.
     fn north_spot() -> Spot {
-        Spot { position: [100.0, 5.0, 200.0], heading: [0.0, -1.0], flags: 2 }
+        // `heading` is stored as the opposite of the way the node faces.
+        Spot { position: [100.0, 5.0, 200.0], heading: [0.0, 1.0], flags: 2 }
     }
 
     #[test]
     fn fit_measures_side_along_and_yaw() {
         let s = north_spot();
-        // Two metres past the node (north), one metre east of the axis, pointing north-east.
+        assert_eq!(s.axis(), [0.0, -1.0]);
+        // The tail two metres short of the node (north of it), one metre east of the axis, nose north-east.
         let f = Fit::of(&s, [101.0, 198.0], [1.0, -1.0]);
         assert!((f.side - 1.0).abs() < 1e-5 && (f.along - 2.0).abs() < 1e-5 && (f.yaw_deg - 45.0).abs() < 1e-3);
         assert!(!f.inside(&TOLERANCE));
-        assert!(Fit::of(&s, [100.5, 201.0], [0.1, -1.0]).inside(&TOLERANCE));
-        // Either end of the trailer may lead; across the place is not parked.
-        assert!(Fit::of(&s, [100.0, 200.0], [0.0, 1.0]).inside(&TOLERANCE));
-        assert!(!Fit::of(&s, [100.0, 200.0], [1.0, 0.0]).inside(&TOLERANCE));
+        // Backed in: nose north, tail on the node.
+        assert!(Fit::of(&s, [100.5, 199.0], [0.1, -1.0]).inside(&TOLERANCE));
+        // Pulled in nose first (nose south, into the dock) does not count, nor does lying across the place.
+        assert!(!Fit::of(&s, [100.0, 199.0], [0.0, 1.0]).inside(&TOLERANCE));
+        assert!(!Fit::of(&s, [100.0, 199.0], [1.0, 0.0]).inside(&TOLERANCE));
+        // The tail through the wall, or far short of it.
+        assert!(!Fit::of(&s, [100.0, 202.0], [0.0, -1.0]).inside(&TOLERANCE));
+        assert!(!Fit::of(&s, [100.0, 190.0], [0.0, -1.0]).inside(&TOLERANCE));
     }
 
     #[test]
