@@ -166,12 +166,11 @@ mod os {
 /// ADAPTER: the one place that reads a package's generated meshes
 /// (`SectorPackage::mesh_count` / `decode_mesh`). Decoding bends recipe meshes
 /// (tens of milliseconds for the largest), so this runs on a job only.
-fn generated_mesh(pkg: &SectorPackage, index: usize) -> CookedMesh {
+fn generated_mesh(pkg: &SectorPackage, index: usize) -> Arc<CookedMesh> {
     wts_trace::span!("decode generated mesh");
     let _load = wts_trace::load::scope("generated mesh").values(u64::from(pkg.mesh_is_recipe(index)), pkg.mesh_vertex_count(index) as u64, pkg.mesh_stored_bytes(index) as u64);
-    let mut mesh = CookedMesh::default();
-    pkg.decode_mesh(index, &mut mesh);
-    mesh
+    // Shared with the ground build of the same sector: whoever comes second takes the first one's.
+    pkg.shared_mesh(index)
 }
 
 struct MatRec {
@@ -578,7 +577,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     // The meshes are decoded side by side on the workers and taken in order below: one sector's
     // decode on one worker was the longest chain of the start-up (3 s at Barstow, docs/threads.md).
     let wanted: Vec<usize> = (0..generated).filter(|&i| !bent.as_ref().is_some_and(|b| b.on_gpu[i])).collect();
-    let slots: Vec<Mutex<Option<CookedMesh>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<Arc<CookedMesh>>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
     jobs.par_for_at(Priority::Streaming, "generated meshes", 0..wanted.len(), 1, |r| {
         for k in r {
             *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(generated_mesh(pkg, wanted[k]));
@@ -602,7 +601,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
                 g.cpu_fallback.fetch_add(1, Ordering::Relaxed);
             }
         }
-        meshes.push(SharedMesh { key, data: Arc::new(mesh) });
+        meshes.push(SharedMesh { key, data: mesh });
     }
     let mut piece_mesh = u32::MAX;
     let mut layout = None;
