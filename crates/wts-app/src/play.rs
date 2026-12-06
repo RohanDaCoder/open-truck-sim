@@ -1006,6 +1006,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         missing_models: AtomicU32::new(0),
         missing_textures: AtomicU32::new(0),
         missing_materials: AtomicU32::new(0),
+        missing_material_names: Default::default(),
         // Play draws the CPU-bent meshes: its collision reads the same data.
         gpu_bend: false,
         generated: Default::default(),
@@ -1776,6 +1777,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
+    {
+        let names = f.assets.missing_material_names.lock().unwrap();
+        if !names.is_empty() {
+            println!("materials not in the store, by name: {}", names.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+        }
+    }
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));

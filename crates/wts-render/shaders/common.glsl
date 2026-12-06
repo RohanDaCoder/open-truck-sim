@@ -47,6 +47,8 @@ const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror v
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u;
+// Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
+const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
 const uint ENV_ON = 1u << 24, ENV_NOFRESNEL = 2u << 24, ENV_SCHLICK = 4u << 24, ENV_WEIGHT = 8u << 24, ENV_VEHICLE = 16u << 24, ENV_SOFT = 32u << 24;
 // Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
