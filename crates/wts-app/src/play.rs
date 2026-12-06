@@ -1248,7 +1248,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
     let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()); // freight hook 8 of 8: the trailer the job's cargo is on
-    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref())).transpose()? {
+    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref()).or_else(|e| match job_trailer {
+        Some(_) => {
+            println!("job: the job's trailer did not load ({e:#}); the dry van stands in");
+            trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, None)
+        }
+        None => Err(e),
+    })).transpose()? {
         Some((mut draw, hitch)) => {
             let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
             draw.moved_to(first as usize);

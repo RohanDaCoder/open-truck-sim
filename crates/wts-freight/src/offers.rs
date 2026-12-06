@@ -25,7 +25,7 @@ use crate::sites::{Site, Spot, spot};
 pub const PER_YARD: usize = 8;
 /// A short haul goes to one of this many nearest yards that take the cargo.
 pub const NEAR: usize = 4;
-/// How far out along an unloading place's axis (the way its node faces) the road is looked for, metres.
+/// How far along an unloading place's axis, either way, the road is looked for, metres.
 pub const APPROACH_M: f64 = 34.0;
 /// How far in front of the waiting trailer the road is looked for, metres.
 pub const LEAVE_M: f64 = 20.0;
@@ -81,13 +81,13 @@ pub fn is_unload(s: &Spot) -> bool {
 }
 
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
-/// places, the one with a lane nearest to a point [`APPROACH_M`] out along its
-/// axis, which is where a truck turns off the road to back in.
+/// places, the one with a lane nearest to a point [`APPROACH_M`] along its
+/// axis, in front of it or behind it, which is where a truck turns off the road to it.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     let mut best: Option<(Hit, Option<usize>)> = None;
     for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s)) {
-        // Only the side the node faces: a trailer is backed in from there.
-        for m in [APPROACH_M] {
+        // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
+        for m in [-APPROACH_M, APPROACH_M] {
             if let Some(hit) = graph.nearest_with(before(s, m), 1.0, eflag::FROM_MAIN)
                 && best.is_none_or(|b| hit.distance < b.0.distance)
             {
