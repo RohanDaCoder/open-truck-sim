@@ -1192,11 +1192,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     };
     clock.mark(&mut stage_ms, "terrain");
     // Grass tufts and small bushes on the ground (see detail.rs): stills only.
+    // Each ground mesh with where its item lets detail plants grow (see `detail::Strip`).
+    let (road_strips, terrain_strips) = crate::detail::strips(&roads, &terrains);
+    let ground = || {
+        let roads = road_builds.iter().zip(&road_strips).filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
+        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().map(|b| (b, None)))
+    };
     let detail_build = region.circle().map(|area| {
         wts_trace::zone!("world detail vegetation");
         let detail = crate::detail::DetailDefs::load(vfs);
-        let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
-        let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground, &road_index, area);
+        let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground(), &road_index, area);
         if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
             eprintln!("detail: {} textures with plants, {} m around {:.0} {:.0}, {plants} plants", detail.len(), detail.reach(), area.center[0], area.center[2]);
             for (k, b) in &mesh.batches { eprintln!("detail batch {k}: {} sprites", b.idx.len() / 6); }
@@ -1209,8 +1214,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         Region::Sector { x0, z0 } => {
             wts_trace::zone!("world detail vegetation");
             let defs = crate::detail::DetailDefs::load(vfs);
-            let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
-            crate::detail::sector_plants(vfs, &defs, ground, &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
+            crate::detail::sector_plants(vfs, &defs, ground(), &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
         }
         _ => Default::default(),
     };
