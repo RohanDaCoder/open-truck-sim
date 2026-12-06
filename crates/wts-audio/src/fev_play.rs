@@ -192,7 +192,7 @@ impl EventInstance {
         let tracks: Vec<Track> = event.tracks.iter().map(track_of).collect();
         let master = track_of(&event.master_bus);
 
-        let mut tests_of = |conds: &[crate::fev::Condition], param: &mut dyn FnMut(&Guid) -> usize| -> Vec<Test> {
+        let tests_of = |conds: &[crate::fev::Condition], param: &mut dyn FnMut(&Guid) -> usize| -> Vec<Test> {
             conds.iter().map(|c| Test { parameter: param(&c.parameter), min: c.min, max: c.max, max_exclusive: c.flags & 0x200 != 0 }).collect()
         };
 
