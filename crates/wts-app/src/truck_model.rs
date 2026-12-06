@@ -80,18 +80,18 @@ struct Part {
 }
 
 /// A model cooked for drawing, with what placing it needs.
-struct Cooked {
-    mesh: Arc<CookedMesh>,
-    looks: Vec<u64>,
-    variants: Vec<u64>,
-    visible: Vec<Vec<bool>>,
+pub(super) struct Cooked {
+    pub(super) mesh: Arc<CookedMesh>,
+    pub(super) looks: Vec<u64>,
+    pub(super) variants: Vec<u64>,
+    pub(super) visible: Vec<Vec<bool>>,
     /// `materials[look][slot]`, absolute paths.
-    materials: Vec<Vec<String>>,
-    locators: Vec<Locator>,
-    triangles: usize,
+    pub(super) materials: Vec<Vec<String>>,
+    pub(super) locators: Vec<Locator>,
+    pub(super) triangles: usize,
 }
 
-fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
+pub(super) fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
     let stem = pmd.trim_end_matches(".pmd");
     let pmg = vfs.read(&format!("{stem}.pmg")).with_context(|| format!("{stem}.pmg"))?;
     let model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
@@ -111,7 +111,7 @@ fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
 }
 
 /// A texture straight from the game files, stored the way the cooker stores it by default.
-fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
+pub(super) fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
     let t = vfs.texture(tobj, 16384)?;
     Ok(if !t.format.is_bc() && !t.rg16.is_empty() { wts_cook::texture::rg16_as_it_is(&t) } else { wts_cook::texture::as_it_is(&t) })
 }
@@ -131,7 +131,7 @@ fn slot_of(path: &str, base: &str) -> String {
     }
 }
 
-fn triple(text: &str) -> Option<Vec3> {
+pub(super) fn triple(text: &str) -> Option<Vec3> {
     let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
     Some(Vec3::new(it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?))
 }
@@ -160,7 +160,7 @@ impl Set {
     }
 }
 
-fn frame(l: &Locator) -> (Vec3, Quat) {
+pub(super) fn frame(l: &Locator) -> (Vec3, Quat) {
     (Vec3::from_array(l.position), Quat::from_array(l.rotation).normalize())
 }
 
