@@ -155,7 +155,7 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
 
 /// Starts the city loader. The list appears in `cities` when it is done.
 pub fn load_cities(vfs: Arc<Vfs>, game: PathBuf, cities: Arc<Mutex<Vec<City>>>) {
-    let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("cities"));
+    let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("cities2"));
     let _ = std::thread::Builder::new().name("ui-cities".into()).spawn(move || {
         let parse = |text: &str| -> Vec<City> {
             text.lines()
@@ -190,7 +190,11 @@ fn write_cache(path: &Path, text: &str) -> std::io::Result<()> {
 fn read_cities(vfs: &Vfs) -> Vec<City> {
     let jobs = wts_jobs::Jobs::new(4);
     let Ok(areas) = wts_nav::build::cities(vfs, &jobs, "") else { return Vec::new() };
-    let names: std::collections::HashMap<String, String> = wts_formats::defs::units(vfs, "/def/city.sii").into_iter().filter_map(|u| Some((u.short_name().to_string(), u.get("city_name")?.to_string()))).collect();
+    // `/def/city.sii` and every `/def/city.<dlc>.sii` (each includes one file per city).
+    let names: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city").into_iter().filter_map(|(token, u)| Some((token, u.get("city_name")?.to_string()))).collect();
+    if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") {
+        println!("ots ui: {} city names, {} city areas", names.len(), areas.len());
+    }
     let mut out: Vec<(String, f64, f64, f64)> = Vec::new();
     for (token, p) in areas {
         match out.last_mut().filter(|c| c.0 == token) {
@@ -383,9 +387,10 @@ impl WorldMap {
             let line = font.vert_span * px;
             // Names that would sit on a name already placed are left out.
             let mut placed = [[0.0f32; 4]; 160];
+            let mut which = [0u16; 160];
             let mut n = 0;
             if let Ok(cities) = data.cities.try_lock() {
-                for c in cities.iter() {
+                for (i, c) in cities.iter().enumerate().take(usize::from(u16::MAX)) {
                     let p = to_px(f64::from(c.x), f64::from(c.z));
                     if p[0] < -100.0 || p[1] < -30.0 || p[0] > w + 100.0 || p[1] > h + 30.0 {
                         continue;
@@ -395,15 +400,20 @@ impl WorldMap {
                     if placed[..n].iter().any(|q| r[0] < q[0] + q[2] && q[0] < r[0] + r[2] && r[1] < q[1] + q[3] && q[1] < r[1] + r[3]) {
                         continue;
                     }
-                    if n < placed.len() {
-                        placed[n] = r;
-                        n += 1;
+                    if n == placed.len() {
+                        break;
                     }
+                    placed[n] = r;
+                    which[n] = i as u16;
+                    n += 1;
                     let d = (3.0 * u).round();
                     o.rect(p[0] - d - u, p[1] - d - u, 2.0 * (d + u), 2.0 * (d + u), [0, 0, 0, 255]);
                     o.rect(p[0] - d, p[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
                     o.rect(r[0], r[1], r[2], r[3], [20, 22, 26, 170]);
-                    font.draw(o, r[0] + 4.0 * u, r[1], px, [255, 255, 255, 255], &c.name);
+                }
+                // The names after every box: one batch of boxes and one of text, not two for each city.
+                for (r, i) in placed[..n].iter().zip(which) {
+                    font.draw(o, r[0] + 4.0 * u, r[1], px, [255, 255, 255, 255], &cities[usize::from(i)].name);
                 }
             }
             let hint = "World map    drag: move    wheel or PageUp / PageDown: zoom    M: close";
