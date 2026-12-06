@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default)]
@@ -175,7 +175,7 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     let glow = if e.contains(".lum") || e.starts_with("eut2.building") { MAT_GLOW } else { 0 };
     let class = if light { MAT_BLEND | MAT_LIGHT } else { class | glow };
     MaterialInfo {
-        flags: class | veg,
+        flags: class | veg | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,

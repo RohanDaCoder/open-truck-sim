@@ -87,6 +87,10 @@ fn ordered_spirv() -> &'static [u8] {
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
+/// Depth bias of the blended pass (unchanged from before; the decals' own pull is in the vertex
+/// stage, common.glsl `view_clip_mat`, docs/road-paint.md). Reverse-Z: positive is closer.
+const DECAL_BIAS: f32 = 4.0;
+const DECAL_SLOPE: f32 = 1.0;
 /// Camera passes: opaque, cut-out, blended.
 const CAMERA_BUCKETS: u32 = 3;
 /// Sun-shadow cascades, one command bucket each (after the camera buckets).
@@ -956,7 +960,7 @@ impl Renderer {
             }
             // Reverse-Z: a positive bias means closer. Decals come toward the camera;
             // shadow casters go away from the sun.
-            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (4.0, 1.0) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
+            let (bias, slope) = if additive { (0.0, 0.0) } else if blend { (DECAL_BIAS, DECAL_SLOPE) } else if shadow { (-1.0, -1.5) } else { (0.0, 0.0) };
             let input = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
             let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
             // Blend pass = decals (lane paint, .over): pull them toward the camera.
