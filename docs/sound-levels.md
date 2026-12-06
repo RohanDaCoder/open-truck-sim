@@ -1,0 +1,101 @@
+# Sound level comparison and calibration (`gemini/sound`)
+
+## Reference basis and muted-launch block
+
+Under `AGENTS.md`, real-game launches run exclusively through `rw-runner`, which forces muted audio (`s_master_volume=0`, `s_init_master_mute=1`, and Windows per-process mute), and no unmuted stock ATS WAV recordings at steady 30 mph or 60 mph exist in the workspace or install.
+
+To measure without violating the muted-launch rule, `crates/wts-audio/examples/level_compare.rs` renders steady 5.0 s clips (first 2.0 s skipped) from:
+- **Reference (`EventTruck` + `master.bank` + `game_data.sii`)**: the player's own authored ATS FMOD Studio banks (`sound/truck/kenworth_w900.bank`, `sound/tires/tires.bank`, `sound/truck/noise.bank`, `sound/master/master.bank` + `master.bank.strings.bank`) driven through `wts-audio`'s clean-room `fev` / `fev_play` player (`crates/wts-audio/src/truck_events.rs`).
+- **Procedural default (`SynthTruck`)**: `crates/wts-audio/src/truck_synth.rs` using `SynthLayer` isolation (`Engine`, `Tire`, `Wind`, and full mix).
+
+`level_compare` also accepts `--stock-30 <wav>` and `--stock-60 <wav>` to print identical RMS, peak, and 4-band numbers once unmuted stock WAVs are recorded outside the muted sandbox.
+
+### Mixer bus chain and cab attenuation read from game data
+
+From `sound/master/master.bank` (`Bank::bus_chain_db`) and `def/game_data.sii`:
+
+| Source | Own dB / value | Chain dB | Notes |
+|---|---:|---:|---|
+| `bus:/` | `+0.0 dB` | `+0.0 dB` | Master root |
+| `bus:/outside` | `+0.0 dB` | `+0.0 dB` | Exterior group |
+| `bus:/outside/exterior` | `+0.0 dB` | `+0.0 dB` | Exterior truck group |
+| `bus:/outside/exterior/truck_engine` | `+0.0 dB` | `+0.0 dB` | Engine & exhaust event bus |
+| `bus:/outside/exterior/truck_exhaust` | `+0.0 dB` | `+0.0 dB` | Exhaust event bus |
+| `bus:/outside/exterior/truck_turbo` | `+0.0 dB` | `+0.0 dB` | Turbo event bus |
+| `bus:/outside/exterior/truck_noise` | `+0.0 dB` | `+0.0 dB` | Tires & `aero_noise` bus |
+| `bus:/cabin` | `+0.0 dB` | `+0.0 dB` | Cabin group |
+| `bus:/cabin/interior` | `+0.0 dB` | `+0.0 dB` | Interior cabin group |
+| `interior_sound_volume` | `0.25` | `-12.04 dB` | `def/game_data.sii` linear cab gain |
+| `interior_sound_pitch` | `0.80` | — | `def/game_data.sii` cab pitch multiplier |
+
+## Steady 30 mph and 60 mph comparison
+
+Steady test states (`level_compare.rs`): `30 mph` = `1150 rpm`, `load 0.35`, `turbo 0.25`, gear 9, asphalt; `60 mph` = `1400 rpm`, `load 0.45`, `turbo 0.45`, gear 12, asphalt. Four crossover bands: `<120 / 120–500 / 500–2000 / >2000 Hz` (dBFS).
+
+### Before calibration (`truck_synth.rs` original gains)
+
+Root gaps vs authored FMOD banks (`Gap = Synth - Bank`):
+- **Engine exterior**: `-8.9 dB` (30 mph) and `-10.2 dB` (60 mph) too quiet; `cab_level = 0.85` barely attenuated cab (`-1.4 dB` vs stock `-12.0 dB`), cancelling out to `+1.5 / -0.7 dB` in cab by accident.
+- **Wind exterior & slope**: `(mph / 70.0).powi(2)` dropped `-12.0 dB` from 60 -> 30 mph vs `aero_noise`'s `-5.5 dB`, leaving 30 mph exterior wind `-11.2 dB` quieter (`-48.6` vs `-37.5 dBFS`) and 30 mph cab wind `-7.1 dB` quieter (`-56.6` vs `-49.5 dBFS`).
+- **Tire slope**: linear `mph / 65.0` gave `+6.0 dB` from 30 -> 60 mph vs `tires.bank` `asphalt` `+2.9 dB`.
+
+| Speed | Mode | Layer | Bank RMS | Synth RMS | Gap (S-B) | Bank Peak | Synth Peak | Bands Synth (<120/120-500/500-2k/>2k) | Bands Bank |
+|---|---|---|---|---|---|---|---|---|---|
+| 30mph | ext | engine | -11.7 | -20.6 | -8.9 dB | -0.3 | -16.3 | -21.7/-29.7/-39.9/-48.0 | -13.9/-19.9/-24.7/-25.4 |
+| 30mph | ext | tire | -35.9 | -37.6 | -1.7 dB | -24.1 | -26.2 | -50.3/-46.0/-43.8/-44.0 | -44.0/-42.0/-42.7/-48.4 |
+| 30mph | ext | wind | -37.5 | -48.6 | -11.2 dB | -24.9 | -35.8 | -56.4/-54.9/-56.0/-59.9 | -43.5/-42.4/-47.1/-54.4 |
+| 30mph | ext | mix | -11.7 | -20.5 | -8.8 dB | -0.3 | -14.2 | -21.6/-29.6/-38.6/-44.1 | -13.8/-19.9/-24.6/-25.4 |
+| 30mph | cab | engine | -23.5 | -22.0 | +1.5 dB | -12.4 | -17.9 | -23.1/-31.2/-41.8/-50.8 | -25.5/-32.0/-36.9/-37.7 |
+| 30mph | cab | tire | -48.0 | -49.8 | -1.9 dB | -36.1 | -37.9 | -56.5/-55.0/-58.6/-65.1 | -55.8/-54.0/-54.9/-60.9 |
+| 30mph | cab | wind | -49.5 | -56.6 | -7.1 dB | -37.0 | -44.1 | -62.7/-62.0/-65.2/-71.8 | -55.2/-54.4/-59.4/-66.9 |
+| 30mph | cab | mix | -23.5 | -22.0 | +1.5 dB | -12.4 | -17.3 | -23.1/-31.1/-41.4/-49.7 | -25.5/-31.9/-36.8/-37.6 |
+| 60mph | ext | engine | -9.1 | -19.4 | -10.2 dB | -0.2 | -14.7 | -20.9/-27.4/-37.0/-44.7 | -11.5/-17.2/-21.9/-21.7 |
+| 60mph | ext | tire | -33.0 | -31.6 | +1.4 dB | -21.0 | -20.2 | -46.2/-41.1/-38.0/-36.9 | -42.1/-40.0/-39.3/-43.0 |
+| 60mph | ext | wind | -32.0 | -36.6 | -4.6 dB | -18.1 | -23.8 | -45.7/-43.2/-43.4/-46.4 | -40.9/-37.3/-39.5/-45.5 |
+| 60mph | ext | mix | -9.2 | -19.1 | -9.9 dB | -0.2 | -10.8 | -20.9/-27.1/-34.9/-39.7 | -11.6/-17.2/-21.8/-21.7 |
+| 60mph | cab | engine | -20.1 | -20.8 | -0.7 dB | -9.6 | -16.4 | -22.3/-28.9/-38.9/-47.8 | -22.4/-28.4/-33.0/-32.9 |
+| 60mph | cab | tire | -45.2 | -43.8 | +1.4 dB | -33.1 | -31.9 | -52.2/-49.1/-51.3/-56.9 | -53.8/-51.9/-51.5/-55.5 |
+| 60mph | cab | wind | -44.4 | -44.5 | -0.1 dB | -31.9 | -32.1 | -51.9/-50.1/-52.3/-58.0 | -52.9/-49.6/-52.1/-58.3 |
+| 60mph | cab | mix | -20.1 | -20.8 | -0.7 dB | -9.8 | -15.0 | -22.3/-28.8/-38.3/-45.6 | -22.4/-28.3/-32.9/-32.8 |
+
+### After calibration (`crates/wts-audio/src/truck_synth.rs`)
+
+Changes applied in `SynthTruck::update`:
+- Engine `LOW`/`HIGH`/`ROUGH` gains scaled by `2.85x` (`1.57`, `2.14`, `0.85`) with cab factor `0.28` (Jake cab factor `0.30`).
+- `TIRE` scaled as `0.235 * (mph / 60.0).clamp(0.0, 2.0).sqrt() * tire_level`, cab factor `0.60`.
+- `WIND` scaled as `0.312 * (mph / 60.0).clamp(0.0, 2.0).powf(0.90)`, cab factor `0.30`.
+
+All 16 comparisons now sit within `-1.2 .. +1.0 dB` of the bank playback with `-4.0 dBFS` worst peak (no clipping):
+
+| Speed | Mode | Layer | Bank RMS | Synth RMS | Gap (S-B) | Bank Peak | Synth Peak | Bands Synth (<120/120-500/500-2k/>2k) | Bands Bank |
+|---|---|---|---|---|---|---|---|---|---|
+| 30mph | ext | engine | -11.7 | -11.5 | +0.2 dB | -0.3 | -7.2 | -12.6/-20.6/-30.9/-39.0 | -13.9/-19.9/-24.7/-25.4 |
+| 30mph | ext | tire | -35.9 | -36.0 | -0.1 dB | -24.1 | -24.6 | -48.7/-44.4/-42.2/-42.5 | -44.0/-42.0/-42.7/-48.4 |
+| 30mph | ext | wind | -37.5 | -37.4 | +0.0 dB | -24.9 | -24.6 | -45.4/-43.6/-44.6/-48.2 | -43.5/-42.4/-47.1/-54.4 |
+| 30mph | ext | mix | -11.7 | -11.4 | +0.2 dB | -0.3 | -6.0 | -12.5/-20.6/-30.4/-37.0 | -13.8/-19.9/-24.6/-25.4 |
+| 30mph | cab | engine | -23.5 | -22.5 | +1.0 dB | -12.4 | -18.5 | -23.6/-31.7/-42.3/-51.4 | -25.5/-32.0/-36.9/-37.7 |
+| 30mph | cab | tire | -48.0 | -48.3 | -0.3 dB | -36.1 | -36.3 | -54.9/-53.4/-57.0/-63.5 | -55.8/-54.0/-54.9/-60.9 |
+| 30mph | cab | wind | -49.5 | -49.8 | -0.3 dB | -37.0 | -37.3 | -56.1/-55.2/-58.2/-64.6 | -55.2/-54.4/-59.4/-66.9 |
+| 30mph | cab | mix | -23.5 | -22.5 | +1.0 dB | -12.4 | -17.5 | -23.6/-31.7/-42.0/-50.9 | -25.5/-31.9/-36.8/-37.6 |
+| 60mph | ext | engine | -9.1 | -10.3 | -1.1 dB | -0.2 | -5.6 | -11.8/-18.3/-27.9/-35.6 | -11.5/-17.2/-21.9/-21.7 |
+| 60mph | ext | tire | -33.0 | -33.0 | +0.0 dB | -21.0 | -21.6 | -47.6/-42.5/-39.4/-38.3 | -42.1/-40.0/-39.3/-43.0 |
+| 60mph | ext | wind | -32.0 | -32.0 | +0.0 dB | -18.1 | -19.1 | -41.0/-38.5/-38.8/-41.7 | -40.9/-37.3/-39.5/-45.5 |
+| 60mph | ext | mix | -9.2 | -10.2 | -1.0 dB | -0.2 | -4.0 | -11.8/-18.2/-27.3/-33.0 | -11.6/-17.2/-21.8/-21.7 |
+| 60mph | cab | engine | -20.1 | -21.4 | -1.2 dB | -9.6 | -16.9 | -22.9/-29.4/-39.4/-48.3 | -22.4/-28.4/-33.0/-32.9 |
+| 60mph | cab | tire | -45.2 | -45.2 | -0.1 dB | -33.1 | -33.3 | -53.6/-50.6/-52.7/-58.3 | -53.8/-51.9/-51.5/-55.5 |
+| 60mph | cab | wind | -44.4 | -44.4 | +0.1 dB | -31.9 | -31.9 | -51.7/-49.9/-52.1/-57.8 | -52.9/-49.6/-52.1/-58.3 |
+| 60mph | cab | mix | -20.1 | -21.3 | -1.2 dB | -9.8 | -15.6 | -22.9/-29.3/-39.0/-47.3 | -22.4/-28.3/-32.9/-32.8 |
+
+## Live `ots play` verification (`--sound synth` and `--sound events`)
+
+- `ots play --sound synth` (default, 60 s scripted Barstow drive via `just drive-check --sound-wav`):
+  - `60.02 s` at 48 kHz: peak `0.847` (`-1.4 dBFS`), RMS `0.260` (`-11.7 dBFS`), clipped samples `0`, largest step `0.199`, gaps `0`, 23 real one-shots played (`0` synthesized), engine-note windows 5/5 `ok` (error `0.01..0.38 Hz`), `SOUND PASS` and `PLAY PASS` (`frame time mean 2.02 ms`, `median 1.94`, `0` missing content).
+- `ots play --sound events` (60 s scripted Barstow drive via `SwitchTruck` swapping cleanly after `171 ms` background load):
+  - `59.75 s` at 48 kHz: peak `0.980` (`-0.2 dBFS`), RMS `0.216` (`-13.3 dBFS`), clipped samples `0`, gaps `0`, `0` underruns, `PLAY PASS`, but `SOUND FAIL` on 2 of 5 engine-note windows (`17.9 s` at `1320 rpm`: firing `66.01 Hz` vs heard `63.25 Hz`, `OFF`; `41.8 s` at `1329 rpm`: firing `66.45 Hz` vs heard `60.75 Hz`, `OFF`), matching the open auto-pitch issue noted in `docs/audio-bank-format.md`.
+
+## Remaining gaps
+
+1. No live unmuted ATS WAV recording (`rw-runner` forces mute).
+2. `SynthTruck` engine spectrum drops faster above 500 Hz than the W900 bank (`-30.9 / -39.0 dB` vs `-24.7 / -25.4 dB` at 30 mph ext).
+3. `EventTruck` stays opt-in (`--sound events`) until FMOD auto-pitch is settled and passes all 5 pitch windows.
+4. Wet-road tire gain (`wetness`), skid speed, wind gusts (`aero_wnd`), and listening on speakers remain unverified.

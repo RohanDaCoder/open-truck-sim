@@ -46,14 +46,13 @@ pub const GROUND_MODEL_WORDS: [&str; 5] = ["/prefab", "bridge", "overpass", "tun
 /// (cosine; 0.35 is about 70 degrees).
 pub const MAX_SLOPE_COS: f32 = 0.35;
 
-/// The one place that reads a generated mesh out of a package. `scratch` is
-/// the decode buffer, reused from mesh to mesh.
-fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, scratch: &mut CookedMesh, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) {
-    if let Some(i) = pkg.generated_index(mesh) {
-
-        pkg.decode_mesh(i, scratch);
-        f(&scratch.vertices, &scratch.indices, &scratch.submeshes);
-    }
+/// The one place that reads a generated mesh out of a package. The mesh is
+/// the package's shared decode (`SectorPackage::shared_mesh`): when the
+/// drawing chunk of the same sector holds it, it is not decoded again.
+fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) -> Option<Arc<CookedMesh>> {
+    let m = pkg.shared_mesh(pkg.generated_index(mesh)?);
+    f(&m.vertices, &m.indices, &m.submeshes);
+    Some(m)
 }
 
 /// Where a ray met the ground.
@@ -65,12 +64,41 @@ pub struct Hit {
     pub normal: [f32; 3],
 }
 
+/// Edge of a ground tile, metres. A sector's ground is cut into tiles by the
+/// centre of each triangle, and each tile has its own triangle tree, so the
+/// trees are built side by side on the workers (one tree for a whole sector
+/// was a single job of 1 to 3 s: docs/threads.md). The cut depends on the
+/// triangles alone, never on the number of workers.
+const TILE: f32 = 250.0;
+/// Tiles along one side of the grid, and how many of them lie below the
+/// sector's corner (items reach into the neighbours). Triangles further out
+/// go to the edge tiles.
+const GRID: i32 = 32;
+const GRID_LOW: i32 = 8;
+const NO_TILE: u16 = u16::MAX;
+
+/// Decoded generated meshes a ground build keeps alive until it ends, so the
+/// drawing job of the same sector finds them (and the other way round), bytes.
+const HOLD_BYTES: usize = 256 << 20;
+
+struct Tile {
+    mesh: TriMesh,
+    min: [f32; 3],
+    max: [f32; 3],
+    cell: u16,
+}
+
 /// The collision of one sector.
 pub struct SectorCollision {
     pub id: SectorId,
     /// The sector's minimum corner at height 0, world frame.
     pub origin: [f64; 3],
-    mesh: Option<TriMesh>,
+    /// In cell order.
+    tiles: Vec<Tile>,
+    /// The tile of each grid cell, or `NO_TILE`. Empty when the sector is one tree.
+    cells: Vec<u16>,
+    /// How far a tile reaches past its own cell at most, metres.
+    pad: f32,
     min: [f32; 3],
     max: [f32; 3],
     pub triangles: u32,
@@ -82,6 +110,11 @@ pub struct SectorCollision {
 struct Soup {
     vertices: Vec<Vector>,
     indices: Vec<[u32; 3]>,
+}
+
+fn cell_of(x: f32, z: f32) -> u16 {
+    let c = |v: f32| ((v / TILE).floor() as i32 + GRID_LOW).clamp(0, GRID - 1);
+    (c(z) * GRID + c(x)) as u16
 }
 
 impl Soup {
@@ -111,7 +144,11 @@ impl Soup {
         }
     }
 
-    fn finish(self, id: SectorId, origin: [f64; 3], started: Instant) -> SectorCollision {
+    /// The triangle trees. `whole`: one tree for the sector, as before the
+    /// tiles (the check in `examples/ground_par.rs` compares rays against it).
+    /// With `jobs` the tiles' trees are built on the workers; the result is
+    /// the same either way.
+    fn finish(self, id: SectorId, origin: [f64; 3], started: Instant, jobs: Option<&Jobs>, whole: bool) -> SectorCollision {
         let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
         for t in &self.indices {
             for &i in t {
@@ -123,8 +160,78 @@ impl Soup {
             }
         }
         let triangles = self.indices.len() as u32;
-        let mesh = if self.indices.is_empty() { None } else { TriMesh::new(self.vertices, self.indices).ok() };
-        SectorCollision { id, origin, mesh, min, max, triangles, build_ms: started.elapsed().as_secs_f32() * 1000.0 }
+        let done = |tiles: Vec<Tile>, cells: Vec<u16>, pad: f32| SectorCollision { id, origin, tiles, cells, pad, min, max, triangles, build_ms: started.elapsed().as_secs_f32() * 1000.0 };
+        if self.indices.is_empty() {
+            return done(Vec::new(), Vec::new(), 0.0);
+        }
+        if whole {
+            let tiles = TriMesh::new(self.vertices, self.indices).ok().map(|mesh| Tile { mesh, min, max, cell: 0 }).into_iter().collect();
+            return done(tiles, Vec::new(), 0.0);
+        }
+        // Triangles sorted by cell, in the order they came within a cell.
+        let (vertices, indices) = (&self.vertices, &self.indices);
+        let cells_n = (GRID * GRID) as usize;
+        let keys: Vec<u16> = indices
+            .iter()
+            .map(|t| {
+                let c = (vertices[t[0] as usize] + vertices[t[1] as usize] + vertices[t[2] as usize]) / 3.0;
+                cell_of(c.x, c.z)
+            })
+            .collect();
+        let mut start = vec![0u32; cells_n + 1];
+        for &k in &keys {
+            start[k as usize + 1] += 1;
+        }
+        for c in 0..cells_n {
+            start[c + 1] += start[c];
+        }
+        let mut at = start.clone();
+        let mut order = vec![0u32; keys.len()];
+        for (i, &k) in keys.iter().enumerate() {
+            order[at[k as usize] as usize] = i as u32;
+            at[k as usize] += 1;
+        }
+        let used: Vec<u16> = (0..cells_n).filter(|&c| start[c + 1] > start[c]).map(|c| c as u16).collect();
+        let tile_of = |cell: u16| -> Option<Tile> {
+            let tris = &order[start[cell as usize] as usize..start[cell as usize + 1] as usize];
+            let mut ids: Vec<u32> = tris.iter().flat_map(|&t| indices[t as usize]).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let verts: Vec<Vector> = ids.iter().map(|&i| vertices[i as usize]).collect();
+            let idx: Vec<[u32; 3]> = tris.iter().map(|&t| indices[t as usize].map(|i| ids.binary_search(&i).expect("a vertex of the tile") as u32)).collect();
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for v in &verts {
+                let p = v.to_array();
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            TriMesh::new(verts, idx).ok().map(|mesh| Tile { mesh, min: lo, max: hi, cell })
+        };
+        let made: Vec<Option<Tile>> = match jobs {
+            Some(jobs) if used.len() > 1 => {
+                let slots: Vec<std::sync::Mutex<Option<Tile>>> = used.iter().map(|_| std::sync::Mutex::new(None)).collect();
+                jobs.par_for_at(wts_jobs::Priority::Streaming, "ground tiles", 0..used.len(), 1, |r| {
+                    for i in r {
+                        wts_trace::span!("ground tile");
+                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = tile_of(used[i]);
+                    }
+                });
+                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+            }
+            _ => used.iter().map(|&c| tile_of(c)).collect(),
+        };
+        let tiles: Vec<Tile> = made.into_iter().flatten().collect();
+        let mut cells = vec![NO_TILE; cells_n];
+        let mut pad = 0.0f32;
+        for (n, t) in tiles.iter().enumerate() {
+            cells[t.cell as usize] = n as u16;
+            let (cx, cz) = (i32::from(t.cell) % GRID, i32::from(t.cell) / GRID);
+            let (x0, z0) = ((cx - GRID_LOW) as f32 * TILE, (cz - GRID_LOW) as f32 * TILE);
+            pad = pad.max(x0 - t.min[0]).max(t.max[0] - (x0 + TILE)).max(z0 - t.min[2]).max(t.max[2] - (z0 + TILE));
+        }
+        done(tiles, cells, pad)
     }
 }
 
@@ -137,11 +244,21 @@ impl SectorCollision {
         Self::build_on(pkg, store, None)
     }
 
-    /// [`Self::build`] with the meshes decoded on `jobs` (streaming class),
-    /// many at a time. The triangles come out in the same order as on one
-    /// thread: each mesh's part is made on its own, then the parts are joined
-    /// in the package's order.
+    /// [`Self::build`] with the meshes decoded and the tiles' trees built on
+    /// `jobs` (streaming class), many at a time. The triangles come out in
+    /// the same order as on one thread: each mesh's part is made on its own,
+    /// then the parts are joined in the package's order.
     pub fn build_on(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>) -> SectorCollision {
+        Self::build_with(pkg, store, jobs, false)
+    }
+
+    /// The ground as one triangle tree on one thread, as it was built before
+    /// the tiles. For checks: every ray must get the same answer from it.
+    pub fn build_whole(pkg: &SectorPackage, store: Option<&Store>) -> SectorCollision {
+        Self::build_with(pkg, store, None, true)
+    }
+
+    fn build_with(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>, whole: bool) -> SectorCollision {
         wts_trace::span!("collision_build");
         let started = Instant::now();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| GROUND_MODEL_WORDS.iter().any(|w| m.contains(w))).collect();
@@ -158,11 +275,11 @@ impl SectorCollision {
             at = end;
         }
         thread_local! {
-            static TOOLS: std::cell::RefCell<(Option<Decoder>, CookedMesh)> = std::cell::RefCell::new((Decoder::new().ok(), CookedMesh::default()));
+            static TOOLS: std::cell::RefCell<Option<Decoder>> = std::cell::RefCell::new(Decoder::new().ok());
         }
         let part_of = |g: &std::ops::Range<usize>| {
             TOOLS.with(|t| {
-                let (decoder, scratch) = &mut *t.borrow_mut();
+                let decoder = &mut *t.borrow_mut();
                 let group = &draws[g.clone()];
                 let mesh = group[0].mesh;
                 let mut part = Soup::default();
@@ -179,6 +296,7 @@ impl SectorCollision {
                         }
                     }
                 };
+                let mut shared = None;
                 if (mesh as usize) < pkg.models.len() {
                     if let (Some(store), Some(dec)) = (store, decoder.as_mut())
                         && let Some(view) = store.mesh(&pkg.models[mesh as usize], dec).and_then(MeshView::new)
@@ -186,45 +304,56 @@ impl SectorCollision {
                         place(view.vertices(), view.indices(), view.submeshes());
                     }
                 } else {
-                    with_generated_mesh(pkg, mesh, scratch, &mut place);
+                    shared = with_generated_mesh(pkg, mesh, &mut place);
                 }
-                part
+                (part, shared)
             })
         };
         let mut soup = Soup::default();
+        let (mut held, mut held_bytes) = (Vec::new(), 0usize);
         // A window at a time bounds what is held between the two passes.
         for window in groups.chunks(256) {
-            let parts: Vec<Soup> = match jobs {
+            let parts: Vec<(Soup, Option<Arc<CookedMesh>>)> = match jobs {
                 Some(jobs) if window.len() > 1 => {
-                    let slots: Vec<std::sync::Mutex<Soup>> = window.iter().map(|_| std::sync::Mutex::new(Soup::default())).collect();
+                    let slots: Vec<std::sync::Mutex<(Soup, Option<Arc<CookedMesh>>)>> = window.iter().map(|_| std::sync::Mutex::new((Soup::default(), None))).collect();
                     jobs.par_for_at(wts_jobs::Priority::Streaming, "ground meshes", 0..window.len(), 1, |r| {
                         for i in r {
-                            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = part_of(&window[i]);
+                            // From the far end: the drawing job of the same sector decodes
+                            // the same meshes from the near end, and each takes what the
+                            // other has decoded.
+                            let g = window.len() - 1 - i;
+                            *slots[g].lock().unwrap_or_else(|e| e.into_inner()) = part_of(&window[g]);
                         }
                     });
                     slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
                 }
                 _ => window.iter().map(part_of).collect(),
             };
-            for part in parts {
+            for (part, shared) in parts {
                 let base = soup.vertices.len() as u32;
                 soup.vertices.extend(part.vertices);
                 soup.indices.extend(part.indices.iter().map(|t| t.map(|i| i + base)));
+                if let Some(m) = shared.filter(|_| held_bytes < HOLD_BYTES) {
+                    held_bytes += std::mem::size_of_val(&m.vertices[..]) + std::mem::size_of_val(&m.indices[..]);
+                    held.push(m);
+                }
             }
         }
-        soup.finish(pkg.id, pkg.origin, started)
+        drop(held);
+        soup.finish(pkg.id, pkg.origin, started, jobs, whole)
     }
 
-    /// A hash of the mesh's vertices and triangles: two builds with the same
+    /// A hash of the tiles' vertices and triangles: two builds with the same
     /// fingerprint give every ray the same answer.
     pub fn fingerprint(&self) -> u64 {
         let mut h = 0xcbf29ce484222325u64;
         let mut eat = |v: u64| h = (h ^ v).wrapping_mul(0x100000001b3);
-        if let Some(m) = &self.mesh {
-            for v in m.vertices() {
+        for tile in &self.tiles {
+            eat(u64::from(tile.cell));
+            for v in tile.mesh.vertices() {
                 [v.x, v.y, v.z].iter().for_each(|c| eat(u64::from(c.to_bits())));
             }
-            for t in m.indices() {
+            for t in tile.mesh.indices() {
                 t.iter().for_each(|&i| eat(u64::from(i)));
             }
         }
@@ -232,27 +361,70 @@ impl SectorCollision {
         h
     }
 
+    /// How many triangle trees the sector's ground is in.
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// The box of the ground, sector-local (for tools).
+    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        (self.min, self.max)
+    }
+
     /// Collision from plain triangles in sector-local coordinates (test pads).
     pub fn from_triangles(id: SectorId, origin: [f64; 3], vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> SectorCollision {
         let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec() };
-        soup.finish(id, origin, Instant::now())
+        soup.finish(id, origin, Instant::now(), None, false)
     }
 
     /// Casts a ray given in world `f64`. `max` is the longest distance looked at.
     pub fn cast(&self, from: [f64; 3], dir: [f32; 3], max: f32) -> Option<Hit> {
-        let mesh = self.mesh.as_ref()?;
+        if self.tiles.is_empty() {
+            return None;
+        }
         let o = [0, 1, 2].map(|k| (from[k] - self.origin[k]) as f32);
-        // The ray's box against the mesh's box.
+        let end = [0, 1, 2].map(|k| o[k] + dir[k] * max);
+        // The ray's box against the ground's box.
         for k in 0..3 {
-            let end = o[k] + dir[k] * max;
-            if o[k].max(end) < self.min[k] || o[k].min(end) > self.max[k] {
+            if o[k].max(end[k]) < self.min[k] || o[k].min(end[k]) > self.max[k] {
                 return None;
             }
         }
         let d = Vector::from(dir);
-        let hit = mesh.cast_local_ray_and_get_normal(&Ray::new(Vector::from(o), d), max, false)?;
-        let n = if hit.normal.dot(d) > 0.0 { -hit.normal } else { hit.normal };
-        Some(Hit { distance: hit.time_of_impact, normal: n.to_array() })
+        let ray = Ray::new(Vector::from(o), d);
+        let mut best: Option<Hit> = None;
+        let mut look = |t: &Tile| {
+            for k in 0..3 {
+                if o[k].max(end[k]) < t.min[k] || o[k].min(end[k]) > t.max[k] {
+                    return;
+                }
+            }
+            // The nearest of all tiles: a later tile only wins with a shorter distance.
+            let reach = best.map_or(max, |b| b.distance);
+            if let Some(hit) = t.mesh.cast_local_ray_and_get_normal(&ray, reach, false)
+                && best.is_none_or(|b| hit.time_of_impact < b.distance)
+            {
+                let n = if hit.normal.dot(d) > 0.0 { -hit.normal } else { hit.normal };
+                best = Some(Hit { distance: hit.time_of_impact, normal: n.to_array() });
+            }
+        };
+        if self.cells.is_empty() {
+            self.tiles.iter().for_each(&mut look);
+        } else {
+            // The cells the ray's box touches, widened by how far a tile reaches out of its cell.
+            let c = |v: f32| ((v / TILE).floor() as i32 + GRID_LOW).clamp(0, GRID - 1);
+            let (x0, x1) = (c(o[0].min(end[0]) - self.pad), c(o[0].max(end[0]) + self.pad));
+            let (z0, z1) = (c(o[2].min(end[2]) - self.pad), c(o[2].max(end[2]) + self.pad));
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let t = self.cells[(z * GRID + x) as usize];
+                    if t != NO_TILE {
+                        look(&self.tiles[t as usize]);
+                    }
+                }
+            }
+        }
+        best
     }
 }
 
@@ -360,6 +532,14 @@ impl CollisionWorld {
             }
         }
         arrived
+    }
+
+    /// Takes over a build started elsewhere (the head start of a drive), as if
+    /// [`Self::submit`] had started it. Ignored when the sector is here or on its way.
+    pub fn adopt(&mut self, id: SectorId, handle: Handle<Option<SectorCollision>>) {
+        if !(self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id)) {
+            self.pending.push((id, handle));
+        }
     }
 
     /// Puts a built sector in directly.

@@ -11,6 +11,8 @@ pub struct Buf {
     pub buf: vk::Buffer,
     pub alloc: Option<Allocation>,
     pub size: u64,
+    /// Index into `Ctx::tags` (what the memory report files it under).
+    pub tag: u16,
 }
 
 impl Buf {
@@ -23,6 +25,30 @@ pub struct Img {
     pub image: vk::Image,
     pub view: vk::ImageView,
     pub alloc: Option<Allocation>,
+    pub tag: u16,
+}
+
+/// Live memory of every buffer or image made under one name.
+#[derive(Debug, Default, Clone)]
+pub struct MemTag {
+    pub name: String,
+    pub bytes: u64,
+    pub count: u32,
+    /// The most `bytes` has been.
+    pub peak: u64,
+    /// Allocations made under this name since start.
+    pub made: u64,
+}
+
+/// One memory heap of the device.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Heap {
+    pub size: u64,
+    pub device_local: bool,
+    /// What this process holds on the heap, by the driver's count (0 without `VK_EXT_memory_budget`).
+    pub usage: u64,
+    /// What the driver says this process may hold before it starts to page.
+    pub budget: u64,
 }
 
 pub struct Ctx {
@@ -43,6 +69,16 @@ pub struct Ctx {
     pub pool: vk::CommandPool,
     /// Bytes of every buffer and image alive (what the allocator handed out).
     pub live_bytes: u64,
+    /// `live_bytes` split by the name each buffer and image was made with.
+    pub tags: Vec<MemTag>,
+    /// `VK_EXT_memory_budget` is on: [`Ctx::heaps`] has the driver's usage and budget.
+    pub has_budget: bool,
+    /// Sparse buffers can be used (`sparse.rs`).
+    pub sparse: bool,
+    /// Memory bound to sparse buffers, bytes. Allocated straight from the driver,
+    /// one allocation per page, so it is not in the allocator's report.
+    pub sparse_bytes: u64,
+    pub sparse_q: crate::sparse::SparseQueue,
     /// The instance and device carry the surface and swapchain extensions.
     pub can_present: bool,
 }
@@ -128,10 +164,20 @@ impl Ctx {
             None => mesh_ok,
         };
 
+        // Sparse buffers (`sparse.rs`): the device has them, the queue can bind them, and
+        // the address space holds every mesh array at its largest. `WTS_NO_SPARSE` turns them off.
+        let has10 = unsafe { instance.get_physical_device_features(pdev) };
+        let sparse = has10.sparse_binding != 0
+            && has10.sparse_residency_buffer != 0
+            && unsafe { instance.get_physical_device_queue_family_properties(pdev) }[family as usize].queue_flags.contains(vk::QueueFlags::SPARSE_BINDING)
+            && props.limits.sparse_address_space_size >= 64 << 30
+            && std::env::var_os("WTS_NO_SPARSE").is_none();
         let features = vk::PhysicalDeviceFeatures::default()
             .multi_draw_indirect(true)
             .texture_compression_bc(true)
-            .sampler_anisotropy(unsafe { instance.get_physical_device_features(pdev) }.sampler_anisotropy != 0);
+            .sparse_binding(sparse)
+            .sparse_residency_buffer(sparse)
+            .sampler_anisotropy(has10.sampler_anisotropy != 0);
         let mut f11 = vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(true);
         let uab = has12.descriptor_binding_sampled_image_update_after_bind != 0;
         let max_textures = {
@@ -160,6 +206,10 @@ impl Ctx {
         let can_present = surface_ok && exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::khr::swapchain::NAME);
         if can_present {
             ext_names.push(ash::khr::swapchain::NAME.as_ptr());
+        }
+        let has_budget = exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::ext::memory_budget::NAME);
+        if has_budget {
+            ext_names.push(ash::ext::memory_budget::NAME.as_ptr());
         }
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&[1.0])];
         let mut info = vk::DeviceCreateInfo::default()
@@ -192,7 +242,7 @@ impl Ctx {
             device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
         drop(load);
-        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0, can_present })
+        Ok(Ctx { _entry: entry, instance, pdev, device, queue, family, alloc: Some(alloc), mesh, props, name, max_textures, update_after_bind: uab, pool, live_bytes: 0, tags: Vec::with_capacity(64), has_budget, sparse, sparse_bytes: 0, sparse_q: Default::default(), can_present })
     }
 
     pub fn buffer(&mut self, size: u64, usage: vk::BufferUsageFlags, loc: MemoryLocation, name: &str) -> Result<Buf> {
@@ -207,14 +257,63 @@ impl Ctx {
             allocation_scheme: AllocationScheme::GpuAllocatorManaged,
         })?;
         unsafe { self.device.bind_buffer_memory(buf, alloc.memory(), alloc.offset())? };
-        self.live_bytes += alloc.size();
-        Ok(Buf { buf, alloc: Some(alloc), size })
+        let tag = self.tag_add(name, alloc.size());
+        Ok(Buf { buf, alloc: Some(alloc), size, tag })
+    }
+
+    fn tag_add(&mut self, name: &str, bytes: u64) -> u16 {
+        let tag = self.tag_index(name);
+        self.tag_add_to(tag, bytes);
+        tag
+    }
+
+    pub(crate) fn tag_index(&mut self, name: &str) -> u16 {
+        match self.tags.iter().position(|t| t.name == name) {
+            Some(i) => i as u16,
+            None => {
+                self.tags.push(MemTag { name: name.into(), ..Default::default() });
+                self.tags.len() as u16 - 1
+            }
+        }
+    }
+
+    pub(crate) fn tag_add_to(&mut self, tag: u16, bytes: u64) {
+        self.live_bytes += bytes;
+        let t = &mut self.tags[tag as usize];
+        t.bytes += bytes;
+        t.count += 1;
+        t.made += 1;
+        t.peak = t.peak.max(t.bytes);
+    }
+
+    pub(crate) fn tag_sub(&mut self, tag: u16, bytes: u64) {
+        self.live_bytes = self.live_bytes.saturating_sub(bytes);
+        if let Some(t) = self.tags.get_mut(tag as usize) {
+            t.bytes = t.bytes.saturating_sub(bytes);
+            t.count = t.count.saturating_sub(1);
+        }
+    }
+
+    /// The device's memory heaps as the driver sees them. Usage covers everything
+    /// the process holds on the heap: the swapchain, pipelines and the driver's
+    /// own tables as well as what the allocator handed out.
+    pub fn heaps(&self) -> Vec<Heap> {
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let (count, sizes) = {
+            let mut p2 = vk::PhysicalDeviceMemoryProperties2::default();
+            if self.has_budget {
+                p2 = p2.push_next(&mut budget);
+            }
+            unsafe { self.instance.get_physical_device_memory_properties2(self.pdev, &mut p2) };
+            (p2.memory_properties.memory_heap_count as usize, p2.memory_properties.memory_heaps)
+        };
+        (0..count).map(|i| Heap { size: sizes[i].size, device_local: sizes[i].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), usage: budget.heap_usage[i], budget: budget.heap_budget[i] }).collect()
     }
 
     pub fn free_buffer(&mut self, mut b: Buf) {
         unsafe { self.device.destroy_buffer(b.buf, None) };
         if let Some(a) = b.alloc.take() {
-            self.live_bytes = self.live_bytes.saturating_sub(a.size());
+            self.tag_sub(b.tag, a.size());
             let _ = self.alloc.as_mut().unwrap().free(a);
         }
     }
@@ -230,7 +329,7 @@ impl Ctx {
             allocation_scheme: AllocationScheme::GpuAllocatorManaged,
         })?;
         unsafe { self.device.bind_image_memory(image, alloc.memory(), alloc.offset())? };
-        self.live_bytes += alloc.size();
+        let tag = self.tag_add(name, alloc.size());
         let view = unsafe {
             self.device.create_image_view(
                 &vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(info.format).subresource_range(
@@ -239,7 +338,7 @@ impl Ctx {
                 None,
             )?
         };
-        Ok(Img { image, view, alloc: Some(alloc) })
+        Ok(Img { image, view, alloc: Some(alloc), tag })
     }
 
     pub fn free_image(&mut self, mut i: Img) {
@@ -248,7 +347,7 @@ impl Ctx {
             self.device.destroy_image(i.image, None);
         }
         if let Some(a) = i.alloc.take() {
-            self.live_bytes = self.live_bytes.saturating_sub(a.size());
+            self.tag_sub(i.tag, a.size());
             let _ = self.alloc.as_mut().unwrap().free(a);
         }
     }
@@ -288,6 +387,7 @@ impl Drop for Ctx {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.sparse_q.destroy(&self.device);
             self.device.destroy_command_pool(self.pool, None);
             drop(self.alloc.take());
             self.device.destroy_device(None);

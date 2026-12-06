@@ -1034,11 +1034,12 @@ fn main() -> Result<()> {
                 format!(
                     "truck wheels {truck_kg:.0} kg, trailer wheels {trailer_kg:.0} kg, together {:.0} kg of {:.0} kg; trailer pitch against the truck {pitch:+.2} deg; coupling points {:.1} mm apart at most",
                     truck_kg + trailer_kg,
-                    rig.mass,
+                    rig.mass - rig.spec.physics.cabin_mass,
                     gap * 1000.0
                 ),
-                "wheels carry the weight within 1 %; coupling within 5 mm",
-                Some(((truck_kg + trailer_kg) / rig.mass - 1.0).abs() < 0.01 && gap < 0.005),
+                // The cabin's mass does not rest on the wheel springs (behavior spec `mass-and-centre` 5).
+                "wheels carry the weight less the cabin within 1 %; coupling within 5 mm",
+                Some(((truck_kg + trailer_kg) / (rig.mass - rig.spec.physics.cabin_mass) - 1.0).abs() < 0.01 && gap < 0.005),
             ));
             rows.push(row(format!("{name}: rest coupled, drift from 3 s to 20 s"), format!("{drift_cm:.3} cm"), "< 1 cm", Some(drift_cm < 1.0)));
             recorded.push(pad_run(Kind::Rest, log, hash));

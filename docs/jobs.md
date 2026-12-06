@@ -1,0 +1,157 @@
+# Cargo jobs: the first loop
+
+`ots jobs --city NAME` lists a city's offers as text. `ots play --job N` takes one: the truck
+starts at the source company with a loaded trailer, the route shows on the route advisor and
+both maps, and the job ends when the trailer stands in the destination's unloading place and is
+uncoupled. There are no menus, no money that carries over and no time limit yet.
+
+Code: `crates/wts-freight` (data, offers, route line, parking check; no window, no GPU),
+`crates/wts-app/src/freight.rs` (the two commands and the scripted driver),
+`crates/wts-app/src/ui/route.rs` (the line on the maps and the advisor row). `play.rs` holds
+eight hooks marked `freight hook`.
+
+## What is read from the install
+
+| Data | File | Fields used |
+|---|---|---|
+| Cargoes | `/def/cargo.sii` and its includes (`cargo_data`) | `volume`, `mass`, `unit_reward_per_km`, `fragility`, `body_types[]` |
+| Trailers | `/def/vehicle/trailer_defs/*.sii` (`trailer_def`) | `volume`, `chassis_mass`, `body_mass`, `gross_trailer_weight_limit`, `body_type`, `chain_type`, `axles` |
+| Companies | `/def/company.sii` (`company_permanent`), `/def/company/<token>/out/*.sii` and `in/*.sii` (`cargo_def`) | display name, cargoes sent, cargoes taken |
+| Economy | `/def/economy_data.sii` | `fixed_revenue`, `revenue_coef_per_km`, `revenue_per_km_base`, `simulation_avg_speed` |
+| Yards | the map's Company items | city, company, the item's node, each place node with its flag word |
+| Roads | the lane graph of `wts-nav` | lanes, their links, landmark tables |
+
+Sources: the unit pages of the SCS modding wiki and the comments in `economy_data.sii` itself.
+The Company item layout comes from the open map parsers already cited in `rw_scsmap`. The place
+types in the low four bits of a flag word (1 trailer, 2 easy unloading, 19 and 20 the harder
+unloading places) are the ts-map list in `wts_formats::ppd::spawn_kind_name`. Nothing here comes
+from the game's program.
+
+On the ATS install used here: 302 cargoes, 562 trailer definitions, 220 companies, 2186 yards.
+Reading the yards from the map takes about 15 s once per game version. The result is kept beside
+the lane graph's cache as `<nav cache>.<map>.sites2`, and later runs load it in well under a second.
+
+## What is ours, not the game's
+
+None of these rules is in a public source, and none was checked against the game.
+
+- **Which offers a yard has.** Eight of the cargoes it sends, picked by a hash of `--seed`, the
+  yard and the slot. The first four go to one of the four nearest yards that take the cargo, the
+  rest to any yard that takes it. The game's own generator (and its job market timing) is unknown.
+- **The trailer.** The owned 53 ft dry van when the cargo's body types allow it, otherwise the
+  first single trailer whose body type fits.
+- **The load.** Whole units up to the trailer's volume and up to
+  `gross_trailer_weight_limit - chassis_mass - body_mass`.
+- **Pay.** `fixed_revenue + km x units x unit_reward_per_km x revenue_coef_per_km`, with km the
+  road distance times the map scale (20 for ATS, 19 for ETS2). The numbers are the game's; the way
+  they are combined is a guess. Distance, urgency, skill and market bonuses are left out. City
+  streets are counted at the same scale as highways, so a cross-town job reads as 25 miles.
+- **Time shown.** Scaled distance divided by `simulation_avg_speed` (62 km/h).
+- **A place's direction.** A trailer in a place points its nose opposite to the way the map node
+  faces. This is read off the map: at Barstow the nodes of four of seven pick-up places face
+  straight away from the yard's exit lane and none faces it. The node is taken as the middle of
+  the trailer's body.
+- **Parked.** The middle of the trailer within 1.5 m of the place's axis and 3.0 m of the node
+  along it, the trailer within 15 degrees of the axis, the truck slower than 0.3 m/s. Either end
+  of the trailer may lead, so a trailer pulled in forward counts. The game very likely wants it
+  backed in.
+- **Arrived.** Within 80 m of the unloading place.
+- **Upper flag bits.** Places carry more bits than the type (`0xf0`, `0xa0`, `0x70`, `0x60000`,
+  `0x10000` seen). Their meaning is unknown and they are ignored.
+
+## The route
+
+- Ends: the lane nearest to a point 20 m in front of the waiting trailer, among lanes that lead to
+  the road network; and the lane nearest to a point 34 m along the unloading place's axis (in
+  front or behind), among lanes the network leads to. Yard entry and exit lanes count, so the
+  route goes through the gate.
+- Search: `wts_nav::Graph::route` (A* with landmarks) on a worker of the job system. The frame
+  only polls the handle. The search is repeated when the truck is more than 60 m off the line for
+  3 s.
+- The line is built once per search on the worker (lane points thinned to 0.3 m). Per frame the
+  tracker scans a window of segments around the last one, and the maps draw the line from fixed
+  buffers: no heap allocation in a frame.
+- The route advisor's destination row is the game's own unit 1200 of `/ui/adviser_gps.sii`, with
+  the time, the distance left and the company name. It is hidden when no job is running, as before.
+- The line's color (red) is ours; no file entry for it was found.
+
+## The scripted run
+
+`ots play --job N --script` drives the job itself and takes five pictures. It only drives
+forward, in five legs:
+
+1. Leave: onto the axis of the route's first lane before its start, so the truck is straight
+   when it passes the gate (exit lanes run within 2 m of gate posts and signs).
+2. Road: the lane follower of `ots play --script`, 30 mph at most.
+3. End: the route's last 12 m slowly to its very end. The last lane leads through the gate.
+4. Park: towards a point on the unloading place's axis, further ahead the further the truck is
+   beside the axis (2.5 times the offset, 9 to 25 m), until the trailer's middle reaches the node.
+5. Stop, and uncouple one second after the trailer counts as parked.
+
+It knows nothing about fences, buildings or stacked goods in a yard. It works where the last
+lane ends roughly in line with the place and far enough from it for the trailer to straighten
+(about 30 m plus the sideways offset). It jams elsewhere, gives up after standing 15 s against
+something, and the run then prints PLAY FAIL. It cannot reverse, so it cannot use a dock.
+
+Yards near Barstow, from top views (`ots jobs --city barstow --spots` prints every place with
+its nearest lanes in and out):
+
+| Yard | Leaving | Unloading place |
+|---|---|---|
+| Bitumen `bit_rd_svc` | straight out of the gate; a sign stands 2 m beside the exit lane | one beside the shed, 46 m to the side of the lane; one (`0x60072`) lies outside the fence between house gardens and is not usable |
+| American Lines `aml_rail_wrk` | gate 39 m ahead, 4 m to the side | open dirt lot, last lane parallel to the axis and 8.6 m beside it, 51 m out: the one the scripted run uses |
+| SellGoods `sg_whs`, Eddy's `ed_mkt` | exit lane ahead | docks, Eddy's one 1 m below the lot: reverse only |
+| Elegrid `ele_epw_svc` | lane 9 m beside the place | open lot, but the lane passes 19 m in front at a right angle: too short to straighten |
+| Coastline Mining, Chemso | not looked at | not looked at |
+
+## Checked (2026-12-06)
+
+`ots play --job 9 --script --vsync` at Barstow: conc_barr x5 (16,500 lb) from Bitumen to
+American Lines, 1.99 km of road (24.7 mi on the map's scale), pay 841.
+
+- Route: 83 lanes, searched on a worker in 3.8 ms, 704 lanes looked at, never searched again.
+- Driven 2060 m in 3 min 48 s, top speed 30.5 mph.
+- Parked: trailer 0.29 m beside the axis, 0.28 m along it, 2.2 degrees off (allowed 1.5 m,
+  3.0 m, 15 degrees). Uncoupled, `delivery complete` printed, PLAY PASS.
+- The dry van stood in for the flatbed the cargo calls for.
+- Unit tests: `cargo test -p wts-freight` (route line, tracker, fit, stages).
+
+Seen in the pictures and not fixed:
+
+- Mini-map after parking: a short piece of the route (the last lane, behind the truck) is
+  still drawn beside the arrow.
+- World map: the destination mark stands about 50 m from the line's end. The line ends where
+  the last lane ends, the mark is on the unloading place.
+- The line's corners at junctions are as sharp as the lane points are sparse.
+
+Not checked: frame-time cost of the line (the run was vsynced on a shared GPU), ETS2, any other
+yard pair, a job driven by hand, a route long enough to cross sectors that are not loaded.
+
+## Limits
+
+- Only the dry van is built. An offer on another trailer can still be taken: the dry van stands
+  in and carries the cargo's mass, and the run says so.
+- No parked trailers are drawn in yards; the job's trailer is the only one.
+- No damage, no fuel cost, no deadline, no experience, no bank account.
+- `ots jobs` and `--job` share one seed; there is no clock that renews offers.
+
+## Pass 2
+
+- Trailer files come from the install: the definition's four-part name gives
+  `trailer_owned/<brand>.<series>/configurations/<chain>/<bodyset>.sii`; the chassis is the file
+  in `<family>/chassis/` whose `trailer_mass` and axle count match and whose name shares the most
+  with the chain key. `trailer_for` prefers a drawable single trailer fitting the cargo's body
+  types. Job 9 now runs on a flatbed. A chassis with only `wheel_d_*` locators (dropdeck) does not
+  load ("0 wheel locators"); those offers still fall back to the dry van.
+- Direction of a place: an unloading node is the trailer's tail end and the nose points the way
+  the node faces (the SellGoods and Eddy's top views show the node 0.4 to 2 m from the wall,
+  facing away). Parked means the tail is within 1.5 m beside, 3.0 m short and 1.5 m past the node,
+  nose within 15 degrees of the facing. A trailer pulled in nose first is refused.
+- Backing: `wts-freight::backing`, a kinematic law (turn, align, reverse, recover, hold) checked
+  by `crates/wts-drive/examples/reverse_test.rs` in five physics scenarios.
+- Route line: corners over 8 degrees are rounded; the line is extended to the node; it is hidden
+  on arrival (no stub on the mini-map); the world-map mark touches the line's end.
+- Route-drawing tests in wts-app (`ui::route`) run and pass.
+- Results: job 9 (American Lines) delivers, backed in, PLAY PASS. Job 33 seed 3 (to SellGoods)
+  and job 37 seed 2 (Elegrid) do not: the script stands against yard objects near the start and
+  gives up. Obstacles are only detected as a stall (then Recover); there is no sensing.

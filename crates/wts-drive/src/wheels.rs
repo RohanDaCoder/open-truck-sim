@@ -63,6 +63,8 @@ pub(crate) struct Wheel {
     /// it is this point is our reading of 5.3 and 6.4).
     pub mount: Vec3,
     pub radius: f32,
+    /// Tire radius as the data gives it: the ABS gate's speed ratio uses this one (`brake-torque` 4.1).
+    pub radius_data: f32,
     /// Free length of the spring, metres (6.2).
     pub l_free: f32,
     pub travel: f32,
@@ -85,7 +87,10 @@ pub(crate) struct Wheel {
     pub x: f32,
     pub rates: [f32; 5],
     pub rate_at: usize,
+    /// Normal load the tire sees: the spring part of the wheel force only (`mass-and-centre` 6).
     pub load: f32,
+    /// The tire has broken away along the wheel and follows the sliding law (`WheelConsts::rolling_hold`).
+    pub sliding: bool,
     pub contact: bool,
     /// Sub-steps since the last probe hit.
     pub air: u32,
@@ -153,8 +158,9 @@ pub(crate) struct WheelConsts {
     pub viscous: [f32; 2],
     pub mu_k: [f32; 2],
     pub mu_s: [f32; 2],
-    /// Longitudinal static friction of a steered wheel.
-    pub mu_s_steered: f32,
+    /// Force along the wheel over spring load up to which a tire that rolls does not break away.
+    /// At or under the static coefficient it does nothing (`Tuning::rolling_hold`).
+    pub rolling_hold: f32,
     pub rolling: f32,
     pub crr_ratio: f32,
     pub wheel_viscous: f32,
@@ -184,25 +190,23 @@ pub(crate) struct WheelInput {
     pub rise: f32,
 }
 
-/// ABS gates, one evaluation a step (5.7). `steer` is the steering value
-/// (positive right); `turn_steer` the size from which the inner side gets the
-/// lower threshold.
-pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool, steer: f32, turn_steer: f32) {
+/// ABS gates (5.7; behavior spec `brake-torque` 4.1, 4.2): one gate a wheel, evaluated once a
+/// step before the sub-steps from the state the last step left. An open gate closes when the
+/// wheel's speed ratio is under its threshold, a closed one opens above 0.95. The sign of the
+/// yaw rate picks the side each step, with no dead band: while the body yaws to the right the
+/// left wheels close under 0.4 and the right ones under 0.8, and the other way round (the side
+/// is `[measured]` in one stock recording). With ABS off no gate closes.
+pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
+    let yaws_right = p.angvel.dot(p.up) < 0.0;
     for w in wheels {
-        if !enabled {
-            w.abs_open = true;
-            continue;
-        }
         let at = p.pos + p.rot * w.mount - p.up * w.radius;
         let v = p.linvel + p.angvel.cross(at - p.com_w);
         let v_f = v.dot(p.fwd * w.angle.cos() + p.right * w.angle.sin());
-        let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
-        // The inner side of a turn gets the lower threshold (`[inferred]`).
-        let inner = steer.abs() > turn_steer && (steer > 0.0) == w.right;
-        if w.abs_open {
-            w.abs_open = rho >= if inner { 0.4 } else { 0.8 };
-        } else {
+        let rho = if v_f.abs() <= 0.5 { 1.0 } else { w.omega * w.radius_data / v_f };
+        if !w.abs_open {
             w.abs_open = rho > 0.95;
+        } else if enabled {
+            w.abs_open = rho >= if w.right == yaws_right { 0.8 } else { 0.4 };
         }
     }
 }
@@ -263,16 +267,17 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     let susp_fade = (1.0 - (p.tilt_deg - 50.0) / 30.0).clamp(0.0, 1.0);
     for i in 0..n {
         let w = &mut wheels[i];
-        let mut f = 0.0;
         if w.contact {
-            f = (spring_f[i] + damper_f[i]).max(0.0);
+            let mut f = (spring_f[i] + damper_f[i]).max(0.0);
             if hit_d[i] < 0.2 && rate[i] > 0.0 {
                 f *= (1.0 + 2.5 * (0.2 - hit_d[i])).powi(2).min(2.25);
             }
             f *= susp_fade;
             acc.add(normal[i] * f, pos + rot * w.mount);
         }
-        w.load = f;
+        // The tire's load is the spring part after the anti-roll transfer. The damper, the
+        // bump-stop boost and the tilt fade act on the chassis only (`mass-and-centre` 6).
+        w.load = if w.contact { spring_f[i].max(0.0) } else { 0.0 };
     }
     normal
 }
@@ -288,7 +293,8 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let [k_x, k_y] = c.stiffness;
     let [d_x, d_y] = c.damping;
     let [c_x, c_y] = c.viscous;
-    let ([mkx, mky], [msx_fixed, msy]) = (c.mu_k, c.mu_s);
+    let ([mkx, mky], [msx, msy]) = (c.mu_k, c.mu_s);
+    let hold_on = c.rolling_hold > msx;
     let mut zy_new = [0.0f32; MAX_WHEELS];
     let mut slip_y = [0.0f32; MAX_WHEELS];
     let mut speed_x = [0.0f32; MAX_WHEELS];
@@ -296,7 +302,6 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let mut passed = 0.0f32;
     for i in 0..n {
         let w = &mut wheels[i];
-        let msx = if w.steered { c.mu_s_steered } else { msx_fixed };
         let r = w.radius;
         let curve = 1.0 + (c.curve_peak - 1.0) / (1.0 + w.omega.abs() * RPM / c.curve_rpm);
         let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
@@ -317,6 +322,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
             // Off the ground (5.3, 5.4).
             if w.air > c.contact_hold {
                 w.z = [w.z[0] * 0.1, w.z[1] * 0.1];
+                w.sliding = false;
             }
             let mut w_new = (w.omega + H * (t_w - t_c) / inertia) / (1.0 + H * b / inertia);
             if !w.powered && t_b == 0.0 {
@@ -338,8 +344,9 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         // The spec's longitudinal axis points backward: v_x = -(forward speed).
         let (v_x, v_y) = (-v.dot(along), v.dot(side));
         let (s_x, s_y) = (v_x + r * w.omega, v_y);
-        // Sliding ratio (5.3).
-        let (small_x, small_y) = (s_x.abs() <= 0.001, s_y.abs() <= 0.001);
+        // Sliding ratio (5.3). A tire that has not broken away is held along the wheel
+        // (`rolling_hold`, ours): its longitudinal slip counts as none here.
+        let (small_x, small_y) = (s_x.abs() <= 0.001 || (hold_on && !w.sliding), s_y.abs() <= 0.001);
         let q = if small_x && small_y {
             0.0
         } else if small_x {
@@ -373,8 +380,9 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         if w.latch <= 0.0 && w.omega * w_new < 0.0 {
             w_new = 0.0;
             w.latch = 0.2;
+            // The preset takes the lateral pair of coefficients (`tire-slip` 1, as read in the game).
             zx_new = if v_x.abs() >= 1.0 && t_b > 0.0 {
-                sign(v_x) * (mkx + (msx - mkx) * (-0.25 * v_x.abs()).exp()) / k_x
+                sign(v_x) * (mky + (msy - mky) * (-0.25 * v_x.abs()).exp()) / k_x
             } else if fwd.y.abs() > 0.05 {
                 fwd.y / k_x
             } else {
@@ -388,6 +396,15 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         }
         w.omega = w_new;
         w.z[0] = zx_new;
+        if hold_on {
+            // Breaks away past the hold; grips again once the bristle carries less than sliding friction.
+            let carried = (k_x * zx_new).abs();
+            if carried > c.rolling_hold {
+                w.sliding = true;
+            } else if carried < mkx {
+                w.sliding = false;
+            }
+        }
         if w.powered {
             passed -= f_x * r;
         }
