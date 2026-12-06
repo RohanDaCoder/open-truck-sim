@@ -270,7 +270,7 @@ fn simulate(
     health: &mut Health,
     mut timing: Option<&mut Vec<u32>>,
 ) -> (InputLog, u64) {
-    let mut truck = Truck::new(rig.spec.clone(), Tuning::default(), position, heading);
+    let mut truck = wts_drive::truck::contact::from_env(Truck::new(rig.spec.clone(), Tuning::default(), position, heading)); // collision hook: OTS_COLLIDE=1 turns obstacles on
     if let Some((trailer, cargo)) = rig.trailer {
         truck.attach_trailer(trailer.clone(), cargo);
     }

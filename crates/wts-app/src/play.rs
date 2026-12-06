@@ -79,6 +79,8 @@ use crate::{Common, floats, take};
 mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
+#[path = "collide_view.rs"]
+mod collide_view; // collision hook
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -370,7 +372,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode) {
                 (c.gear_up, c.gear_down) = (false, false);
             }
             let t = Instant::now();
-            let state = truck.tick(c, &view);
+            let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
             let mut b = sim.state.lock().unwrap();
             if b.reset.is_some() {
@@ -475,6 +477,7 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
                         PhysicalKey::Code(k @ (KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY)) => self.day_keys.push(k),
+                        PhysicalKey::Code(KeyCode::F4) => collide_view::toggle(), // collision hook
                         PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
                         PhysicalKey::Code(k) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
@@ -884,6 +887,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let io = Io::new(&jobs, 0);
     let store_index = cook.join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &c.map, &sector_cache)?;
+    let mut collide = collide_view::Collide::start(&builder, &vfs, &store_index)?; // collision hook
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig { load_radius: LOAD_RADIUS[view_step as usize], unload_radius: UNLOAD_RADIUS[view_step as usize], budget_bytes: ([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize] * 1073741824.0) as u64, ..StreamConfig::default() };
     let streamer = Streamer::new(&index, cfg.clone());
@@ -1270,6 +1274,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
         if let Some((p, h, sent, asked)) = settle {
@@ -1516,6 +1521,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
+    collide.summary(); // collision hook
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);

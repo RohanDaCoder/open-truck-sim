@@ -1,0 +1,141 @@
+//! Collision of a model: the `.pmc` (version 6) that sits next to a `.pmd`.
+//!
+//! Source (public): mwl4's ConverterPIX, `structs/pmc.h` and
+//! `model/collision.cpp`. The layout it describes:
+//!
+//! - header, 40 bytes: version, look count, variant count, material count,
+//!   piece count, then the offsets of looks, variants, materials, pieces and
+//!   the variant definitions;
+//! - a piece, 16 bytes: index count, vertex count, vertex offset, face offset
+//!   (vertices are 3 floats, faces are 3 `u16` into the piece's own vertices);
+//! - a variant: an 8-byte name token, and in the definition table one `u32`
+//!   file offset of that variant's chain of shapes;
+//! - a shape record, 36 bytes in common: type, record size, alias, weight,
+//!   name token, position; the record size tells the kind and is the stride
+//!   to the next record, and a size of -1 ends the chain. Sphere (40 bytes)
+//!   adds a radius. Convex (56), cylinder (60) and box (64) add a rotation
+//!   (w x y z) and then the piece number, radius and depth, or the size.
+//!
+//! What that source does not say, and what `collide_survey` in `wts-world`
+//! measured against the visible models: a box's size is its full extent, a
+//! cylinder's axis is the shape's own Z, and a convex piece's vertices are in
+//! the shape's own frame (position and rotation apply to them).
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::vfs::Vfs;
+
+const VERSION: usize = 6;
+
+/// The form of one shape.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Form {
+    /// Full extent along the shape's own axes.
+    Box { size: [f32; 3] },
+    Sphere { radius: f32 },
+    /// Axis along the shape's own Z, `depth` long, centred.
+    Cylinder { radius: f32, depth: f32 },
+    /// Convex piece `piece` of the file.
+    Convex { piece: usize },
+}
+
+/// One collision shape, in the model's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub name: String,
+    pub position: [f32; 3],
+    /// Rotation as a quaternion (x, y, z, w). Identity for a sphere.
+    pub rotation: [f32; 4],
+    pub form: Form,
+}
+
+/// A convex piece: points and triangles, in its shape's own frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Piece {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u16; 3]>,
+}
+
+/// Everything a `.pmc` holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Collision {
+    /// Variant names with the shapes each one has.
+    pub variants: Vec<(String, Vec<Shape>)>,
+    pub pieces: Vec<Piece>,
+}
+
+fn u32_at(b: &[u8], at: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(b.get(at..at + 4).context("pmc cut short")?.try_into()?) as usize)
+}
+
+fn f32_at(b: &[u8], at: usize) -> Result<f32> {
+    Ok(f32::from_le_bytes(b.get(at..at + 4).context("pmc cut short")?.try_into()?))
+}
+
+fn token_at(b: &[u8], at: usize) -> Result<String> {
+    Ok(crate::token_text(u64::from_le_bytes(b.get(at..at + 8).context("pmc cut short")?.try_into()?)))
+}
+
+/// Reads a `.pmc`.
+pub fn parse(b: &[u8]) -> Result<Collision> {
+    ensure!(u32_at(b, 0)? == VERSION, "pmc version {} (6 is read)", u32_at(b, 0)?);
+    let (variant_count, piece_count) = (u32_at(b, 8)?, u32_at(b, 16)?);
+    let (variant_off, piece_off, def_off) = (u32_at(b, 24)?, u32_at(b, 32)?, u32_at(b, 36)?);
+    ensure!(variant_count < 4096 && piece_count < 65536, "pmc counts out of range");
+    let mut pieces = Vec::with_capacity(piece_count);
+    for i in 0..piece_count {
+        let p = piece_off + i * 16;
+        let (indices, verts, vert_off, face_off) = (u32_at(b, p)?, u32_at(b, p + 4)?, u32_at(b, p + 8)?, u32_at(b, p + 12)?);
+        let v: &[u8] = b.get(vert_off..vert_off + verts * 12).context("pmc piece vertices cut short")?;
+        let f: &[u8] = b.get(face_off..face_off + indices / 3 * 6).context("pmc piece faces cut short")?;
+        let vertices = v.chunks_exact(12).map(|c| [0, 4, 8].map(|k| f32::from_le_bytes(c[k..k + 4].try_into().unwrap()))).collect();
+        let triangles = f.chunks_exact(6).map(|c| [0, 2, 4].map(|k| u16::from_le_bytes(c[k..k + 2].try_into().unwrap()))).filter(|t: &[u16; 3]| t.iter().all(|&i| (i as usize) < verts)).collect();
+        pieces.push(Piece { vertices, triangles });
+    }
+    let mut variants = Vec::with_capacity(variant_count);
+    for i in 0..variant_count {
+        let name = token_at(b, variant_off + i * 8)?;
+        let mut at = u32_at(b, def_off + i * 4)?;
+        let mut shapes = Vec::new();
+        loop {
+            let size = u32_at(b, at + 4)?;
+            if size == u32::MAX as usize {
+                break;
+            }
+            let f = |k: usize| f32_at(b, at + 4 * k);
+            let position = [f(6)?, f(7)?, f(8)?];
+            let rotation = if size == 40 { [0.0, 0.0, 0.0, 1.0] } else { [f(10)?, f(11)?, f(12)?, f(9)?] };
+            let form = match size {
+                40 => Form::Sphere { radius: f(9)? },
+                56 => {
+                    let piece = u32_at(b, at + 52)?;
+                    ensure!(piece < pieces.len(), "pmc convex shape names piece {piece} of {}", pieces.len());
+                    Form::Convex { piece }
+                }
+                60 => Form::Cylinder { radius: f(13)?, depth: f(14)? },
+                64 => Form::Box { size: [f(13)?, f(14)?, f(15)?] },
+                other => bail!("pmc shape record of {other} bytes"),
+            };
+            shapes.push(Shape { name: token_at(b, at + 16)?, position, rotation, form });
+            ensure!(shapes.len() < 65536, "pmc shape chain does not end");
+            at += size;
+        }
+        variants.push((name, shapes));
+    }
+    Ok(Collision { variants, pieces })
+}
+
+/// The path of the collision file of the model at `pmd`.
+pub fn path_of(pmd: &str) -> String {
+    format!("{}.pmc", pmd.trim_start_matches('/').trim_end_matches(".pmd"))
+}
+
+/// Collision of the model at `pmd` (the `.pmc` next to it), or None when the
+/// model ships without one.
+pub fn load(vfs: &Vfs, pmd: &str) -> Result<Option<Collision>> {
+    let pmc = path_of(pmd);
+    if !vfs.contains(&pmc) {
+        return Ok(None);
+    }
+    parse(&vfs.read(&pmc).with_context(|| pmc.clone())?).with_context(|| pmc.clone()).map(Some)
+}
