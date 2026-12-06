@@ -810,6 +810,22 @@ impl Flight {
         self.need.iter().filter(|id| !matches!(self.tracked.get(id), Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c))).count()
     }
 
+    /// How many of the sectors of the last [`Self::not_drawn`] the renderer has set aside
+    /// because a scene array is full: they are not drawn, and they are not late either.
+    pub(crate) fn not_placed(&self) -> usize {
+        self.need.iter().filter(|id| matches!(self.tracked.get(id), Some(Tracked::Chunk(c)) if self.renderer.chunk_failed(*c))).count()
+    }
+
+    /// The line and the failure for sectors the renderer could not place; `lost_frames` counts
+    /// the checked frames with a needed sector set aside.
+    pub(crate) fn placement_report(&self, lost_frames: u64, failures: &mut Vec<String>) {
+        let (errors, waiting) = (self.renderer.stream_errors(), self.renderer.chunks_waiting());
+        println!("sectors the renderer could not place (a scene array was full): {errors} set aside in all, {waiting} still waiting at the end; {lost_frames} checked frames had a needed sector missing");
+        if lost_frames > 0 || waiting > 0 {
+            failures.push(format!("{lost_frames} checked frames had a needed sector the renderer could not place ({errors} set aside, {waiting} still waiting)"));
+        }
+    }
+
     /// One step of streaming: the streamer decides, fresh packages go to jobs,
     /// finished chunks go to the renderer, unloaded sectors leave it.
     fn stream(&mut self, cam: WorldPos, velocity: DVec3, dt: f64) -> Result<()> {
@@ -1200,7 +1216,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut prev = p0;
     let mut n = 0u64;
     let mut next_shot = 60.0f64;
-    let (mut peak_gpu, mut late_frames, mut late_checks) = (0u64, 0u64, 0u64);
+    let (mut peak_gpu, mut late_frames, mut late_checks, mut lost_frames) = (0u64, 0u64, 0u64, 0u64);
     let mut peak_usage = [0u32; 8];
     let mut late: Vec<SectorId> = Vec::with_capacity(256);
     let mut first_frame_s = 0.0;
@@ -1247,7 +1263,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
                 *peak = (*peak).max(now.0);
             }
             late_checks += 1;
-            if f.not_drawn(cam_pos) > 0 {
+            let late_now = f.not_drawn(cam_pos) > 0;
+            lost_frames += u64::from(f.not_placed() > 0);
+            if late_now {
                 late_frames += 1;
                 for i in 0..f.need.len() {
                     let id = f.need[i];
@@ -1408,7 +1426,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         systems: NAMES.iter().zip(columns).map(|(name, ms)| SystemLog { name: (*name).into(), ms }).collect(),
     };
     log.save(&log_path)?;
-    let verdict = gate::gate(&log, None);
+    let mut verdict = gate::gate(&log, None);
     let mem = f.renderer.gpu_memory();
     let (shared_meshes, shared_mats) = f.renderer.shared_counts();
     println!();
@@ -1484,6 +1502,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(state) = &f.assets.generated.bend_audit {
         bend_audit_report(state, &route);
     }
+    f.placement_report(lost_frames, &mut verdict.failures);
     for failure in &verdict.failures {
         println!("FAIL: {failure}");
     }

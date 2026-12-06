@@ -116,7 +116,10 @@ layout(set = 0, binding = 0, std140) uniform Frame {
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Instances { Instance inst[]; };
 layout(set = 0, binding = 3, std430) readonly buffer Materials { Material mats[]; };
-layout(set = 0, binding = 4, std430) readonly buffer Verts { float verts[]; };
+// The vertex array, as two pages of VERT_PAGE vertices of one buffer: one binding cannot span
+// more than 4 GiB. VERT_PAGE is the same number as in src/lib.rs.
+const uint VERT_PAGE = 178954240u;
+layout(set = 0, binding = 4, std430) readonly buffer Verts { float v[]; } vpage[2];
 layout(set = 0, binding = 5, std430) readonly buffer Meshlets { Meshlet meshlets[]; };
 layout(set = 0, binding = 6, std430) readonly buffer MeshletVerts { uint mverts[]; };
 layout(set = 0, binding = 7, std430) readonly buffer MeshletTris { uint mtris[]; };
@@ -172,7 +175,7 @@ uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
 
 // First command of a bucket. The mirror buckets are short (F.mirror_n.z commands each).
 uint cmd_base(uint bucket) {
-    return bucket < MIRROR_BUCKET ? bucket * uint(F.params.w) : MIRROR_BUCKET * uint(F.params.w) + (bucket - MIRROR_BUCKET) * F.mirror_n.z;
+    return bucket < MIRROR_BUCKET ? bucket * floatBitsToUint(F.params.w) : MIRROR_BUCKET * floatBitsToUint(F.params.w) + (bucket - MIRROR_BUCKET) * F.mirror_n.z;
 }
 
 bool mirror_visible(uint v, vec3 c, float r) {
@@ -395,11 +398,23 @@ vec3 oct_decode(uint n) {
     return normalize(v);
 }
 
+// The six words of element `i` of the vertex array (a vertex or its extra).
+void vert_words(uint i, out float w[6]) {
+    if (i < VERT_PAGE) {
+        uint o = i * 6u;
+        for (uint k = 0u; k < 6u; ++k) w[k] = vpage[0].v[o + k];
+    } else {
+        uint o = (i - VERT_PAGE) * 6u;
+        for (uint k = 0u; k < 6u; ++k) w[k] = vpage[1].v[o + k];
+    }
+}
+
 void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
-    uint o = i * 6u;
-    pos = vec3(verts[o], verts[o + 1u], verts[o + 2u]);
-    nrm = oct_decode(floatBitsToUint(verts[o + 3u]));
-    uv = vec2(verts[o + 4u], verts[o + 5u]);
+    float w[6];
+    vert_words(i, w);
+    pos = vec3(w[0], w[1], w[2]);
+    nrm = oct_decode(floatBitsToUint(w[3]));
+    uv = vec2(w[4], w[5]);
 }
 
 // ---- models bent along a curve in the vertex stage (--gpu-bend) ----------------
@@ -499,7 +514,8 @@ void fetch_extra(uint i, uint offset, vec2 uv0, out vec4 col, out vec4 uv12) {
         uv12 = vec4(uv0, uv0);
         return;
     }
-    uint o = (i + offset) * 6u;
-    col = unpackUnorm4x8(floatBitsToUint(verts[o]));
-    uv12 = vec4(verts[o + 1u], verts[o + 2u], verts[o + 3u], verts[o + 4u]);
+    float w[6];
+    vert_words(i + offset, w);
+    col = unpackUnorm4x8(floatBitsToUint(w[0]));
+    uv12 = vec4(w[1], w[2], w[3], w[4]);
 }
