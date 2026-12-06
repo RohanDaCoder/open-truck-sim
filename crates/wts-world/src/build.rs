@@ -830,6 +830,8 @@ pub(crate) struct ModelWant {
     pub(crate) parts: Vec<u64>,
     /// The item's colour variant: (part name pattern, sRGB colour), see [`tinted`].
     pub(crate) tints: Vec<(String, [u8; 3])>,
+    /// Leave out the ground stand-in pieces: `sidewalk::stand_in_ground` draws them as ground.
+    pub(crate) ground_swap: bool,
     pub(crate) instance: Instance,
 }
 
@@ -915,6 +917,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             0 => Vec::new(),
                             n => defs.model_colors(&token, n as usize - 1),
                         },
+                        ground_swap: false,
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                 }
@@ -934,7 +937,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         Some(DataPayload::Prefab(d)) => d.look.0,
                         _ => 0,
                     };
-                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags));
+                    let swap = matches!(map.data.get(&item.header.uid), Some(DataPayload::Prefab(d)) if crate::sidewalk::prefab_grounds(defs, d).iter().any(Option::is_some));
+                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags, swap));
                 }
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
@@ -983,7 +987,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             .cloned()
             .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
             .collect();
-        for (p, node, pmd, ppd, look, flags) in &prefabs {
+        for (p, node, pmd, ppd, look, flags, swap) in &prefabs {
             let Some(Some(desc)) = descs.get(ppd) else {
                 missing.insert(format!("ppd {ppd}"));
                 continue;
@@ -999,6 +1003,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: p.head.variant.0,
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 tints: Vec::new(),
+                ground_swap: *swap,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -1015,6 +1020,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        ground_swap: false,
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -1038,6 +1044,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
+                ground_swap: false,
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;
@@ -1287,6 +1294,9 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
                 continue;
             }
             let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
+            if w.ground_swap && is_stand_in(vfs, mat) {
+                continue;
+            }
             let material = scene.material(&mut mat_ids, &tinted(mat, m.part_names.get(part).copied().unwrap_or(0), &w.tints));
             scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
         }

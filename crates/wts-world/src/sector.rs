@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 17;
+pub const BUILDER_VERSION: u32 = 20;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -828,6 +828,9 @@ impl SectorBuilder {
                     continue;
                 }
                 let Some(mat) = m.materials.get(look).and_then(|r| r.get(slot as usize)).filter(|s| !s.is_empty()) else { continue };
+                if w.ground_swap && crate::build::is_stand_in(&me.vfs, mat) {
+                    continue;
+                }
                 let material = material(&mut pkg.materials, &crate::build::tinted(mat, m.part_names.get(part).copied().unwrap_or(0), &w.tints));
                 pkg.draws.push(SectorDraw { mesh, submesh: si as u32, instance, material });
             }
