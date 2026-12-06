@@ -256,6 +256,70 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
             }
         }
+        "signs" => {
+            // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
+            let verbose = args.iter().any(|a| a == "-v");
+            let v: Vec<f64> = args.iter().filter(|a| *a != "-v").take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("signs X Z R [-v]")?;
+            let [x, z, r] = v[..] else { bail!("signs X Z R [-v]") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            // (fully, partly, not at all) before boards were built and now.
+            let (mut before, mut after) = ([0usize; 3], [0usize; 3]);
+            let (mut templated, mut legacy) = (0, 0);
+            let mut problems = std::collections::BTreeMap::<String, usize>::new();
+            for item in &loaded.items {
+                let ItemData::Sign(s) = &item.data else { continue };
+                let Some(p) = loaded.node_pos(s.node_uid) else { continue };
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                let pmd = defs.signs.get(&s.model.to_string()).and_then(|u| u.get("model_desc")).filter(|p| vfs.contains(p.trim_start_matches('/')));
+                let Some(pmd) = pmd else {
+                    before[2] += 1;
+                    after[2] += 1;
+                    *problems.entry(format!("sign model {} not found", s.model)).or_default() += 1;
+                    continue;
+                };
+                let res = wts_world::signs::resolve(&vfs, s, pmd);
+                legacy += usize::from(!s.boards.is_empty());
+                if !res.templated {
+                    before[0] += 1;
+                    after[0] += 1;
+                    continue;
+                }
+                templated += 1;
+                // A templated sign with nothing to show on its boards was whole before too.
+                before[if res.wanted == 0 { 0 } else { 1 }] += 1;
+                let whole = res.drawn == res.wanted && res.problems.is_empty();
+                after[if whole { 0 } else { 1 }] += 1;
+                if verbose || !whole {
+                    println!("{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads", if whole { "full   " } else { "partial" }, s.override_template.to_string_lossy(), p[0], p[1], p[2], res.drawn, res.wanted, res.quads.len());
+                }
+                if verbose && let Some(n) = loaded.node(s.node_uid) {
+                    // A camera 40 ft in front of the sign, looking at it (for `ots shot`).
+                    let q = glam::DQuat::from_xyzw(f64::from(n.rotation[1]), f64::from(n.rotation[2]), f64::from(n.rotation[3]), f64::from(n.rotation[0])).normalize();
+                    let f = q * glam::DVec3::Z;
+                    println!("    shot --at {:.1},{:.1},{:.1} --look {:.1},0", p[0] + f.x * 12.0, p[1] + 3.0, p[2] + f.z * 12.0, (-f.x).atan2(f.z).to_degrees());
+                }
+                for q in res.problems {
+                    if verbose {
+                        println!("    {q}");
+                    }
+                    let key = q.split(" of item ").next().unwrap_or(&q).split(" characters of ").next().unwrap_or(&q).to_string();
+                    *problems.entry(key).or_default() += 1;
+                }
+            }
+            println!("sign items within {r} m of {x} {z}: {} ({} with a template, {} with legacy boards)", before.iter().sum::<usize>(), templated, legacy);
+            println!("before: fully {} partly {} not at all {}", before[0], before[1], before[2]);
+            println!("after:  fully {} partly {} not at all {}", after[0], after[1], after[2]);
+            for (p, n) in problems {
+                println!("  x{n:<5} {p}");
+            }
+        }
         "near" => {
             let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("near X Z R")?;
             let [x, z, r] = v[..] else { bail!("near X Z R") };
@@ -365,6 +429,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         r.left_edge_right,
                         r.left_edge_left
                     ),
+                    ItemData::Sign(s) => {
+                        let u = defs.signs.get(&s.model.to_string());
+                        println!("Sign {} [{}] at {:.1} {:.1} {:.1} look {} variant {} template {:?} flags {:#x}", s.model, u.and_then(|u| u.get("model_desc")).unwrap_or("?"), p[0], p[1], p[2], s.look, s.variant, s.override_template.to_string_lossy(), item.header.flags);
+                        for b in &s.boards {
+                            println!("  legacy board road {} city {} {}", b.road, b.city1, b.city2);
+                        }
+                        for b in s.board_overrides.0.iter().flatten() {
+                            println!("  board override area {} offset {:?} board {:?}", b.area_name, b.offset, b.board.map(|t| t.to_string()));
+                        }
+                        for o in &s.overrides {
+                            println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
+                        }
+                    }
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
