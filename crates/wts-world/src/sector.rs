@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 7;
+pub const BUILDER_VERSION: u32 = 8;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -153,6 +153,8 @@ pub struct SectorPackage {
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
     pub draws: Vec<SectorDraw>,
+    /// The small plants that grow on the sector's ground (see `detail.rs`).
+    pub detail: crate::detail::DetailSet,
     pub info: BuildInfo,
     /// Set by `measure` when the package is built or read.
     bytes: u64,
@@ -174,7 +176,7 @@ impl SectorPackage {
         use std::mem::size_of_val as s;
         let strings: usize = self.models.iter().chain(&self.materials).map(|x| x.len() + 24).sum();
         let meshes: usize = (0..self.meshes.len()).map(|i| self.mesh_stored_bytes(i)).sum();
-        self.bytes = (meshes + self.piece_bytes() + s(&self.instances[..]) + s(&self.draws[..]) + strings + self.meshes.len() * std::mem::size_of::<StoredMesh>()) as u64;
+        self.bytes = (meshes + self.piece_bytes() + s(&self.instances[..]) + s(&self.draws[..]) + strings + self.meshes.len() * std::mem::size_of::<StoredMesh>() + self.detail.bytes()) as u64;
     }
 
     /// The world position of an instance (for checks and tools; the renderer
@@ -288,6 +290,11 @@ impl SectorPackage {
                 }
             }
         }
+        put_strs(&mut b, &self.detail.materials);
+        put(&mut b, &self.detail.ranges);
+        put(&mut b, &self.detail.sprites);
+        put(&mut b, &self.detail.plants);
+        b.extend_from_slice(&self.detail.reach.to_le_bytes());
         b
     }
 
@@ -351,6 +358,10 @@ impl SectorPackage {
         if mesh_classes.len() != meshes.len() {
             return None;
         }
+        let detail = crate::detail::DetailSet { materials: r.strs()?, ranges: r.pods()?, sprites: r.pods()?, plants: r.pods()?, reach: f32::from_le_bytes(r.take(4)?.try_into().ok()?) };
+        if detail.ranges.len() != detail.materials.len() || detail.ranges.iter().any(|x| (x[0] as usize + x[1] as usize) > detail.sprites.len()) || detail.plants.iter().any(|p| p.model as usize >= detail.ranges.len()) {
+            return None;
+        }
         let mut p = SectorPackage {
             id,
             origin: [origin[0], origin[1], origin[2]],
@@ -361,6 +372,7 @@ impl SectorPackage {
             materials,
             instances,
             draws,
+            detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
             bytes: 0,
         };
@@ -811,6 +823,7 @@ impl SectorBuilder {
             pkg.mesh_classes.push(b.class);
         }
         pkg.pieces = pieces;
+        pkg.detail = g.detail;
         let mut missing: Vec<String> = missing.into_iter().collect();
         missing.sort();
         clock.mark(&mut stages, "assemble");
@@ -864,12 +877,14 @@ mod tests {
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
+            detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0 }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
             bytes: 0,
         };
         p.measure();
         let bytes = p.to_bytes(42);
         let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
+        assert_eq!(q.detail, p.detail);
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
         assert_eq!((q.mesh_count(), q.bytes(), &q.mesh_classes), (2, p.bytes(), &p.mesh_classes));
         assert_eq!((q.generated_index(0), q.generated_index(1), q.generated_index(2), q.generated_index(3)), (None, Some(0), Some(1), None));

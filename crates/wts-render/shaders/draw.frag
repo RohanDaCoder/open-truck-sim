@@ -40,6 +40,10 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
     return 1.0;
 }
 
+// Metres a sun-grazing leaf card's shadow lookup is lifted towards the sun (a look choice,
+// not measured from the stock frame).
+const float LEAF_LIFT = 4.0;
+
 // Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
 const float GLOW_LUM = 1.0;
 const float GLOW_LIGHT = 1.0;
@@ -133,6 +137,7 @@ void main() {
     // effects with no `spec` part.
     vec3 spec_c = M.spec.rgb * base_a;
     float add_amb = M.tint.a;
+    float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
     if (M.k.x == FX_LEAVES) {
         // Leaves (behaviour spec of the stock frame): mask green weights the highlight,
@@ -141,6 +146,13 @@ void main() {
         if (M.m.z == 0xFFFFFFFFu) mask = vec4(0.0, 1.0, 0.0, 1.0);
         spec_c = M.spec.rgb * mask.g;
         add_amb = 2.0 * mask.r;
+        // A leaf card that lies almost along the sun's rays cannot be resolved by the shadow
+        // map: every point on a line along the rays reads the same texel, so the leaves just
+        // above it draw long streaks down the card. Such a card takes its shadow from a point
+        // lifted towards the sun past its own twig instead (LEAF_LIFT).
+        // The card's own plane comes from screen derivatives: tree vertex normals are
+        // rounded over the crown and say nothing about how the card lies.
+        graze = smoothstep(0.25, 0.7, abs(dot(normalize(cross(dFdx(i_rel), dFdy(i_rel))), L)));
         float k = pow(0.5 + 0.5 * dot(n, L), 4.0);
         vec3 Fv = normalize(mix(vec3(0.0, 1.0, 0.0), L, k));
         float w = mask.r != 0.0 ? 1.0 - 0.75 * (1.0 - clamp((dist - 50.0) / 400.0, 0.0, 1.0)) : 1.0;
@@ -150,6 +162,7 @@ void main() {
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     float sh = d > 0.0 ? sun_shadow(i_rel, n, soft) : 0.0;
+    if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_rel + L * LEAF_LIFT, n, false), sh, graze);
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
     // by screen-space occlusion, which we do not have yet (taken as 1).
