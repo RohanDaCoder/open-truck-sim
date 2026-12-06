@@ -1991,7 +1991,7 @@ impl Renderer {
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
-            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            sky_amb: [day.ambient[0] + day.lamp_fill[0], day.ambient[1] + day.lamp_fill[1], day.ambient[2] + day.lamp_fill[2], 0.0],
             ground_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
@@ -2335,6 +2335,7 @@ fn fixed_day(sun: Vec3) -> daylight::Daylight {
         disc: SUN,
         sky_top: [0.0; 3],
         stars: 0.0,
+        lamp_fill: [0.0; 3],
     }
 }
 

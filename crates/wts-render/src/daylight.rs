@@ -174,6 +174,8 @@ pub struct Daylight {
     pub disc: [f32; 3],
     pub sky_top: [f32; 3],
     pub stars: f32,
+    /// Added to the ambient light on surfaces at night, in place of street lamp pools.
+    pub lamp_fill: [f32; 3],
 }
 
 impl Daylight {
@@ -198,13 +200,23 @@ impl Daylight {
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient);
-        // Exposure: the game adapts it to the picture between the file's `min_scale` and
-        // `max_scale`, times `target_gray`. We take the value a scene lit by this sun and
-        // sky alone would settle at; lamps and headlights then hold it at the low bound at night.
+        // Exposure by day: the value a scene lit by this sun and sky alone settles at, inside
+        // the file's `min_scale`..`max_scale`, times `target_gray`. Once it is dark the game's
+        // exposure is held down by ground under street lamps (stock 11:00 pm picture), far
+        // below what moonlight alone would ask for; we move to one fitted night value.
         let (lo, hi) = (mix1("min_scale"), mix1("max_scale"));
         let adapted = if hi > lo { (ADAPT_K / level.max(1e-9)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
+        let natural = adapted * mix1("target_gray").max(0.01);
+        let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
+        // Stand-ins sized against the exposure so they show the same at any hour of the night:
+        // the sky's own colour towards the zenith, the stars, and the light street lamps would
+        // throw (no lamp pools yet).
+        let sky = mix3("sky_color");
+        let sky_top = scale(sky, NIGHT_SKY * dark / (lum(sky).max(1e-9) * exposure));
+        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
+        let lamp_fill = LAMP_COLOR.map(|v| v * LAMP_FILL * dark);
         Daylight {
             light_dir,
             sun_dir: dir(az, el),
@@ -214,14 +226,26 @@ impl Daylight {
             fog: mix3("fog_color"),
             fog_sun: mix3("fog_color2"),
             fog_curve: [mix1("fog_offset"), mix1("fog_density"), FOG_HEIGHT_OFFSET, mix1("fog_vgradient")],
-            exposure: adapted * mix1("target_gray").max(0.01),
+            exposure,
             night,
             disc: scale(mix3("sun_color"), 0.6),
-            sky_top: scale(mix3("sky_color"), 0.5 * dark),
-            stars: mix1("stars_color") * 3.0,
+            sky_top,
+            lamp_fill,
+            stars,
         }
     }
 }
+
+/// Exposure once it is fully dark, fitted by eye to the stock 11:00 pm picture at the
+/// Barstow junction (lamp-lit road and signs at about the same brightness).
+const NIGHT_EXPOSURE: f32 = 0.6;
+/// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
+const NIGHT_SKY: f32 = 0.004;
+const NIGHT_STARS: f32 = 0.5;
+/// The stock street lamp's colour (behaviour spec, night frame) and the share of it added to
+/// the ambient light at night in place of lamp pools.
+const LAMP_COLOR: [f32; 3] = [2.22, 1.60, 0.57];
+const LAMP_FILL: f32 = 0.025;
 
 /// Fog height offset (m) of the stock day frame; the file has no such key.
 const FOG_HEIGHT_OFFSET: f32 = 4.306;

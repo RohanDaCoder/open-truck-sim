@@ -62,7 +62,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
-    vec4 ground_amb;    // unused (same as sky_amb)
+    vec4 ground_amb;    // rgb ambient without the night lamp stand-in (clouds)
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants

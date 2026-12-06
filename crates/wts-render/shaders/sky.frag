@@ -52,7 +52,7 @@ void main() {
         float cover = smoothstep(0.50, 0.66, v);
         // Thick middles are brighter than thin edges; one noise lookup serves both.
         float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
-        vec3 cloud = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
+        vec3 cloud = (F.sun_color.rgb * 0.55 + F.ground_amb.rgb * 0.7) * lit;
         sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
     }
     o_color = vec4(tonemap(sky), 1.0);

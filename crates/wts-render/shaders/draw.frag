@@ -41,8 +41,8 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
 }
 
 // Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
-const float GLOW_LUM = 0.02;
-const float GLOW_LIGHT = 0.02;
+const float GLOW_LUM = 1.0;
+const float GLOW_LIGHT = 1.0;
 
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
@@ -169,7 +169,10 @@ void main() {
         float beam = (1.0 - smoothstep(0.6, 1.0, length(q))) * mix(1.0, 0.2, smoothstep(-0.1, 0.35, q.y));
         float fall = 1.0 - dl / range;
         float w = beam * fall * fall;
-        float ds = max(dot(n, Ls), 0.0);
+        // A quarter of the beam reaches a surface at any angle: plain cosine shading leaves
+        // the road ahead (lit at 2 degrees) near black, and stock low beams light it. A guess.
+        float nl = dot(n, Ls);
+        float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
         vec3 Hs = normalize(Ls + V);
         col += F.spot_col[s].rgb * w * (c.rgb * ds + spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0));
     }

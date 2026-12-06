@@ -42,11 +42,12 @@ fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
 }
 
 impl Beams {
-    /// Reads the first head light accessory of `truck` (`def/vehicle/truck/<truck>/head_light/`).
+    /// Reads one head light accessory of `truck` (`def/vehicle/truck/<truck>/head_light/`).
     fn load(vfs: &Vfs, truck: &str) -> Option<Self> {
         let dir = format!("def/vehicle/truck/{truck}/head_light");
         let (mut files, _) = vfs.list(&dir);
-        files.sort();
+        // `standard.sii` (halogen) first when the truck has it; otherwise the first by name.
+        files.sort_by_key(|f| (f != "standard.sii", f.clone()));
         let u = files.iter().flat_map(|f| units(vfs, &format!("{dir}/{f}"))).find(|u| u.kind == "accessory_head_lights_data")?;
         let v3 = |k: &str| u.get(k).and_then(floats::<3>);
         let one = |k: &str| u.get(k).and_then(|s| s.trim().parse::<f32>().ok());
@@ -114,11 +115,6 @@ impl DayNight {
             }
             _ => {}
         }
-    }
-
-    /// The clock as `HH:MM`, when one is set.
-    pub fn label(&self) -> Option<String> {
-        self.clock.map(|c| c.label())
     }
 
     /// Once per frame: moves the clock and hands the light and the beams to the renderer.
