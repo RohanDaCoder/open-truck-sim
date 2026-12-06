@@ -5,7 +5,7 @@ complete and verified. The picture has the faults listed below; most are shared 
 show more in ETS2 because its cities are denser.
 
 Every command needs `--game <ETS2 folder> --map europe`. `ots fly` and `ots play` read the
-packed store (`--cook A:/dev/cache/wts-cook-ets2-v3`). `ots shot`, `build` and `bench` read the
+packed store (`--cook A:/dev/cache/wts-cook-ets2-3002-ets2drive`; the `-v3` folder below is cooker version 3001 and no longer loads). `ots shot`, `build` and `bench` read the
 older loose cache (`--cache DIR`) and cook into it as they go, so give them a different folder.
 
 ## Cook
@@ -353,11 +353,120 @@ of the speed. Left-pixel delta saves 47 MiB at nearly the same decode speed and 
 take if any. Neither is in the cook: another worker is changing material storage and a format
 change belongs with that. zstd 19 was not measured.
 
+## Drivability pass (2026-12-05)
+
+Worker `ets2drive`. Goal: an ETS2 truck that stays on the road in a scripted drive in three
+cities. Cook used: `A:/dev/cache/wts-cook-ets2-3002-ets2drive` (cooker version 3002; the
+`wts-cook-ets2-v3` store is version 3001 and the current program refuses it). Cold cook 101 s,
+0 failed, 24.3 GiB.
+
+### Why the truck left the road, by cause
+
+| # | Cause | Where it showed | Fix |
+|---|---|---|---|
+| 1 | Roads with an old look had no surface. The 32 looks in `road_look.sii` (Britain is built from them) name no template model, and the builder only laid template models. | London: the truck fell through 30 m from its start and was 3,237 m under the map after 35 s. | `wts-world/src/legacy_road.rs` lays the surface from the look's widths and texture coordinates with the road item's `road_material`. |
+| 2 | Visibility areas were ignored. An area lists items, and a flag says whether they show only from inside its rectangle. Backdrop meant for one viewpoint was drawn and solid everywhere. | Berlin: a 23 m forest wall across a bridge 113 m from the start, listed by an area 770 m away. | `wts-world/src/visibility.rs`: each child keeps the state a viewer standing at it would see. |
+| 3 | A model item whose rotation or scale is not a number became a NaN instance. It collides near and far and draws nothing. | Roma: the truck jammed 15 m from its start on an exit ramp (722 steps in contact). Berlin: a plane tree at 10449.6, -10373.1. | `build.rs` `dquat` and `basis` treat such values as not turned and not scaled. |
+| 4 | Bezier patch control points were turned by the node's rotation. They are offsets in world axes. | Roma: the largest hole in the city, about 80 m across at 6167, 49623. | `build.rs` `patch`. |
+| 5 | The prefab payload arrays (`corners`, `node_terrain`, `quads`) were indexed by the item's node order. They follow the descriptor's node order. Of 188 Roma and London nodes where the two differ, the stored grid fits the outline for 187 by descriptor index and 76 by item index. Barstow has no such node, so ATS is unchanged there. | Roma: a wedge at 6361, 49737 and a hole at 6019, 49499. | `sidewalk.rs` `prefab_corners`. |
+
+Roma ground map (1 km square around 6261, 49500, 8 m cells, `what_at --holes`): 2,464 empty
+cells before, 2,136 after causes 4 and 5. About 1,900 of those are the two backdrop edges of
+the square. Largest enclosed gaps left: 3,136 m2 at 6593, 49603 (walls and tree walls around
+it and no ground item, so backdrop), 1,792 m2 at 6136, 49834 and 1,408 m2 at 6712, 49716
+(not examined).
+
+### Scripted drives
+
+`ots play --game <ETS2> --map europe --cook <3002 store> --truck daf.xf_euro6 --script
+--cruise 30 --seconds 180 --hidden --mute --city <name>`, with `--route-follow` where marked.
+One run each, GPU shared with other sessions.
+
+| City | Mode | Result | Driven | Worst off lane | Steps touching an obstacle |
+|---|---|---|---|---|---|
+| London | lane-follow | PLAY PASS | 843 m (a 168 m loop) | 0.70 m | 0 |
+| Roma | route-follow to Ancona | PLAY PASS | 1,789 m | 0.96 m | 0 |
+| Paris | route-follow to `laurent` | PLAY PASS | 1,967 m | 1.21 m | 0 |
+| Berlin | route-follow to Winsen | PLAY FAIL: 5.05 m off the lane (limit 5.0) | 1,964 m | 5.05 m | 0 |
+| Berlin | route-follow to Dresden | PLAY FAIL: rolled over at 49 s | 596 m | 7.93 m | 406 |
+| Berlin | lane-follow | prints PLAY PASS, but stood against a wall from 30 s on | 226 m | 0.83 m | 9,282 |
+| Stockholm | route-follow to Gavle | PLAY FAIL: stopped by an obstacle | 438 m | 4.44 m | 7,923 |
+
+In all seven runs the truck waited 0 frames for ground and nothing was missing from the store.
+
+ATS `just drive-check` on the merged branch: PLAY PASS (Barstow, no sector late, nothing
+missing from the store).
+
+### What is still wrong in the chase pictures
+
+The pictures are in `run/ets2drive/<city>N/chase.png` on the worker's checkout, not in the repo.
+
+**London** (`london7`, roundabout)
+- Truck is drawn as boxes (x 850-1060, y 470-800).
+- Black band along the kerb on the left (x 0-1140, y 410-750) and the right (x 1510-1920,
+  y 400-460).
+- Bare trees with black, jagged edges (x 0-520, y 0-400).
+
+**Roma** (`roma7`, motorway toward Ancona)
+- Sky-colored strip in the median left of the truck (x 0-900, y 400-890): no ground there.
+- Black top panels on both noise walls (x 0-1050, y 355-395 and x 1060-1920, y 355-470).
+- Gantry signs are blank green boards (x 900-1090, y 288-322) and black boards (x 710-840,
+  y 290-322).
+- A small black object hangs over the left carriageway (x 670-695, y 482-492).
+- Bushes stand on the paved shoulder (x 1240-1320, y 520-630 and x 665-695, y 390-425).
+- Truck is drawn as boxes.
+
+**Paris** (`paris9`, ring road)
+- Sky-colored strips in the median (x 0-480, y 630-880 and x 730-830, y 445-500).
+- Bright green placeholder strip along the left road edge (x 340-860, y 430-1080).
+- A concrete barrier lies sunk into the left edge of the truck's lane (x 650-900, y 410-1080).
+- Sky-colored patches on the hill to the right (x 1200-1380, y 320-350) and a black shard
+  on the grass (x 1550-1700, y 520-560).
+- Tree blocks drawn near black (x 570-720, y 240-300 and x 1340-1520, y 250-330).
+- Blank sign board (x 750-805, y 240-275). Truck is drawn as boxes.
+
+**Berlin** (`berlin7`, lane-follow run, stopped)
+- A forest picture 89 m tall stands across the road in front of the truck (x 0-1920,
+  y 0-620). It is curve `2d004` (a tree wall) from 10303.7, 38.7, -10003.6, 56 m long, and
+  its far node lies about 42 m lower. No visibility area lists it.
+- Gap between the road and the left carriageway, dark green inside (x 0-500, y 590-800).
+- Black strip under the kerb on the right (x 1380-1560, y 640-1080).
+
+The London and Roma fly-over pictures were retaken from the poses in "Pictures"
+(`run/ets2drive/shots/*-after.png`). London: the roads are whole. Small sky rectangles remain
+at x 70-190, y 825-840; x 860-900, y 755-775; x 1360-1410, y 875-915; x 1780-1830, y 765-778
+and beside the right boulevard (x 1290-1400, y 470-640). Roma: the mall lot is whole. Sky
+slivers remain at the left edge (x 0-190, y 400-560), under the bridge (x 820-940,
+y 350-370) and at the bottom right (x 1510-1670, y 975-1025 and x 1210-1250, y 920-1010).
+
+### What still blocks ETS2 parity for driving
+
+1. Berlin and Stockholm do not pass. Berlin toward Winsen drives 1.96 km upright with no
+   contact and fails only the lane limit, by 5 cm, at one junction about 780 m in. The figure
+   is the same at cruise 30 and 25, so the route's lanes jump there (lane graph, `wts-nav`).
+   Toward Dresden the truck hits a bridge railing after a junction near 9716, -9800 and
+   rolls. Plain lane-follow heads east into the forest wall above. Stockholm was not examined.
+2. Tree-wall curves that dive under the ground and belong to no visibility area. Cause not
+   found.
+3. Visibility areas are applied once, at build time. Backdrop meant to be seen from inside a
+   rectangle is missing when the camera is there. The real rule needs the camera each frame.
+   The lane graph still has lanes on roads the areas hide.
+4. Old-look roads have no painted lines and no kerb, and the texture repeat along the road
+   is assumed (one per 10 m).
+5. London has no route to another city (`--route-follow` stops with "no route from the
+   start"), so its pass is plain lane-follow.
+6. The ETS2 truck is drawn as boxes.
+7. No stock ETS2 picture exists to compare any of this against.
+
+Probes added: `cargo run --release -p wts-world --example what_at` (what stands at a point;
+`--holes` prints a ground map and the largest gaps) and `ots probe vis X Z R [children]`.
+
 ## Left to do
 
 1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
 2. Second layers of the layered building effects; water shading; the terrain holes with no
-   cause yet (Roma mall, London lots). Shared with ATS.
+   cause yet (see "Drivability pass": the Roma mall and London lots are closed, smaller gaps
+   remain). Shared with ATS.
 3. Normal mapping, then the RG16 direction check.
 4. ETS2 fallback ground path.
 5. A stock ETS2 picture at one spot to compare against, as Barstow is for ATS. None exists.
