@@ -135,4 +135,5 @@ Before calling any render or screenshot good:
   PLAY PASS, update your ledger row and `docs/process.md`, commit. Never push.
 - Report once, at done or blocked: branch, what works, what does not (defects by position first),
   what was not checked, picture paths. No progress messages.
+- Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`); open the full frame only for a crop you need (coordinator 2026-12-05, token cost).
 - No Slack. No real names, emails or user-profile paths in files or commits.

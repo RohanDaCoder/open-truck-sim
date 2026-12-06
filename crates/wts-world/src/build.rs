@@ -198,12 +198,23 @@ pub(crate) fn dpos(n: &Node) -> DVec3 {
     DVec3::from(node_position(n))
 }
 
+/// A node rotation (scalar first) as a unit quaternion. A rotation that is all
+/// zero or not a number counts as not turned: normalizing it gives NaN, and a
+/// NaN model is an obstacle the truck stops against with nothing to see
+/// (stock ETS2: a plane tree in Berlin, and one more thing on a Roma ramp).
 pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
-    DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0])).normalize()
+    let q = DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0]));
+    if q.is_finite() && q.length_squared() > 1e-12 {
+        q.normalize()
+    } else {
+        DQuat::IDENTITY
+    }
 }
 
 pub(crate) fn basis(rot: Quat, scale: Vec3) -> [[f32; 3]; 3] {
-    let m = glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
+    // A scale or turn that is not a number (stock ETS2 has such model items) counts as none.
+    let (rot, scale) = (if rot.is_finite() { rot } else { Quat::IDENTITY }, if scale.is_finite() { scale } else { Vec3::ONE });
+    let m =glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
     [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]
 }
 
@@ -692,13 +703,18 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
 }
 
 /// Tessellates a bezier patch into per-material batches.
+///
+/// The control points are offsets from the node in world axes: the node's
+/// rotation is not applied. Measured on stock ETS2 data at Roma: with the
+/// rotation applied a patch of a rotated node swings away from the roads it
+/// was drawn between and leaves a hole (the largest in the city, about
+/// 80 m across); without it the patch meets its neighbors.
 fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String], out: &mut Built) {
     if mats.is_empty() {
         return;
     }
     let origin = dpos(node);
-    let rot = dquat(node.rotation);
-    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + rot * DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
+    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
     let bern = |t: f64| {
         let u = 1.0 - t;
         [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
@@ -1031,6 +1047,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
+            }
+            if crate::legacy_road::is_legacy(look) {
+                // An old look has no template model: its surface comes from the look's numbers (legacy_road.rs).
+                // It goes with the side terrain, whose mesh holds plain triangles (the road mesh holds bent pieces).
+                if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
+                    half = crate::legacy_road::surface(a, b, length, look, mat, &mut side_terrain);
+                }
             }
             if !skip_railings {
                 for pair in &r.railings {

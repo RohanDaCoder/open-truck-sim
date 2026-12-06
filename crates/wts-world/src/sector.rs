@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 8;
+pub const BUILDER_VERSION: u32 = 12;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -673,8 +673,13 @@ impl SectorBuilder {
         let o = id.origin();
         let (lo, hi) = (-MARGIN, SECTOR_SIZE + MARGIN);
         let mut out = Loaded { sectors: parts.len(), ..Default::default() };
+        // Items a visibility area switches off for a viewer standing at them (see `visibility.rs`).
+        let hidden = crate::visibility::hidden(parts.iter().flat_map(|p| p.items.iter()), &node);
         for part in &parts {
             for item in &part.items {
+                if hidden.contains(&item.header.uid) {
+                    continue;
+                }
                 let uids = item.data.node_uids();
                 let Some(anchor) = uids.first().and_then(|u| node(*u)) else { continue };
                 let p = node_position(anchor);

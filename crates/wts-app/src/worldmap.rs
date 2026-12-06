@@ -1408,11 +1408,9 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     if design.is_some() {
         caption = vec![
             "OPEN TRUCK SIM".to_string(),
-            "American Truck Simulator and Euro Truck Simulator 2 on one map, joined by sea".to_string(),
-            trip_text.clone().unwrap_or_default(),
-            format!("{} road segments", group(ats.road_items + ets.road_items)),
-            format!("{} cities", ats.cities.len() + ets.cities.len()),
-            "2 games, 1 engine".to_string(),
+            "ETS2 and ATS together in one world, on a new engine".to_string(),
+            "Better performance. More features.".to_string(),
+            "IN PROGRESS NOW".to_string(),
         ];
     } else if let Some(t) = &trip_text {
         caption.push(t.clone());
@@ -1518,12 +1516,15 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             img.disc(p[0], p[1], 2.6 * s * port_k, th.ink, 1.0);
         }
     }
+    let names = design.is_some().then(crate::logo::Face::semi);
     let mut unnamed: Vec<String> = Vec::new();
     for (di, d) in dots.iter().enumerate() {
         if d.px == 0.0 {
             continue;
         }
-        let tw = font.width(d.px, 0.0, &d.name);
+        // Designs set names in the project's typeface when it has the letters; the game's font covers the rest.
+        let face = design.as_ref().and(names.as_ref()).filter(|f| f.has(&d.name));
+        let tw = face.map_or_else(|| font.width(d.px, 0.0, &d.name), |f| f.width(d.px * 21.0, 0.0, &d.name));
         let tall = 15.0 * d.px;
         let off = d.r + 3.0 * s;
         // Right, left, above, below, then the four corners.
@@ -1544,7 +1545,10 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
         match free {
             Some(p) => {
                 // The box is centered on the capital letters: their middle is 10.7 font units under the line's top.
-                font.label(&mut img, p[0], p[1] + tall / 2.0 - 10.7 * d.px, d.px, 0.0, th.text, 1.0, th.ink, &d.name);
+                match face {
+                    Some(f) => f.label(&mut img.rgb, w, h, p[0], p[1] + tall / 2.0 + 0.35 * 21.0 * d.px, d.px * 21.0, 0.0, th.text, th.ink, &d.name),
+                    None => font.label(&mut img, p[0], p[1] + tall / 2.0 - 10.7 * d.px, d.px, 0.0, th.text, 1.0, th.ink, &d.name),
+                }
                 taken.push([p[0], p[1], p[0] + tw, p[1] + tall]);
             }
             None => unnamed.push(d.name.clone()),
@@ -1553,16 +1557,30 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
 
     // The caption.
     if design.is_some() && !no_caption {
-        // The band of large type under the maps: title and two lines on the left, three figures on the right.
+        // The band under the maps: the mark, the name, one claim, one line of promise, a status tag.
         let u = h as f32 / 2160.0;
         let (left, right, top) = (w as f32 * 0.03, w as f32 * 0.97, h as f32 * (1.0 - band as f32));
-        font.label(&mut img, left, top + 20.0 * u, 11.0 * u, 12.0 * u, th.text, 1.0, th.water, &caption[0]);
-        font.label(&mut img, left, top + 250.0 * u, 3.6 * u, 0.0, th.soft, 1.0, th.water, &caption[1]);
-        font.label(&mut img, left, top + 345.0 * u, 2.6 * u, 0.0, th.soft, 1.0, th.water, &caption[2]);
-        for (i, line) in caption[3..].iter().enumerate() {
-            let tw = font.width(5.0 * u, 0.0, line);
-            font.label(&mut img, right - tw, top + (45.0 + 118.0 * i as f32) * u, 5.0 * u, 0.0, if i == 0 { road } else { th.text }, 1.0, th.water, line);
+        // The map fades into the band so the type sits on a calm ground.
+        for y in (top - 90.0 * u).max(0.0) as usize..h {
+            let a = ((y as f32 - (top - 90.0 * u)) / (150.0 * u)).clamp(0.0, 1.0) * 0.9;
+            for x in 0..w {
+                img.blend(x, y, th.water, a);
+            }
         }
+        let (bold, semi, text) = (crate::logo::Face::bold(), crate::logo::Face::semi(), crate::logo::Face::text());
+        let accent = if th.road.is_some() { [200, 120, 0] } else { crate::logo::AMBER };
+        let size = (350.0 * u) as usize;
+        crate::logo::draw_mark(&mut img.rgb, w, h, left, top + 60.0 * u, size, true);
+        let x = left + size as f32 + 56.0 * u;
+        bold.draw(&mut img.rgb, w, h, x, top + 218.0 * u, 215.0 * u, 7.0 * u, th.text, 1.0, &caption[0]);
+        semi.draw(&mut img.rgb, w, h, x, top + 322.0 * u, 92.0 * u, 1.0 * u, accent, 1.0, &caption[1]);
+        text.draw(&mut img.rgb, w, h, x, top + 400.0 * u, 54.0 * u, 0.0, th.soft, 1.0, &caption[2]);
+        // The status tag, top right of the band.
+        let (px, track, pad) = (58.0 * u, 5.0 * u, 34.0 * u);
+        let tw = semi.width(px, track, &caption[3]);
+        let b = [right - tw - 2.0 * pad, top + 84.0 * u, right, top + 84.0 * u + 104.0 * u];
+        crate::logo::round_box(&mut img.rgb, w, h, b, 52.0 * u, accent, 1.0);
+        semi.draw(&mut img.rgb, w, h, b[0] + pad, b[1] + 72.0 * u, px, track, crate::logo::NIGHT, 1.0, &caption[3]);
     } else if !no_caption {
         let (fx, fy) = match (&caption_at, layout) {
             (Some(v), _) => (v[0] as f32, v[1] as f32),

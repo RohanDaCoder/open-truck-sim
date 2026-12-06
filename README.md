@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/ots_logo_dark.png">
+    <img src="docs/brand/ots_logo_light.png" alt="Open Truck Sim logo: an amber map pin with a road inside it, next to the name OPEN TRUCK SIM" width="560">
+  </picture>
+</p>
+
 # Open Truck Sim: open-source engine for American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2)
 
 Open Truck Sim is a free, open-source truck simulator engine written in Rust. It plays the maps, trucks, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs on a new GPU-driven, multithreaded Vulkan renderer, the way OpenMW plays Morrowind.
@@ -13,7 +20,24 @@ Open Truck Sim is a free, open-source truck simulator engine written in Rust. It
 | ![View through the windshield of the Kenworth W900 cab in Open Truck Sim, with dashboard, steering wheel and mini-map](docs/media/play-day-interior.jpg) | ![Three traffic cars waiting at a red light at a Barstow junction in Open Truck Sim](docs/media/play-traffic-red.jpg) |
 | Known defects: the left mirror is black, the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
 
-Every picture on this page is an unedited capture from the engine. Each caption lists what is wrong in it.
+Every screenshot and map on this page is unedited output of the engine. Each caption lists what is wrong in it.
+
+## Both games, one world
+
+![Road maps of American Truck Simulator and Euro Truck Simulator 2 side by side, amber highways on a dark ground, with the line "ETS2 and ATS together in one world, on a new engine"](docs/media/worldmap-both-games.jpg)
+
+*`ots worldmap --design close`: every road of both stock maps, read from the installs and drawn by the engine's own map tool. One engine loads both games; driving from one map to the other is not built yet. Known defects in this picture: the two maps are set side by side, not placed by geography; city names cover the route line at Houston, Le Havre, Berlin and Phoenix; one Cyrillic name is in a different font; a faint vertical seam shows between the maps; the right half of the band is empty.*
+
+### A truck from one game in the other game's world
+
+| An ETS2 Scania S in Las Vegas | An ATS Kenworth W900 in Berlin |
+|---|---|
+| ![A blue Scania S truck from Euro Truck Simulator 2 standing beside the Welcome to Fabulous Las Vegas sign on the American Truck Simulator map, drawn by Open Truck Sim](docs/media/crossover-scania-las-vegas.jpg) | ![A red Kenworth W900 truck from American Truck Simulator standing in front of the Brandenburg Gate on the Euro Truck Simulator 2 map, drawn by Open Truck Sim](docs/media/crossover-w900-brandenburg-gate.jpg) |
+| Known defects: the paint is blotchy, the windshield is opaque with no cab behind it, the truck has no license plate and it faces against the lane. | Known defects: the bumper, tanks and steps are white where stock has chrome, the buildings behind are pale with flat windows, the plaza at the left has a plain sand texture, and the truck stands across the lane arrows. |
+
+Both are single frames from `ots play` with the truck read from one install and the world from the other ([how it works](docs/teaser.md)). The trucks are parked for the picture. Driving an ETS2 truck is not finished.
+
+The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress
 
@@ -53,7 +77,7 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 | | Saves | Not started |
 | | Mod loading | Not started |
 | | Two-player sessions | Not started |
-| **M5** | ETS2 content | Partly: the map draws, the truck falls through the ground on a city start |
+| **M5** | ETS2 content | Partly: scripted drives pass in London, Roma and Paris and fail in Berlin and Stockholm |
 | | ATS and ETS2 in one world | Not started |
 | | Community maps | Not started |
 | | Variable map scale | Not started |

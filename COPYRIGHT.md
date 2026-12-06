@@ -21,3 +21,9 @@ distribute such a mod under terms of your choice.
 Unofficial. Not affiliated with or endorsed by SCS Software s.r.o. "American Truck Simulator"
 and "Euro Truck Simulator 2" are trademarks of SCS Software. Open Truck Sim contains no SCS
 code or game files; you need your own legal copy of the games.
+
+## Fonts
+
+`crates/wts-app/assets/fonts/` holds Barlow and Barlow Condensed, copyright The Barlow Project
+Authors, under the SIL Open Font License 1.1 (`OFL.txt` in that folder). They are not covered by
+the GPL terms above.

@@ -12,12 +12,14 @@ pub mod build;
 pub mod detail;
 pub mod collide;
 pub mod items;
+pub(crate) mod legacy_road;
 pub mod loader;
 pub mod map;
 pub mod sector;
 pub mod sidewalk;
 pub mod terrain;
 pub mod vegetation;
+pub mod visibility;
 
 pub use build::{Area, Draw, Instance, MeshClass, Scene, build};
 pub use loader::WorldLoader;

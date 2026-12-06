@@ -45,6 +45,7 @@ mod maplights;
 mod parity;
 mod shot;
 mod ui;
+mod logo;
 mod worldmap;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -309,7 +310,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         println!("patch at {:.1} {:.1} {:.1} box {lo:.0?}..{hi:.0?} tess {}x{} mats {:?} grid {}x{} distinct {vals:x?} flags {:#x}", p[0], p[1], p[2], b.x_tessellation, b.z_tessellation, b.terrain.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), b.terrain.size_x, b.terrain.size_y, item.header.flags);
                     }
                     ItemData::Curve(c) => match &**c {
-                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags)).collect::<Vec<_>>().join(" | ")),
+                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
                     ItemData::Road(r) => println!(
@@ -340,6 +341,34 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("{counts:?}");
             for (m, (n, p)) in prefabs {
                 println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+            }
+        }
+        "find" => {
+            // Every model and prefab of the whole map whose file path holds one of the words.
+            if args.is_empty() {
+                bail!("find WORD [WORD ...]");
+            }
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let all: Vec<&map::SectorName> = index.sectors.iter().collect();
+            let loaded = map::load(&vfs, &jobs, &c.map, &all)?;
+            let mut found = std::collections::BTreeMap::<String, (usize, [f64; 3], f32)>::new();
+            for item in &loaded.items {
+                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                let (path, scale) = match &item.data {
+                    ItemData::Model(m) => (defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.scale.x),
+                    ItemData::Prefab(pf) => (defs.prefabs.get(&pf.head.model.to_string()).and_then(|u| u.get("model_desc")).map_or(pf.head.model.to_string(), str::to_string), 1.0),
+                    _ => continue,
+                };
+                if args.iter().any(|w| path.contains(w.as_str())) {
+                    let e = found.entry(path).or_insert((0, p, scale));
+                    e.0 += 1;
+                }
+            }
+            for (path, (n, p, scale)) in found {
+                println!("{path}  x{n}  first at {:.1} {:.1} {:.1}  scale {scale:.2}", p[0], p[1], p[2]);
             }
         }
         "mats" => {
@@ -462,6 +491,53 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+        "vis" => {
+            // Visibility areas around a point: where each is, how big, its flags and what it lists.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("vis X Z R")?;
+            let [x, z, r] = v[..] else { bail!("vis X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r - 4000.0, z - r - 4000.0, x + r + 4000.0, z + r + 4000.0]);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let by_uid: std::collections::HashMap<u64, &wts_formats::map::Item> = loaded.items.iter().map(|i| (i.header.uid, i)).collect();
+            for item in &loaded.items {
+                let ItemData::VisibilityArea(a) = &item.data else { continue };
+                let Some(n) = loaded.node(a.node_uid) else { continue };
+                let p = wts_formats::map::kdop::node_position(n);
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                let mut kinds = std::collections::BTreeMap::<(&str, bool), usize>::new();
+                let mut missing = 0;
+                for u in &a.child_uids {
+                    match by_uid.get(u) {
+                        Some(i) => {
+                            let within = i.data.node_uids().first().and_then(|u| loaded.node_pos(*u)).is_some_and(|cp| wts_world::visibility::inside(n, a.half_size, cp));
+                            *kinds.entry((i.data.name(), within)).or_default() += 1;
+                        }
+                        None => missing += 1,
+                    }
+                }
+                println!("area at {:.1} {:.1} {:.1} half size {:.1} x {:.1} rotation {:?} flags {:#x} view {:?} | {} children {kinds:?}, {missing} not loaded", p[0], p[1], p[2], a.half_size[0], a.half_size[1], n.rotation, item.header.flags, item.header.view_distance, a.child_uids.len());
+                if !args.iter().any(|a| a == "children") {
+                    continue;
+                }
+                for u in &a.child_uids {
+                    let Some(i) = by_uid.get(u) else { continue };
+                    let Some(cp) = i.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                    let what = match &i.data {
+                        ItemData::Curve(c) => match &**c {
+                            wts_formats::map::items::Curve::Multi(m) => m.subcurves.iter().map(|s| s.model.to_string()).collect::<Vec<_>>().join(","),
+                            wts_formats::map::items::Curve::Single(s) => s.model.to_string(),
+                        },
+                        ItemData::Model(m) => m.model.to_string(),
+                        _ => String::new(),
+                    };
+                    println!("  {} {what} at {:.1} {:.1} {:.1} flags {:#x}", i.data.name(), cp[0], cp[1], cp[2], i.header.flags);
                 }
             }
         }
@@ -632,6 +708,7 @@ fn main() -> Result<()> {
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
         "worldmap" => worldmap::worldmap(args),
+        "logo" => logo::logo(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);
