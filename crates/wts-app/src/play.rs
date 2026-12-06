@@ -87,6 +87,8 @@ mod collide_view; // collision hook
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
 pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
+#[path = "teaser.rs"]
+mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -809,6 +811,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
+        print!("{}", teaser::HELP); // teaser hook
         return Ok(());
     }
     os::raise_frame_thread();
@@ -855,6 +858,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(if route_follow { 580 } else { 300 }));
     let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
+    let at = at.or(teaser.start());
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
@@ -941,10 +946,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("sector index, stores");
 
     // ---- the truck's data and the lanes
-    let wanted = TruckChoice { truck: &truck_name, chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") };
-    let (spec, chassis) = match TruckSpec::load(&vfs, &wanted) {
+    let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
+    let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
+    let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };
+    let (spec, chassis) = match TruckSpec::load(&truck_vfs, &wanted) {
         Ok(s) => (s, wanted.chassis),
-        Err(_) => (TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None }).with_context(|| format!("truck {truck_name}"))?, None),
+        Err(_) => (TruckSpec::load(&truck_vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None }).with_context(|| format!("truck {truck_name}"))?, None),
     };
     phases.mark("truck data");
     let graph = match wts_nav::cache::load(&nav_path) {
@@ -964,6 +971,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (Some(i), _) => start::city_pose(&graph, cities[i].position, 0).or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN)).with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
         (None, p) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
     };
+    if let Some((p, h)) = teaser.start_pose(lane, heading) {
+        (lane, heading) = (p, h);
+    }
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
@@ -1057,7 +1067,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
     let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
     let config = RenderConfig { view, upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, ..RenderConfig::default() };
-    let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
+    let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
+    let renderer = Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
 
     phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
@@ -1159,7 +1170,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut shape = if boxes {
         truck_shape(&spec, &rest)
     } else {
-        truck_model::load(&vfs, &f.jobs, &spec, chassis, &rest).unwrap_or_else(|e| {
+        truck_model::load(&truck_vfs, &f.jobs, &spec, chassis, &rest, &teaser.truck).unwrap_or_else(|e| {
             println!("ots play: the game's truck model was not put together ({e:#}); drawing boxes");
             truck_shape(&spec, &rest)
         })
@@ -1341,7 +1352,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 skip_frame = true;
             }
         }
-        let (prev, cur, done, tprev, tcur, coupled) = {
+        let held = teaser.hold(ground_view.as_ref(), &spec, &rest, spawn[1]); // teaser hook: the truck stands where it was put
+        let (mut prev, mut cur, done, tprev, tcur, coupled) = {
             wts_trace::span!("play sim exchange");
             let mut b = sim.state.lock().unwrap();
             if let Some(to) = reset {
@@ -1376,6 +1388,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
         };
         sim.wake.notify_one();
+        if let Some(h) = held {
+            (prev, cur) = (h, h);
+        }
         last = cur;
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
@@ -1474,6 +1489,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch), eye_fov),
         };
+        let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
 
         lap(1, &mut part_sum, &mut part_max);
@@ -1492,6 +1508,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         lap(5, &mut part_sum, &mut part_max);
         f.empty_garbage();
+        if teaser.after_frame(&mut f, cam_pos, time_s)? {
+            break; // teaser hook: the last still is saved
+        }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
