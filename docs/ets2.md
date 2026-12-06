@@ -463,6 +463,136 @@ y 350-370) and at the bottom right (x 1510-1670, y 975-1025 and x 1210-1250, y 9
 Probes added: `cargo run --release -p wts-world --example what_at` (what stands at a point;
 `--holes` prints a ground map and the largest gaps) and `ots probe vis X Z R [children]`.
 
+## Drivability pass 2 (2026-12-06)
+
+Worker `ets2drive2`, branch `ots-ets2drive2`. It took the five open faults of the first pass
+and found each cause by position. Two are fixed, one is fixed in part, two are map data and
+not builder faults as far as public data shows.
+
+### The check that passed a standing truck
+
+The scripted run printed PLAY PASS at Berlin while the truck stood against a wall for 150 s:
+it had driven over 100 m first and stood upright near a lane. `crates/wts-app/src/stall.rs`
+now tracks the longest stretch with throttle above 0.2 and speed under 0.5 m/s; over 5 s
+fails the run and prints where it stood. The summary also prints where the truck was
+furthest from its lane and which lane it followed. `OTS_LOG_EVERY=<seconds>` sets the log
+interval (default 5).
+
+### Causes by position
+
+1. **Berlin lane-follow stops at 10302, -9988: the map closes the road there.** Tree-wall
+   curve `2d004` runs from 10316.3, -9968.1 to 10303.7, -10003.6 and on to 10319.8, -10056.7,
+   across the carriageway, with barrier curve `blkw_14005` and kerb curves `1403c` beside it.
+   Both nodes of the tree wall stand at 38.7 to 38.8 m; the first pass's "far node 42 m
+   lower" was wrong (the low triangles are the model's `_ext` parts). The lane graph still
+   has lanes through the closure, so plain lane-follow drives into it. Not a builder fault.
+   The run now fails, as it should.
+2. **Berlin to Winsen, 5.05 m off lane at 9330, -9990: the measure, not the truck.** The
+   route changes lane there between two lanes 4.5 m apart, and the offset was measured
+   against the new lane from the moment of the switch. The autopilot now measures against
+   the nearer of the old and the new lane until the truck is within 1 m of the new one.
+   Worst offset is now 2.24 m.
+3. **Berlin to Dresden, roll at the bridge near 9716, -9800: side ground lay as a lid over
+   an underpass ramp.** The slow road at 9691.1, -9820.6 (look `blke_40`) carries 80 m of
+   flat side ground at 41.4 m. Under it the route's ramp (lanes 558198, 559368, 557778) drops
+   from 41.4 to 35.1 m. The truck rode onto the lid and fell off its end. `RoadIndex::uncover`
+   now takes away ground triangles that lie 1.5 to 4.5 m above another road's carriageway.
+   This is our own rule; nothing public says how the game keeps that ground off the ramp.
+   The truck now follows the ramp down. **Still failing:** about 60 m further, at 9716, -9756,
+   the truck is thrown 1.3 m up (road 35.98 m, truck 37.6 m), its body touches the ground and
+   it rolls or stands at 9717.9, 36.4, -9749.1. `what_at` lists only road there. Cause not
+   found.
+4. **Stockholm to Gavle, stopped at 25915, -48499 after 438 m: a railing model set down
+   whole.** Buildings row `dlc_no_10` uses `/model2/wall/concrete_wall/concrete_wall_01_sc.pmd`:
+   a 45 m model made of three 15 m parts (`start`, `center`, `end`) plus collision stand-in
+   parts (`*col*`). It was set down whole on a 28.2 m row, so 17 m of wall stood in the lane.
+   Railing models (`railing_model: true`) whose three parts lie apart along Z are now laid
+   part by part: `start`, as many `center` as fit, `end`, with `+Z` along the row. The
+   stand-in parts are no longer drawn. Survey (`railing_survey` example): 491 of 909 ETS2
+   railing models and 142 of 433 in ATS are built that way; `start` is at the low Z end in
+   456 of the 491. **Still failing:** the truck now drives 1,881 m and stops at
+   24551.3, 9.5, -48462.8, where a pier of curve `2k000`
+   (`/model2/bridge/un_generic_bridge_bottom_01.pmd`, first part `start2`, centre `2_2_5m`,
+   scale 0.55, from 24542.0, 19.8, -48461.8) hangs down to 11.2 m over a ramp at 10.2 m.
+   Cause not found; curve models may need the same part layout as railings.
+5. **Roma, three enclosed ground gaps: no map item puts ground there.** `ots probe cover`
+   lists no item at all at 6593, 49603 and at 6712, 49716. At 6136, 49834 the two candidates
+   end short: prefab `dlc_it_2` ground reaches 50 m and is 85.4 m away; road `template46`
+   terrain reaches 70 m and is 99.8 m away. Whatever fills these in the game is not in the
+   item data read so far. No picture was taken and the hole map was not re-run.
+
+Builder version is 16 (sector caches from before are rebuilt).
+
+### Scripted drives
+
+Same command as the first pass, 180 s at cruise 30, one run each, GPU shared with other
+sessions. All rows are from the code of this pass before its merge of main.
+
+| City | Mode | Result | Driven | Worst off lane | Steps touching an obstacle |
+|---|---|---|---|---|---|
+| Berlin | route-follow to Winsen | PLAY PASS | 1,795 m | 2.24 m | 0 |
+| Berlin | route-follow to Dresden | PLAY FAIL: rolled over at 54.5 s at 9716.6, -9754.3 | 562 m | 3.86 m | 0 |
+| Berlin | lane-follow | PLAY FAIL: stood under throttle 147.5 s from 22.5 s at 10302.3, -9987.8 | 226 m | 0.83 m | 9,273 |
+| Stockholm | route-follow to Gavle | PLAY FAIL: stood under throttle from 163.1 s at 24551.3, -48462.8 | 1,881 m | 2.25 m | 120 |
+| London | lane-follow | PLAY PASS | 845 m | 0.70 m | 0 |
+| Roma | route-follow to Ancona | PLAY PASS | 1,774 m | 0.96 m | 0 |
+| Paris | route-follow to `laurent` | PLAY PASS | 1,965 m | 1.14 m | 0 |
+| Wien (new) | route-follow | PLAY PASS | 2,124 m | 2.24 m | 0 |
+| Amsterdam (new) | route-follow | PLAY PASS | 1,748 m | 2.79 m | 0 |
+| Warszawa (new) | route-follow | PLAY PASS | 2,044 m | 1.19 m | 19 |
+| Prague (new) | route-follow | PLAY PASS | 1,894 m | 2.24 m | 0 |
+| Munchen (new) | route-follow | PLAY PASS | 2,127 m | 2.24 m | 0 |
+
+In all twelve runs the truck waited 0 frames for ground. The 2.24 m figures are route lane
+changes (half the gap between two lanes), not drift. Warszawa's 19 contact steps were not
+traced to a position. An earlier Dresden run of the same code stood at 9717.9, -9749.1
+instead of rolling: the fault is the same, the outcome varies.
+
+**Warszawa** (`f-warszawa/chase.png`, positions in a 960 px preview): dark bands across the
+road (x 0-700, y 180-540); a rough gravel texture under the crossing stripes on the right
+(x 580-960, y 240-380); blue patches beside the left fence (x 230-300, y 215-245) and at
+x 530-570, y 195-205; the truck is not drawn.
+**Wien** (`f-wien/chase.png`): bright green placeholder strip at the kerb, bottom right
+(x 690-790, y 470-540); the truck is not drawn.
+**Amsterdam** (`f-amsterdam/chase.png`): the top half of the tree walls on the right is near
+black (x 615-960, y 0-150); black gap strips along both kerbs (x 0-360, y 215-500 and
+x 440-700, y 215-540); pink placeholder center line (x 320-440, y 215-540); the truck is
+not drawn. Prague and Munchen pictures were not read.
+
+ATS `just drive-check` after the merge of main, with `--vsync` (the owner's GPU limit that
+day): PLAY PASS (Barstow, no needed sector late, nothing missing from the store). Its frame
+times are capped and are not a measurement; the ETS2 drives were not rerun after the merge.
+
+### What the pictures at the fixed spots show
+
+In `run/ets2drive2/` on the worker's checkout, not in the repo. Both were taken with
+`OTS_COLLIDE_LINES=1`.
+
+**Berlin, the ramp under the bridge** (`b3-dresden-lines/chase.jpg`)
+- The ramp is open: road surface runs down under the bridge deck.
+- Lid ground remains under the bridge where the ramp is more than 4.5 m below it.
+- The truck is not drawn.
+
+**Stockholm, the second stop** (`s3-gavle-lines/chase-brake.jpg`)
+- Two blue-outlined collision prisms hang over both lanes (x 300-750, y 0-360 in the
+  1280 px preview): the bridge pier parts of curve `2k000`.
+- The truck is not drawn. Lane marks are pink (placeholder).
+
+No picture was taken at the fixed wall spot (25917, -48505).
+
+### What is still open
+
+1. Berlin to Dresden: the jump at 9716, -9756.
+2. Stockholm to Gavle: the pier at 24551, -48462.
+3. Lanes run through places the map closes with walls and barriers (Berlin 10302, -9988).
+4. Railing models with parts not apart on Z, and buildings that are not railings, are still
+   set down whole with `-Z` along the row and X centered. Not checked against any spot.
+5. The lid rule and the railing layout were not checked for their effect on ATS pictures,
+   only on the Barstow drive check.
+6. Sector build time with the railing models loaded was not measured.
+7. Route-follow runs hold about 18 GiB of private memory from the start.
+8. The ETS2 truck is not drawn in chase pictures.
+
 ## Left to do
 
 1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
