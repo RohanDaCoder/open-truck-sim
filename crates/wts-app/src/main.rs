@@ -211,6 +211,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 (F::Bc7, s) => (98 + u32::from(s), true),
                 (F::Rgba8 | F::Rg16, s) => (28 + u32::from(s), false),
                 (F::Bgra8, s) => (87 + 4 * u32::from(s), false),
+                (F::Rgb9e5, _) => (67, false),
             };
             let top = t.mips.first().context("no levels")?;
             let mut h = vec![0u32; 31];

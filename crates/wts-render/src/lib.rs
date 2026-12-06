@@ -39,6 +39,7 @@ pub mod occlusion;
 pub mod overlay;
 pub mod scene;
 pub mod shared;
+pub mod sky;
 pub mod sparse;
 pub mod timing;
 pub mod view;
@@ -435,6 +436,7 @@ pub struct Renderer {
     dynamic: dynamic::Dynamic,
     movers: movers::Movers,
     mirrors: mirrors::Mirrors,
+    sky: sky::SkyState,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -468,6 +470,7 @@ fn vk_format(f: Format, srgb: bool) -> vk::Format {
         (Format::Bgra8, true) => F::B8G8R8A8_SRGB,
         (Format::Bgra8, false) => F::B8G8R8A8_UNORM,
         (Format::Rg16, _) => F::R16G16_UNORM,
+        (Format::Rgb9e5, _) => F::E5B9G9R9_UFLOAT_PACK32,
     }
 }
 
@@ -504,7 +507,7 @@ fn block(f: Format) -> (u32, u64) {
     match f {
         Format::Bc1 | Format::Bc4 => (4, 8),
         Format::Bc2 | Format::Bc3 | Format::Bc5 | Format::Bc7 => (4, 16),
-        Format::Rgba8 | Format::Bgra8 | Format::Rg16 => (1, 4),
+        Format::Rgba8 | Format::Bgra8 | Format::Rg16 | Format::Rgb9e5 => (1, 4),
 
     }
 }
@@ -755,6 +758,7 @@ impl Renderer {
             dynamic: dynamic::Dynamic::default(),
             movers: movers::Movers::default(),
             mirrors: mirrors::Mirrors::default(),
+            sky: sky::SkyState::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -2149,9 +2153,25 @@ impl Renderer {
         let ml = |i: usize| if i < vn { &vl[i] } else { &mls[i - vn] };
         let v = &self.view;
         // Flares: a quad whose texture is not on the GPU yet adds nothing.
+        let ready = |slot: u32| -> u32 {
+            if slot != NO_TEXTURE && self.tex.get(slot as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq) {
+                slot
+            } else {
+                NO_TEXTURE
+            }
+        };
         let fl = &self.flares;
-        let flare = |i: usize| fl.get(i).filter(|f| self.tex.get(f.texture as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq));
+        let flare = |i: usize| fl.get(i).filter(|f| ready(f.texture) != NO_TEXTURE);
+        let sky = &self.sky;
         Frame {
+            sky_tex: [ready(sky.tex_a), ready(sky.tex_b), ready(sky.stars_tex), sky.blend.to_bits()],
+            sky_col: [sky.sky_color[0], sky.sky_color[1], sky.sky_color[2], sky.sun_opacity],
+            sky_bot: [sky.sky_bottom[0], sky.sky_bottom[1], sky.sky_bottom[2], sky.stars_color],
+            sun_halo: [sky.sun_halo[0], sky.sun_halo[1], sky.sun_halo[2], sky.moon_halo_scale],
+            moon_dir: [sky.moon_dir.x, sky.moon_dir.y, sky.moon_dir.z, sky.night_boost],
+            moon_col: [sky.moon_color[0], sky.moon_color[1], sky.moon_color[2], 0.0],
+            moon_halo: [sky.moon_halo[0], sky.moon_halo[1], sky.moon_halo[2], 0.0],
+            starmap_col: [sky.starmap_color[0], sky.starmap_color[1], sky.starmap_color[2], 0.0],
             flare_n: [fl.len() as u32, 0, 0, 0],
             flare_pos: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| [(f.position[0] - cam.position[0]) as f32, (f.position[1] - cam.position[1]) as f32, (f.position[2] - cam.position[2]) as f32, f.texture as f32])),
             flare_rect: std::array::from_fn(|i| flare(i).map_or([0.0; 4], |f| f.rect)),
@@ -2231,6 +2251,24 @@ impl Renderer {
     /// (`NO_TEXTURE` when there is no slot left). It stays for the life of the renderer.
     pub fn flare_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
         self.tex_acquire(key, tex, None)
+    }
+
+    /// Uploads a skybox or star-map texture to the bindless array for [`Renderer::set_sky`].
+    pub fn sky_texture(&mut self, key: u64, tex: &Arc<wts_cook::texture::CookedTexture>) -> Result<u32> {
+        self.tex_acquire(key, tex, None)
+    }
+
+    /// Sets the game skybox, halo, moon, and stars state (`sky::SkyState::default()` falls back to procedural).
+    pub fn set_sky(&mut self, sky: sky::SkyState) {
+        self.sky = sky;
+    }
+
+    /// True once every queued skybox / stars texture upload has completed on the GPU.
+    pub fn sky_ready(&self) -> bool {
+        [self.sky.tex_a, self.sky.tex_b, self.sky.stars_tex]
+            .into_iter()
+            .filter(|&s| s != NO_TEXTURE)
+            .all(|s| self.tex.get(s as usize).and_then(|t| t.as_ref()).is_some_and(|t| t.seq <= self.done_seq))
     }
 
     /// Sets the map lights (street lamps) for the coming frames: at most `MAX_LAMPS`, the

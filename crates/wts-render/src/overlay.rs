@@ -409,6 +409,7 @@ impl Overlay {
             (F::Rgba8, false) | (F::Rg16, _) => vk::Format::R8G8B8A8_UNORM,
             (F::Bgra8, true) => vk::Format::B8G8R8A8_SRGB,
             (F::Bgra8, false) => vk::Format::B8G8R8A8_UNORM,
+            (F::Rgb9e5, _) => vk::Format::E5B9G9R9_UFLOAT_PACK32,
         };
         let top = t.mips.first().context("overlay texture without a level")?;
         let img = Self::texture(r, top, t.width, t.height, format, "overlay texture")?;
