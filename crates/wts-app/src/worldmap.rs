@@ -38,6 +38,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail, ensure};
 use wts_formats::texture::Format;
 use wts_formats::vfs::Vfs;
+use wts_nav::query::{Hit, RouteScratch};
 use wts_nav::{Graph, eflag, kind, link};
 
 const ATS_DIR: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -818,6 +819,12 @@ const FERRY: [u8; 3] = [110, 160, 205];
 const INK: [u8; 3] = [8, 10, 12];
 const TEXT: [u8; 3] = [236, 236, 232];
 const COUNTRY: [u8; 3] = [150, 160, 168];
+const SEA: [u8; 3] = [120, 205, 235];
+
+/// Sea links between the two games: an ATS port city and an ETS2 port city
+/// (city tokens). These are ours: neither game has them. They are drawn as
+/// great circles and the trip planner may cross on any of them.
+const SEA_LINKS: &[(&str, &str)] = &[("new_orleans", "brest"), ("galveston", "southampton"), ("port_fourcho", "reykjavik"), ("houston", "lehavre")];
 
 pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let t_all = Instant::now();
@@ -838,6 +845,8 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let ets_dir = PathBuf::from(take(&mut args, "--ets2").unwrap_or_else(|| ETS2_DIR.into()));
     let caption_at = take(&mut args, "--caption-at").map(|v| crate::floats(&v, 2, "--caption-at")).transpose()?;
     let no_caption = flag(&mut args, "--no-caption");
+    let route_arg = take(&mut args, "--route").unwrap_or_else(|| "los_angeles,berlin".into());
+    let no_route = flag(&mut args, "--no-route");
     let list = flag(&mut args, "--fit-report");
     ensure!(args.is_empty(), "worldmap: unknown arguments {args:?}");
 
@@ -894,7 +903,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     let s = (w as f32 / 7680.0).max(0.6);
 
     // Roads into coverage planes; road pixels seed the country field.
-    let mut planes: Vec<Plane> = (0..5).map(|_| Plane::new(w, h)).collect(); // local, main, highway, highway rim, ferry
+    let mut planes: Vec<Plane> = (0..8).map(|_| Plane::new(w, h)).collect(); // local, main, highway, highway rim, ferry, sea links, trip, trip rim
     let mut label = vec![0u8; w * h];
     let half = [0.5 * s, 0.75 * s, 1.25 * s];
     let mut sums = vec![[0.0f64; 3]; 256];
@@ -950,6 +959,119 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
                     *sp = [sp[0].min(q[0]), sp[1].min(q[1]), sp[2].max(q[0]), sp[3].max(q[1])];
                 }
             }
+        }
+    }
+    // Sea links that join the two games, and one trip routed across them.
+    let city = |g: &'_ Game, token: &str| -> Option<usize> { g.cities.iter().position(|c| c.token == token) };
+    let on_globe = |g: &Game, c: &City| g.fit.lat_lon(c.country, c.x, c.z);
+    let mut sea_report = String::new();
+    // Per link: the two cities, the sea distance on the globe in metres, the line in pixels.
+    let mut sea: Vec<(usize, usize, f64, Vec<[f32; 2]>)> = Vec::new();
+    for (a, b) in SEA_LINKS {
+        let (Some(ia), Some(ib)) = (city(&ats, a), city(&ets, b)) else {
+            sea_report.push_str(&format!("  sea link {a} - {b}: a port city is not on this install's map, link left out\n"));
+            continue;
+        };
+        let (ca, cb) = (&ats.cities[ia], &ets.cities[ib]);
+        let (ua, ub) = (unit(on_globe(&ats, ca)), unit(on_globe(&ets, cb)));
+        let angle = (ua[0] * ub[0] + ua[1] * ub[1] + ua[2] * ub[2]).clamp(-1.0, 1.0).acos();
+        let (pa, pb) = (to_px(places[0].place(ca.country, ca.x, ca.z)), to_px(places[1].place(cb.country, cb.x, cb.z)));
+        let steps = 120;
+        let line: Vec<[f32; 2]> = (0..=steps)
+            .map(|k| {
+                let t = f64::from(k) / f64::from(steps);
+                match layout {
+                    // The great circle between the two ports.
+                    Layout::Geo => {
+                        let (wa, wb) = (((1.0 - t) * angle).sin() / angle.sin(), (t * angle).sin() / angle.sin());
+                        let v = [ua[0] * wa + ub[0] * wb, ua[1] * wa + ub[1] * wb, ua[2] * wa + ub[2] * wb];
+                        to_px(places[0].globe(v[2].asin().to_degrees(), v[1].atan2(v[0]).to_degrees()))
+                    }
+                    Layout::Side => [pa[0] + (pb[0] - pa[0]) * t as f32, pa[1] + (pb[1] - pa[1]) * t as f32],
+                }
+            })
+            .collect();
+        for (k, pair) in line.windows(2).enumerate() {
+            if k % 3 != 2 {
+                planes[5].line(pair[0], pair[1], 0.7 * s);
+            }
+        }
+        sea_report.push_str(&format!("  sea link {} - {}: {:.0} nautical miles on the globe\n", ca.name, cb.name, angle * EARTH / 1852.0));
+        sea.push((ia, ib, angle * EARTH, line));
+    }
+    let mut trip_text: Option<String> = None;
+    if !no_route && !sea.is_empty() {
+        let (from, to) = route_arg.split_once(',').context("--route FROM,TO: an ATS city token and an ETS2 city token")?;
+        let (fi, ti) = (city(&ats, from).with_context(|| format!("--route: no ATS city {from}"))?, city(&ets, to).with_context(|| format!("--route: no ETS2 city {to}"))?);
+        let drive = |g: &Game, a: &City, b: &City, path: &mut Vec<u32>| -> Option<f64> {
+            let at = |c: &City| g.graph.nearest_with([c.x, 0.0, c.z], 0.0, eflag::MAIN);
+            let (ha, hb) = (at(a)?, at(b)?);
+            let mut scratch = RouteScratch::default();
+            // A city's place can sit on a road's middle line: try the lanes beside too.
+            let with = |h: Hit| std::iter::once(h).chain(g.graph.beside(h, 0.0).into_iter().flatten()).collect::<Vec<Hit>>();
+            for f in with(ha) {
+                for t in with(hb) {
+                    if let Some(info) = g.graph.route(f, t, &mut scratch, path) {
+                        return Some(info.length);
+                    }
+                }
+            }
+            None
+        };
+        let t_route = Instant::now();
+        let mut best: Option<(f64, f64, usize, Vec<u32>, Vec<u32>)> = None;
+        for (li, (ia, ib, sea_m, _)) in sea.iter().enumerate() {
+            let (mut pa, mut pb) = (Vec::new(), Vec::new());
+            let (Some(da), Some(db)) = (drive(&ats, &ats.cities[fi], &ats.cities[*ia], &mut pa), drive(&ets, &ets.cities[*ib], &ets.cities[ti], &mut pb)) else {
+                sea_report.push_str(&format!("  trip over {} - {}: no road route to or from a port\n", ats.cities[*ia].name, ets.cities[*ib].name));
+                continue;
+            };
+            sea_report.push_str(&format!("  trip over {} - {}: {:.1} km of ATS road, {:.0} nmi of sea, {:.1} km of ETS2 road\n", ats.cities[*ia].name, ets.cities[*ib].name, da / 1000.0, sea_m / 1852.0, db / 1000.0));
+            // Compare as real distance: game road at each game's scale plus the sea.
+            let total = da * ats.fit.den + db * ets.fit.den + sea_m;
+            if best.as_ref().is_none_or(|b| total < b.0 + b.1) {
+                best = Some((da * ats.fit.den + db * ets.fit.den, *sea_m, li, pa, pb));
+                best.as_mut().expect("just set").0 = total - sea_m;
+                trip_text = Some(format!(
+                    "ferry trip shown: {} to {}    {:.0} mi of road in ATS, {} to {} by sea ({:.0} nautical miles), {:.0} mi of road in ETS2",
+                    ats.cities[fi].name,
+                    ets.cities[ti].name,
+                    da / MILE,
+                    ats.cities[*ia].name,
+                    ets.cities[*ib].name,
+                    sea_m / 1852.0,
+                    db / MILE
+                ));
+            }
+        }
+        if let Some((_, _, li, pa, pb)) = &best {
+            for (gi, path) in [pa, pb].into_iter().enumerate() {
+                let g = games[gi];
+                for &ei in path {
+                    let e = &g.graph.edges[ei as usize];
+                    let o = g.graph.origin(e.sector);
+                    let pts = g.graph.local_points(ei);
+                    let far = if e.kind >= kind::FERRY { g.graph.successors(ei).first().map_or(e.country, |v| g.graph.edges[link::edge(*v) as usize].country) } else { e.country };
+                    let mut last: Option<[f32; 2]> = None;
+                    for (k, pt) in pts.iter().enumerate() {
+                        let country = if k + 1 == pts.len() { far } else { e.country };
+                        let q = to_px(places[gi].place(country, o[0] + f64::from(pt[0]), o[1] + f64::from(pt[2])));
+                        if let Some(a) = last {
+                            if (q[0] - a[0]).abs() + (q[1] - a[1]).abs() < 0.35 && k + 1 < pts.len() {
+                                continue;
+                            }
+                            planes[6].line(a, q, 1.7 * s);
+                            planes[7].line(a, q, 3.0 * s);
+                        }
+                        last = Some(q);
+                    }
+                }
+            }
+            for pair in sea[*li].3.windows(2) {
+                planes[6].line(pair[0], pair[1], 1.7 * s);
+                planes[7].line(pair[0], pair[1], 3.0 * s);
+            }
+            sea_report.push_str(&format!("  {}\n  trip search: {:.0} ms for {} road routes\n", trip_text.as_deref().unwrap_or(""), t_route.elapsed().as_secs_f64() * 1e3, sea.len() * 2));
         }
     }
     let t_roads = t.elapsed();
@@ -1053,7 +1175,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     // Letters.
     let t = Instant::now();
     let mut font = CpuFont::load(&ats_vfs, "/font/normal.font")?;
-    let caption = [
+    let mut caption = vec![
         "OPEN TRUCK SIM".to_string(),
         "American Truck Simulator and Euro Truck Simulator 2 on one map".to_string(),
         format!("drawn by the engine from the game files: {} road segments, {} cities", group(ats.road_items + ets.road_items), ats.cities.len() + ets.cities.len()),
@@ -1063,6 +1185,9 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             "both maps at the same in-game scale".to_string()
         },
     ];
+    if let Some(t) = &trip_text {
+        caption.push(t.clone());
+    }
     for g in games {
         for c in &g.cities {
             font.prepare(&ats_vfs, &c.name)?;
@@ -1100,12 +1225,17 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     // Roads: the road color of the game's own map, dimmer for the lower classes.
     let style = crate::ui::map::MapStyle::load(&ats_vfs);
     let road = [style.road[0], style.road[1], style.road[2]];
+    // The trip uses the color of the game's own navigation line.
+    let navigation = wts_formats::defs::units(&ats_vfs, "/def/map_data.sii").iter().find_map(|u| u.get("navigation_color").and_then(crate::ui::hex_color)).map_or([207, 12, 12], |c| [c[0], c[1], c[2]]);
     let dim = |k: f32| [(f32::from(road[0]) * k) as u8, (f32::from(road[1]) * k) as u8, (f32::from(road[2]) * k) as u8];
     img.layer(&planes[4].v, FERRY, 0.5);
     img.layer(&planes[0].v, dim(0.62), 0.85);
     img.layer(&planes[1].v, dim(0.82), 1.0);
     img.layer(&planes[3].v, INK, 0.7);
     img.layer(&planes[2].v, road, 1.0);
+    img.layer(&planes[5].v, SEA, 0.95);
+    img.layer(&planes[7].v, INK, 0.85);
+    img.layer(&planes[6].v, navigation, 1.0);
     let t_paint = t.elapsed();
 
     // Cities: dots first, then names, the largest cities first, each at the
@@ -1131,6 +1261,14 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     for d in &dots {
         img.disc(d.at[0], d.at[1], d.r + 1.3 * s, INK, 0.9);
         img.disc(d.at[0], d.at[1], d.r, TEXT, 1.0);
+    }
+    // Ports of the sea links.
+    for (_, _, _, line) in &sea {
+        for p in [line[0], line[line.len() - 1]] {
+            img.disc(p[0], p[1], 7.0 * s, INK, 0.9);
+            img.disc(p[0], p[1], 5.6 * s, SEA, 1.0);
+            img.disc(p[0], p[1], 2.6 * s, INK, 1.0);
+        }
     }
     let mut unnamed: Vec<String> = Vec::new();
     for (di, d) in dots.iter().enumerate() {
@@ -1170,8 +1308,8 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
             (None, Layout::Geo) => (((boxes[0][2] + boxes[1][0]) / 2.0 * scale + origin[0]) as f32 / w as f32, 0.66),
             (None, Layout::Side) => (((boxes[0][2] + boxes[1][0]) / 2.0 * scale + origin[0]) as f32 / w as f32, 0.9),
         };
-        let sizes = [4.6 * s, 1.5 * s, 1.25 * s, 1.25 * s];
-        let gaps = [9.0 * s, 0.0, 0.0, 0.0];
+        let sizes: Vec<f32> = (0..caption.len()).map(|i| match i { 0 => 4.6 * s, 1 => 1.5 * s, _ => 1.25 * s }).collect();
+        let gaps: Vec<f32> = (0..caption.len()).map(|i| if i == 0 { 9.0 * s } else { 0.0 }).collect();
         let mut y = fy * h as f32;
         for (i, line) in caption.iter().enumerate() {
             let tw = font.width(sizes[i], gaps[i], line) - gaps[i];
@@ -1201,6 +1339,7 @@ pub fn worldmap(mut args: Vec<String>) -> Result<()> {
     }
     unnamed.sort();
     skipped_countries.sort();
+    report.push_str(&sea_report);
     report.push_str(&format!("  city names with no free place (dot only), {}: {}\n", unnamed.len(), unnamed.join(", ")));
     report.push_str(&format!("  country or state names too wide for their roads (not written), {}: {}\n", skipped_countries.len(), skipped_countries.join(", ")));
     report.push_str(&format!(
@@ -1229,4 +1368,10 @@ fn group(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// Unit vector of a latitude and longitude in degrees.
+fn unit(ll: [f64; 2]) -> [f64; 3] {
+    let (lat, lon) = (ll[0].to_radians(), ll[1].to_radians());
+    [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
 }

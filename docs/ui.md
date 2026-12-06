@@ -199,3 +199,25 @@ Faults seen in the pictures (positions in `worldmap_geo_reddit_3840x2160.png`):
 8. Country names are in the game's native spelling and script (Ελληνική Δημοκρατία, България);
    city names likewise.
 9. No road numbers, no stock background picture, no scale bar, no graticule labels.
+
+### Sea links between the two games and a routed trip (2026-12-05)
+
+`worldmap.rs` holds four sea links of our own (neither game has them), each an ATS port city
+and an ETS2 port city: New Orleans - Brest (3,912 nautical miles on the globe), Galveston -
+Southampton (4,192), Port Fourchon - Reykjavik (3,298), Houston - Le Havre (4,271). They are
+drawn as dashed great circles (straight lines in the side layout) with a ring on each port.
+
+`--route FROM,TO` (an ATS and an ETS2 city token; default `los_angeles,berlin`; `--no-route`
+turns it off) plans a trip across them: a lane-graph route to each ATS port, one from each ETS2
+port, and the link with the least real distance (road at each game's scale plus the sea) wins.
+It is drawn in the color of the game's navigation line. Default trip: Los Angeles to Houston,
+135.7 km of game road (84 mi), Houston - Le Havre by sea, Le Havre to Berlin 62.5 km (39 mi);
+the eight road routes take 86 ms in all.
+
+This is a planner and a picture only. `ots play` cannot board these links: it loads one game's
+world, and a port is the city's place, not a harbor item.
+
+Faults: the Houston and Galveston great circles leave over land (Louisiana and Arkansas, x
+1040-1250, y 2350-2900 in the 7680 geo picture) and arrive across southern England and Brittany;
+the trip line is thin beside the roads at 3840; the caption line of the trip is the smallest
+text on the picture.
