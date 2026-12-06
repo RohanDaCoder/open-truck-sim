@@ -33,6 +33,7 @@ pub mod present;
 pub mod ctx;
 pub mod gpu_types;
 pub mod occlusion;
+pub mod overlay;
 pub mod scene;
 pub mod shared;
 pub mod timing;

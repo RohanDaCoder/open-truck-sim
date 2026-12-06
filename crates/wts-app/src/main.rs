@@ -35,6 +35,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 mod compare;
 mod fly;
 mod gputimes;
+mod hud;
 mod parity;
 mod shot;
 
