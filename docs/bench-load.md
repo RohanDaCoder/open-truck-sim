@@ -356,6 +356,27 @@ One trap: the first `ots shot` after a cook-key change fills its own texture cac
 run drew the road white (21 textures failed). The second run was right. Take comparison
 shots from a warm shot cache.
 
+### After merging main (shading parity, 2026-12-05)
+
+Main's shading parity added the effect kind, the leaves mask, `add_ambient`, specular and
+shininess to a streamed material. They all come from the parsed `.mat`, so the cooked blob
+already carries them: `material_info_of` builds the same record from the blob, and the
+leaves masks join the base textures in one grouped batch. Checked again on the merge
+(`fe868fc`), main at `5ee0513` as "before", under load, one run each unless said:
+
+- Game archive file reads while the sectors load: 5,639 on main, 0 after (two runs with the
+  sector cache warm; 5,851 grouped pack reads). A third run made 7,864 archive reads because
+  the shared sector cache had been rewritten by another session and all 14 sectors were
+  built again: the sector builder reads the archives, the material path still made none.
+- `ots shot` at the pose above, main against the merge: 0 pixels differ. Main against main
+  on the same minute: 213 pixels.
+- Streamed shot, main against the merge: 196 pixels (largest 30) and 20 pixels (largest 24)
+  in two pairs; main against main 21 pixels. One run of the merge taken on a busy minute
+  (renderer ready at 2.8 s, 491 MiB of mips on the GPU against 944) differed in 8.9 % of
+  pixels: the texture mips had not streamed in by the 1.2 s the shot is taken at.
+- `material_roundtrip`: 59,122 of 59,122 equal. `ots play --spot barstow --script --hidden`:
+  PLAY PASS, materials not in the store 0.
+
 ### Sums in this document that did not agree
 
 - **Upload 527 ms against rows of 333 + 127 = 460.** 527 is the median of each run's total
