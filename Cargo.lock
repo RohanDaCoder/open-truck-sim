@@ -3089,6 +3089,7 @@ name = "wts-app"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bcdec_rs",
  "fontdue",
  "glam 0.34.3",
  "png",
