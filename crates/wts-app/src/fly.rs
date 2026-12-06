@@ -737,6 +737,9 @@ struct Flight {
     garbage: Vec<Garbage>,
     need: Vec<SectorId>,
     worst_update_ms: f64,
+    /// Worst main-thread milliseconds of each part of `stream`: streamer update, new sectors and
+    /// sectors that left, finished chunks, plant ring. Printed by `ots play` to name a late frame.
+    pub(crate) stream_worst: [f64; 4],
     /// Small plants around the camera (see `detail_ring.rs`).
     ring: detail_ring::Ring,
 }
@@ -770,6 +773,13 @@ impl Flight {
         let t = Instant::now();
         self.streamer.update(cam, velocity, dt, &mut self.loader);
         self.worst_update_ms = self.worst_update_ms.max(t.elapsed().as_secs_f64() * 1e3);
+        let mut part = t;
+        let mut lap = |k: usize, worst: &mut [f64; 4]| {
+            let now = Instant::now();
+            worst[k] = worst[k].max((now - part).as_secs_f64() * 1e3);
+            part = now;
+        };
+        lap(0, &mut self.stream_worst);
 
         self.fresh.extend(self.loader.take_fresh());
         for id in self.fresh.drain(..) {
@@ -800,6 +810,7 @@ impl Flight {
             }
         }
 
+        lap(1, &mut self.stream_worst);
         // Chunks the jobs finished.
         if let Ok(mut list) = self.prepared.list.try_lock() {
             std::mem::swap(&mut *list, &mut self.arrived);
@@ -817,7 +828,9 @@ impl Flight {
         if stale {
             self.trash.signal.notify_one();
         }
+        lap(2, &mut self.stream_worst);
         self.detail_ring(cam)?;
+        lap(3, &mut self.stream_worst);
         Ok(())
     }
 
@@ -1035,6 +1048,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        stream_worst: [0.0; 4],
         ring: detail_ring::Ring::new(),
     };
 
