@@ -163,6 +163,7 @@ Keyboard                         Gamepad
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
 --traffic  AI cars and trucks on the lanes near the truck, and lit traffic lights (docs/traffic.md).
+           --traffic-park S (with --script): the truck stops in its lane at second S and stays; the run fails if no queue forms behind it or a vehicle drives into it.
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
 --route-follow   with --script: plans a route to another city (--to CITY, else the nearest one at least
            12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
@@ -853,6 +854,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let overlap = !flag(&mut args, "--no-overlap"); // threads hook: off = wait for the GPU before the dashboard and present, as before
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
+    let traffic_park: Option<f64> = take(&mut args, "--traffic-park").map(|s| s.parse()).transpose().context("--traffic-park")?; // traffic hook: the scripted truck parks in its lane from this second on
     let with_trailer = flag(&mut args, "--trailer");
     crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
     let cargo_kg: f32 = take(&mut args, "--cargo-kg").map(|s| s.parse()).transpose().context("--cargo-kg")?.unwrap_or(0.0);
@@ -1210,7 +1212,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
-    let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script)?) } else { None }; // traffic hook 3 of 7
+    let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
@@ -1336,7 +1338,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             view_mode = if view_mode == View::Chase { View::Interior } else { View::Chase };
         }
         if script {
-            controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0);
+            controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)); // traffic hook: parked
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
         if cab.as_ref().is_some_and(|c| c.test_view) {
@@ -1467,7 +1469,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
         if let Some(t) = traffic.as_mut() {
-            t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed); // traffic hook 4 of 7
+            t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7
         }
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
@@ -1704,7 +1706,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if off_lane > 3.0 {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
         }
-        if moved < 100.0 {
+        if moved < 100.0 && traffic_park.is_none() {
             failures.push(format!("the truck moved only {moved:.0} m"));
         }
         if route_follow {

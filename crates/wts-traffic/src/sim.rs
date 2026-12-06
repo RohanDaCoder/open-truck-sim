@@ -28,7 +28,7 @@ use crate::signals::{Lamp, SignalSet};
 /// Size of the vehicle pool.
 pub const MAX_VEHICLES: usize = 32;
 /// Planned edges kept ahead of each vehicle.
-const PATH: usize = 6;
+const PATH: usize = 8;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
 const CANDIDATES: usize = 4096;
@@ -53,8 +53,17 @@ pub const SPAWN_FAR: f64 = 450.0;
 /// During the first seconds the roads are filled closer in.
 const FILL_NEAR: f64 = 40.0;
 const FILL_SECONDS: f64 = 2.0;
-/// Half width of the corridor in which the player counts as ahead, meters.
-const CORRIDOR: f32 = 2.2;
+/// Room kept between a vehicle's side and the player's vehicle, meters: a lane
+/// whose centre line passes closer than half the vehicle's width plus this is blocked.
+const SIDE_ROOM: f32 = 0.3;
+/// Half the distance between the two points of its path a body is laid through, meters.
+const AXLE: f32 = 1.4;
+/// The body is checked against the player's this far ahead along its lane, meters.
+const SWEEP: f32 = 30.0;
+/// Obstacle code of pool slot 0; slot `j` is `CAR + j`. Lower codes: 2 signal, 3 stop rule, 4 lane end, 5 player.
+const CAR: u8 = 100;
+/// The player counts as parked after standing this long, seconds (contact checks).
+const PARKED: f32 = 2.0;
 /// A vehicle that has not moved for this long is taken out, seconds.
 const STUCK: f32 = 150.0;
 
@@ -64,6 +73,8 @@ pub struct Kind {
     /// Origin to front bumper and to rear bumper, meters.
     pub front: f32,
     pub back: f32,
+    /// Half the body width, meters.
+    pub half_width: f32,
     pub truck: bool,
     /// `max_speed` of the vehicle's definition, m/s.
     pub max_speed: f32,
@@ -74,13 +85,81 @@ pub struct Kind {
 /// The player's vehicle, as traffic sees it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Player {
+    /// The tractor's origin (spawn and despawn distances are taken from it).
+    pub position: [f64; 3],
+    pub speed: f32,
+    /// The tractor first, then the trailer if there is one (coupled or left standing).
+    pub parts: [Part; 2],
+    pub count: u8,
+}
+
+/// One rigid body of the player's vehicle as a rectangle on the ground.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Part {
     pub position: [f64; 3],
     /// Unit vector, horizontal.
     pub forward: [f32; 2],
-    pub speed: f32,
-    /// Origin to front bumper and to the rear end (trailer included), meters.
+    /// Origin to the front end and to the rear end, meters.
     pub front: f32,
     pub back: f32,
+    pub half_width: f32,
+}
+
+impl Part {
+    /// Distance along the centre line `pts` at which it enters this rectangle
+    /// widened by `widen` on both sides: where a body that wide following the
+    /// line first touches. `None` if the line stays clear.
+    fn enters(&self, widen: f32, pts: &[LanePoint]) -> Option<f32> {
+        let f = self.forward;
+        let half = self.half_width + widen;
+        let local = |p: &LanePoint| {
+            let d = [(p.position[0] - self.position[0]) as f32, (p.position[2] - self.position[2]) as f32];
+            [d[0] * f[0] + d[1] * f[1], d[1] * f[0] - d[0] * f[1]]
+        };
+        for w in pts.windows(2) {
+            // Not a road on another level (a bridge over the player).
+            if (w[0].position[1] - self.position[1]).abs() > 4.0 {
+                continue;
+            }
+            let (a, b) = (local(&w[0]), local(&w[1]));
+            let (mut t0, mut t1) = (0.0f32, 1.0f32);
+            let mut hit = true;
+            for (k, (lo, hi)) in [(-self.back, self.front), (-half, half)].into_iter().enumerate() {
+                let d = b[k] - a[k];
+                if d.abs() < 1e-6 {
+                    hit &= a[k] >= lo && a[k] <= hi;
+                } else {
+                    let (x, y) = ((lo - a[k]) / d, (hi - a[k]) / d);
+                    t0 = t0.max(x.min(y));
+                    t1 = t1.min(x.max(y));
+                }
+            }
+            if hit && t0 <= t1 {
+                return Some(w[0].distance + t0 * (w[1].distance - w[0].distance));
+            }
+        }
+        None
+    }
+
+    /// Whether this rectangle and another one overlap (separating axes).
+    fn overlaps(&self, other: &Part) -> bool {
+        let corners = |p: &Part| {
+            let (f, r) = (p.forward, [-p.forward[1], p.forward[0]]);
+            [(p.front, p.half_width), (p.front, -p.half_width), (-p.back, p.half_width), (-p.back, -p.half_width)].map(|(u, v)| [(p.position[0] - self.position[0]) as f32 + f[0] * u + r[0] * v, (p.position[2] - self.position[2]) as f32 + f[1] * u + r[1] * v])
+        };
+        let (a, b) = (corners(self), corners(other));
+        for axis in [self.forward, [-self.forward[1], self.forward[0]], other.forward, [-other.forward[1], other.forward[0]]] {
+            let span = |c: &[[f32; 2]; 4]| c.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                let d = p[0] * axis[0] + p[1] * axis[1];
+                (lo.min(d), hi.max(d))
+            });
+            let ((a0, a1), (b0, b1)) = (span(&a), span(&b));
+            if a1 < b0 || b1 < a0 {
+                return false;
+            }
+        }
+        (self.position[1] - other.position[1]).abs() < 4.0
+    }
 }
 
 /// Where a pool slot's vehicle is.
@@ -95,6 +174,11 @@ pub struct Pose {
     pub speed: f32,
     /// Standing or slowing for a red or yellow signal.
     pub held: bool,
+    /// Standing behind the player's vehicle.
+    pub queued: bool,
+    /// The lane it is on and the distance along it.
+    pub edge: u32,
+    pub s: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -116,11 +200,14 @@ struct Car {
     stop_served: u32,
     still: f32,
     held: bool,
+    queued: bool,
+    /// The lane it came from (`NONE` right after it appeared).
+    prev_edge: u32,
     position: [f64; 3],
     forward: [f32; 3],
 }
 
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
+const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,6 +224,17 @@ pub struct Stats {
     pub peak_at_red: u32,
     /// Vehicle-steps spent held by the player ahead.
     pub behind_player: u64,
+    /// Vehicles standing behind the player right now, and the most at once.
+    pub queued: u32,
+    pub peak_queued: u32,
+    /// Smallest room between a vehicle's front and the parked player's vehicle along its lane, meters.
+    pub min_player_gap: f32,
+    /// Times a vehicle's rectangle came to overlap the player's: all of them,
+    /// and those where the player had been standing (the vehicle drove into it).
+    pub touches: u64,
+    pub drove_into_player: u64,
+    /// Where the last of those happened.
+    pub drove_into_at: [f64; 3],
     pub stop_rules_served: u64,
     /// Smallest bumper gap between two vehicles of one lane chain, meters.
     pub min_gap: f32,
@@ -159,6 +257,10 @@ pub struct Sim {
     stop_time: f32,
     stop_speed: f32,
     ahead: [LanePoint; AHEAD_POINTS],
+    /// Seconds the player has been standing.
+    player_still: f32,
+    /// Bit per pool slot: its rectangle overlaps the player's now.
+    touching: u32,
     pub stats: Stats,
 }
 
@@ -204,6 +306,37 @@ fn at(g: &Graph, edge: u32, s: f32) -> ([f64; 3], [f32; 3]) {
     ([o[0] + f64::from(last.0[0]), f64::from(last.0[1]), o[1] + f64::from(last.0[2])], last.1)
 }
 
+/// Whether the last `meters` of a chain of lanes run straight: no piece turned
+/// more than 2.5 degrees from the last one. `chain` is in driving order and
+/// may start with `NONE` (lane not known); what is known is judged.
+fn straight_end(g: &Graph, chain: &[u32], meters: f32) -> bool {
+    let mut last: Option<[f32; 2]> = None;
+    let mut left = meters;
+    for &edge in chain.iter().rev() {
+        if edge == NONE {
+            break;
+        }
+        let pts = g.local_points(edge);
+        for w in pts.windows(2).rev() {
+            let d = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+            let len = d[0].hypot(d[1]);
+            if len < 0.05 {
+                continue;
+            }
+            let d = [d[0] / len, d[1] / len];
+            let l = *last.get_or_insert(d);
+            if (d[0] * l[1] - d[1] * l[0]).abs() > 0.044 || d[0] * l[0] + d[1] * l[1] < 0.0 {
+                return false;
+            }
+            left -= len;
+            if left <= 0.0 {
+                return true;
+            }
+        }
+    }
+    true
+}
+
 /// Acceleration of the Intelligent Driver Model toward one obstacle.
 fn idm(v: f32, v0: f32, accel: f32, gap: f32, lead_speed: f32, standstill: f32) -> f32 {
     let free = 1.0 - (v / v0.max(0.1)).powi(4);
@@ -220,7 +353,7 @@ impl Sim {
         let stop_rule = graph.names.iter().position(|n| n == "stop").map_or(u16::MAX, |i| i as u16);
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], stats: Stats { min_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -298,7 +431,11 @@ impl Sim {
             let kph = if self.kinds[slot].truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { 13.9 };
             let seed = self.random() | 1;
-            self.cars[slot] = Car { alive: true, edge, s, speed: limit.min(self.kinds[slot].max_speed) * 0.7, rng: seed, limit, position, forward, ..NO_CAR };
+            // Never faster than comfortable braking stops it 15 m short of the player or of
+            // the nearest vehicle (it may stand at the end of a queue on this lane).
+            let nearest = self.cars.iter().filter(|c| c.alive).map(|c| (c.position[0] - position[0]).hypot(c.position[2] - position[2])).fold(to_player, f64::min);
+            let speed = (limit.min(self.kinds[slot].max_speed) * 0.7).min((2.0 * BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, position, forward, ..NO_CAR };
             self.stats.spawned += 1;
         }
     }
@@ -336,9 +473,10 @@ impl Sim {
         let graph = self.graph.clone();
         let g = &*graph;
         let (mut at_red, mut alive) = (0u32, 0u32);
-        // Three points along the player's vehicle, front to rear.
-        let fwd = [f64::from(player.forward[0]), f64::from(player.forward[1])];
-        let body = [f64::from(player.front), f64::from(player.front - player.back) * 0.5, -f64::from(player.back)].map(|a| [player.position[0] + fwd[0] * a, player.position[1], player.position[2] + fwd[1] * a]);
+        let parts = &player.parts[..player.count as usize];
+        self.player_still = if player.speed.abs() < 0.3 { self.player_still + dt } else { 0.0 };
+        let parked = self.player_still >= PARKED;
+        let mut queued = 0u32;
         for i in 0..MAX_VEHICLES {
             if !self.cars[i].alive {
                 continue;
@@ -368,8 +506,27 @@ impl Sim {
                     }
                 }
             };
+            // The lane ahead as points (bends, the player in the way, where it runs straight).
+            let path = car.path;
+            let path_len = car.path_len as usize;
+            let mut taken = 0usize;
+            let mut next = |_: &Graph, _: u32| {
+                taken += 1;
+                (taken <= path_len).then(|| path[taken - 1])
+            };
+            let n = g.ahead(car.edge, car.s, reach, &mut next, &mut self.ahead);
+            let pts = &self.ahead[..n];
+            let body = kind_i.front + kind_i.back;
+            // The lane it came from, the one it is on and the planned ones, in driving order.
+            let mut chain = [NONE; PATH + 2];
+            chain[0] = car.prev_edge;
+            chain[1] = car.edge;
+            chain[2..2 + path_len].copy_from_slice(&path[..path_len]);
             let mut start = -car.s;
             let mut prev_edge = NONE;
+            // Where the lanes of the prefab being crossed start, nearest first: stop points to choose from.
+            let mut run = [0.0f32; PATH + 1];
+            let mut run_len = 0usize;
             for k in 0..=car.path_len as usize {
                 let edge = if k == 0 { car.edge } else { car.path[k - 1] };
                 let ed = &g.edges[edge as usize];
@@ -386,25 +543,49 @@ impl Sim {
                         if d > 0.0 || (d == 0.0 && j < i) {
                             let gap = d - kj.back - kind_i.front;
                             self.stats.min_gap = self.stats.min_gap.min(gap);
-                            consider(gap, other.speed, GAP, 1, &mut obstacles);
+                            consider(gap, other.speed, GAP, CAR + j as u8, &mut obstacles);
                         }
                     } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge {
                         // Merging into a lane of this path from another lane: whoever is nearer goes first.
                         let theirs = g.edges[other.edge as usize].length - other.s;
                         if theirs < start || (theirs == start && j < i) {
-                            consider(start - theirs - kj.back - kind_i.front, other.speed, GAP, 1, &mut obstacles);
+                            consider(start - theirs - kj.back - kind_i.front, other.speed, GAP, CAR + j as u8, &mut obstacles);
                         }
                     }
                 }
+                let same_prefab = prev_edge != NONE && ed.kind == kind::PREFAB && {
+                    let p = &g.edges[prev_edge as usize];
+                    p.item == ed.item && p.kind == kind::PREFAB
+                };
+                if !same_prefab {
+                    run_len = 0;
+                }
+                run[run_len] = start;
+                run_len += 1;
                 if k > 0 {
-                    let from_same = prev_edge != NONE && {
-                        let p = &g.edges[prev_edge as usize];
-                        p.item == ed.item && p.semaphore == ed.semaphore && p.kind == kind::PREFAB
-                    };
+                    let from_same = same_prefab && g.edges[prev_edge as usize].semaphore == ed.semaphore;
                     if ed.kind == kind::PREFAB && ed.semaphore >= 0 && !from_same {
                         if let Some(sig) = signals.find(g.items[ed.item as usize].uid, ed.semaphore) {
-                            let room = start - kind_i.front - STOP_MARGIN;
-                            let stop = match signals.lamp(sig, self.time) {
+                            // The stop point is where the guarded lane starts. Where the lane bends
+                            // just before it (a lane that fans out inside the junction), the vehicle
+                            // stops one lane piece earlier, at the last start it can stand straight
+                            // behind. A vehicle already past that point has entered the junction
+                            // and drives on.
+                            let mut at_stop = start;
+                            let mut entered = false;
+                            for (nth, &b) in run[..run_len].iter().rev().enumerate() {
+                                if nth > 0 && b - kind_i.front - STOP_MARGIN < -1.5 {
+                                    entered = true;
+                                    break;
+                                }
+                                at_stop = b;
+                                // Lane `k - nth` of the path starts at `b`; the lanes before it end there.
+                                if straight_end(g, &chain[..k + 1 - nth], body + STOP_MARGIN) {
+                                    break;
+                                }
+                            }
+                            let room = at_stop - kind_i.front - STOP_MARGIN;
+                            let stop = !entered && match signals.lamp(sig, self.time) {
                                 Lamp::Green => false,
                                 Lamp::Red | Lamp::RedYellow => true,
                                 // Yellow: stop if comfortable braking still does it.
@@ -435,16 +616,7 @@ impl Sim {
                 consider(start - kind_i.front, 0.0, 0.3, 4, &mut obstacles);
             }
 
-            // ---- the lane ahead as points: the player in the way, and bends
-            let path = car.path;
-            let path_len = car.path_len as usize;
-            let mut k = 0usize;
-            let mut next = |_: &Graph, _: u32| {
-                k += 1;
-                (k <= path_len).then(|| path[k - 1])
-            };
-            let n = g.ahead(car.edge, car.s, reach, &mut next, &mut self.ahead);
-            let pts = &self.ahead[..n];
+            // ---- bends, and the player in the way
             let mut bend_speed = f32::INFINITY;
             for w in pts.windows(3) {
                 let a = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
@@ -463,27 +635,48 @@ impl Sim {
                 }
             }
             desired = desired.min(bend_speed).max(1.0);
-            let own_y = car.position[1];
-            for b in &body {
-                if (b[1] - own_y).abs() > 4.0 {
+            // The player's tractor and trailer: rectangles that block the lane where its
+            // centre line passes closer than this vehicle's half width plus some room.
+            for part in parts {
+                let away = (part.position[0] - car.position[0]).hypot(part.position[2] - car.position[2]) as f32;
+                if away > reach + part.front.max(part.back) + 5.0 {
                     continue;
                 }
-                for w in pts.windows(2) {
-                    let d = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
-                    let q = [(b[0] - w[0].position[0]) as f32, (b[2] - w[0].position[2]) as f32];
-                    let dd = d[0] * d[0] + d[1] * d[1];
-                    if dd <= 0.0 {
-                        continue;
+                // Near the player the body is laid along the lane every 1.5 m: in a bend its
+                // corners swing wider than the centre line shows.
+                let mut swept = f32::INFINITY;
+                if away < SWEEP + part.front.max(part.back) + 5.0 {
+                    let mut own = Part { position: car.position, forward: [0.0, -1.0], front: kind_i.front + 0.2, back: kind_i.back, half_width: kind_i.half_width + 0.2 };
+                    let mut d = 1.5f32;
+                    'sweep: for w in pts.windows(2) {
+                        let v = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
+                        let len = v[0].hypot(v[1]);
+                        if len < 0.05 {
+                            continue;
+                        }
+                        own.forward = [v[0] / len, v[1] / len];
+                        while d <= w[1].distance {
+                            if d > SWEEP {
+                                break 'sweep;
+                            }
+                            let t = f64::from((d - w[0].distance) / (w[1].distance - w[0].distance).max(1e-3));
+                            own.position = [0, 1, 2].map(|k| w[0].position[k] + (w[1].position[k] - w[0].position[k]) * t);
+                            if own.overlaps(part) {
+                                // Free up to the sample before this one.
+                                swept = d - 1.5 + kind_i.front;
+                                break 'sweep;
+                            }
+                            d += 1.5;
+                        }
                     }
-                    let t = (q[0] * d[0] + q[1] * d[1]) / dd;
-                    if !(0.0..=1.0).contains(&t) {
-                        continue;
-                    }
-                    let side = (q[0] * d[1] - q[1] * d[0]).abs() / dd.sqrt();
-                    let along = w[0].distance + t * (w[1].distance - w[0].distance);
-                    if side < CORRIDOR && along > 0.0 {
-                        let closing = player.speed * (player.forward[0] * car.forward[0] + player.forward[1] * car.forward[2]);
-                        consider(along - kind_i.front - 1.0, closing.max(0.0), GAP, 5, &mut obstacles);
+                }
+                let along = part.enters(kind_i.half_width + SIDE_ROOM, pts).unwrap_or(f32::INFINITY).min(swept);
+                if along.is_finite() {
+                    let gap = along - kind_i.front;
+                    let with = player.speed * (part.forward[0] * car.forward[0] + part.forward[1] * car.forward[2]);
+                    consider(gap, with.max(0.0), GAP, 5, &mut obstacles);
+                    if parked {
+                        self.stats.min_player_gap = self.stats.min_player_gap.min(gap);
                     }
                 }
             }
@@ -508,7 +701,8 @@ impl Sim {
             }
             if speed < 0.5 && nearest.0 < 6.0 {
                 holds_red = nearest.1 == 2;
-                by_player = nearest.1 == 5;
+                // Behind the player, or behind a vehicle that stands behind the player.
+                by_player = nearest.1 == 5 || (nearest.1 >= CAR && self.cars[(nearest.1 - CAR) as usize].queued);
             }
             let _ = stop_ahead;
 
@@ -527,6 +721,7 @@ impl Sim {
                     break;
                 }
                 c.s -= g.edges[c.edge as usize].length;
+                c.prev_edge = c.edge;
                 c.edge = c.path[0];
                 c.path.copy_within(1.., 0);
                 c.path[PATH - 1] = NONE;
@@ -536,6 +731,7 @@ impl Sim {
             let ended = gone || (c.dead_end && c.path_len == 0 && g.edges[c.edge as usize].length - c.s - kind_i.front < 3.0 && speed < 0.5);
             if far || ended || c.still > STUCK {
                 c.alive = false;
+                self.touching &= !(1 << i);
                 if far {
                     self.stats.despawned_far += 1;
                 } else if ended {
@@ -546,14 +742,41 @@ impl Sim {
                 continue;
             }
             (c.position, c.forward) = at(g, c.edge, c.s);
+            // The body lies along the line through two points of its path, as one on two axles does,
+            // not along the lane's direction at one point.
+            let lead = if c.s + AXLE <= g.edges[c.edge as usize].length { Some(at(g, c.edge, c.s + AXLE).0) } else if c.path_len > 0 { Some(at(g, c.path[0], c.s + AXLE - g.edges[c.edge as usize].length).0) } else { None };
+            let tail = if c.s >= AXLE { Some(at(g, c.edge, c.s - AXLE).0) } else if c.prev_edge != NONE { Some(at(g, c.prev_edge, (g.edges[c.prev_edge as usize].length + c.s - AXLE).max(0.0)).0) } else { None };
+            if let (Some(a), Some(b)) = (tail, lead) {
+                let d = [(b[0] - a[0]) as f32, (b[1] - a[1]) as f32, (b[2] - a[2]) as f32];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len > AXLE {
+                    c.forward = d.map(|x| x / len);
+                }
+            }
             c.held = holds_red;
+            c.queued = by_player;
             alive += 1;
             at_red += u32::from(holds_red);
+            queued += u32::from(by_player);
             self.stats.behind_player += u64::from(by_player);
+            // Contact with the player: this vehicle's rectangle against the tractor's and the trailer's.
+            let flat = c.forward[0].hypot(c.forward[2]).max(1e-6);
+            let own = Part { position: c.position, forward: [c.forward[0] / flat, c.forward[2] / flat], front: kind_i.front, back: kind_i.back, half_width: kind_i.half_width };
+            let touches = parts.iter().any(|p| own.overlaps(p));
+            if touches && self.touching & (1 << i) == 0 {
+                self.stats.touches += 1;
+                if parked {
+                    self.stats.drove_into_player += 1;
+                    self.stats.drove_into_at = c.position;
+                }
+            }
+            self.touching = self.touching & !(1 << i) | u32::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held };
+            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, queued: c.alive && c.queued, edge: c.edge, s: c.s };
         }
+        self.stats.queued = queued;
+        self.stats.peak_queued = self.stats.peak_queued.max(queued);
         self.time += f64::from(dt);
         self.stats.steps += 1;
         self.stats.alive = alive;
@@ -566,6 +789,46 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line() -> Vec<LanePoint> {
+        (0..=10).map(|k| LanePoint { position: [0.0, 0.0, -10.0 * f64::from(k)], edge: 0, distance: 10.0 * k as f32 }).collect()
+    }
+
+    fn part(x: f64, z: f64, forward: [f32; 2]) -> Part {
+        Part { position: [x, 0.0, z], forward, front: 2.0, back: 6.0, half_width: 1.3 }
+    }
+
+    #[test]
+    fn a_lane_enters_the_player_at_its_rear_end() {
+        let pts = line();
+        // Standing in the lane, looking along it: the rear end is 6 m behind the origin.
+        let along = part(0.0, -50.0, [0.0, -1.0]).enters(1.2, &pts).unwrap();
+        assert!((along - 44.0).abs() < 1e-3, "{along}");
+        // Half in the lane: still in the way of a body 1.2 m to each side.
+        assert!(part(2.0, -50.0, [0.0, -1.0]).enters(1.2, &pts).is_some());
+        // In the next lane, 3.5 m over: clear.
+        assert!(part(3.5, -50.0, [0.0, -1.0]).enters(1.2, &pts).is_none());
+        // Across the lane: entered at its side, 1.3 m plus the widening before its axis.
+        let across = part(0.0, -50.0, [1.0, 0.0]).enters(1.2, &pts).unwrap();
+        assert!((across - 47.5).abs() < 1e-3, "{across}");
+        // On a bridge 6 m above: clear.
+        let mut high = part(0.0, -50.0, [0.0, -1.0]);
+        high.position[1] = 6.0;
+        assert!(high.enters(1.2, &pts).is_none());
+    }
+
+    #[test]
+    fn rectangles_overlap_only_when_they_touch() {
+        let a = part(0.0, 0.0, [0.0, -1.0]);
+        assert!(a.overlaps(&part(0.0, 7.9, [0.0, -1.0])));
+        assert!(!a.overlaps(&part(0.0, 8.1, [0.0, -1.0])));
+        assert!(!a.overlaps(&part(2.7, 0.0, [0.0, -1.0])));
+        assert!(a.overlaps(&part(2.5, 0.0, [0.0, -1.0])));
+        // Turned 45 degrees beside it: the corner reaches over although the origins are 3.2 m apart.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(a.overlaps(&part(3.2, 2.0, [-s, -s])));
+        assert!(!a.overlaps(&part(6.0, 2.0, [-s, -s])));
+    }
 
     #[test]
     fn free_road_reaches_the_limit_and_holds_it() {
