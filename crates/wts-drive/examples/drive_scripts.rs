@@ -121,8 +121,8 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     let mut last_speed = 0.0;
     let mut tick = 0u64;
     let mut in_neutral = false;
-    // Stock shows a steering command as its input three frames after the bridge sets it (the
-    // `steer_step` recording): ours gets it as late.
+    // Stock shows a steering command as its input after the bridge sets it (the `steer_step`
+    // recording): ours gets it one tick late, which fits that recording best.
     let mut steer_line = [0.0f32; 3];
     loop {
         let t = tick as f64 * dt;
