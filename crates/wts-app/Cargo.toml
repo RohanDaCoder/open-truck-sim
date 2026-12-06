@@ -25,5 +25,6 @@ wts-bench = { path = "../wts-bench" }
 wts-bus = { path = "../wts-bus" }
 wts-drive = { path = "../wts-drive" }
 wts-nav = { path = "../wts-nav" }
+wts-audio = { path = "../wts-audio" }
 wts-input = { path = "../wts-input" }
 winit = "0.30.13"

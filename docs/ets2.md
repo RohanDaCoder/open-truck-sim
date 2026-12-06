@@ -157,14 +157,16 @@ A seventh shot (Athens) was taken and not judged.
 | Bright green strips beside roads and on medians | Road templates and edges use `ter_trans_placeholder.tobj`, a stand-in the game swaps for the texture of the terrain next to the road. No code does the swap. | No. ATS has 128 such materials; ETS2 has 486 on 3,762 models (France, Germany, Italy, Baltic and Black Sea variants), so it shows on most roads. | Open. Needs a texture override per road side through world, stream and render. `plaintex users --path placeholder` lists them. |
 | Checkerboard terrain | Painted terrain takes one material per cell (`terrain::cell_materials`) with no blend between corners | No | Open; shows wherever the painting uses contrasting brushes, as in Iceland |
 | White slabs and plain roofs | Likely: layered effects (`eut2.dif.spec.mult.dif.spec.iamod...`, `...amod...`) draw their base layer only; at Reykjavik those effects carry 2,050 of 6,828 draws. Not proven per slab. | No | Open |
-| Water flat cyan or absent | No water shading; some water areas are not built | No | Open |
-| Sky through the ground | Terrain pieces missing or not joined (terrain profiles and prefab ground) | No | Open |
+| Water flat cyan or absent | No water shading. The geometry is built: water is ordinary road, terrain and patch ground with a water material (see "Water" below). | No | Open, shading only |
+| Sky through the ground | Three causes, see "World-building pass" below: prefab node ground with no corner model was never built (fixed); backdrop areas the map leaves open; holes with no cause found yet | No | Partly fixed |
 | Black trees | Leaf materials drawn without their lighting | No | Open |
 | Cold `ots shot` reports failed textures | Two threads cooking one path shared a temp file name | No | Fixed (`wts-cook/src/cache.rs`) |
 | Three R8 ground textures draw gray | Single-channel texture shown as-is | Not checked on ATS | Open |
 | Fallback ground texture | `FALLBACK_GROUND` in `wts-world/src/build.rs` is an ATS path that ETS2 does not have | Yes | Open, small |
 | `shoulder_space_*` of road looks | Never read | No | Open |
-| Stockholm grass sheet, Istanbul tiled sheet, Berlin spikes, Reykjavik slab | Not found | Unknown | Open |
+| Stockholm grass sheet | Terrain and road items 9 to 12 m above the yard (`profile25`, 67 m of ground; a road at 12.2 m). Rail portals stand at its edge, so it reads as a real lid over the tracks. Not a proven fault. | Unknown | Needs a game picture |
+| Reykjavik slab | Likely the curve item `2000o` (294 m long, at -73040, -98961). The strip model is drawn as placed. Not proven wrong. | Unknown | Needs a game picture |
+| Istanbul tiled sheet, Berlin spikes | Not found | Unknown | Open |
 
 Effects: the ETS2 cache has 488 material effects and the ATS cache 421. 159 effects (1,036
 materials) are in ETS2 only, most of them vehicle effects because the ETS2 cook includes
@@ -172,6 +174,151 @@ materials) are in ETS2 only, most of them vehicle effects because the ETS2 cook 
 `eut2.dif.shadow.tg0` (18), `eut2.dif.flat` (8), `eut2.dif.weight.dif.tg0` (6),
 `eut2.unlit.tex` (5). The renderer treats every effect as a base texture, so none of these
 fails; none is drawn as the game draws it.
+
+## World-building pass (2026-12-05)
+
+The six shots were taken again from fixed poses, since the first set's poses were not kept. All
+use `ots shot --game <ETS2> --map europe --look 0,25 --radius 900` at 1920x1080:
+
+| City | `--at` |
+|---|---|
+| Berlin | `11228.7,160,-9750` |
+| London | `-39546.9,240,-11300` |
+| Roma | `6261,120,49800` |
+| Stockholm | `24794.6,140,-47650` |
+| Istanbul | `75753,140,47900` |
+| Reykjavik | `-73021,125,-98650` |
+
+Positions below are pixels in these pictures, so they differ from the list above.
+
+### Causes, ranked by how much of the picture they spoil
+
+| # | Cause | Where it shows | ATS group in `parity-set.md` | State |
+|---|---|---|---|---|
+| 1 | Prefab node ground with no corner model was never built. ETS2 forks, exits and fuel stations carry up to 250 m of ground on a node (`dlc_it_24` 250 m, `dlc_it_148` 143 m, `dlc_it_31` 130 m) and no corner model. The builder only made ground where a corner model exists. | Roma: the holes beside the interchange ramps and all around the fuel station. London: holes beside the junctions. | Sky through the ground | Fixed, commit b170a81 |
+| 2 | Backdrop areas the map leaves open. The Reykjavik center holds models scaled to 0.6 and 0.8 and cut planes, with no ground item under them (`ots probe cover` returns nothing there). Shots from 120 to 240 m up look into places the road never shows. | Reykjavik center; Berlin bottom left and bottom center; Roma left edge and bottom right corner | None: the ATS spots are at road height | Not a fault in world building. Judge ETS2 from road height. |
+| 3 | Holes with ground items nearby and no cause found. | Roma around the mall (x 190-960, y 540-900) and inside the interchange (x 780-1000, y 330-400); London between lots (small, across the picture) | Sky through the ground | Unknown |
+| 4 | Terrain-transition placeholder texture is drawn as is. | Roma fuel station (x 1040-1530, y 490-780); London, Istanbul, Reykjavik road edges | Green road-edge strips | Cause known. Needs a texture override per road side through world, stream and render, so it is outside this pass. |
+| 5 | One material per painted cell, no blend. | Reykjavik hillside (x 1150-1900, y 330-900); Roma top right (x 1380-1900, y 240-330) | Wrong ground patches | Cause known. The blend is shading work. |
+| 6 | Water material drawn as a flat base color. | Berlin river and canal; Istanbul sea, left; Reykjavik, left | Bridge spot | Cause known, shading. Geometry is built. |
+| 7 | Building and leaf materials: white slabs, pink roofs, black or navy tree walls. | Berlin slabs (x 300-530, y 440-620 and others); London viaduct roof (x 0-500, y 410-760) and black fences; Roma hedge bands (x 880-1290, y 190-270); Stockholm tree blocks (x 800-1350, y 420-470) | Vegetation and building groups | Shading. Passed to the parity worker. |
+| 8 | Single items: Stockholm lid, Reykjavik strip, Istanbul tiled band (x 320-1000, y 260-340), Berlin billboard tree (x 1380-1430, y 560-630). | One place each | None | See the table above |
+
+Things checked and ruled out:
+- The pre-907 single-curve layout is never built. Every curve probed in the six ETS2 areas is
+  the multi layout, which is built, so this is not a cause here.
+- No map item type holds water.
+
+Not built by any code yet, found while reading the builder: road `railings`,
+`center_material`, road-side `models` and `shoulder_space`; Buildings `height_offsets`,
+`stretch_coef` and `look`; Hookup, Mover, AnimatedModel and Hinge items. Railings are the
+likely cause of the ATS "broken barriers and fences" group. None was started in this pass.
+
+### The fix
+
+`rw_catalog::ppd` now returns each node's terrain points per model variant (header counts at
+0x18 and 0x1c, tables at 0x44, 0x48 and 0x4c; layout from ConverterPIX `prefab.h` and the PIP
+"TerrainPoints" section of SCS Blender Tools). `wts-world/src/sidewalk.rs::outline_ground`
+builds the grid: one row per outline point, columns stepping away from the prefab by the
+terrain profile's widths. Two facts were measured on stock data, not taken from a source:
+
+- The stored grid always has `size_y` = outline points - 1 and `size_x` = the profile's column
+  count (Roma: 10 points and 130 m give 12x9; 26 points and 143 m give 12x25).
+- The stored point normal is the surface's up vector. The ground runs along the outline's
+  tangent crossed with it. The first version read the normal as the outward direction, sent
+  every strip toward world +X and covered the Roma fuel station lot.
+
+Nodes that do have a corner model keep the old path. Their grids (12x1, 2x4) do not match the
+prefab's own outline.
+
+### ATS scores before and after
+
+`ots parity --ours-only` on the twelve spots, game pictures reused. Before is commit ff8cefa.
+
+| Spot | dE all before | dE all after | Cells that moved |
+|---|---|---|---|
+| `barstow` | 22.6 | 22.6 | none |
+| `desert_i15` | 18.9 | 18.9 | none |
+| `forest` | 19.6 | 19.6 | none |
+| `grade` | 15.7 | 15.7 | none |
+| `bridge` | 23.1 | 23.1 | none |
+| `tunnel` | 23.5 | 23.5 | none |
+| `interchange` | 19.0 | 19.0 | none |
+| `rest` | 25.6 | 25.6 | none |
+| `yard` | 24.4 | 24.4 | buildings 15.7 to 15.8 |
+| `farmland` | 47.3 | 47.3 | vegetation 20.0 to 19.9, stops -1.80 to -1.81 |
+| `main_street` | 41.4 | 41.4 | none |
+| `long_view` | 16.1 | 16.1 | db +0.4 to +0.5 |
+| **mean of 12** | 24.8 | 24.8 | sky 20.4, road 17.6, terrain 16.7, vegetation 19.1, buildings 15.7 in both |
+
+The fix does not move the ATS pictures. `ots play --spot barstow --script --hidden` prints
+PLAY PASS after the merge with main.
+
+### After-pictures: what is still wrong
+
+**Roma**
+- Sky holes around the mall (x 190-960, y 540-900), left edge (x 0-250, y 400-560), inside the
+  interchange (x 780-1000, y 330-400) and bottom right corner (x 1500-1750, y 980-1080).
+- Bright green around the fuel station (x 1040-1530, y 490-780).
+- Dark ground steps where pieces meet at different heights (x 1100-1500, y 370-520).
+- Navy hedge bands (x 880-1290, y 190-270); checkerboard ground (x 1380-1900, y 240-330).
+- Black glass front on the mall (x 640-830, y 730-840).
+
+**London**
+- Small sky holes between lots across the picture, largest at x 180-560, y 620-720 and
+  x 1310-1420, y 440-640.
+- Pink speckled viaduct roof (x 0-500, y 410-760).
+- Black fence runs (x 640-1000, y 960-990 and x 310-490, y 840-960).
+- Bare trees with no leaves, bottom center and right.
+- Bright green edge on the warehouse lot (x 1080-1370, y 490-620).
+
+**Berlin**
+- Sky-colored areas at the bottom left (x 130-700, y 700-1080) and bottom right
+  (x 1300-1900, y 620-1080).
+- Flat pale cyan water in the canal and river.
+- White slabs with no windows (x 300-530, y 440-620; x 690-760, y 780-960; x 1590-1760,
+  y 510-630).
+- A flat tree picture standing alone (x 1380-1430, y 560-630).
+- Flat cream roofs, bottom right (x 1030-1340, y 700-880).
+
+**Stockholm** (unchanged by the fix)
+- Grass sheet over the rail yard (x 580-1500, y 450-800), sky color in the portals under it.
+- Black tree blocks at its far edge (x 800-1350, y 420-470).
+- Sky patches on the industrial ground (x 0-560, y 290-640).
+- Tree cards standing in a line on the right (x 1460-1780, y 360-540).
+
+**Istanbul**
+- Brown tiled band over the far blocks (x 320-1000, y 260-340).
+- Sky holes behind the tree line (x 650-880, y 520-600) and right of the railway
+  (x 1690-1920, y 540-760).
+- Flat pale cyan sea, left (x 0-520, y 400-1080).
+- Pink patch inside the curved block (x 440-540, y 580-670).
+- Far apartment rows stand as flat fronts (x 0-1900, y 330-500).
+
+**Reykjavik**
+- Sky color fills the center (x 560-1700, y 380-1080); models stand in it with nothing under
+  them. Cause 2.
+- Checkerboard hillside (x 1150-1900, y 330-900).
+- Long thin strip across the center (x 900-1230, y 420-1050).
+- White slabs, left and center; gray mountain with pale squares (x 800-1480, y 130-300).
+- Pale cyan sheets on the left (x 0-640, y 230-420).
+
+### Water
+
+No map item type holds water. Water is ordinary ground: the terrain of road and terrain items
+and bezier patches, painted with a water material token (`water_02_rsc`, `water_05_rxc`,
+`water_01_rxc` and others) whose material uses a water effect. `wts_formats::material`
+already classes these as `MaterialClass::Water`. The surface is flat because the author placed
+the items flat at water level.
+
+So the geometry is already built by the terrain path, and nothing was added. The renderer
+needs:
+1. A water effect for `MaterialClass::Water` draws: the material's own colors and wave
+   textures, a reflection of the sky, and a fade toward the horizon color.
+2. Blending and depth: drawn after opaque ground, no depth write, so shore ground under the
+   sheet shows at shallow angles.
+3. No cell-material checkerboard on water quads: a water cell next to a ground cell needs the
+   same corner blend as cause 5.
 
 ## The 909 uncompressed textures
 
@@ -209,10 +356,13 @@ change belongs with that. zstd 19 was not measured.
 ## Left to do
 
 1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
-2. Second layers of the layered building effects; water; terrain holes. Shared with ATS.
+2. Second layers of the layered building effects; water shading; the terrain holes with no
+   cause yet (Roma mall, London lots). Shared with ATS.
 3. Normal mapping, then the RG16 direction check.
 4. ETS2 fallback ground path.
 5. A stock ETS2 picture at one spot to compare against, as Barstow is for ATS. None exists.
+   Take it at road height: the fly-over poses look into backdrop areas the map leaves open,
+   and the Stockholm lid and Reykjavik strip cannot be judged without it.
 6. Cook timing on a quiet PC.
 
 Tools: `cargo run --release -p wts-cook --example plaintex` (`list`, `routes`, `users`) and

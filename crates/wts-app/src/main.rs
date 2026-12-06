@@ -2,7 +2,9 @@
 //!
 //! ```text
 //! ots probe cities                 every City item of the map, with its position
-//! ots probe near X Z R             item counts and prefabs within R metres
+//! ots probe near X Z R             items, prefabs and their node ground within R metres
+//! ots probe cover X Z              roads, terrain, patches and prefab nodes whose ground should reach a point
+//! ots probe ppd PATH|TOKEN         a prefab descriptor's ground outlines and semaphores
 //! ots probe ls DIR | cat PATH      the game's virtual file system
 //! ots probe model PATH.pmd        parts, variants, looks, materials and locators of one model
 //! ots probe extract PATH OUT       copy one game file out (for local test homes only)
@@ -236,12 +238,22 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                                 println!("  node {i} at {:.1} {:.1} {:.1} | corner [{corner}] | ground {ground:.1} m {quads}", np[0], np[1], np[2]);
                             }
                         }
+                        // The descriptor's ground outlines (points per variant) of each of its nodes.
+                        if let Some(u) = defs.prefabs.get(&pf.head.model.to_string())
+                            && let Some(desc) = u.get("prefab_desc").and_then(|ppd| vfs.read(ppd).ok()).and_then(|b| wts_formats::ppd::parse(&b).ok())
+                        {
+                            let variants = u.get("model_desc").and_then(|pmd| wts_formats::model::Model::load(&vfs, pmd).ok()).map_or(String::new(), |m| m.desc.variants.iter().map(|t| wts_formats::token_text(*t)).collect::<Vec<_>>().join(" "));
+                            println!("  model variants: {variants}");
+                            for (k, n) in desc.nodes.iter().enumerate() {
+                                println!("  ppd node {k} at {:.1} {:.1} {:.1} dir {:.2} {:.2}: outline points per variant {:?}", n.position[0], n.position[1], n.position[2], n.direction[0], n.direction[2], n.terrain_points.iter().map(Vec::len).collect::<Vec<_>>());
+                            }
+                        }
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
                     }
                     ItemData::Model(m) => println!("model {} look {} variant {} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
                     ItemData::Terrain(t) => {
-                        println!("terrain at {:.1} {:.1} {:.1} len {:.1} seed {} spheres {}", p[0], p[1], p[2], t.length, t.random_seed, t.vegetation_spheres.len());
+                        println!("terrain at {:.1} {:.1} {:.1} len {:.1} seed {} spheres {} flags {:#x}", p[0], p[1], p[2], t.length, t.random_seed, t.vegetation_spheres.len(), item.header.flags);
                         for (name, s, q) in [("right", &t.right, &t.right_terrain), ("left", &t.left, &t.left_terrain)] {
                             let mut vals = q.quads.clone();
                             vals.sort_unstable();
@@ -253,12 +265,116 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         }
                     }
                     ItemData::City(city) => println!("city {} at {:.1} {:.1} {:.1}", city.city, p[0], p[1], p[2]),
-                    _ => {}
+                    ItemData::Buildings(b) => {
+                        let end = loaded.node_pos(b.node_uids[1]).unwrap_or(p);
+                        println!("buildings {} look {} at {:.1} {:.1} {:.1} to {:.1} {:.1} {:.1} len {:.1} stretch {} heights {:?}", b.scheme, b.look, p[0], p[1], p[2], end[0], end[1], end[2], b.length, b.stretch_coef, b.height_offsets);
+                    }
+                    ItemData::BezierPatch(b) => {
+                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                        for c in &b.control_points {
+                            for (k, v) in [c.x, c.y, c.z].into_iter().enumerate() {
+                                lo[k] = lo[k].min(v);
+                                hi[k] = hi[k].max(v);
+                            }
+                        }
+                        let mut vals = b.terrain.quads.clone();
+                        vals.sort_unstable();
+                        vals.dedup();
+                        println!("patch at {:.1} {:.1} {:.1} box {lo:.0?}..{hi:.0?} tess {}x{} mats {:?} grid {}x{} distinct {vals:x?} flags {:#x}", p[0], p[1], p[2], b.x_tessellation, b.z_tessellation, b.terrain.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), b.terrain.size_x, b.terrain.size_y, item.header.flags);
+                    }
+                    ItemData::Curve(c) => match &**c {
+                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags)).collect::<Vec<_>>().join(" | ")),
+                        wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
+                    },
+                    ItemData::Road(r) => println!("road {} at {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x} material {}", r.road_look, p[0], p[1], p[2], r.length, r.road_flags, item.header.flags, r.road_material),
+                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
             println!("{counts:?}");
             for (m, (n, p)) in prefabs {
                 println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+            }
+        }
+        "cover" => {
+            // Which road or terrain item's side ground should reach a point: every
+            // item whose curve passes the point within its side's terrain size.
+            let v: Vec<f64> = args.iter().take(2).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("cover X Z")?;
+            let [x, z] = v[..] else { bail!("cover X Z") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let r = 4500.0;
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            // Closest point of the curve: (t, signed distance to the right, height there).
+            let closest = |a: &wts_formats::map::Node, b: &wts_formats::map::Node| {
+                let mut best = (0.0, f64::MAX, 0.0);
+                for i in 0..=200 {
+                    let t = f64::from(i) / 200.0;
+                    let (p, d) = wts_world::build::hermite(a, b, t);
+                    let dist = (p.x - x).hypot(p.z - z);
+                    if dist < f64::abs(best.1) {
+                        let f = glam::DVec2::new(d.x, d.z).normalize_or_zero();
+                        let lat = (x - p.x) * -f.y + (z - p.z) * f.x;
+                        best = (t, if lat < 0.0 { -dist } else { dist }, p.y);
+                    }
+                }
+                best
+            };
+            for item in &loaded.items {
+                let quad = |q: &wts_formats::map::common::QuadInfo| {
+                    let mut vals = q.quads.clone();
+                    vals.sort_unstable();
+                    vals.dedup();
+                    format!("mats {:?} grid {}x{} values {} distinct {:x?} moved {}", q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.size_x, q.size_y, q.quads.len(), &vals[..vals.len().min(8)], q.offsets.len())
+                };
+                match &item.data {
+                    ItemData::Road(road) => {
+                        let (Some(a), Some(b)) = (loaded.node(road.node0_uid), loaded.node(road.node1_uid)) else { continue };
+                        let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) else { continue };
+                        let (t, lat, y) = closest(a, b);
+                        let (side, s, prof, coef) = if lat >= 0.0 { ("right", &d.right, road.right_profile, road.right_profile_coef) } else { ("left", &d.left, road.left_profile, road.left_profile_coef) };
+                        if t > 0.0 && t < 1.0 && lat.abs() <= s.terrain_size.to_f64() + 30.0 {
+                            let pa = node_position(a);
+                            println!("road {:016x} look {} from {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, road height {y:.1} | terrain {:.1} m profile {prof} x{coef} {}", item.header.uid, road.road_look, pa[0], pa[1], pa[2], road.length, road.road_flags, item.header.flags, lat.abs(), s.terrain_size.to_f64(), quad(&s.terrain));
+                        }
+                    }
+                    ItemData::Terrain(ter) => {
+                        let (Some(a), Some(b)) = (loaded.node(ter.node0_uid), loaded.node(ter.node1_uid)) else { continue };
+                        let (t, lat, y) = closest(a, b);
+                        let (side, s, q) = if lat >= 0.0 { ("right", &ter.right, &ter.right_terrain) } else { ("left", &ter.left, &ter.left_terrain) };
+                        if t > 0.0 && t < 1.0 && lat.abs() <= s.terrain_size.to_f64() + 30.0 {
+                            let pa = node_position(a);
+                            println!("terrain {:016x} from {:.1} {:.1} {:.1} len {:.1} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, height {y:.1} | terrain {:.1} m profile {} x{} {}", item.header.uid, pa[0], pa[1], pa[2], ter.length, item.header.flags, lat.abs(), s.terrain_size.to_f64(), s.profile, s.profile_coef, quad(q));
+                        }
+                    }
+                    ItemData::BezierPatch(bp) => {
+                        let Some(n) = loaded.node(bp.node_uid) else { continue };
+                        let o = node_position(n);
+                        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                        let q = n.rotation;
+                        let rot = glam::DQuat::from_xyzw(q[1].into(), q[2].into(), q[3].into(), q[0].into()).normalize();
+                        for cp in &bp.control_points {
+                            let w = rot * glam::DVec3::new(cp.x.into(), cp.y.into(), cp.z.into());
+                            lo = [lo[0].min(o[0] + w.x), lo[1].min(o[2] + w.z)];
+                            hi = [hi[0].max(o[0] + w.x), hi[1].max(o[2] + w.z)];
+                        }
+                        if x >= lo[0] && x <= hi[0] && z >= lo[1] && z <= hi[1] {
+                            println!("patch {:016x} at {:.1} {:.1} {:.1} item flags {:#x} tess {}x{} {}", item.header.uid, o[0], o[1], o[2], item.header.flags, bp.x_tessellation, bp.z_tessellation, quad(&bp.terrain));
+                        }
+                    }
+                    ItemData::Prefab(pf) => {
+                        let Some(wts_formats::map::files::DataPayload::Prefab(d)) = loaded.data.get(&item.header.uid) else { continue };
+                        for (i, u) in pf.head.node_uids.iter().enumerate() {
+                            let Some(np) = loaded.node_pos(*u) else { continue };
+                            let size = d.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
+                            if size > 0.0 && (np[0] - x).hypot(np[2] - z) <= size + 60.0 {
+                                println!("prefab {:016x} {} node {i} at {:.1} {:.1} {:.1} ({:.1} m away) item flags {:#x} | ground {size:.1} m {}", item.header.uid, pf.head.model, np[0], np[1], np[2], (np[0] - x).hypot(np[2] - z), item.header.flags, d.quads.get(i).map_or(String::new(), quad));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         "roads" => {
@@ -321,9 +437,26 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         "ppd" => {
             // Raw semaphore records of a prefab descriptor: 84 bytes each, as hex words and floats.
             let vfs = Vfs::open(&c.game)?;
-            let b = vfs.read(args.first().context("ppd PATH")?)?;
+            // PATH may also be a prefab token (`dlc_it_148`), looked up in the definitions.
+            let arg = args.first().context("ppd PATH|TOKEN")?;
+            let path = if arg.contains('/') { arg.clone() } else {
+                let defs = wts_formats::defs::WorldDefs::load(&vfs);
+                let p = defs.prefabs.get(arg).and_then(|u| u.get("prefab_desc")).with_context(|| format!("no prefab {arg}"))?.to_string();
+                println!("{p}");
+                p
+            };
+            let b = vfs.read(&path)?;
             let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
             let (count, at) = (u(0x10) as usize, u(0x3c) as usize);
+            // Ground outlines: every node's points (position, normal) per variant.
+            if let Ok(desc) = wts_formats::ppd::parse(&b) {
+                for (k, n) in desc.nodes.iter().enumerate() {
+                    println!("node {k} at {:.2} {:.2} {:.2} dir {:.2} {:.2} {:.2}", n.position[0], n.position[1], n.position[2], n.direction[0], n.direction[1], n.direction[2]);
+                    for (v, list) in n.terrain_points.iter().enumerate() {
+                        println!("  variant {v}: {}", list.iter().map(|p| format!("({:.1} {:.1} {:.1} n {:.2} {:.2} {:.2})", p.position[0], p.position[1], p.position[2], p.normal[0], p.normal[1], p.normal[2])).collect::<Vec<_>>().join(" "));
+                    }
+                }
+            }
             println!("{count} semaphores at {at:#x}");
             for i in 0..count {
                 let o = at + i * 84;
