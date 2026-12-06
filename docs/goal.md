@@ -162,3 +162,16 @@ public:
 - follow `~/.claude/policies/public-releases.md`.
 
 Named Open Truck Sim on 2026-12-05 (owner's pick). Earlier names: "World Truck Sim" (too close to SCS's registered WORLD OF TRUCKS mark) and, for a few hours on 2026-12-05, "Haulwright". License: GNU GPL version 3 with a mod-API exception (owner 2026-12-05: forks must stay open so their work can be merged back; no noncommercial rule). Repo name `open-truck-sim`. Crates, the `wts` binary and this folder keep their old names. Legal notes are kept out of the repo, in the `notes` folder of `A:/dev/wts-re`.
+
+## One test map for both engines (owner 2026-12-06)
+
+Performance and parity are tested on one small map that loads in the real game and in `ots`,
+so one load covers every case and the same drive can be repeated quickly.
+
+- Built by our own Rust tool from the player's install at test time, by copying pieces of the
+  stock maps: dense city blocks, open desert, forest, a truck stop, an interchange, steep grades,
+  ground changes, signs, traffic lights, a company yard. Nothing from it is committed (clean room).
+- One fixed loop road joins the pieces, with AI traffic, so a scripted drive passes all of them.
+- The real game loads it as a local mod through `rw-runner`; `ots` loads it with `--map`.
+- It becomes the standard route for frame-time pairs, the stock comparison and hitch checks.
+  City and census spots stay as the check that the test map is not hiding a case.
