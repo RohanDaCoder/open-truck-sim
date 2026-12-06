@@ -23,3 +23,6 @@ xxhash-rust = { workspace = true }
 serde_json = { workspace = true }
 # For the curve files of the `drive_scripts` example.
 flate2 = { workspace = true }
+# For the `reverse_test` example (the scripted driver of `wts-freight`).
+glam = { workspace = true }
+wts-freight = { path = "../wts-freight" }

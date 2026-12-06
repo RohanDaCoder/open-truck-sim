@@ -8,7 +8,7 @@ uncoupled. There are no menus, no money that carries over and no time limit yet.
 Code: `crates/wts-freight` (data, offers, route line, parking check; no window, no GPU),
 `crates/wts-app/src/freight.rs` (the two commands and the scripted driver),
 `crates/wts-app/src/ui/route.rs` (the line on the maps and the advisor row). `play.rs` holds
-seven hooks marked `freight hook`.
+eight hooks marked `freight hook`.
 
 ## What is read from the install
 
@@ -134,3 +134,24 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 - No parked trailers are drawn in yards; the job's trailer is the only one.
 - No damage, no fuel cost, no deadline, no experience, no bank account.
 - `ots jobs` and `--job` share one seed; there is no clock that renews offers.
+
+## Pass 2
+
+- Trailer files come from the install: the definition's four-part name gives
+  `trailer_owned/<brand>.<series>/configurations/<chain>/<bodyset>.sii`; the chassis is the file
+  in `<family>/chassis/` whose `trailer_mass` and axle count match and whose name shares the most
+  with the chain key. `trailer_for` prefers a drawable single trailer fitting the cargo's body
+  types. Job 9 now runs on a flatbed. A chassis with only `wheel_d_*` locators (dropdeck) does not
+  load ("0 wheel locators"); those offers still fall back to the dry van.
+- Direction of a place: an unloading node is the trailer's tail end and the nose points the way
+  the node faces (the SellGoods and Eddy's top views show the node 0.4 to 2 m from the wall,
+  facing away). Parked means the tail is within 1.5 m beside, 3.0 m short and 1.5 m past the node,
+  nose within 15 degrees of the facing. A trailer pulled in nose first is refused.
+- Backing: `wts-freight::backing`, a kinematic law (turn, align, reverse, recover, hold) checked
+  by `crates/wts-drive/examples/reverse_test.rs` in five physics scenarios.
+- Route line: corners over 8 degrees are rounded; the line is extended to the node; it is hidden
+  on arrival (no stub on the mini-map); the world-map mark touches the line's end.
+- Route-drawing tests in wts-app (`ui::route`) run and pass.
+- Results: job 9 (American Lines) delivers, backed in, PLAY PASS. Job 33 seed 3 (to SellGoods)
+  and job 37 seed 2 (Elegrid) do not: the script stands against yard objects near the start and
+  gives up. Obstacles are only detected as a stall (then Recover); there is no sensing.

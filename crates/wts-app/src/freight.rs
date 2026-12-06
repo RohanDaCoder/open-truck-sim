@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
 use wts_drive::{TrailerChoice, TrailerSpec, TrailerState, TruckSpec, TruckState};
 use wts_formats::vfs::Vfs;
+use wts_freight::backing::{Backing, Input as BackInput, Params as BackParams};
 use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
@@ -189,10 +190,18 @@ enum Leg {
     Road,
     /// The route's last metres, slowly, to its very end.
     End,
-    /// Along the unloading place's axis into it: 1.0 the way the place
-    /// points (pulled through from behind), -1.0 against it (nose in).
-    Park(f64),
+    /// Turn round, line up on the place's axis and back the trailer's tail onto
+    /// its node (`wts_freight::backing`).
+    Back,
     Stop,
+}
+
+/// The game files of the trailer a job's cargo is on, owned so the job can hand out a `TrailerChoice`.
+#[derive(Clone)]
+struct TrailerFiles {
+    chassis: String,
+    definition: String,
+    body: String,
 }
 
 pub(super) struct Job {
@@ -209,8 +218,17 @@ pub(super) struct Job {
     aim: Option<Spot>,
     dest_at: [f64; 3],
     to: Hit,
-    /// Z of the middle of the trailer's body in the trailer's own frame.
-    center_z: f32,
+    /// Z of the trailer's rear end in the trailer's own frame (the tail goes on a place's node).
+    tail_z: f32,
+    files: Option<TrailerFiles>,
+    backing: Option<Backing>,
+    /// Seconds of the last frame.
+    dt: f64,
+    /// The trailer's tail (x, z) and nose direction, as of this frame.
+    tail: [f64; 2],
+    nose: [f64; 2],
+    /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
+    yard_m: f64,
     scale: f64,
     metric: bool,
     avg_kph: f64,
@@ -253,13 +271,29 @@ impl Job {
         let (scale, metric) = map_units(&c.map);
         let o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
         let summary = offer_line(&l, &o, metric);
-        if !o.drawn {
-            println!("job: {} is not built yet: the 53 ft dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
-        }
+        // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
+        let wanted = l.defs.assets[o.trailer].as_ref().filter(|_| o.drawn).map(|a| TrailerFiles { chassis: a.chassis.clone(), definition: a.definition.clone(), body: a.body.clone() });
+        let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() }) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                println!("job: the files of {} did not load ({e:#})", l.defs.trailers[o.trailer].name);
+                None
+            }
+        });
+        let (trailer, files) = match own {
+            Some(t) => {
+                println!("job: trailer {}: frame {}, body {}", l.defs.trailers[o.trailer].name, wanted.as_ref().map_or("", |f| &f.chassis), wanted.as_ref().map_or("", |f| &f.body));
+                (t, wanted)
+            }
+            None => {
+                println!("job: {} is not built yet: the 53 ft dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
+                (TrailerSpec::load(vfs, &TrailerChoice::default()).context("the stock dry van trailer")?, None)
+            }
+        };
         let (source, dest) = (&l.sites[o.source], &l.sites[o.dest]);
         let pickup = o.pickup.map(|i| source.spots[i]).with_context(|| format!("{} in {} has no pick-up place on the map", source.company, source.city))?;
-        let trailer = TrailerSpec::load(vfs, &TrailerChoice::default()).context("the stock dry van trailer")?;
         let center_z = (trailer.body_min[2] + trailer.body_max[2]) * 0.5;
+        let tail_z = trailer.body_max[2];
         // The middle of the trailer's body on the place's node; the truck's origin follows from the kingpin and the fifth wheel.
         let ahead = f64::from(center_z - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + pickup.heading[0] * ahead, pickup.position[1], pickup.position[2] + pickup.heading[1] * ahead], pickup.heading);
@@ -293,7 +327,13 @@ impl Job {
             unload,
             aim,
             to: o.to,
-            center_z,
+            tail_z,
+            files,
+            backing: None,
+            dt: 0.016,
+            tail: [0.0; 2],
+            nose: [0.0, -1.0],
+            yard_m: 0.0,
             scale,
             metric,
             avg_kph: l.defs.economy.avg_speed_kph.max(1.0),
@@ -332,6 +372,11 @@ impl Job {
                 None => wts_freight::route::search_from(&graph, position, to, &mut scratch),
             }
         }));
+    }
+
+    /// The files of the trailer the job's cargo is on, when the engine can draw it (else the dry van is used).
+    pub fn trailer_choice(&self) -> Option<TrailerChoice<'_>> {
+        self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() })
     }
 
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
@@ -396,8 +441,8 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            let t = (s.position[0] - spot.position[0]) * spot.heading[0] + (s.position[2] - spot.position[2]) * spot.heading[1];
-                            Leg::Park(if t < 0.0 { 1.0 } else { -1.0 })
+                            self.backing = Some(Backing::new([spot.position[0], spot.position[2]], spot.axis(), BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }));
+                            Leg::Back
                         }
                         None => Leg::Stop,
                     };
@@ -405,22 +450,16 @@ impl Job {
                 }
                 line.at(self.tracker.along + 8.0).map(|t| pursue(t, 2.5))
             }
-            Leg::Park(way) => {
-                let spot = self.aim?;
-                let rel = [s.position[0] - spot.position[0], s.position[2] - spot.position[2]];
-                // Metres the truck is past the node, counted the way it drives in, and beside the axis.
-                let t = way * (rel[0] * spot.heading[0] + rel[1] * spot.heading[1]);
-                let side = (rel[0] * -spot.heading[1] + rel[1] * spot.heading[0]).abs();
-                // Aim further up the axis the further beside it the truck is: a gentle swing the trailer can follow.
-                let along = way * (t + (2.5 * side).clamp(9.0, 25.0));
-                let short = |f: Fit| f64::from(f.along) * way;
-                let near = self.fit.is_some_and(|f| short(f) > -6.0);
-                let c = pursue([spot.position[0] + spot.heading[0] * along, spot.position[2] + spot.heading[1] * along], if near { 1.2 } else { 2.5 });
-                if self.fit.is_some_and(|f| short(f) >= -0.5) {
-                    self.leg = Leg::Stop;
-                    return Some(stand);
+            Leg::Back => {
+                let b = self.backing.as_mut()?;
+                let c = b.step(&BackInput { truck: [s.position[0], s.position[2]], heading: forward_xz(s.orientation), speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
+                if let Some(l) = b.log.take() {
+                    println!("job: {l}");
                 }
-                Some(c)
+                if b.done() {
+                    self.leg = Leg::Stop;
+                }
+                Some(Controls { steer: c.steer, throttle: c.throttle, brake: c.brake, gear_up: c.gear_up, gear_down: c.gear_down, ..Controls::default() })
             }
             Leg::Stop => Some(stand),
         }
@@ -429,6 +468,7 @@ impl Job {
     /// Once a frame, after the truck's and the trailer's states are known.
     /// Returns the name of a picture the scripted run wants of this frame.
     pub fn frame(&mut self, jobs: &Jobs, truck: &TruckState, trailer: &TrailerState, coupled: bool, time_s: f64, dt: f64) -> Option<&'static str> {
+        self.dt = dt;
         // ---- a finished search
         if self.pending.as_ref().is_some_and(Handle::is_done) {
             match self.pending.take().and_then(Handle::join) {
@@ -444,8 +484,12 @@ impl Job {
                         route.expanded
                     );
                     let Route { path, line, .. } = route;
+                    // The maps' line runs on from the last lane to the unloading place, where the mark is.
+                    let node = [self.dest_at[0] as f32, self.dest_at[2] as f32];
+                    let shown_line = Arc::new(line.with_end(node));
+                    self.yard_m = shown_line.length() - line.length();
                     let line = Arc::new(line);
-                    shown::set(Some(line.clone()), [self.dest_at[0], self.dest_at[2]]);
+                    shown::set(Some(shown_line), [self.dest_at[0], self.dest_at[2]]);
                     (self.line, self.new_path, self.tracker, self.off_route_s) = (Some(line), Some(path), Tracker::default(), 0.0);
                 }
                 None => {
@@ -471,7 +515,9 @@ impl Job {
         let mut search_again = false;
         if let Some(line) = self.line.as_deref() {
             self.tracker.update(line, truck.position[0], truck.position[2]);
-            let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
+            // On the road: what is left of the line and the yard leg; in the yard: the straight way to the place.
+            let left_m = if self.stage == Stage::Driving { self.tracker.remaining(line) + self.yard_m } else { (truck.position[0] - self.dest_at[0]).hypot(truck.position[2] - self.dest_at[2]) };
+            let left_km = left_m * self.scale / 1000.0;
             let (distance, unit) = if self.metric { (left_km, "km") } else { (left_km / 1.609_344, "mi") };
             shown::progress(self.tracker.segment, left_km / self.avg_kph, distance, unit, &self.dest_name);
             let off = self.stage == Stage::Driving && self.tracker.off > OFF_ROUTE_M && (!self.script || self.leg == Leg::Road);
@@ -496,9 +542,10 @@ impl Job {
         self.fit = None;
         if trailer.wheel_count > 0 {
             let f = forward_xz(trailer.orientation);
-            let z = f64::from(self.center_z);
-            let center = [trailer.position[0] - f[0] * z, trailer.position[2] - f[1] * z];
-            self.fit = self.unload.iter().map(|s| Fit::of(s, center, f)).min_by(|a, b| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
+            let z = f64::from(self.tail_z);
+            let tail = [trailer.position[0] - f[0] * z, trailer.position[2] - f[1] * z];
+            (self.tail, self.nose) = (tail, f);
+            self.fit = self.unload.iter().map(|s| Fit::of(s, tail, f)).min_by(|a, b| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
         }
         let was = self.stage;
         self.stage = step(was, to_place, self.fit, coupled, truck.speed, &TOLERANCE);
@@ -507,11 +554,13 @@ impl Job {
             match self.stage {
                 Stage::Arrived if was == Stage::Driving => {
                     println!("job: arrived at {} after {:.0} m ({time_s:.0} s)", self.dest_name, self.driven_m);
+                    shown::hide_line(); // in the yard the lanes behind the truck are no longer the way; the mark stays
                     crate::hud::notice_fmt(format_args!("{}: park the trailer in the unloading place", self.dest_name));
                 }
                 Stage::Arrived => println!("job: the trailer left the unloading place before it was uncoupled"),
                 Stage::Parked => {
                     println!("job: parked in the unloading place: {:.2} m beside its axis, {:.2} m along it, {:.1} degrees off its direction (allowed {:.1} m, {:.1} m, {:.0} degrees)", fit.side, fit.along, fit.yaw_deg, TOLERANCE.side_m, TOLERANCE.along_m, TOLERANCE.yaw_deg);
+                    shown::hide_line(); // the lanes behind the truck are no longer the way
                     crate::hud::notice("Parked: uncouple the trailer (H)");
                     self.parked_s = Some(time_s);
                 }

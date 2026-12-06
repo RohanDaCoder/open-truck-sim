@@ -94,7 +94,7 @@ mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
 pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
 #[path = "freight.rs"]
-pub(crate) mod freight; // freight hook 1 of 7 (freight.rs, docs/jobs.md): the cargo job behind --job N
+pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the cargo job behind --job N
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 
@@ -860,7 +860,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let script = flag(&mut args, "--script");
     let route_follow = flag(&mut args, "--route-follow");
     let city_arg = take(&mut args, "--city");
-    let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 7: --job N [--seed S]; --city then names whose offers
+    let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
     // For tests: what F2 does, every so many seconds of a scripted run.
@@ -1247,7 +1247,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         })
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
-    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading)).transpose()? {
+    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()); // freight hook 8 of 8: the trailer the job's cargo is on
+    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref()).or_else(|e| match job_trailer {
+        Some(_) => {
+            println!("job: the job's trailer did not load ({e:#}); the dry van stands in");
+            trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, None)
+        }
+        None => Err(e),
+    })).transpose()? {
         Some((mut draw, hitch)) => {
             let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
             draw.moved_to(first as usize);
@@ -1395,7 +1402,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if script {
             controls = match job.as_mut().and_then(|j| j.drive(&graph, &last, &mut autopilot)) {
-                Some(c) => c, // freight hook 4 of 7: the scripted job drives yard, road, yard
+                Some(c) => c, // freight hook 4 of 8: the scripted job drives yard, road, yard
                 None => autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)), // traffic hook: parked
             };
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
@@ -1476,7 +1483,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 waits += u64::from(b.reset.is_none() && settle.is_none());
             }
             // Trailer hook: T, and the scripted run's uncouple and couple once it stands (3 s and 1.5 s before the end).
-            b.hitch |= std::mem::take(&mut app.hitch) || (script && job.is_none() && trailer_watch.due(time_s, seconds)) || job.as_mut().is_some_and(|j| j.take_hitch()); // freight hook 5 of 7: the scripted job uncouples once parked
+            b.hitch |= std::mem::take(&mut app.hitch) || (script && job.is_none() && trailer_watch.due(time_s, seconds)) || job.as_mut().is_some_and(|j| j.take_hitch()); // freight hook 5 of 8: the scripted job uncouples once parked
             (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
         };
         sim.wake.notify_one();
@@ -1782,7 +1789,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
     }
     if let Some(j) = &job {
-        j.report(&mut failures); // freight hook 7 of 7: the job's line of the summary
+        j.report(&mut failures); // freight hook 7 of 8: the job's line of the summary
     }
     if script {
         if up.y < 0.95 {

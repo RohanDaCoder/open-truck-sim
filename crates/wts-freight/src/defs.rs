@@ -19,6 +19,8 @@ use wts_formats::defs::{definitions, units};
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 
+use crate::assets::TrailerAssets;
+
 /// One `cargo_data` unit.
 #[derive(Clone, Debug)]
 pub struct Cargo {
@@ -37,6 +39,8 @@ pub struct Cargo {
 pub struct TrailerDef {
     /// The unit's name after `trailer_def.` (`scs.box.single_53.dryvan`).
     pub name: String,
+    /// The definition file name inside `/def/vehicle/trailer_defs/` (a DLC adds a part).
+    pub file: String,
     pub body_type: String,
     pub chain_type: String,
     pub volume: f32,
@@ -44,6 +48,8 @@ pub struct TrailerDef {
     pub body_mass: f32,
     pub gross_limit: f32,
     pub axles: u32,
+    /// `length`, metres.
+    pub length: f32,
 }
 
 /// One company: its `company_permanent` unit and the cargo files in its folder.
@@ -78,6 +84,8 @@ pub struct Defs {
     pub cargoes: BTreeMap<String, Cargo>,
     /// Sorted by name.
     pub trailers: Vec<TrailerDef>,
+    /// The files the engine loads to draw each trailer, parallel to `trailers`; none where the data names no frame or body.
+    pub assets: Vec<Option<TrailerAssets>>,
     pub companies: BTreeMap<String, Company>,
     pub economy: Economy,
 }
@@ -103,6 +111,7 @@ impl Defs {
         for f in files.iter().filter(|f| f.ends_with(".sii")) {
             for u in units(vfs, &format!("/def/vehicle/trailer_defs/{f}")).into_iter().filter(|u| u.kind == "trailer_def") {
                 trailers.push(TrailerDef {
+                    file: f.clone(),
                     name: u.name.strip_prefix("trailer_def.").unwrap_or(&u.name).to_string(),
                     body_type: u.get("body_type").map(word).unwrap_or_default(),
                     chain_type: u.get("chain_type").map(word).unwrap_or_default(),
@@ -111,6 +120,7 @@ impl Defs {
                     body_mass: number(&u, "body_mass"),
                     gross_limit: number(&u, "gross_trailer_weight_limit"),
                     axles: number(&u, "axles") as u32,
+                    length: number(&u, "length"),
                 });
             }
         }
@@ -146,7 +156,8 @@ impl Defs {
             let n = |key: &str, default: f64| u.get(key).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
             economy = Economy { fixed_revenue: n("fixed_revenue", economy.fixed_revenue), revenue_coef_per_km: n("revenue_coef_per_km", economy.revenue_coef_per_km), revenue_per_km_base: n("revenue_per_km_base", economy.revenue_per_km_base), avg_speed_kph: n("simulation_avg_speed", economy.avg_speed_kph), from_game: true };
         }
-        Defs { cargoes, trailers, companies, economy }
+        let assets = crate::assets::resolve_all(vfs, &trailers);
+        Defs { cargoes, trailers, assets, companies, economy }
     }
 
     /// The trailer a cargo goes on: the dry van `ots play` draws when the
@@ -154,7 +165,21 @@ impl Defs {
     /// body type the cargo lists. Index into [`Defs::trailers`].
     pub fn trailer_for(&self, cargo: &Cargo) -> Option<usize> {
         let fits = |t: &TrailerDef| cargo.body_types.iter().any(|b| *b == t.body_type);
-        self.trailers.iter().position(|t| t.name == DRAWN_TRAILER && fits(t)).or_else(|| self.trailers.iter().position(|t| t.chain_type == "single" && fits(t)))
+        // A single trailer of a body type the cargo lists, with its files found (so the
+        // engine can draw it): the dry van first, then the base game's own (not a
+        // DLC brand's), then the longer ones (48 ft and up), then by name.
+        let drawable = (0..self.trailers.len())
+            .filter(|&i| self.assets[i].is_some() && self.trailers[i].chain_type == "single" && fits(&self.trailers[i]))
+            .min_by_key(|&i| {
+                let t = &self.trailers[i];
+                (t.name != DRAWN_TRAILER, !t.name.starts_with("scs."), t.length < 14.0, i)
+            });
+        drawable.or_else(|| self.trailers.iter().position(|t| t.chain_type == "single" && fits(t)))
+    }
+
+    /// True when the engine can draw trailer `i` (its files were found).
+    pub fn drawable(&self, i: usize) -> bool {
+        self.assets.get(i).is_some_and(Option::is_some)
     }
 
     /// Units of `cargo` loaded on `trailer`, and their mass in kilograms: as
