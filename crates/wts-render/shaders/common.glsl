@@ -102,6 +102,14 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
     vec4 flare_uv[256];   // texture coordinates at the left bottom (xy) and right top (zw)
     vec4 flare_col[256];  // rgb colour added at full texture; w pull towards the camera (m)
+    uvec4 sky_tex;        // x: sky_a slot (~0 = none), y: sky_b slot, z: stars slot, w: floatBitsToUint(blend)
+    vec4 sky_col;         // rgb: sky_color; w: sun_opacity
+    vec4 sky_bot;         // rgb: sky_bottom_color; w: stars_color
+    vec4 sun_halo;        // rgb: sun_halo_color; w: moon_halo_scale
+    vec4 moon_dir;        // xyz: toward moon; w: night_boost
+    vec4 moon_col;        // rgb: moon_color
+    vec4 moon_halo;       // rgb: moon_halo_color
+    vec4 starmap_col;     // rgb: starmap_color
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -247,10 +255,50 @@ float sky_fbm(vec2 p) {
     return s;
 }
 
-// The sky towards `dir`, scene-linear: the fog colour (the stock dome shows it), the sun
-// glow, the sun disc times `disc`, and one cloud layer from value noise on a flat sheet.
-// Clouds and the sun disc are ours. Used by the sky pass and by reflections.
+// The sky towards `dir`, scene-linear. When `F.sky_tex.x != 0xFFFFFFFFu`, samples the game's
+// panoramic skybox texture (`skybox.pmd` `part=sky` UV) and star map (`stars.tobj` when night),
+// shaded by `sky_color`, `sun_halo_color`, sun disc, and moon. Otherwise falls back to `fog_color`
+// plus the procedural cloud layer. Used by sky.frag, mirrors, and vehicle reflections.
 vec3 sky_radiance(vec3 dir, float disc) {
+    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
+    if (F.sky_tex.x != 0xFFFFFFFFu) {
+        const float PI = 3.14159265359;
+        const float TAU = 6.28318530718;
+        float u = atan(dir.z, dir.x) / TAU;
+        if (u < 0.0) u += 1.0;
+        float polar = acos(clamp(dir.y, -1.0, 1.0));
+        // Matches asset/skybox/skybox.pmd `part=sky`: v=0 at zenith (+90 deg), v=1 at -1.65 deg.
+        float v = clamp(polar / (0.5 * PI + 0.029), 0.001, 0.999);
+        vec3 tex_col = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.x)], samp), vec2(u, v), 0.0).rgb;
+        if (F.sky_tex.y != 0xFFFFFFFFu && F.sky_tex.y != F.sky_tex.x) {
+            vec3 tex_b = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.y)], samp), vec2(u, v), 0.0).rgb;
+            tex_col = mix(tex_col, tex_b, uintBitsToFloat(F.sky_tex.w));
+        }
+        vec3 sky = tex_col * F.sky_col.rgb * F.moon_dir.w;
+        // Blend smoothly to fog below the sky dome bottom (-1 deg) for reflections/seams.
+        if (dir.y < 0.015) {
+            sky = mix(fog_color(dir), sky, smoothstep(-0.02, 0.015, dir.y));
+        }
+        // Star map at night (`stars.tobj` equirectangular; subtract 0.0165 canvas floor).
+        if (F.sky_tex.z != 0xFFFFFFFFu && F.sky_bot.w > 0.0 && dir.y > 0.0) {
+            float vs = clamp(polar / PI, 0.001, 0.999);
+            vec3 st = max(textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.z)], samp), vec2(u, vs), 0.0).rgb - vec3(0.0165), vec3(0.0));
+            sky += st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05));
+        } else if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
+            vec3 g = dir * 190.0, cell = floor(g);
+            float h = sky_hash(cell.xy + cell.z * 37.0);
+            float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
+            sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
+        }
+        sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc * F.sky_col.w);
+        sky += F.sun_halo.rgb * (pow(sd, 24.0) * 0.10);
+        if (F.sun.w > 0.0 && dot(F.moon_col.rgb, vec3(1.0)) > 0.0) {
+            float md = max(dot(dir, F.moon_dir.xyz), 0.0);
+            sky += F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0);
+        }
+        return sky;
+    }
+
     vec3 sky = fog_color(dir);
     // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
     // for the game's sky and star textures (docs/day-night.md).
@@ -261,7 +309,6 @@ vec3 sky_radiance(vec3 dir, float disc) {
         float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
         sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
     }
-    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
     sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06);
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.

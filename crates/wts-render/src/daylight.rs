@@ -25,13 +25,15 @@ use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 
 /// One `sun_profile`: sun elevation (degrees), side (1 rising, -1 setting, 0
-/// the lowest and highest points) and every numeric array, one row per variant.
+/// the lowest and highest points), numeric arrays, and string arrays (e.g.
+/// `skybox_texture`, `skycloud_mask_texture`, `stars_texture`), one row per variant.
 #[derive(Debug, Clone)]
 pub struct Profile {
     pub name: String,
     pub elevation: f32,
     pub direction: i32,
     pub values: HashMap<String, Vec<Vec<f32>>>,
+    pub strings: HashMap<String, Vec<String>>,
 }
 
 impl Profile {
@@ -44,6 +46,15 @@ impl Profile {
             }
         }
         out
+    }
+
+    /// Entry `variant` of string array `key` (stripped of quotes), or `None` when absent/empty.
+    pub fn get_str(&self, key: &str, variant: usize) -> Option<&str> {
+        self.strings
+            .get(key)
+            .and_then(|rows| rows.get(variant).or(rows.last()))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -79,9 +90,12 @@ impl Climate {
                 continue;
             }
             let mut values: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
+            let mut strings: HashMap<String, Vec<String>> = HashMap::new();
             for (k, v) in &u.attributes {
                 if let Some(n) = numbers(v) {
                     values.entry(k.clone()).or_default().push(n);
+                } else {
+                    strings.entry(k.clone()).or_default().push(v.trim().trim_matches('"').to_string());
                 }
             }
             // An array is written as its length, then its entries: drop the length.
@@ -91,7 +105,7 @@ impl Climate {
                 }
             }
             let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
-            profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values });
+            profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values, strings });
         }
         Climate { profiles }
     }
@@ -144,9 +158,8 @@ pub const VARIANT: usize = 5;
 /// diffuse colour is its specular colour over 4.5 once the sun is down. The
 /// file gives one colour for both.
 const NIGHT_DIFFUSE: f32 = 1.0 / 4.5;
-/// Adapted exposure times scene light level by day: gives the exposure fitted
-/// to the stock day frame (0.165) at 1:00 pm.
-const ADAPT_K: f32 = 13.6;
+/// Adapted exposure multiplier for `level.powf(0.68)`: keeps 1:00 pm near 0.165.
+const ADAPT_K: f32 = 5.9;
 /// Sun elevation under which lamps are on when `def/env_data.sii` cannot be read.
 const LAMPS_ON_ELEVATION: f32 = 5.0;
 
@@ -199,13 +212,14 @@ impl Daylight {
         let sun_color = scale(mix3("diffuse"), 1.0 + (NIGHT_DIFFUSE - 1.0) * (-el / 4.0).clamp(0.0, 1.0));
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient);
-        // Exposure by day: the value a scene lit by this sun and sky alone settles at, inside
-        // the file's `min_scale`..`max_scale`, times `target_gray`. Once it is dark the game's
-        // exposure is held down by ground under street lamps (stock 11:00 pm picture), far
-        // below what moonlight alone would ask for; we move to one fitted night value.
+        let sky = mix3("sky_color");
+        let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient) + 0.25 * lum(sky);
+        // Exposure by day: the value a scene lit by this sun, sky and sunlit surfaces settles at,
+        // inside the file's `min_scale`..`max_scale`, times `target_gray`. Using a 0.68 power
+        // keeps 1:00 pm near 0.165 while avoiding slamming into `max_scale` at dawn/dusk
+        // (08:00 ~0.45 vs 0.54, 18:00 ~0.61 vs 0.75). Once dark we move to `NIGHT_EXPOSURE`.
         let (lo, hi) = (mix1("min_scale"), mix1("max_scale"));
-        let adapted = if hi > lo { (ADAPT_K / level.max(1e-9)).clamp(lo, hi) } else { 0.56 };
+        let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
         let natural = adapted * mix1("target_gray").max(0.01);
@@ -213,7 +227,6 @@ impl Daylight {
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
         // throw (no lamp pools yet).
-        let sky = mix3("sky_color");
         let sky_top = scale(sky, NIGHT_SKY * dark / (lum(sky).max(1e-9) * exposure));
         let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
         let lamp_fill = LAMP_COLOR.map(|v| v * LAMP_FILL * dark);
@@ -235,6 +248,81 @@ impl Daylight {
         }
     }
 }
+
+/// Game sky dome parameters interpolated from `nice.sii` at one clock hour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkySample {
+    pub tex_a: Option<String>,
+    pub tex_b: Option<String>,
+    pub blend: f32,
+    pub stars_tex: Option<String>,
+    pub sky_color: [f32; 3],
+    pub sky_bottom: [f32; 3],
+    pub sun_halo: [f32; 3],
+    pub sun_opacity: f32,
+    pub moon_dir: Vec3,
+    pub moon_color: [f32; 3],
+    pub moon_halo: [f32; 3],
+    pub moon_halo_scale: f32,
+    pub starmap_color: [f32; 3],
+    pub stars_color: f32,
+    pub night_boost: f32,
+}
+
+impl Climate {
+    /// Reads the panoramic skybox, sun halo, moon, and stars parameters for `hours`.
+    pub fn sky_at(&self, hours: f32, exposure: f32) -> SkySample {
+        let hours = hours.rem_euclid(24.0);
+        let (az, el) = sun_angles(hours);
+        let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
+        let around = self.around(el, rising);
+        let mix3 = |key: &str| -> [f32; 3] {
+            let Some((a, b, w)) = around else { return [0.0; 3] };
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, VARIANT), b.get(key, VARIANT));
+            std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
+        };
+        let mix1 = |key: &str| mix3(key)[0];
+        let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
+            (
+                a.get_str("skybox_texture", VARIANT).map(str::to_string),
+                b.get_str("skybox_texture", VARIANT).map(str::to_string),
+                w,
+                a.get_str("stars_texture", VARIANT).or_else(|| b.get_str("stars_texture", VARIANT)).map(str::to_string),
+            )
+        } else {
+            (None, None, 0.0, None)
+        };
+        let sky_color = mix3("sky_color");
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
+        // At night `NIGHT_EXPOSURE = 1.0` stands in for auto-exposure under street lamps, so
+        // `sky_color * clear_02` drops to ~3e-5; boost smoothly with `dark` toward Stock's measured
+        // night horizon (~0.005..0.008 linear) while keeping daytime (=1.0) untouched.
+        let sky_lum = lum(sky_color) * 0.022;
+        let target_boost = if dark > 0.0 && sky_lum > 1e-8 { (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0) } else { 1.0 };
+        let night_boost = 1.0 + (target_boost - 1.0) * dark;
+        SkySample {
+            tex_a,
+            tex_b,
+            blend,
+            stars_tex,
+            sky_color,
+            sky_bottom: mix3("sky_bottom_color"),
+            sun_halo: mix3("sun_halo_color"),
+            sun_opacity: mix1("sun_opacity").clamp(0.0, 1.0),
+            moon_dir: dir(az + 180.0, (-el).max(8.0)),
+            moon_color: mix3("moon_color"),
+            moon_halo: mix3("moon_halo_color"),
+            moon_halo_scale: mix1("moon_halo_scale").max(0.05),
+            starmap_color: mix3("starmap_color"),
+            stars_color: mix1("stars_color"),
+            night_boost,
+        }
+    }
+}
+
+/// Measured Barstow 22:00 sky-dome linear brightness when `NIGHT_EXPOSURE = 1.0`.
+const NIGHT_SKY_DOME: f32 = 0.011;
 
 /// Exposure once it is fully dark, fitted so the lamp-lit road and gravel at the Barstow
 /// junction land near the stock 11:00 pm picture (road about sRGB 41,32,13).
