@@ -63,14 +63,25 @@ Tools shader graphs. The GLSL is `crates/wts-render/shaders/draw.frag`; the sky 
 - Vertex extras: the truck's vertices now carry vertex color and the second and third UV sets,
   as world chunks do. `SharedChunk::draw_extras` records where they sit.
 - Paint (`truckpaint`): base texture times the paint job's `base_color`, the material's own
-  specular, and a sky reflection with the material's `env_factor` and `fresnel`. The default W900
-  paint job is `color3` ("lilly white", `base_color` 0.6), so a white cab is the stock default.
-- Glass (`eut2.glass`): drawn in the blend pass after the opaque pass and the sky. Tint color and
-  `glass_tint_opacity` set how much of the scene behind is covered; the sky reflection is added on
-  top with the material's `fresnel`. The W900 glass has tint opacity 0, so only the reflection
-  covers the view. Seen from outside and from the seat.
-- Reflections (`add.env` effects): the reflected direction looks up the engine's own procedural
-  sky (clouds, sun glow, a flat ground color below the horizon). Strength is `env_factor` times
+  specular, and a reflection with the material's `env_factor` and `fresnel`.
+- Default paint (2026-12-06, `truck_paint.rs`): with no `--paint` and no preset, the color is the
+  paint job of the dealer's offer on the same chassis (`def/vehicle/truck_dealer/<brand>/*.sii`).
+  The W900 on `6x4_mid` is `color4`, graphite black (`base_color` 0.0033). The truck's own
+  `fallback[]` paint job (`color3`, white) is what a truck with no paint unit gets, and no truck
+  the player can buy uses it. Offers whose paint unit sets its own colors (special editions) are
+  taken only when no plain offer matches.
+- Glass (`eut2.glass`): drawn in the blend pass after the opaque pass and the sky. Since
+  2026-12-06 vehicle glass is one-sided (a pane has an outer and an inner sheet; drawing both
+  darkened the view twice) and its tint multiplies what is behind it: a gray tint of 0.6 lets
+  60% through and adds no color of its own. `glass_tint_opacity` is the share of the pane drawn
+  in the lit tint color. The reflection is added on top with the material's `fresnel`. The
+  game's own blend is not public; this rule is ours. World glass keeps the Blender Tools rule.
+- Reflections (`add.env` effects): since 2026-12-06 vehicle materials look up `env_vehicle`
+  (`common.glsl`): the procedural sky, a dark band of far scenery up to 5 degrees over the
+  horizon, and a road-gray ground (albedo 0.07) below it. A material that names a blurred cube
+  (`fuzzy_reflection`, `soft_reflection`, `brushed_reflection`) gets no cloud shapes and a wide
+  change from sky to ground. The old lookup showed pale haze at the horizon and a ground as
+  bright as the sky, so flat chrome came out white. Strength is `env_factor` times
   specular times base alpha times Fresnel; `weight` variants scale by vertex color alpha, `oclu`
   variants by the occlusion map's red channel.
 - Lamps (`eut2.lamp`): base color times the mask at the second UV set is added on top of the lit
@@ -81,7 +92,8 @@ Tools shader graphs. The GLSL is `crates/wts-render/shaders/draw.frag`; the sky 
 - Texture sharpness: the moving object's textures were streamed by the distance to sector (0,0),
   so they stayed at the coarsest mip and the mudflap lettering was a smear. They now load at full
   size.
-- Debug views: `WTS_DEBUG=11` paints lamp surfaces with the UV tile (red), mask green and mask
+- Debug views: `WTS_DEBUG=13` shows the lit diffuse part alone and `14` the highlight and
+  reflection alone; `WTS_DEBUG=11` paints lamp surfaces with the UV tile (red), mask green and mask
   alpha; `WTS_DEBUG=12` paints the mask color.
 
 The scripted run saves a third picture, `chase-brake.png`, 6 s before the end while the driver
@@ -203,8 +215,9 @@ Only the W900 was run. Other trucks use the same clip names and go through the s
 
 | What | Why |
 | --- | --- |
-| Paint job mask, flake, clear coat | `paint_job_mask` is not applied (the default paint job has none); no flake layer; the clear coat is only the sky reflection |
-| Mirror-like chrome | reflections use the procedural sky, not the game's cube map, and no normal maps (`tsnmap`) are applied; the bumper, air cleaners and stacks read pale and matte in sunlight |
+| Paint job mask, flake, clear coat | `paint_job_mask` is not applied: mask textures are pieces of a larger sheet (`pjm_at_0x6144_size_2048x2048`) and the three mask colors do not fit the material record. Metallic paint (`flipflake`, `flip_color`, `flake_*`; the Scania showroom paint) has no public shader graph, so only its base color is drawn |
+| License plates | not a short path: the plate text comes from templates in `def/country/<name>/license_plates.sii` and is drawn by the game's font renderer onto a background; only the `f_lp` and `r_lp` locators are read |
+| Mirror-like chrome | reflections come from `env_vehicle`, not from a picture of the scene around the truck, and no normal maps (`tsnmap`) are applied: chrome shows sky over gray ground with no buildings, trees or the truck's own parts in it |
 | Door windows, wipers | `windows_model` and `wiper_model` are animated models; not drawn |
 | Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
 | Contact shadow | the truck casts no shadow on the ground |

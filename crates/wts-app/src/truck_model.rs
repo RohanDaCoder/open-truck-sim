@@ -43,7 +43,7 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
 use wts_render::scene::{effect_kind, material_info};
 use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
@@ -293,6 +293,13 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
     }
     paint = extra.paint.unwrap_or(paint);
+    if extra.paint.is_none() && extra.first.is_empty() {
+        // Dealer paint hook (truck_paint.rs): the colour the game's dealer sells this chassis in.
+        if let Some((file, c)) = super::truck_paint::dealer(vfs, &spec.truck, &chassis_file) {
+            notes.push(format!("paint from the dealer's truck: {file}"));
+            paint = c;
+        }
+    }
     if parts.is_empty() {
         bail!("{base}: no part with a model");
     }
@@ -566,7 +573,12 @@ impl Materials {
         };
         let mut k = [0u32; 3];
         if glass || painted || effect.contains(".add.env") {
-            let mut flags = ENV_ON;
+            // Vehicle parts see the vehicle environment; a material that names one of the game's blurred
+            // reflection cubes (`fuzzy_reflection`, `soft_reflection`, `brushed_reflection` ...) sees it blurred.
+            let mut flags = ENV_ON | ENV_VEHICLE;
+            if file.as_ref().and_then(|m| m.texture("texture_reflection")).is_some_and(|t| ["fuzzy", "soft", "brushed", "blurr"].iter().any(|w| t.contains(w))) {
+                flags |= ENV_SOFT;
+            }
             if has("nofresnel") {
                 flags |= ENV_NOFRESNEL;
             }

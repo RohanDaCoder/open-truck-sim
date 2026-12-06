@@ -79,6 +79,8 @@ use crate::{Common, floats, take};
 pub(crate) mod start;
 #[path = "truck_model.rs"]
 mod truck_model;
+#[path = "truck_paint.rs"]
+mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
 #[path = "traffic.rs"]
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]
