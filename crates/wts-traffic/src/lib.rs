@@ -1,0 +1,174 @@
+//! Life on the roads: traffic lights and simple AI traffic.
+//!
+//! - [`signals`]: the traffic lights around a spot, their programs and lenses;
+//! - [`vehicles`]: the game's AI vehicle definitions;
+//! - [`sim`]: the vehicles' driving, one fixed step at a time;
+//! - [`Traffic`]: runs the steps as jobs and hands the frame the latest poses.
+//!
+//! `docs/traffic.md` has the method, what is read from the game and what has
+//! no stock measurement.
+
+pub mod signals;
+pub mod sim;
+pub mod vehicles;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use wts_jobs::{Jobs, Priority};
+
+use crate::signals::SignalSet;
+use crate::sim::{MAX_VEHICLES, Player, Pose, Sim, Stats};
+
+/// Seconds per simulation step.
+pub const STEP: f64 = 1.0 / 30.0;
+/// Steps one job runs at most (a frame longer than this slows traffic down instead).
+const MAX_STEPS: u32 = 4;
+
+struct Exchange {
+    player: Player,
+    steps_wanted: u32,
+    new_signals: Option<Arc<SignalSet>>,
+    prev: [Pose; MAX_VEHICLES],
+    cur: [Pose; MAX_VEHICLES],
+    version: u64,
+    time: f64,
+    stats: Stats,
+    jobs: u64,
+    job_us_sum: u64,
+    job_us_max: u64,
+}
+
+struct Shared {
+    exchange: Mutex<Exchange>,
+    sim: Mutex<Sim>,
+    busy: AtomicBool,
+}
+
+/// What a run measured.
+#[derive(Clone, Copy, Debug)]
+pub struct Report {
+    pub stats: Stats,
+    /// Jobs run (each does one to four steps).
+    pub jobs: u64,
+    /// Wall time per step, microseconds.
+    pub step_us_mean: f64,
+    /// The slowest job, microseconds, and per step of it.
+    pub job_us_max: u64,
+}
+
+/// The frame's side of traffic. [`Traffic::frame`] is wait-free apart from one
+/// short lock (the job holds it only while it copies its poses in) and
+/// allocates nothing itself; starting a step job goes through
+/// `wts_jobs::Jobs::spawn_at`, which boxes the closure (one pointer) as every
+/// job does.
+pub struct Traffic {
+    shared: Arc<Shared>,
+    acc: f64,
+    seen: u64,
+    blend: f64,
+    time: f64,
+}
+
+fn run(shared: &Shared) {
+    wts_trace::zone!("traffic job");
+    let (player, n, new_signals) = {
+        let mut e = shared.exchange.lock().unwrap();
+        (e.player, e.steps_wanted.clamp(1, MAX_STEPS), e.new_signals.take())
+    };
+    let mut sim = shared.sim.lock().unwrap();
+    if let Some(s) = new_signals {
+        sim.set_signals(s);
+    }
+    let t0 = Instant::now();
+    let mut poses = [Pose::default(); MAX_VEHICLES];
+    let mut before = None;
+    for k in 0..n {
+        if k + 1 == n && k > 0 {
+            before = Some(poses);
+        }
+        sim.step(STEP as f32, &player, &mut poses);
+    }
+    let us = t0.elapsed().as_micros() as u64;
+    let mut e = shared.exchange.lock().unwrap();
+    e.prev = before.unwrap_or(e.cur);
+    e.cur = poses;
+    e.version += 1;
+    e.time = sim.time();
+    e.stats = sim.stats;
+    e.jobs += 1;
+    e.job_us_sum += us;
+    e.job_us_max = e.job_us_max.max(us);
+    drop(e);
+    shared.busy.store(false, Ordering::Release);
+}
+
+impl Traffic {
+    pub fn new(sim: Sim) -> Traffic {
+        let exchange = Exchange { player: Player::default(), steps_wanted: 0, new_signals: None, prev: [Pose::default(); MAX_VEHICLES], cur: [Pose::default(); MAX_VEHICLES], version: 0, time: 0.0, stats: Stats::default(), jobs: 0, job_us_sum: 0, job_us_max: 0 };
+        Traffic { shared: Arc::new(Shared { exchange: Mutex::new(exchange), sim: Mutex::new(sim), busy: AtomicBool::new(false) }), acc: 0.0, seen: 0, blend: 0.0, time: 0.0 }
+    }
+
+    /// The traffic clock the signals run on: the time of the latest finished step.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Gives the simulation a new set of signals (after the player moved on).
+    pub fn set_signals(&self, signals: Arc<SignalSet>) {
+        self.shared.exchange.lock().unwrap().new_signals = Some(signals);
+    }
+
+    /// Once per frame: leaves the player's state for the next step job, starts
+    /// that job if steps are due and none is running, and writes the poses to
+    /// draw (between the two latest steps) into `out`.
+    pub fn frame(&mut self, jobs: &Jobs, dt: f64, player: Player, out: &mut [Pose; MAX_VEHICLES]) {
+        self.acc = (self.acc + dt).min(STEP * f64::from(MAX_STEPS));
+        let start = self.acc >= STEP && !self.shared.busy.swap(true, Ordering::AcqRel);
+        let (prev, cur, version) = {
+            let mut e = self.shared.exchange.lock().unwrap();
+            if start {
+                let n = (self.acc / STEP) as u32;
+                self.acc -= f64::from(n) * STEP;
+                e.player = player;
+                e.steps_wanted = n;
+            }
+            self.time = e.time;
+            (e.prev, e.cur, e.version)
+        };
+        if start {
+            let shared = self.shared.clone();
+            jobs.spawn_at(Priority::FrameCritical, "traffic step", move || run(&shared));
+        }
+        if version != self.seen {
+            self.seen = version;
+            self.blend = 0.0;
+        } else {
+            self.blend += dt;
+        }
+        let a = (self.blend / STEP).clamp(0.0, 1.0);
+        for ((o, p), c) in out.iter_mut().zip(&prev).zip(&cur) {
+            *o = *c;
+            if p.alive && c.alive {
+                for k in 0..3 {
+                    o.position[k] = p.position[k] + (c.position[k] - p.position[k]) * a;
+                    o.forward[k] = p.forward[k] + (c.forward[k] - p.forward[k]) * a as f32;
+                }
+                o.travelled = p.travelled + (c.travelled - p.travelled) * a as f32;
+            }
+        }
+    }
+
+    /// Waits for a running step to finish (end of a run).
+    pub fn finish(&self) {
+        while self.shared.busy.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+
+    pub fn report(&self) -> Report {
+        let e = self.shared.exchange.lock().unwrap();
+        Report { stats: e.stats, jobs: e.jobs, step_us_mean: e.job_us_sum as f64 / e.stats.steps.max(1) as f64, job_us_max: e.job_us_max }
+    }
+}
