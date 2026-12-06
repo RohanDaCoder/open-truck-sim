@@ -130,6 +130,71 @@ Known limits of the set:
 The mean exposure offset of -0.07 stops hides two opposite errors: ten spots are 0.0 to 0.7
 stops too bright and two are about 2 stops too dark.
 
+## World-content pass (2026-12-05, branch `claude/jolly-cohen-d75cdf`)
+
+Four kinds of fault were worked on: ground, green strips, small plants, barriers and fences.
+Lighting was left alone. Scores are `ots parity --ours-only` against the same stock pictures.
+
+| Spot | dE all before | dE all after | edges missing % before | after |
+|---|---|---|---|---|
+| `barstow` | 22.6 | 21.6 | 7 | 6 |
+| `desert_i15` | 18.9 | 13.7 | 20 | 18 |
+| `forest` | 19.6 | 19.3 | 3 | 2 |
+| `grade` | 15.7 | 15.6 | 24 | 22 |
+| `bridge` | 23.1 | 22.9 | 20 | 22 |
+| `tunnel` | 23.5 | 22.8 | 2 | 3 |
+| `interchange` | 19.0 | 18.0 | 49 | 33 |
+| `rest` | 25.6 | 16.6 | 34 | 7 |
+| `yard` | 24.4 | 22.4 | 21 | 11 |
+| `farmland` | 47.3 | 46.9 | 37 | 36 |
+| `main_street` | 41.4 | 41.1 | 33 | 29 |
+| `long_view` | 16.1 | 15.8 | 31 | 20 |
+| **mean of 12** | 24.8 | 23.1 | 23 | 17 |
+
+No spot has a higher dE than before. `ots play --spot barstow --script --hidden` prints PLAY PASS.
+Pictures: before in `A:/dev/wts-parity/groundfix-before`, after in `A:/dev/wts-parity/groundfix-after`,
+crops in `A:/dev/wts-parity/groundfix-crops` (`KIND-before-after-crop.png` and `KIND-stock-after-crop.png`
+for `ground`, `strips`, `plants`, `barriers`, `wall`).
+
+Causes found and fixed:
+
+1. Ground. Ground and road at the same height fought for the pixel, and terrain items came out a
+   few decimeters above the road next to them (`rest`: the road was under sand). Roads now win at
+   equal height, and ground within 1.5 m above a nearby road is pressed under it
+   (`RoadIndex::press`, our own rule). `desert_i15` lost the yellow ground lying on the right lanes.
+2. Green strips. The road templates' stand-in strips now take the ground material of their side.
+3. Small plants. Detail vegetation was not built at all. `detail.rs` reads
+   `def/world/detail_vegetation_def*.sii` and grows the sprites on each ground texture within
+   105 m of a still's camera. The density divisor is fitted by eye.
+4. Barriers and fences. Two causes. A curve model that lays its center parts one after another
+   in the file (brick wall, concrete barrier) was measured over all of them, so each copy was a
+   short piece in a long gap; one copy is now one part, and a group of parts is copies in a row.
+   Road railings (three slots per side, `def/world/railing*.sii`) were read from the map and
+   never built; they are built now (`bridge`: both deck rails).
+
+Still visible, of these four kinds:
+
+- `rest`: a pale hard-edged ground quad right of the road in the middle distance; a half-buried
+  boulder on the left; plants brighter than stock.
+- `desert_i15`: yellow dirt patch on the right verge (x -91575 to -91540, z 10775 to 10800).
+- `forest`, `farmland`: sky-blue ground patches; `farmland` also has a slab in the sky and the
+  road under sand in the near half.
+- `tunnel`: white untextured ground patches on the left slope; the right wall is still gray
+  blocks on a white band.
+- `bridge`: a green strip between two loose barrier blocks at the bottom left; a dry-grass strip
+  in the median gap where stock has concrete; the guardrail on the right runs into the start of
+  the deck rail (start and end parts of railings are not built, nor bridge columns).
+- `interchange`: the left wall is continuous but brown brick with pale stains where stock is
+  plain gray; the row of bushes on the left verge is missing; the far wall on the right
+  carriageway stands in separate panels.
+- `grade`: dark rocks float in the sky above the right hill; the tall dry grass on the left
+  verge is thinner than stock. Green strips at the `tunnel` road edges were not rechecked.
+- `yard`, `long_view`: short loose fence pieces and loose guardrail posts were not rechecked
+  one by one after the curve fix.
+- All spots: the streamed path (`ots fly`, `ots play`) has no detail plants yet; the per-quad
+  "no detail vegetation" flags and distribution maps are not read; patch paint and prefab
+  corner ground still use per-vertex lookups on per-quad values.
+
 ## Defects per spot
 
 Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,

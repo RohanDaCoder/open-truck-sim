@@ -131,7 +131,7 @@ impl CurveDef {
     }
 
     /// Parts to show for copy `k` of `n`.
-    fn parts(&self, k: usize, n: usize, first: u64, last: u64, center: u64, seed: u32) -> HashSet<u64> {
+    fn parts(&self, k: usize, n: usize, first: u64, last: u64, center: u64, seed: u32) -> (HashSet<u64>, Vec<u64>) {
         let named: HashSet<u64> = self.variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(self.start.iter().flatten().copied()).chain(self.end.iter().flatten().copied()).collect();
         let mut out: HashSet<u64> = self.model.part_names.iter().copied().filter(|p| !named.contains(p)).collect();
         let find = |t: u64, fallback: &str| -> Option<usize> {
@@ -178,8 +178,8 @@ impl CurveDef {
                 chosen = pick(vi, r);
             }
         }
-        out.extend(chosen);
-        out
+        out.extend(chosen.iter().copied());
+        (out, chosen)
     }
 }
 
@@ -216,7 +216,26 @@ fn bend_curve(
         return;
     }
     let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
-    let span = f64::from(z_hi - z_lo);
+    // Length of one copy. A model file may lay its centre parts one after another
+    // along z (a wall with `center1`, `center2`, `center3`; a concrete barrier with
+    // 26 of them): then one copy is as long as one part, and a variation group
+    // that lists several parts ("center13,center1,center2") is that many copies
+    // in a row. Our own rule, read from the layout of the model files and their
+    // definitions; the wiki does not spell it out.
+    let part_extent = |part: u64| {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for p in model.pieces.iter().filter(|p| model.part_names[p.part] == part).flat_map(|p| &p.positions) {
+            lo = lo.min(p[2]);
+            hi = hi.max(p[2]);
+        }
+        (lo < hi).then_some((lo, hi))
+    };
+    let singles: Vec<f64> = def.variation(sub.center_part_variation.0).into_iter().flat_map(|vi| def.variations[vi].1.iter()).flat_map(|g| g.0.iter()).filter_map(|p| part_extent(*p)).map(|(lo, hi)| f64::from(hi - lo)).collect();
+    let union = f64::from(z_hi - z_lo);
+    let longest = singles.iter().copied().fold(0.0, f64::max);
+    // Parts that share one place in the file keep the old measure.
+    let apart = longest > 0.25 && longest < union * 0.7;
+    let span = if apart { longest } else { union };
     let fixed = f64::from(sub.fixed_step);
     let copies = if fixed > 0.1 { (len / fixed).round() as usize } else { (len / span).round() as usize }.clamp(1, 4000);
     let cover = if fixed > 0.1 { (span / len).min(1.0 / copies as f64) } else { 1.0 / copies as f64 };
@@ -224,25 +243,46 @@ fn bend_curve(
     let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32);
     let out = cells.entry(key).or_insert_with(|| Built::new(crate::build::MeshClass::Item, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
     // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
-    let params = out.bent.add_params(BendParams {
-        kind: KIND_CURVE,
-        copies: copies as u32,
-        z_hi,
-        div: z_hi - z_lo,
-        scale,
-        start_off: sub.start_offset,
-        end_off: sub.end_offset,
-        cover,
-        curve: CurveRec::from_nodes(a, b),
-        ..Default::default()
-    });
+    let curve = CurveRec::from_nodes(a, b);
+    let mut params_of: HashMap<(u32, u32), u32> = HashMap::new();
     let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
-    for k in 0..copies {
-        let show = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
-        for (i, piece) in model.pieces.iter().enumerate().filter(|(_, p)| show.contains(&model.part_names[p.part])) {
-            let Some(mat) = mats.get(piece.material) else { continue };
-            out.bent.add(mat, params, &pieces[i], k as u32);
+    let mut k = 0usize;
+    while k < copies {
+        let (show, chosen) = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
+        let mut put = |part: Option<u64>, at: usize, (lo, hi): (f32, f32)| {
+            let params = *params_of.entry((lo.to_bits(), hi.to_bits())).or_insert_with(|| {
+                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off: sub.start_offset, end_off: sub.end_offset, cover, curve, ..Default::default() })
+            });
+            for (i, piece) in model.pieces.iter().enumerate() {
+                let name = model.part_names[piece.part];
+                // `None`: every shown part that the group did not pick.
+                if part.map_or(show.contains(&name) && (!apart || !chosen.contains(&name)), |p| p == name) {
+                    let Some(mat) = mats.get(piece.material) else { continue };
+                    out.bent.add(mat, params, &pieces[i], at as u32);
+                }
+            }
+        };
+        put(None, k, (z_lo, z_hi));
+        let mut used = 0usize;
+        if apart {
+            let mut last = (z_lo, z_hi);
+            for part in &chosen {
+                let own = part_extent(*part).filter(|(lo, hi)| f64::from(hi - lo) > span * 0.5);
+                // A short part rides on the copy before it in its group.
+                let Some(own) = own else {
+                    put(Some(*part), k + used.saturating_sub(1), last);
+                    continue;
+                };
+                // The last place is kept for the end part.
+                if k + used >= copies || (used > 0 && k + used + 1 == copies) {
+                    break;
+                }
+                put(Some(*part), k + used, own);
+                last = own;
+                used += 1;
+            }
         }
+        k += used.max(1);
     }
 }
 

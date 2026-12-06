@@ -121,10 +121,15 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             continue;
         }
         let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
-        roads.push((r, a, b, look, tokens));
+        // Ground of each side, for the edges' ground stand-in pieces (see `build::StandIn`).
+        let ground = match map.data.get(&item.header.uid) {
+            Some(DataPayload::Road(d)) => [crate::build::inner_ground(defs, &d.right.terrain), crate::build::inner_ground(defs, &d.left.terrain)],
+            _ => [None, None],
+        };
+        roads.push((r, a, b, look, tokens, ground));
     }
     let mut paths = HashSet::new();
-    for (_, _, _, look, tokens) in &roads {
+    for (_, _, _, look, tokens, _) in &roads {
         paths.extend(look.get("template_right").into_iter().chain(look.get("template_left")).map(str::to_string));
         for t in tokens {
             if let Some(m) = edge_defs.get(&t.to_string()).and_then(|u| u.get("model")) {
@@ -134,7 +139,8 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     }
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
-    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens)| {
+    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground)| {
+        let is = |m: &str| crate::build::is_stand_in(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         let mut missing = Vec::new();
         let mut count = 0;
@@ -165,7 +171,9 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             };
             let variant = if length >= 10.0 { u.get("variant_15").or(u.get("variant_5")) } else { u.get("variant_5").or(u.get("variant_15")) };
             let look = u.get("look").map_or(0, token);
-            bend_template(a, b, length, m, look, variant.map_or(0, token), side, at, &mut built);
+            let i = usize::from(side == Side::Left);
+            let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
+            bend_template(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, &mut built);
             count += 1;
         }
         (built, count, missing)
@@ -268,6 +276,9 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, quads: &QuadInfo
                     w = moved;
                 }
             }
+            if c > 0 {
+                w.y -= crate::build::GROUND_DROP;
+            }
             pts.push(w);
         }
     }
@@ -343,6 +354,9 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
                 if moved.distance(w) < size + 40.0 {
                     w = moved;
                 }
+            }
+            if c > 0 {
+                w.y -= crate::build::GROUND_DROP;
             }
             pts.push(w);
         }
