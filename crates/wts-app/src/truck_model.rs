@@ -325,6 +325,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // ---- materials: the world's reading of the file, plus the paint colour
     let mut mats = Materials::new(paint);
     mats.foreign = extra.foreign;
+    mats.backlight_always = set.units.get("interior").is_some_and(|(_, u)| backlight_always(u));
     let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
 
     // ---- placing: chassis and cabin first, then whatever finds its locator
@@ -513,10 +514,18 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     Ok(out)
 }
 
+/// True when the interior's dashboard backlight does not wait for the light switch
+/// (`backlight_with_lights: false` in the interior unit, usually through its `computers.sui`).
+pub(super) fn backlight_always(interior: &Unit) -> bool {
+    interior.get("backlight_with_lights").is_some_and(|v| v.trim() == "false")
+}
+
 /// The materials of a moving object (the truck, its trailer): the world's
 /// reading of each file plus what paint, glass, reflections and lamps need.
 pub(super) struct Materials {
     paint: Vec3,
+    /// The cab's glowing materials are lit with the lights off too ([`backlight_always`]).
+    pub(super) backlight_always: bool,
     /// The files come from another game than the world (teaser.rs): texture keys must not meet the world's.
     pub(super) foreign: bool,
     materials: Vec<SharedMaterial>,
@@ -539,12 +548,12 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
     pub(super) fn index(&mut self, vfs: &Vfs, path: &str) -> u32 {
-        let paint = self.paint;
+        let (paint, backlight_always) = (self.paint, self.backlight_always);
         let Materials { materials, material_at, texture_of, mask_of, effects, .. } = self;
         if let Some(i) = material_at.get(path) {
             return *i;
@@ -600,7 +609,9 @@ impl Materials {
                 fresnel[0] = attr(&["fresnel"]).and_then(|v| v.first().copied()).unwrap_or(0.07);
             }
             if painted {
-                fresnel[0] = 0.025;
+                // SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`: the material's own
+                // bias only when its scale is -1, else 0.025.
+                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.025 };
             }
             let t = three(&["glass_tint_color", "tint"], [1.0; 3]);
             k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], one(&["glass_tint_opacity", "tint_opacity"], 0.0)]);
@@ -610,10 +621,15 @@ impl Materials {
         let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
         *effects.entry(effect).or_default() += 1;
         // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
-        let lum_night = if info.flags & wts_render::gpu_types::MAT_GLOW != 0 { one(&["luminance_night"], 0.0).clamp(0.0, 255.0) as u32 } else { 0 };
+        let glows = info.flags & wts_render::gpu_types::MAT_GLOW != 0;
+        let lum_night = if glows { one(&["luminance_night"], 0.0).clamp(0.0, 255.0) as u32 } else { 0 };
+        // By day: `luminance_output` in nits, stored over 10 (the W900's gauges and screens carry 2000).
+        let lum_day = if glows { (one(&["luminance_output"], 0.0) / 10.0).clamp(0.0, 255.0) as u32 } else { 0 };
+        // Bit 512 (`MAT_GLOW_ON` in common.glsl): lit with the lights off too. A screen always is.
+        let glow_on = if glows && (backlight_always || screen) { 512 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | lum_night << 16, tint, texture: None, hidden: info.hidden, shading });
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });
         // Mirrors hook (mirrors.rs): mirror glass shows the mirror view, not its placeholder texture.
         let mirror = super::mirrors::kind_of(info.texture.as_deref()).filter(|_| !info.hidden && super::mirrors::enabled());
         if let (Some(kind), Some(m)) = (mirror, materials.last_mut()) {

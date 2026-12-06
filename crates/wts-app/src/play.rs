@@ -1348,7 +1348,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             controls = autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)); // traffic hook: parked
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
-        if cab.as_ref().is_some_and(|c| c.test_view) {
+        if cab.as_ref().is_some_and(|c| c.test_view) || teaser.seat() {
             view_mode = View::Interior; // cab instruments hook: OTS_CAB_TEST=view, for still pictures
         }
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
@@ -1504,15 +1504,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(m) = &mirrors {
             m.frame(&mut f.renderer, pos, rot, seated, &outside, &inside); // mirrors hook
         }
-        if let Some((i, center, basis)) = &steering_wheel {
-            // Lock to lock is taken as 900 degrees (not read from the game yet).
-            let turned = *basis * Mat3::from_rotation_z(cur.steer * 7.854);
-            f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
-        }
-
         // Cab instruments hook: needles, lamps and sticks follow the simulation.
         if let Some(c) = cab.as_mut() {
             app.shot |= c.frame(&mut f.renderer, &cur, app.lights, seated, time_s);
+        }
+        if let Some((i, center, basis)) = &steering_wheel {
+            // The wheel rides the animated model's `steering_w` bone (cab_anim.rs). A truck without
+            // that bone keeps the interior model's locator, turned about the wheel's own Y.
+            let (at, turned) = cab.as_ref().and_then(|c| c.steering_wheel()).unwrap_or_else(|| (*center, *basis * Mat3::from_rotation_y(-cur.steer * 7.854)));
+            f.renderer.set_dynamic_instance(*i, at.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
         }
 
         let mut trailer_pose = None; // flares hook

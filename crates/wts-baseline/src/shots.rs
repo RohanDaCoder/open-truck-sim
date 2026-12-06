@@ -45,9 +45,14 @@ fn console(pipe: &mut Pipe, line: &str) -> Result<()> {
 
 /// Pedals up for `secs`; returns the last telemetry.
 fn hold(pipe: &mut Pipe, secs: f64) -> Result<Value> {
+    hold_steer(pipe, secs, 0.0)
+}
+
+/// [`hold`] with the steering held at `steer` (1 = full right).
+fn hold_steer(pipe: &mut Pipe, secs: f64, steer: f64) -> Result<Value> {
     let t = Instant::now();
     loop {
-        pipe.ask(&format!("{}\n", json!({ "cmd": "controls", "steering": 0.0, "throttle": 0.0, "brake": 0.0, "hold_ms": 1500 })))?;
+        pipe.ask(&format!("{}\n", json!({ "cmd": "controls", "steering": steer, "throttle": 0.0, "brake": 0.0, "hold_ms": 1500 })))?;
         let v = pipe.state()?;
         if t.elapsed().as_secs_f64() >= secs {
             return Ok(v);
@@ -68,6 +73,11 @@ struct Args {
     settle: f64,
     cam: String,
     lines: Vec<String>,
+    /// `--press NAME`: bridge inputs pressed once after the console lines (`light` steps the light switch).
+    presses: Vec<String>,
+    /// `--also CAM[:STEER]`: more pictures of each spot after the first, each from that camera
+    /// input with the steering held at STEER (1 = full right); saved as `<id>.also<N>.game.png`.
+    also: Vec<(String, f64)>,
     per_launch: usize,
     /// Words put in front of every `rw-run` command (a job queue).
     queue: Vec<String>,
@@ -89,12 +99,21 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
         settle: take(&mut args, "--settle").map_or(Ok(14.0), |s| s.parse())?,
         cam: take(&mut args, "--cam").unwrap_or_else(|| "cam2".into()),
         lines: Vec::new(),
+        presses: Vec::new(),
+        also: Vec::new(),
         per_launch: take(&mut args, "--per-launch").map_or(Ok(usize::MAX), |s| s.parse())?,
         queue: take(&mut args, "--queue").map(|q| q.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
     };
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     while let Some(l) = take(&mut args, "--console") {
         a.lines.push(l);
+    }
+    while let Some(p) = take(&mut args, "--press") {
+        a.presses.push(p);
+    }
+    while let Some(x) = take(&mut args, "--also") {
+        let (cam, steer) = x.split_once(':').unwrap_or((&x, "0"));
+        a.also.push((cam.to_string(), steer.parse().context("--also CAM[:STEER]")?));
     }
     ensure!(args.is_empty(), "unknown arguments {args:?}");
     for p in [&a.run_dir, &PathBuf::from(&a.start_mod), &PathBuf::from(&a.repo), &a.runner, &a.out] {
@@ -211,6 +230,10 @@ fn session(a: &Args, pipe_name: &str, child: &mut std::process::Child, home: &Pa
         for l in &a.lines {
             console(p, l)?;
         }
+        for input in &a.presses {
+            p.ask(&format!("{}\n", json!({ "cmd": "press", "input": input })))?;
+            hold(p, 1.0)?;
+        }
         // A press while the map still loads is lost, so the camera button goes twice... but a
         // second press of the same camera button steps to its next view, so check by picture.
         p.ask(&format!("{}\n", json!({ "cmd": "press", "input": a.cam })))?;
@@ -291,28 +314,21 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     let v = hold(pipe, 2.0)?;
     let d = (f(&v["position"][0]) - spot.pos[0]).hypot(f(&v["position"][2]) - spot.pos[2]);
     ensure!(d < 30.0 && (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0, "{}: the truck is {d:.0} m from the spot at height {:.1} (spot {:.1})", spot.id, f(&v["position"][1]), spot.pos[1]);
-    let shots = home.join("American Truck Simulator").join("screenshot");
-    let list = || -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(&shots).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect()).unwrap_or_default();
-        v.sort();
-        v
-    };
-    for old in list() {
-        let _ = std::fs::remove_file(old);
-    }
-    pipe.ask("{\"cmd\":\"press\",\"input\":\"screenshot\"}\n")?;
-    let t = Instant::now();
-    let png = loop {
-        hold(pipe, 0.3)?;
-        if let Some(p) = list().pop() {
-            break p;
+    snap(a, pipe, home, &spot.id, 0.0)?;
+    let mut cam = a.cam.as_str();
+    for (n, (also, steer)) in a.also.iter().enumerate() {
+        if also != cam {
+            pipe.ask(&format!("{}\n", json!({ "cmd": "press", "input": also })))?;
+            cam = also;
         }
-        ensure!(t.elapsed() < Duration::from_secs(15), "{}: no screenshot appeared", spot.id);
-    };
-    // The file is listed before the game has finished writing it.
-    hold(pipe, 1.5)?;
-    std::fs::copy(&png, a.out.join(format!("{}.game.png", spot.id)))?;
-    let _ = std::fs::remove_file(&png);
+        hold_steer(pipe, 4.0, *steer)?;
+        console(pipe, &format!("g_set_time {}", a.time))?;
+        hold_steer(pipe, 1.0, *steer)?;
+        snap(a, pipe, home, &format!("{}.also{}", spot.id, n + 1), *steer)?;
+    }
+    if cam != a.cam {
+        pipe.ask(&format!("{}\n", json!({ "cmd": "press", "input": a.cam })))?;
+    }
     let pose = json!({
         "id": spot.id,
         "position": v["position"],
@@ -327,4 +343,31 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     });
     std::fs::write(a.out.join(format!("{}.game.json", spot.id)), serde_json::to_string_pretty(&pose)?)?;
     Ok(v)
+}
+
+/// Takes the game's own screenshot and moves it to `<out>/<name>.game.png`.
+fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Result<()> {
+    let shots = home.join("American Truck Simulator").join("screenshot");
+    let list = || -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&shots).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    for old in list() {
+        let _ = std::fs::remove_file(old);
+    }
+    pipe.ask("{\"cmd\":\"press\",\"input\":\"screenshot\"}\n")?;
+    let t = Instant::now();
+    let png = loop {
+        hold_steer(pipe, 0.3, steer)?;
+        if let Some(p) = list().pop() {
+            break p;
+        }
+        ensure!(t.elapsed() < Duration::from_secs(15), "{name}: no screenshot appeared");
+    };
+    // The file is listed before the game has finished writing it.
+    hold_steer(pipe, 1.5, steer)?;
+    std::fs::copy(&png, a.out.join(format!("{name}.game.png")))?;
+    let _ = std::fs::remove_file(&png);
+    Ok(())
 }
