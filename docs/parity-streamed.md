@@ -110,3 +110,16 @@ Streamed picture at the stock pose (`out/ps/fly_m0/B_stream.png`, not kept), in 
 
 - Palm and tree textures are blurred and blocky, x 0 to 230, y 270 to 650 and x 1280 to 1500, y 0 to 350. The run timed out before textures settled on a loaded GPU. Retake on an idle GPU.
 - The asphalt is darker and greyer than stock over the whole lower half.
+
+## After merging main (materials from the cooked cache)
+
+Main now reads streamed materials from the cook store. The merge keeps that load and adds the
+two layer slots to it. Checked after the merge:
+
+- `cargo check --workspace --all-targets` passes.
+- The shot picture is the same as before the merge (40 of 2,073,600 pixels differ, none by more than 13).
+- The streamed run loads with 0 models, textures or materials missing from the store.
+- Not checked: the streamed picture and the play frame times on the merged build. The GPU was at 97 to 100% from other chats and the run timed out before textures settled (215 frames in 30 s). Retake both on an idle GPU: the two-path numbers above should repeat.
+
+The store must be cooked by this build (`wts-cook all`); a store from main at `wts-cook-v3`
+has no vertex extras.
