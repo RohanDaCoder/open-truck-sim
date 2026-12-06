@@ -12,8 +12,9 @@
 //! pixels of the finished frame is copied to the CPU with the frame's own commands (no extra
 //! pass, no wait: it is read after the frame's fence), the tone curve is undone on each
 //! pixel's luminance, and the level is the mean of the logarithms (a geometric mean, which a
-//! few white pixels do not pull up). The exposure aims at `KEY / level` inside the file's
-//! bounds. `KEY` is fitted once, to the ten parity spots whose stock picture is a clear day.
+//! few white pixels do not pull up). The exposure aims at `KEY * level^-STRENGTH` inside the
+//! file's bounds; both numbers are fitted once, to the ten parity spots whose stock picture is
+//! a clear day.
 //! The speeds are taken as shares per second.
 
 use ash::vk;
@@ -22,8 +23,14 @@ use crate::ctx::Buf;
 
 /// Sample grid.
 pub const GRID: (u32, u32) = (64, 36);
-/// Scene-linear level times exposure the meter aims at, fitted to the parity set.
-pub const KEY: f32 = 0.60;
+/// The exposure at a scene level of 1 and how strongly it follows the level (1 would hold
+/// the shown level still, 0 is a fixed exposure): exposure = KEY * level^-STRENGTH. Both are
+/// a least-squares fit in log space to the ten clear-day parity spots: the exposure each spot
+/// needed to measure as bright as its stock picture, against the level the meter read there
+/// (docs/parity-set.md, "Exposure pass"). A full-strength meter (0.60 / level, the first try)
+/// ran into the upper bound at ten spots and scored worse than the fixed 0.165.
+pub const KEY: f32 = 0.175;
+pub const STRENGTH: f32 = 0.46;
 
 pub struct Meter {
     pub buf: Buf,
@@ -86,7 +93,7 @@ impl Meter {
 
     /// The exposure for the next frame inside `lo`..`hi`; `None` before the first reading.
     pub fn exposure(&self, lo: f32, hi: f32) -> Option<f32> {
-        self.ln_level.map(|l| (KEY / l.exp()).clamp(lo, hi))
+        self.ln_level.map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
     }
 }
 

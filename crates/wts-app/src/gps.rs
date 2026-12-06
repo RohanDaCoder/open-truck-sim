@@ -112,7 +112,8 @@ impl Gps {
         let path = FOUND.lock().unwrap().clone()?;
         let script = crate::ui::Script::load(vfs, &path).ok()?;
         let mut templates = HashMap::new();
-        for u in wts_formats::defs::units(vfs, "/ui/template/text.sii") {
+        // `text.sii` and the game's own additions to it (`text.ats.sii` holds the dashboard sign).
+        for u in ["/ui/template/text.sii", "/ui/template/text.ats.sii"].into_iter().flat_map(|f| wts_formats::defs::units(vfs, f)) {
             if let Some(t) = u.get("text") {
                 let name = u.name.strip_prefix(':').and_then(|r| r.split_once(" : ")).map_or(u.name.clone(), |(_, n)| n.trim().to_string());
                 templates.insert(name, t.trim().trim_matches('"').to_string());
@@ -196,7 +197,7 @@ impl Gps {
         let started = std::time::Instant::now();
         let mut rgba = self.paint(vfs, graph, at, turn);
         if let Some(dir) = &self.dump {
-            println!("ots gps: painted in {:.2} ms, {} strips held", started.elapsed().as_secs_f64() * 1e3, self.segs.len());
+            println!("ots gps: painted in {:.2} ms, {} strips held, limit {}, {} widgets ({} limit signs)", started.elapsed().as_secs_f64() * 1e3, self.segs.len(), self.limit, self.widgets.len(), self.widgets.iter().filter(|w| matches!(w.kind, Kind::Limit(_))).count());
             super::dash::dump_png(dir, "gps.png", (SIZE, SIZE), &rgba);
         }
         super::dash::flip_rows(&mut rgba, SIZE);

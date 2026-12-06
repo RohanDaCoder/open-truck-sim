@@ -2207,7 +2207,7 @@ impl Renderer {
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
-            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(self.grade().saturation)],
+            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
@@ -2676,10 +2676,19 @@ fn exposure_override() -> Option<f32> {
     *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()))
 }
 
-/// Env `WTS_SATURATION` (testing) and `WTS_METER=0` (the hour's fixed exposure, as before the meter).
+/// Env `WTS_SATURATION` (testing): a number is used as it is; `file` takes the climate file's
+/// `color_saturation` (1.09 at 1:00 pm). The file's value is not applied by default: with it
+/// all twelve parity spots scored worse (mean 21.0 against 20.5), our picture being more
+/// yellow than stock already (docs/parity-set.md, "Exposure pass").
+/// `WTS_METER=0`: the hour's fixed exposure, as before the meter.
 fn saturation_override() -> Option<f32> {
     static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("WTS_SATURATION").ok().and_then(|v| v.parse().ok()))
+}
+
+fn saturation_from_file() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
 }
 
 fn meter_on() -> bool {
