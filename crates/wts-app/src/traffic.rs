@@ -7,7 +7,7 @@
 //!   player's truck, see `truck_model.rs`). They are cooked in memory at start-up.
 //!   Every pool slot of the simulation has one fixed model and paint colour.
 //! - Lit lamps: one small disc per lens that is lit now, in a material that
-//!   glows (`MAT_GLOW`), laid just in front of the head model's own lens.
+//!   glows (`MAT_LAMP`), laid just in front of the head model's own lens.
 //! - Both go into the renderer's second moving set (`wts_render::movers`).
 //!
 //! Per frame: no allocation and no file access here; the step runs as a job
@@ -31,7 +31,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::{Jobs, Priority};
 use wts_nav::Graph;
-use wts_render::gpu_types::MAT_GLOW;
+use wts_render::gpu_types::MAT_LAMP;
 use wts_render::scene::material_info;
 use wts_render::{Camera, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedTexture};
 use wts_traffic::signals::{Lamp, SignalSet};
@@ -289,7 +289,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     // ---- the lamp materials and the lens pool
     let lamp_material = materials.len() as u32;
     for (k, color) in LENS_COLORS.iter().enumerate() {
-        materials.push(SharedMaterial { key: path_hash(&format!("/play/traffic/lamp {k}")), flags: MAT_GLOW, tint: *color, texture: None, hidden: false, shading: Default::default() });
+        materials.push(SharedMaterial { key: path_hash(&format!("/play/traffic/lamp {k}")), flags: MAT_LAMP, tint: *color, texture: None, hidden: false, shading: Default::default() });
         texture_of.push(None);
     }
     let vehicle_instances = placed.len();

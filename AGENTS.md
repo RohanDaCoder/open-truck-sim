@@ -124,8 +124,9 @@ Before calling any render or screenshot good:
 
 - Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
   Delete that folder's test output before reporting.
-- GPU and `ots` runs: start with PowerShell `Start-Process`, set `PriorityClass` to BelowNormal, pass
-  `--hidden --mute`, 10 minutes max, one heavy job at a time. Never `cmd /c start` from Git Bash.
+- GPU and `ots` runs go through the queue (owner 2026-12-05): `spira-tool heavy --gpu -n <name>-run -t 580 -- <ots command>`
+  with `--hidden --mute`, 10 minutes max. The queue runs five GPU jobs side by side and holds the rest until
+  4 GB of VRAM is free, so runs do not slow each other. No `--exclusive-gpu` unless the brief asks for a timing.
 - `crates/wts-app/src/play.rs` and `truck_model.rs` are shared: put a feature in its own file or crate and
   keep the hook in the shared file to a few lines behind a flag.
 - Do not overwrite the shared cook caches under `A:/dev/cache`; cook into your own folder and name it.

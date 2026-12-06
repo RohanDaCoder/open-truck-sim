@@ -313,6 +313,34 @@ impl SharedChunk {
         true
     }
 
+    /// Moves everything of `other` to the end of this chunk (a second model
+    /// set in one moving object: the trailer behind the truck). Returns the
+    /// number its first instance has here; its instances keep their order.
+    /// Both chunks are still being built. Bent draws are not carried over.
+    pub fn append(&mut self, other: SharedChunk) -> u32 {
+        let (mesh0, mat0) = (self.meshes.len() as u32, self.materials.len() as u32);
+        let theirs = Arc::try_unwrap(other.flat).unwrap_or_else(|_| panic!("a chunk is built before it is added"));
+        self.meshes.extend(other.meshes);
+        self.materials.extend(other.materials);
+        self.mesh_slots.reserve(self.meshes.len());
+        self.bases.reserve(self.meshes.len());
+        self.mat_slots.reserve(self.materials.len());
+        self.mat_index.reserve(self.materials.len());
+        let f = self.flat_mut();
+        let inst0 = f.instances.len() as u32;
+        f.instances.extend(theirs.instances);
+        f.draws.extend(theirs.draws.into_iter().map(|mut d| {
+            d.a[0] += inst0;
+            d.a[1] += mat0;
+            d.a[3] += mesh0;
+            d
+        }));
+        f.hidden_draws += theirs.hidden_draws;
+        f.missing_textures += theirs.missing_textures;
+        f.vegetation_draws += theirs.vegetation_draws;
+        inst0
+    }
+
     pub fn draw_count(&self) -> usize {
         self.flat.draws.len()
     }

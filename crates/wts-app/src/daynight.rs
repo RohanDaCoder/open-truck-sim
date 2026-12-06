@@ -1,0 +1,149 @@
+//! Time of day and headlights for `ots play` and `ots fly` (docs/day-night.md).
+//!
+//! ```text
+//! --time HH:MM      start the clock there (no flag: the fixed 1:00 pm frame, as before)
+//! --time-rate X     game hours per real second while the clock runs (default 0.1)
+//! --headlights      start with the low beams on
+//! keys in play:  T +30 min   G -30 min   Y clock runs / stops   L low beams
+//! ```
+//! The light of each hour comes from the game's own clear-weather file
+//! (`wts_render::daylight`); the beams from the truck's own
+//! `accessory_head_lights_data` unit: colour, range, beam angle, aspect, where
+//! the reflectors sit and how each beam is turned.
+
+use anyhow::{Context, Result};
+use glam::{DVec3, EulerRot, Quat, Vec3};
+use winit::keyboard::KeyCode;
+use wts_formats::defs::units;
+use wts_formats::vfs::Vfs;
+use wts_render::Renderer;
+use wts_render::daylight::{Climate, Clock, Daylight, SpotLight, lamps_on_elevation};
+
+use crate::fly::flag;
+use crate::take;
+
+/// The low beams of one truck, in the truck's own frame (x right, y up, -z forward).
+#[derive(Debug, Clone, Copy)]
+struct Beams {
+    /// Left and right reflector.
+    at: [Vec3; 2],
+    turn: [Quat; 2],
+    color: [f32; 3],
+    specular: f32,
+    range: f32,
+    tan_h: f32,
+    tan_v: f32,
+}
+
+fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
+    let inner = s.trim().trim_start_matches('(').trim_end_matches(')');
+    let v: Vec<f32> = inner.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
+impl Beams {
+    /// Reads one head light accessory of `truck` (`def/vehicle/truck/<truck>/head_light/`).
+    fn load(vfs: &Vfs, truck: &str) -> Option<Self> {
+        let dir = format!("def/vehicle/truck/{truck}/head_light");
+        let (mut files, _) = vfs.list(&dir);
+        // `standard.sii` (halogen) first when the truck has it; otherwise the first by name.
+        files.sort_by_key(|f| (f != "standard.sii", f.clone()));
+        let u = files.iter().flat_map(|f| units(vfs, &format!("{dir}/{f}"))).find(|u| u.kind == "accessory_head_lights_data")?;
+        let v3 = |k: &str| u.get(k).and_then(floats::<3>);
+        let one = |k: &str| u.get(k).and_then(|s| s.trim().parse::<f32>().ok());
+        let offset = Vec3::from(v3("reflectors_offset")?);
+        let half = one("reflectors_distance")? * 0.5;
+        // Taken as pitch (negative is down), yaw (positive is left) and roll, in degrees.
+        // The order is our reading of the numbers, not a documented fact.
+        let turn = |k: &str| v3(k).map_or(Quat::IDENTITY, |r| Quat::from_euler(EulerRot::YXZ, r[1].to_radians(), r[0].to_radians(), r[2].to_radians()));
+        let color = v3("low_beam_color")?;
+        let spec = v3("low_beam_color_specular").unwrap_or(color);
+        let angle = one("low_beam_angle")?.clamp(1.0, 170.0);
+        let tan_h = (angle.to_radians() * 0.5).tan();
+        Some(Beams {
+            at: [offset - Vec3::X * half, offset + Vec3::X * half],
+            turn: [turn("low_beam_left_rot"), turn("low_beam_right_rot")],
+            color,
+            specular: spec[0] / color[0].max(1e-6),
+            range: one("low_beam_range")?,
+            tan_h,
+            tan_v: tan_h / one("low_beam_aspect").unwrap_or(2.0).max(0.1),
+        })
+    }
+}
+
+pub struct DayNight {
+    climate: Climate,
+    lamps_on: f32,
+    clock: Option<Clock>,
+    rate: f32,
+    beams: Option<Beams>,
+    pub headlights: bool,
+    shown: Option<f32>,
+}
+
+impl DayNight {
+    /// Takes `--time`, `--time-rate` and `--headlights` out of `args`. `truck` names the
+    /// truck whose head lights to read (none for a flight).
+    pub fn new(vfs: &Vfs, args: &mut Vec<String>, truck: Option<&str>) -> Result<Self> {
+        let hours = take(args, "--time").map(|s| Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
+        let rate: f32 = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?.unwrap_or(0.1);
+        let headlights = flag(args, "--headlights");
+        let climate = Climate::load(vfs, "default");
+        if hours.is_some() && climate.is_empty() {
+            eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");
+        }
+        let beams = truck.and_then(|t| Beams::load(vfs, t));
+        if truck.is_some() && beams.is_none() {
+            eprintln!("ots: no head light data for this truck: no beams");
+        }
+        Ok(DayNight { climate, lamps_on: lamps_on_elevation(vfs), clock: hours.map(|hours| Clock { hours, rate: 0.0 }), rate, beams, headlights, shown: None })
+    }
+
+    /// A key press in the play window.
+    pub fn key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::KeyL => self.headlights = !self.headlights,
+            KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY if !self.climate.is_empty() => {
+                // The first clock key starts the clock at the fixed frame's hour.
+                let c = self.clock.get_or_insert(Clock { hours: 13.0, rate: 0.0 });
+                match key {
+                    KeyCode::KeyT => c.step(0.5),
+                    KeyCode::KeyG => c.step(-0.5),
+                    _ => c.rate = if c.rate == 0.0 { self.rate } else { 0.0 },
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Once per frame: moves the clock and hands the light and the beams to the renderer.
+    /// `truck` is the truck's position and orientation.
+    pub fn frame(&mut self, r: &mut Renderer, dt: f32, truck: Option<(DVec3, Quat)>) {
+        if let Some(c) = &mut self.clock {
+            c.advance(dt);
+            // The light is worked out again only when the clock has moved a second of game time.
+            if self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) && !self.climate.is_empty() {
+                self.shown = Some(c.hours);
+                r.set_daylight(Some(Daylight::at(&self.climate, c.hours, self.lamps_on)));
+            }
+        }
+        let mut lights = [SpotLight::default(); 2];
+        if let (true, Some(b), Some((pos, rot))) = (self.headlights, &self.beams, truck) {
+            for (i, l) in lights.iter_mut().enumerate() {
+                let q = rot * b.turn[i];
+                *l = SpotLight {
+                    position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
+                    forward: q * Vec3::NEG_Z,
+                    right: q * Vec3::X,
+                    color: b.color,
+                    specular: b.specular,
+                    range: b.range,
+                    tan_h: b.tan_h,
+                    tan_v: b.tan_v,
+                };
+            }
+        }
+        r.set_spot_lights(&lights);
+    }
+}

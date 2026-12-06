@@ -37,11 +37,13 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod compare;
+mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
 mod parity;
 mod shot;
+mod ui;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
@@ -146,6 +148,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("parts: {}", names(&m.part_names));
             println!("variants: {}", names(&m.desc.variants));
             println!("looks: {}", names(&m.desc.looks));
+            if std::env::var_os("WTS_PROBE_VERTS").is_some() {
+                for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
+                    for i in 0..p.positions.len() {
+                        println!("  v{i} pos {:?} nrm {:?} uv {:?} uv1 {:?} uv2 {:?} col {:?}", p.positions[i], p.normals.get(i), p.uvs.get(i), p.uv1.get(i), p.uv2.get(i), p.colors.get(i));
+                    }
+                    println!("  idx {:?}", p.indices);
+                }
+            }
             for (v, row) in m.desc.visible.iter().enumerate() {
                 println!("  variant {} shows: {}", wts_formats::token_text(m.desc.variants[v]), row.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
             }
@@ -256,12 +266,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     }
                     ItemData::Model(m) => println!("model {} look {} variant {} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
                     ItemData::Terrain(t) => {
+                        let e = item.data.node_uids().get(1).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                        println!("  terrain end {:.1} {:.1} {:.1} offsets {:.2} {:.2} {:.2} | {:.2} {:.2} {:.2}", e[0], e[1], e[2], t.node0_offset.x, t.node0_offset.y, t.node0_offset.z, t.node1_offset.x, t.node1_offset.y, t.node1_offset.z);
                         println!("terrain at {:.1} {:.1} {:.1} len {:.1} seed {} spheres {} flags {:#x}", p[0], p[1], p[2], t.length, t.random_seed, t.vegetation_spheres.len(), item.header.flags);
                         for (name, s, q) in [("right", &t.right, &t.right_terrain), ("left", &t.left, &t.left_terrain)] {
                             let mut vals = q.quads.clone();
                             vals.sort_unstable();
                             vals.dedup();
                             println!("  {name}: {:.1} m profile {} x{} detail {}..{} mats {:?} colors {:08x?} grid {}x{} distinct {:x?}", s.terrain_size.to_f64(), s.profile, s.profile_coef, s.detail_vegetation_min, s.detail_vegetation_max, q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.colors, q.size_x, q.size_y, vals);
+                            if std::env::var_os("WTS_PROBE_OFFSETS").is_some() {
+                                for o in &q.offsets {
+                                    println!("    moved along {} across {} to {:.1} {:.1} {:.1}", o.x, o.y, o.value.x, o.value.y, o.value.z);
+                                }
+                            }
                             for v in &s.vegetation {
                                 println!("    veg {} density {} hi {} scale {} from {} to {}", v.name, v.density.to_f64(), v.high_poly_distance.to_f64(), v.scale_type, v.start.to_f64(), v.end.to_f64());
                             }
@@ -289,13 +306,75 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} len {:.1}: {}", p[0], p[1], p[2], m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags)).collect::<Vec<_>>().join(" | ")),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
-                    ItemData::Road(r) => println!("road {} at {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x} material {}", r.road_look, p[0], p[1], p[2], r.length, r.road_flags, item.header.flags, r.road_material),
+                    ItemData::Road(r) => println!(
+                        "road {} at {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x} material {} | uid {:016x} template variants {} / {} looks {} / {} heights {} / {} edges {} {} {} {}",
+                        r.road_look,
+                        p[0],
+                        p[1],
+                        p[2],
+                        r.length,
+                        r.road_flags,
+                        item.header.flags,
+                        r.road_material,
+                        item.header.uid,
+                        r.right_template_variant,
+                        r.left_template_variant,
+                        r.right_template_look,
+                        r.left_template_look,
+                        r.right_road_height.to_f64(),
+                        r.left_road_height.to_f64(),
+                        r.right_edge_right,
+                        r.right_edge_left,
+                        r.left_edge_right,
+                        r.left_edge_left
+                    ),
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
                 }
             }
             println!("{counts:?}");
             for (m, (n, p)) in prefabs {
                 println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+            }
+        }
+        "mats" => {
+            // Every terrain material token painted within R of a point, with the
+            // material it resolves to and how many grids list it.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("mats X Z R")?;
+            let [x, z, r] = v[..] else { bail!("mats X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let mut seen = std::collections::BTreeMap::<String, (usize, &str)>::new();
+            let mut add = |q: &wts_formats::map::common::QuadInfo, kind: &'static str| {
+                for m in &q.materials {
+                    seen.entry(m.material.to_string()).or_insert((0, kind)).0 += 1;
+                }
+            };
+            for item in &loaded.items {
+                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                if (p[0] - x).hypot(p[2] - z) > r {
+                    continue;
+                }
+                match (&item.data, loaded.data.get(&item.header.uid)) {
+                    (ItemData::Terrain(t), _) => {
+                        add(&t.right_terrain, "terrain");
+                        add(&t.left_terrain, "terrain");
+                    }
+                    (ItemData::BezierPatch(b), _) => add(&b.terrain, "patch"),
+                    (ItemData::Road(_), Some(wts_formats::map::files::DataPayload::Road(d))) => {
+                        add(&d.right.terrain, "road");
+                        add(&d.left.terrain, "road");
+                    }
+                    (ItemData::Prefab(_), Some(wts_formats::map::files::DataPayload::Prefab(d))) => d.quads.iter().for_each(|q| add(q, "prefab")),
+                    _ => {}
+                }
+            }
+            for (token, (n, kind)) in seen {
+                let path = defs.terrain_materials.get(&token).and_then(|u| u.get("path")).unwrap_or("NOT DEFINED");
+                println!("{token:12} x{n:<5} first in {kind:8} {path}");
             }
         }
         "cover" => {

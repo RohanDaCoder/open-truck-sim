@@ -22,15 +22,20 @@
 
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::KeyCode;
 use wts_drive::{TruckSpec, TruckState};
+use wts_formats::vfs::Vfs;
+use wts_nav::Graph;
 use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf, system_font};
+
+use crate::ui::adviser::{Adviser, UiInput};
 
 /// Notices that can wait at once.
 pub const NOTICE_CAPACITY: usize = 8;
@@ -82,9 +87,47 @@ fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
     (true, q.len)
 }
 
-/// A key the window got: F1 toggles the help line, F3 the frame-time readout.
+/// What the keys and the mouse asked of the route advisor and the world map since the last frame, and whether the left button is down.
+static INPUT: Mutex<(UiInput, bool)> = Mutex::new((UiInput { map_toggle: false, zoom_cycle: false, wheel: 0.0, drag: [0.0; 2], cursor: [0.0; 2] }, false));
+
+/// A window event that is not a key: the mouse pans and zooms the world map.
+pub fn window_event(event: &WindowEvent) {
+    let Ok(mut g) = INPUT.lock() else { return };
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            let p = [position.x as f32, position.y as f32];
+            if g.1 {
+                g.0.drag = [g.0.drag[0] + p[0] - g.0.cursor[0], g.0.drag[1] + p[1] - g.0.cursor[1]];
+            }
+            g.0.cursor = p;
+        }
+        WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => g.1 = *state == ElementState::Pressed,
+        WindowEvent::MouseWheel { delta, .. } => {
+            g.0.wheel += match delta {
+                MouseScrollDelta::LineDelta(_, y) => *y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+            }
+        }
+        _ => {}
+    }
+}
+
+fn take_input() -> UiInput {
+    let Ok(mut g) = INPUT.lock() else { return UiInput::default() };
+    let taken = g.0;
+    g.0 = UiInput { cursor: taken.cursor, ..UiInput::default() };
+    taken
+}
+
+/// A key the window got: F1 toggles the help line, F3 the frame-time readout,
+/// M the world map, F5 steps the mini-map's zoom, PageUp and PageDown zoom the world map.
 pub fn key(code: KeyCode) {
+    let ui = |f: fn(&mut UiInput)| drop(INPUT.lock().map(|mut g| f(&mut g.0)));
     match code {
+        KeyCode::KeyM => ui(|i| i.map_toggle = true),
+        KeyCode::F5 => ui(|i| i.zoom_cycle = true),
+        KeyCode::PageUp => ui(|i| i.wheel += 1.0),
+        KeyCode::PageDown => ui(|i| i.wheel -= 1.0),
         KeyCode::F1 => drop(SHOW_HELP.fetch_xor(true, Ordering::Relaxed)),
         KeyCode::F3 => drop(SHOW_TIMES.fetch_xor(true, Ordering::Relaxed)),
         _ => {}
@@ -92,7 +135,7 @@ pub fn key(code: KeyCode) {
 }
 
 const HELP_1: &str = "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake    R reset";
-const HELP_2: &str = "F1 this help    F3 frame time    F12 picture    Esc quit";
+const HELP_2: &str = "M map    F5 map zoom    F1 this help    F3 frame time    F12 picture    Esc quit";
 
 const TEXT: [u8; 4] = [240, 242, 245, 255];
 const DIM: [u8; 4] = [176, 182, 192, 255];
@@ -105,6 +148,8 @@ const BIG: usize = 2;
 
 struct Inner {
     overlay: Overlay,
+    /// The game's own route advisor; without it the plain dashboard is drawn.
+    adviser: Option<Adviser>,
     /// Window height the text sizes were made for.
     height: u32,
     metric: bool,
@@ -141,7 +186,7 @@ fn text_sizes(height: u32) -> [f32; 3] {
 
 impl Hud {
     /// `window` is the window's size in pixels; `game` the game folder (ETS2 gets km/h).
-    pub fn new(r: &mut Renderer, window: (u32, u32), spec: &TruckSpec, game: &Path) -> Hud {
+    pub fn new(r: &mut Renderer, window: (u32, u32), spec: &TruckSpec, game: &Path, vfs: &Arc<Vfs>, graph: &Graph, at: [f64; 3]) -> Hud {
         let mode = std::env::var("OTS_HUD").unwrap_or_default();
         if mode == "0" {
             return Hud { inner: None };
@@ -151,7 +196,7 @@ impl Hud {
             notice("teleported to Reno (test notice)");
         }
         let height = window.1.max(1);
-        let overlay = match system_font().and_then(|font| Overlay::new(r, &font, &text_sizes(height))) {
+        let mut overlay = match system_font().and_then(|font| Overlay::new(r, &font, &text_sizes(height))) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("ots play: no dashboard: {e:#}");
@@ -160,11 +205,24 @@ impl Hud {
         };
         let metric = game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck");
         let rpm_limit = spec.engine.rpm_limit.max(500.0);
+        let adviser = match Adviser::new(vfs, game, &mut overlay, r, graph, rpm_limit, metric) {
+            Ok(mut a) => {
+                if mode == "map" {
+                    a.open_map(at);
+                }
+                Some(a)
+            }
+            Err(e) => {
+                eprintln!("ots play: plain dashboard, the game's route advisor did not load: {e:#}");
+                None
+            }
+        };
         // The bar ends at the next 500 rpm mark past the limit.
         let rpm_scale = ((rpm_limit / 500.0).floor() + 1.0) * 500.0;
         Hud {
             inner: Some(Inner {
                 overlay,
+                adviser,
                 height,
                 metric,
                 test: mode == "all",
@@ -193,7 +251,7 @@ impl Hud {
 
     /// Builds this frame's dashboard. `window` is the swapchain size, `dt`
     /// the last frame's time in seconds, `gpu_ms` the scene's GPU time.
-    pub fn frame(&mut self, r: &mut Renderer, window: (u32, u32), s: &TruckState, dt: f64, gpu_ms: f64) -> Result<()> {
+    pub fn frame(&mut self, r: &mut Renderer, window: (u32, u32), s: &TruckState, graph: &Graph, dt: f64, gpu_ms: f64) -> Result<()> {
         let Some(h) = self.inner.as_mut() else { return Ok(()) };
         if window.0 == 0 || window.1 == 0 {
             return Ok(());
@@ -204,7 +262,7 @@ impl Hud {
         }
         wts_trace::span!("hud build");
         let started = Instant::now();
-        h.build(window, s, dt, gpu_ms);
+        h.build(window, s, graph, dt, gpu_ms);
         h.frames += 1;
         h.build_us += started.elapsed().as_micros() as u64;
         h.gpu_ms_sum += h.overlay.gpu_ms();
@@ -239,7 +297,7 @@ impl Hud {
 }
 
 impl Inner {
-    fn build(&mut self, window: (u32, u32), s: &TruckState, dt: f64, gpu_ms: f64) {
+    fn build(&mut self, window: (u32, u32), s: &TruckState, graph: &Graph, dt: f64, gpu_ms: f64) {
         let (w, h) = (window.0 as f32, window.1 as f32);
         let u = h / 900.0;
         let px = |v: f32| (v * u).round();
@@ -248,12 +306,21 @@ impl Inner {
         let (small, medium, big) = (o.line_height(SMALL), o.line_height(MEDIUM), o.line_height(BIG));
         let (pad, m) = (px(24.0), px(14.0));
         let mut buf: TextBuf<128> = TextBuf::new();
+        let input = take_input();
+        let mut map_open = false;
+        let stock = self.adviser.is_some();
+        if let Some(a) = self.adviser.as_mut() {
+            a.draw(o, (w, h), s, graph, dt, input);
+            map_open = a.map_open();
+        }
 
-        // ---- the dashboard, bottom right
-        let bar_h = px(14.0);
+        // ---- the plain dashboard, bottom right, when the game's own did not load
+        let x0 = w - pad - px(380.0);
+        if !stock {
         let panel_w = px(380.0);
+        let bar_h = px(14.0);
         let panel_h = m + big + px(4.0) + bar_h + px(5.0) + small + px(8.0) + small + m;
-        let (x0, y0) = (w - pad - panel_w, h - pad - panel_h);
+        let y0 = h - pad - panel_h;
         let (left, right) = (x0 + m, x0 + panel_w - m);
         o.rect(x0, y0, panel_w, panel_h, PANEL);
         let mut y = y0 + m;
@@ -313,6 +380,7 @@ impl Inner {
         let fuel = "FUEL  n/a";
         let fuel_w = o.text_width(SMALL, fuel);
         o.text(SMALL, right - fuel_w, y, DIM, fuel);
+        }
 
         // ---- the notice line, top centre: the next one is taken here, drawn below
         self.notice_left -= dt;
@@ -375,7 +443,14 @@ impl Inner {
         }
 
         // ---- the key help, bottom left: one line when it fits beside the dashboard
-        if SHOW_HELP.load(Ordering::Relaxed) {
+        if SHOW_HELP.load(Ordering::Relaxed) && stock && !map_open {
+            // The tachometer has the bottom left: the help goes under the readout, top left.
+            let by = if readout.1 > 0.0 { readout.1 + px(8.0) } else { pad };
+            let tw = o.text_width(SMALL, HELP_1).max(o.text_width(SMALL, HELP_2));
+            o.rect(pad, by, tw + 2.0 * m, 2.0 * small + px(16.0), [8, 10, 14, 150]);
+            o.text(SMALL, pad + m, by + px(6.0), TEXT, HELP_1);
+            o.text(SMALL, pad + m, by + px(10.0) + small, DIM, HELP_2);
+        } else if SHOW_HELP.load(Ordering::Relaxed) && !map_open {
             let room = x0 - pad - pad - 2.0 * m;
             let gap = "      ";
             let one = o.text_width(SMALL, HELP_1) + o.text_width(SMALL, gap) + o.text_width(SMALL, HELP_2);

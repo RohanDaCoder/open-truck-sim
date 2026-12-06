@@ -30,6 +30,8 @@ use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
 use crate::trailer::{self, Body, Trailer};
 use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+
+pub mod contact; // collision hook: the truck against world obstacles (truck/contact.rs)
 pub use crate::wheels::{STEP_US, SUBSTEPS};
 
 /// Simulation steps per second (2.1).
@@ -637,6 +639,13 @@ impl Truck {
     /// the fifth-wheel load (6.7). A trailer already coupled is replaced.
     /// Not for use inside a frame: it sets the trailer up.
     pub fn attach_trailer(&mut self, spec: TrailerSpec, cargo_kg: f32) {
+        self.attach_trailer_turned(spec, cargo_kg, self.rot.to_array());
+    }
+
+    /// [`Truck::attach_trailer`] for a trailer that already stands somewhere:
+    /// it keeps its own `orientation` (quaternion x, y, z, w) and is moved so
+    /// that its coupling point is on the truck's.
+    pub fn attach_trailer_turned(&mut self, spec: TrailerSpec, cargo_kg: f32, orientation: [f32; 4]) {
         let setup = trailer::Setup {
             physics: &self.spec.physics,
             wheel: self.c.wheel,
@@ -647,7 +656,7 @@ impl Truck {
             body: (self.tuning.body_stiffness, self.tuning.body_friction),
         };
         let pivot = self.pos + self.rot * self.fifth_wheel;
-        let t = Trailer::new(spec, cargo_kg, &setup, pivot, self.rot, self.linvel);
+        let t = Trailer::new(spec, cargo_kg, &setup, pivot, Quat::from_array(orientation).normalize(), self.linvel);
         self.size_springs(t.pin_load_kg);
         self.trailer = Some(t);
     }

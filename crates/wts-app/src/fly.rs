@@ -91,7 +91,7 @@ const RESERVE_SCALE: [f64; 5] = [0.8, 0.9, 1.0, 1.3, 1.3];
 /// Room in the log, frames per second of flight.
 const LOG_FPS: f64 = 4000.0;
 
-fn flag(args: &mut Vec<String>, name: &str) -> bool {
+pub(crate) fn flag(args: &mut Vec<String>, name: &str) -> bool {
     args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some()
 }
 
@@ -888,6 +888,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
     let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
     let gpu_times = take(&mut args, "--gpu-times").map(PathBuf::from);
+    let time_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
     let gpu_bands = flag(&mut args, "--gpu-bands");
     let gpu_spots: Vec<f64> = take(&mut args, "--gpu-spots").map(|a| a.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--gpu-spots")?.unwrap_or_default();
     let gpu_frames: usize = take(&mut args, "--gpu-frames").and_then(|a| a.parse().ok()).unwrap_or(240);
@@ -1010,6 +1011,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         })?;
     }
 
+    // Time of day (--time HH:MM); without it the fixed 1:00 pm frame, as before.
+    let mut renderer = renderer;
+    crate::daynight::DayNight::new(&vfs, &mut time_args.clone(), None)?.frame(&mut renderer, 0.0, None);
     let mut f = Flight {
         streamer,
         loader,

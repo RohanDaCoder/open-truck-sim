@@ -1,0 +1,331 @@
+//! Time of day: a clock, the sun's path, and the light, fog and sky colours the
+//! game's own clear-weather definition gives for each sun height.
+//!
+//! The numbers are read at run time from the player's install
+//! (`def/climate/<climate>/nice.sii`): a list of `sun_profile` units, each for
+//! one sun elevation on the rising or the setting side, each holding arrays
+//! with one entry per weather variant. Nothing of that file is in this repo.
+//! What we know of the layout comes from reading the file itself (it is plain
+//! text) and from our behaviour spec of the stock day and night frames, which
+//! gives three measured light sets to check the reading against.
+//!
+//! Approximated here, not read from the game (see docs/day-night.md):
+//! - the sun's path (a plain solar model fitted to the one measured sun
+//!   direction; the game's own path code was not read);
+//! - which array entry is in use (the game picks a weather variant; we take
+//!   one and keep it);
+//! - exposure (the game adapts it to the picture; we fit one curve of sun
+//!   height through the day and night frames);
+//! - the moon, stars and the sky's cloud textures.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use wts_formats::defs::units;
+use wts_formats::vfs::Vfs;
+
+/// One `sun_profile`: sun elevation (degrees), side (1 rising, -1 setting, 0
+/// the lowest and highest points) and every numeric array, one row per variant.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    pub name: String,
+    pub elevation: f32,
+    pub direction: i32,
+    pub values: HashMap<String, Vec<Vec<f32>>>,
+}
+
+impl Profile {
+    /// Entry `variant` of array `key` (the last entry when the array is shorter), or zeros.
+    pub fn get<const N: usize>(&self, key: &str, variant: usize) -> [f32; N] {
+        let mut out = [0.0; N];
+        if let Some(row) = self.values.get(key).and_then(|rows| rows.get(variant).or(rows.last())) {
+            for (o, v) in out.iter_mut().zip(row) {
+                *o = *v;
+            }
+        }
+        out
+    }
+}
+
+/// A number as the unit format writes it: plain decimal, or `&` and the eight hex digits of the float's bits.
+fn number(s: &str) -> Option<f32> {
+    let s = s.trim();
+    match s.strip_prefix('&') {
+        Some(hex) => u32::from_str_radix(hex, 16).ok().map(f32::from_bits),
+        None => s.parse().ok(),
+    }
+}
+
+/// A scalar or a `(a, b, c)` tuple; `None` for text.
+fn numbers(s: &str) -> Option<Vec<f32>> {
+    let s = s.trim();
+    let inner = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(s);
+    inner.split(',').map(number).collect()
+}
+
+/// The clear-weather profiles of one climate, sorted through the day: rising
+/// side from the lowest sun up, then the setting side down.
+#[derive(Debug, Clone, Default)]
+pub struct Climate {
+    pub profiles: Vec<Profile>,
+}
+
+impl Climate {
+    /// Reads `def/climate/<climate>/nice.sii`. Empty when the file is not there.
+    pub fn load(vfs: &Vfs, climate: &str) -> Self {
+        let mut profiles = Vec::new();
+        for u in units(vfs, &format!("def/climate/{climate}/nice.sii")) {
+            if u.kind != "sun_profile" {
+                continue;
+            }
+            let mut values: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
+            for (k, v) in &u.attributes {
+                if let Some(n) = numbers(v) {
+                    values.entry(k.clone()).or_default().push(n);
+                }
+            }
+            // An array is written as its length, then its entries: drop the length.
+            for rows in values.values_mut() {
+                if rows.len() > 1 && rows[0].len() == 1 && rows[0][0] as usize == rows.len() - 1 {
+                    rows.remove(0);
+                }
+            }
+            let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
+            profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values });
+        }
+        Climate { profiles }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+
+    /// The two profiles around a sun elevation on one side of the day and the
+    /// weight of the second. `rising` picks the morning side.
+    pub fn around(&self, elevation: f32, rising: bool) -> Option<(&Profile, &Profile, f32)> {
+        let side = if rising { 1 } else { -1 };
+        let mut list: Vec<&Profile> = self.profiles.iter().filter(|p| p.direction == side || p.direction == 0).collect();
+        list.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+        let (first, last) = (*list.first()?, *list.last()?);
+        if elevation <= first.elevation {
+            return Some((first, first, 0.0));
+        }
+        if elevation >= last.elevation {
+            return Some((last, last, 0.0));
+        }
+        let i = list.partition_point(|p| p.elevation <= elevation);
+        let (a, b) = (list[i - 1], list[i]);
+        Some((a, b, (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6)))
+    }
+}
+
+/// Latitude of the sun model and the clock hour of solar noon, fitted so that
+/// 1:00 pm gives the sun direction of our stock day frame (azimuth 194.5,
+/// elevation 78.5). The declination is the summer solstice's: the game's
+/// `def/env_data.sii` names day 172 of the year.
+const LATITUDE: f32 = 34.6;
+const SOLAR_NOON: f32 = 12.792;
+const DECLINATION: f32 = 23.44;
+
+/// Sun azimuth (degrees clockwise from north) and elevation (degrees up) at a clock hour.
+pub fn sun_angles(hours: f32) -> (f32, f32) {
+    let h = ((hours - SOLAR_NOON) * 15.0).to_radians();
+    let (lat, dec) = (LATITUDE.to_radians(), DECLINATION.to_radians());
+    let el = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos()).clamp(-1.0, 1.0).asin();
+    let az = h.sin().atan2(h.cos() * lat.sin() - dec.tan() * lat.cos()).to_degrees() + 180.0;
+    (az.rem_euclid(360.0), el.to_degrees())
+}
+
+/// Which entry of each array is used. The game moves between its weather
+/// variants; this one is the closest single fit to the measured 1:00 pm frame
+/// (sun and ambient within 4%).
+pub const VARIANT: usize = 5;
+/// Measured in the stock night frame (behaviour spec): the directional light's
+/// diffuse colour is its specular colour over 4.5 once the sun is down. The
+/// file gives one colour for both.
+const NIGHT_DIFFUSE: f32 = 1.0 / 4.5;
+/// Adapted exposure times scene light level by day: gives the exposure fitted
+/// to the stock day frame (0.165) at 1:00 pm.
+const ADAPT_K: f32 = 13.6;
+/// Sun elevation under which lamps are on when `def/env_data.sii` cannot be read.
+const LAMPS_ON_ELEVATION: f32 = 5.0;
+
+/// Everything the frame needs from the time of day.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Daylight {
+    /// Unit vector towards the directional light: the sun by day, by night the
+    /// point opposite the sun (a stand-in for the moon).
+    pub light_dir: Vec3,
+    /// Unit vector towards the sun itself (below the horizon at night).
+    pub sun_dir: Vec3,
+    /// Directional light: diffuse and specular colour.
+    pub sun_color: [f32; 3],
+    pub sun_specular: [f32; 3],
+    pub ambient: [f32; 3],
+    /// Fog colour away from the light and towards it.
+    pub fog: [f32; 3],
+    pub fog_sun: [f32; 3],
+    /// Clear distance (m), halvings per metre, height offset (m), halvings of density per metre up.
+    pub fog_curve: [f32; 4],
+    pub exposure: f32,
+    /// 1 when lamps are on.
+    pub night: f32,
+    /// Sun disc radiance, sky colour added towards the zenith, star radiance.
+    pub disc: [f32; 3],
+    pub sky_top: [f32; 3],
+    pub stars: f32,
+    /// Added to the ambient light on surfaces at night, in place of street lamp pools.
+    pub lamp_fill: [f32; 3],
+}
+
+impl Daylight {
+    /// The light at a clock hour. `lamps_on` is the sun elevation under which lamps are lit.
+    pub fn at(c: &Climate, hours: f32, lamps_on: f32) -> Self {
+        let hours = hours.rem_euclid(24.0);
+        let (az, el) = sun_angles(hours);
+        let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
+        let around = c.around(el, rising);
+        let mix3 = |key: &str| -> [f32; 3] {
+            let Some((a, b, w)) = around else { return [0.0; 3] };
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, VARIANT), b.get(key, VARIANT));
+            std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
+        };
+        let mix1 = |key: &str| mix3(key)[0];
+        let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
+        // The light never comes from under 8 degrees: shadows there stretch without end.
+        let light_dir = if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
+        let specular = mix3("specular");
+        // The 4.5 comes in over the first four degrees under the horizon.
+        let sun_color = scale(mix3("diffuse"), 1.0 + (NIGHT_DIFFUSE - 1.0) * (-el / 4.0).clamp(0.0, 1.0));
+        let ambient = mix3("ambient");
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient);
+        // Exposure by day: the value a scene lit by this sun and sky alone settles at, inside
+        // the file's `min_scale`..`max_scale`, times `target_gray`. Once it is dark the game's
+        // exposure is held down by ground under street lamps (stock 11:00 pm picture), far
+        // below what moonlight alone would ask for; we move to one fitted night value.
+        let (lo, hi) = (mix1("min_scale"), mix1("max_scale"));
+        let adapted = if hi > lo { (ADAPT_K / level.max(1e-9)).clamp(lo, hi) } else { 0.56 };
+        let night = if el < lamps_on { 1.0 } else { 0.0 };
+        let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
+        let natural = adapted * mix1("target_gray").max(0.01);
+        let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
+        // Stand-ins sized against the exposure so they show the same at any hour of the night:
+        // the sky's own colour towards the zenith, the stars, and the light street lamps would
+        // throw (no lamp pools yet).
+        let sky = mix3("sky_color");
+        let sky_top = scale(sky, NIGHT_SKY * dark / (lum(sky).max(1e-9) * exposure));
+        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
+        let lamp_fill = LAMP_COLOR.map(|v| v * LAMP_FILL * dark);
+        Daylight {
+            light_dir,
+            sun_dir: dir(az, el),
+            sun_color,
+            sun_specular: specular,
+            ambient,
+            fog: mix3("fog_color"),
+            fog_sun: mix3("fog_color2"),
+            fog_curve: [mix1("fog_offset"), mix1("fog_density"), FOG_HEIGHT_OFFSET, mix1("fog_vgradient")],
+            exposure,
+            night,
+            disc: scale(mix3("sun_color"), 0.6),
+            sky_top,
+            lamp_fill,
+            stars,
+        }
+    }
+}
+
+/// Exposure once it is fully dark, fitted by eye to the stock 11:00 pm picture at the
+/// Barstow junction (lamp-lit road and signs at about the same brightness).
+const NIGHT_EXPOSURE: f32 = 0.6;
+/// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
+const NIGHT_SKY: f32 = 0.004;
+const NIGHT_STARS: f32 = 0.5;
+/// The stock street lamp's colour (behaviour spec, night frame) and the share of it added to
+/// the ambient light at night in place of lamp pools.
+const LAMP_COLOR: [f32; 3] = [2.22, 1.60, 0.57];
+const LAMP_FILL: f32 = 0.025;
+
+/// Fog height offset (m) of the stock day frame; the file has no such key.
+const FOG_HEIGHT_OFFSET: f32 = 4.306;
+
+fn dir(azimuth: f32, elevation: f32) -> Vec3 {
+    let (a, e) = (azimuth.to_radians(), elevation.to_radians());
+    Vec3::new(a.sin() * e.cos(), e.sin(), -a.cos() * e.cos())
+}
+
+/// The sun elevation under which the game turns lamps on (`def/env_data.sii`, `lamps_on_elevation`).
+pub fn lamps_on_elevation(vfs: &Vfs) -> f32 {
+    units(vfs, "def/env_data.sii").iter().find_map(|u| u.get("lamps_on_elevation").and_then(number)).unwrap_or(LAMPS_ON_ELEVATION)
+}
+
+/// One spot light: a headlight beam.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpotLight {
+    pub position: [f64; 3],
+    /// Unit forward and right vectors of the beam.
+    pub forward: Vec3,
+    pub right: Vec3,
+    pub color: [f32; 3],
+    /// Specular colour over diffuse colour.
+    pub specular: f32,
+    /// Metres; 0 turns the light off.
+    pub range: f32,
+    /// Tangents of the half angles across and up-down.
+    pub tan_h: f32,
+    pub tan_v: f32,
+}
+
+/// The clock: a time of day that can be stepped or left running.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    /// Hours, 0..24.
+    pub hours: f32,
+    /// Game hours per real second while running (0 = stopped).
+    pub rate: f32,
+}
+
+impl Clock {
+    /// Parses `HH:MM` (or a plain number of hours).
+    pub fn parse(s: &str) -> Option<f32> {
+        let h = match s.split_once(':') {
+            Some((h, m)) => h.trim().parse::<f32>().ok()? + m.trim().parse::<f32>().ok()? / 60.0,
+            None => s.trim().parse().ok()?,
+        };
+        (0.0..=24.0).contains(&h).then_some(h.rem_euclid(24.0))
+    }
+
+    pub fn advance(&mut self, dt: f32) {
+        self.hours = (self.hours + self.rate * dt).rem_euclid(24.0);
+    }
+
+    pub fn step(&mut self, hours: f32) {
+        self.hours = (self.hours + hours).rem_euclid(24.0);
+    }
+
+    pub fn label(&self) -> String {
+        let m = (self.hours * 60.0).round() as u32 % 1440;
+        format!("{:02}:{:02}", m / 60, m % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pm_is_the_measured_sun() {
+        let (az, el) = sun_angles(13.0);
+        assert!((az - 194.5).abs() < 1.0 && (el - 78.5).abs() < 0.3, "{az} {el}");
+        assert!(sun_angles(23.0).1 < -20.0);
+        assert!(sun_angles(19.5).1 > 0.0 && sun_angles(19.5).1 < 12.0);
+    }
+
+    #[test]
+    fn numbers_read_hex_floats_and_tuples() {
+        assert_eq!(numbers("(&3f800000, 2, 0.5)"), Some(vec![1.0, 2.0, 0.5]));
+        assert_eq!(numbers("\"/a/b.tobj\""), None);
+        assert_eq!(Clock::parse("19:30"), Some(19.5));
+    }
+}

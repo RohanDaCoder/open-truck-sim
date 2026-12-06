@@ -56,6 +56,8 @@ pub struct WorldDefs {
     pub building_schemes: BTreeMap<String, Unit>,
     pub building_models: BTreeMap<String, Unit>,
     pub curve_models: BTreeMap<String, Unit>,
+    /// `railing_model` units: the barriers, walls and rails a road carries on its sides.
+    pub railing_models: BTreeMap<String, Unit>,
     pub signs: BTreeMap<String, Unit>,
     pub far_models: BTreeMap<String, Unit>,
     pub semaphore_profiles: BTreeMap<String, Unit>,
@@ -78,6 +80,7 @@ impl WorldDefs {
             building_schemes: d("building_scheme"),
             building_models: d("building_model"),
             curve_models: d("curve_model"),
+            railing_models: d("railing"),
             signs: d("sign"),
             far_models: d("far_model"),
             semaphore_profiles: d("semaphore_profile"),

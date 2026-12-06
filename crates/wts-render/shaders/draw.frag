@@ -40,6 +40,10 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
     return 1.0;
 }
 
+// Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
+const float GLOW_LUM = 1.0;
+const float GLOW_LIGHT = 1.0;
+
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
 
@@ -115,7 +119,7 @@ void main() {
         }
     }
     // Glass keeps every pixel: its base alpha is a specular map, not coverage.
-    if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS) discard;
+    if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
@@ -152,14 +156,54 @@ void main() {
     float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
     float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
         * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
-    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + F.sky_amb.rgb * A;
+    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + (F.sky_amb.rgb + F.lamp_fill.rgb) * A;
     vec3 H = normalize(L + V);
-    vec3 specular = F.sun_color.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
+    vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
     // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
     // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
     if (M.k.x == FX_PAINT) spec_c *= vc2;
-    vec3 body = c.rgb * (diffuse + add_amb * F.sky_amb.rgb);
+    vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
     vec3 shine = spec_c * specular;
+    // Headlights: up to two spot lights (docs/day-night.md). Range, colour and beam size
+    // are the truck's own (`accessory_head_lights_data`); the falloff with distance and
+    // the shape inside the beam stand in for the game's beam mask texture. No shadows.
+    for (int s = 0; s < 2; ++s) {
+        float range = F.spot_pos[s].w;
+        if (range <= 0.0) continue;
+        vec3 to = F.spot_pos[s].xyz - i_rel;
+        float dl = length(to);
+        if (dl >= range) continue;
+        vec3 Ls = to / dl;
+        vec3 fwd = F.spot_dir[s].xyz, right = F.spot_right[s].xyz;
+        float z = dot(-Ls, fwd);
+        if (z <= 0.0) continue;
+        vec2 q = vec2(dot(-Ls, right) / (z * F.spot_dir[s].w), dot(-Ls, cross(right, fwd)) / (z * F.spot_right[s].w));
+        // Full inside 60% of the beam, gone at its edge; a low beam is cut down above its axis.
+        float beam = (1.0 - smoothstep(0.6, 1.0, length(q))) * mix(1.0, 0.2, smoothstep(-0.1, 0.35, q.y));
+        float fall = 1.0 - dl / range;
+        float w = beam * fall * fall;
+        // A quarter of the beam reaches a surface at any angle: plain cosine shading leaves
+        // the road ahead (lit at 2 degrees) near black, and stock low beams light it. A guess.
+        float nl = dot(n, Ls);
+        float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
+        vec3 Hs = normalize(Ls + V);
+        body += F.spot_col[s].rgb * w * c.rgb * ds;
+        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0);
+    }
+    // Night glow (F.sun.w is 1 when lamps are on). `dif.lum` and `building.*`: the texture
+    // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
+    // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
+    // mapping to light units is not known.
+    if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
+    if ((M.m.y & MAT_LIGHT) != 0u) {
+        // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
+        // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
+        // Drawn at night only here; the wiki has `light.tex` on by day too.
+        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0) * F.sun.w;
+        if (a < 0.02) discard;
+        o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
+        return;
+    }
     // Environment reflection (docs/materials.md section 3.4, from SCS Blender Tools (GPL-2.0-or-later)
     // eut2/std_passes/add_env.py, eut2/std_node_groups/add_env_ng.py, fresnel_legacy_ng.py and
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
@@ -204,7 +248,7 @@ void main() {
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
         col = min((refl + tint_a * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
     }
-    if ((M.m.y & MAT_GLOW) != 0u) col = M.tint.rgb;
+    if ((M.m.y & MAT_LAMP) != 0u) col = M.tint.rgb;
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
     // 4 = sun shadow term, 5 = vertex normal, 6 = facing (green front, red back).
     if (F.flags.y == 1u) col = vec3(fract(i_uv), 0.0);

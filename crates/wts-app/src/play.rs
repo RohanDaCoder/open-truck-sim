@@ -59,7 +59,7 @@ use winit::window::{Window, WindowId};
 use wts_cook::blob::path_hash;
 use wts_cook::mesh::{MeshInput, cook_mesh};
 use wts_cook::{CookedMesh, Store};
-use wts_drive::{CollisionView, CollisionWorld, MAX_STEPS_PER_FRAME, SteeringMode, TICK_HZ, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
+use wts_drive::{CollisionView, CollisionWorld, MAX_STEPS_PER_FRAME, SteeringMode, TICK_HZ, TrailerState, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_input::{Bindings, Controls, InputMapper};
@@ -81,6 +81,10 @@ mod start;
 mod truck_model;
 #[path = "traffic.rs"]
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
+#[path = "collide_view.rs"]
+mod collide_view; // collision hook
+#[path = "trailer_model.rs"]
+mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -145,9 +149,12 @@ Keyboard                         Gamepad
   C             camera             A / cross       parking brake
   P             parking brake
   R             reset: back on the nearest lane
+  H             couple / uncouple the trailer (--trailer; stopped, fifth wheel over the kingpin)
   F2            go to the next city of the list
   F12           save a picture to the shots folder
-  L             lights: parking lights and low beam
+  T / G         clock forward / back 30 minutes     Y  clock runs / stops
+                (--time HH:MM starts at that hour, --headlights with the beams on; docs/day-night.md)
+  L             lights: parking lights and low beam (lens and the two beams on the road)
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
@@ -158,6 +165,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
+--trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
 ";
 
 // ---- the truck's shape ----------------------------------------------------
@@ -317,6 +325,11 @@ struct SimBox {
     ticks: u64,
     tick_us_sum: u64,
     tick_us_max: u64,
+    // Trailer hook: a couple / uncouple request in; the two latest trailer states and whether it is coupled out.
+    hitch: bool,
+    tprev: TrailerState,
+    tcur: TrailerState,
+    coupled: bool,
 }
 
 struct Sim {
@@ -329,11 +342,11 @@ fn standing(position: [f64; 3], heading: [f64; 2]) -> TruckState {
     TruckState { position, orientation: Quat::from_rotation_y(yaw).to_array(), ..TruckState::default() }
 }
 
-fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode) {
+fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>) {
     wts_trace::thread_name("play sim");
     let mut truck: Option<Truck> = None;
     loop {
-        let (n, controls, view) = {
+        let (n, controls, view, toggle) = {
             let mut b = sim.state.lock().unwrap();
             loop {
                 if b.quit {
@@ -348,13 +361,17 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode) {
                     // Built outside the lock: the frame thread never waits for it.
                     let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
                     t.set_steering_mode(mode);
+                    let trailer = hitch.as_mut().map(|h| h.start(&mut t));
                     truck = Some(t);
                     b = sim.state.lock().unwrap();
+                    if let Some(s) = trailer {
+                        (b.tprev, b.tcur, b.coupled) = (s, s, true);
+                    }
                     continue;
                 }
                 if b.steps > 0 && truck.is_some() {
                     if let Some(view) = b.view.clone() {
-                        let out = (b.steps, b.controls, view);
+                        let out = (b.steps, b.controls, view, std::mem::take(&mut b.hitch));
                         b.steps = 0;
                         b.controls.gear_up = false;
                         b.controls.gear_down = false;
@@ -371,14 +388,18 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode) {
                 (c.gear_up, c.gear_down) = (false, false);
             }
             let t = Instant::now();
-            let state = truck.tick(c, &view);
+            let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
+            let trailer = hitch.as_mut().map(|h| h.tick(truck, &state, toggle && i == 0));
             let mut b = sim.state.lock().unwrap();
             if b.reset.is_some() {
                 break;
             }
             b.prev = b.cur;
             b.cur = state;
+            if let Some((s, coupled)) = trailer {
+                (b.tprev, b.tcur, b.coupled) = (b.tcur, s, coupled);
+            }
             b.done += 1;
             b.ticks += 1;
             b.tick_us_sum += us;
@@ -442,9 +463,12 @@ struct App {
     /// F2: go to the next city of the list.
     next_city: bool,
     shot: bool,
+    hitch: bool,
     /// Parking lights and low beam (key L).
     lights: bool,
     resized: bool,
+    /// Keys for the clock and the headlights (daynight.rs).
+    day_keys: Vec<KeyCode>,
 }
 
 impl ApplicationHandler for App {
@@ -473,13 +497,16 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
                         PhysicalKey::Code(KeyCode::F12) => self.shot = true,
+                        PhysicalKey::Code(k @ (KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY)) => self.day_keys.push(k),
+                        PhysicalKey::Code(KeyCode::F4) => collide_view::toggle(), // collision hook
+                        PhysicalKey::Code(KeyCode::KeyH) => self.hitch = true,
                         PhysicalKey::Code(KeyCode::KeyL) => self.lights = !self.lights,
-                        PhysicalKey::Code(k @ (KeyCode::F1 | KeyCode::F3)) => crate::hud::key(k), // HUD hook (hud.rs)
+                        PhysicalKey::Code(k) => crate::hud::key(k), // HUD hook (hud.rs)
                         _ => {}
                     }
                 }
             }
-            _ => {}
+            e => crate::hud::window_event(&e), // HUD hook (hud.rs): the mouse on the world map
         }
     }
 }
@@ -797,6 +824,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let vsync = flag(&mut args, "--vsync");
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
+    let with_trailer = flag(&mut args, "--trailer");
+    let cargo_kg: f32 = take(&mut args, "--cargo-kg").map(|s| s.parse()).transpose().context("--cargo-kg")?.unwrap_or(0.0);
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
     let at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map(|v| [v[0], v[1], v[2]]);
@@ -807,6 +836,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
+    day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
@@ -881,6 +912,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let io = Io::new(&jobs, 0);
     let store_index = cook.join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), &store_index, &jobs, &c.map, &sector_cache)?;
+    let mut collide = collide_view::Collide::start(&builder, &vfs, &store_index)?; // collision hook
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig { load_radius: LOAD_RADIUS[view_step as usize], unload_radius: UNLOAD_RADIUS[view_step as usize], budget_bytes: ([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize] * 1073741824.0) as u64, ..StreamConfig::default() };
     let streamer = Streamer::new(&index, cfg.clone());
@@ -1061,7 +1093,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
-    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some(), resized: false };
+    let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
+    let mut app = App { window: None, mapper: InputMapper::new(Bindings::parse(BINDINGS)?), size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1070,7 +1103,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let (hwnd, hinstance) = window_handles(app.window.as_ref().context("the window did not open")?)?;
     let mut presenter = Presenter::new(&f.renderer, hwnd, hinstance, size.0, size.1, vsync)?;
-    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game); // HUD hook (hud.rs): the dashboard overlay
+    let mut hud = crate::hud::Hud::new(&mut f.renderer, size, &spec, &c.game, &vfs, &graph, lane); // HUD hook (hud.rs): the dashboard overlay
     phases.mark("window");
     let mut pads = match wts_input::devices::Gamepads::new() {
         Ok(p) => Some(p),
@@ -1124,6 +1157,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             truck_shape(&spec, &rest)
         })
     };
+    // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
+    let (mut trailer, hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading)).transpose()? {
+        Some((mut draw, hitch)) => {
+            let first = shape.chunk.as_mut().context("truck chunk")?.append(draw.chunk.take().context("trailer chunk")?);
+            draw.moved_to(first as usize);
+            (Some(draw), Some(hitch))
+        }
+        None => (None, None),
+    };
+    let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script)?) } else { None }; // traffic hook 3 of 7
@@ -1165,13 +1208,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("start-up parts: program load {launch_s:.2} s, {}", phases.line());
 
     let sim = Arc::new(Sim {
-        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: standing(spawn, heading), cur: standing(spawn, heading), done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0 }),
+        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: standing(spawn, heading), cur: standing(spawn, heading), done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0, hitch: false, tprev: TrailerState::default(), tcur: TrailerState::default(), coupled: false }),
         wake: Condvar::new(),
     });
     let sim_join = {
         let (sim, spec) = (sim.clone(), spec.clone());
         let mode = if script { SteeringMode::Absolute } else { SteeringMode::Relative };
-        std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode))?
+        std::thread::Builder::new().name("play-sim".into()).spawn(move || sim_thread(&sim, spec, mode, hitch))?
     };
     sim.wake.notify_one();
     let mut autopilot = Autopilot {
@@ -1268,6 +1311,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
         if let Some((p, h, sent, asked)) = settle {
@@ -1287,7 +1331,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 skip_frame = true;
             }
         }
-        let (prev, cur, done) = {
+        let (prev, cur, done, tprev, tcur, coupled) = {
             wts_trace::span!("play sim exchange");
             let mut b = sim.state.lock().unwrap();
             if let Some(to) = reset {
@@ -1317,7 +1361,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 acc_us = 0;
                 waits += u64::from(b.reset.is_none() && settle.is_none());
             }
-            (b.prev, b.cur, b.done)
+            // Trailer hook: T, and the scripted run's uncouple and couple once it stands (3 s and 1.5 s before the end).
+            b.hitch |= std::mem::take(&mut app.hitch) || (script && trailer_watch.due(time_s, seconds));
+            (b.prev, b.cur, b.done, b.tprev, b.tcur, b.coupled)
         };
         sim.wake.notify_one();
         last = cur;
@@ -1362,8 +1408,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(t) = traffic.as_mut() {
             t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed); // traffic hook 4 of 7
         }
+        app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        day.headlights = app.lights;
+        day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         let steer = Quat::from_rotation_y(-cur.steer_angle);
         for (i, w) in wheels.iter().enumerate() {
             spin[i] = (spin[i] + cur.wheel_speed[i] * dt as f32).rem_euclid(std::f32::consts::TAU);
@@ -1386,6 +1435,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             f.renderer.set_dynamic_instance(*i, center.to_array(), if seated { turned } else { Mat3::ZERO }.to_cols_array_2d());
         }
 
+        // Trailer hook: the trailer between its two latest states, in the truck's frame.
+        if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
+            let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
+            let turned = Quat::from_array(tprev.orientation).slerp(Quat::from_array(tcur.orientation), t as f32).normalize();
+            tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
+            trailer_watch.see(&tcur, coupled);
+            // The chase camera backs off to take the trailer in while it is coupled or right behind.
+            let near = coupled || (at - pos).length() < f64::from(tr.reach) + 10.0;
+            trailer_view += (if near { f64::from(tr.reach) } else { 0.0 } - trailer_view) * (1.0 - (-2.0 * dt).exp());
+        }
         // ---- the camera
         let fwd = rot * Vec3::NEG_Z;
         let truck_yaw = f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees();
@@ -1394,7 +1453,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             View::Chase => {
                 let a = (chase_yaw + orbit).to_radians();
                 let back = DVec3::new(-a.sin(), 0.0, a.cos());
-                camera((pos + back * 13.0 + DVec3::Y * 4.6).to_array(), chase_yaw + orbit, 11.0, FOV)
+                camera((pos + back * (13.0 + trailer_view) + DVec3::Y * (4.6 + trailer_view * 0.17)).to_array(), chase_yaw + orbit, 11.0, FOV)
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch), eye_fov),
         };
@@ -1408,7 +1467,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         part_sum[4] += times.total_ms;
         part_max[4] = part_max[4].max(times.total_ms);
-        hud.frame(&mut f.renderer, presenter.extent(), &cur, dt, times.total_ms)?; // HUD hook (hud.rs)
+        hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, times.total_ms)?; // HUD hook (hud.rs)
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
             let s = app.window.as_ref().map_or(PhysicalSize::new(size.0, size.1), Window::inner_size);
@@ -1480,9 +1539,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // traffic hook 6 of 7
             skip_frame = true;
         }
-        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0));
+        let scripted_shot = script && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
-            let name = if script { ["chase.png", "interior.png", "chase-brake.png"][shots_taken.min(2) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
+            let name = if script { ["chase.png", "interior.png", "chase-brake.png", "uncoupled.png"][shots_taken.min(3) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
             hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
             shots_taken += 1;
@@ -1518,6 +1577,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
     println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
+    collide.summary(); // collision hook
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
@@ -1564,6 +1624,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if late_frames > 0 {
             failures.push(format!("{late_frames} checked frames had needed sectors not drawn"));
+        }
+        if trailer.is_some() {
+            trailer_watch.report(&last, &mut failures); // trailer hook
         }
         if !last.position.iter().all(|v| v.is_finite()) {
             failures.push("the truck's position is not a number".into());

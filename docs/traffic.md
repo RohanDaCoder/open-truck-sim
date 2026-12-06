@@ -51,7 +51,7 @@ Two findings that correct earlier notes:
 - Phase: `(t + cycle) mod total`, with every junction starting at world time 0. This is the only sign
   for which the crossing directions of profile `base_left3` (Barstow, 68 s cycle) are never green
   together.
-- The lit lamp is a disc in a glowing material (`MAT_GLOW`: drawn in its colour as it is, with no
+- The lit lamp is a disc in a glowing material (`MAT_LAMP`: drawn in its colour as it is, with no
   sun, shadow, fog or tone curve), placed 2 cm in front of the foremost point of the head's own lens.
 - Lenses are found from the head model: connected groups of the lamp piece, taken as columns of
   three, coloured red, yellow, green from the top. Groups that are not a column of three are left
@@ -162,3 +162,19 @@ player parked beside the junction, and a video of one full cycle for the signal 
 - Stop at the painted stop line; give way at unsignalled junctions.
 - The new signal set after 1,500 m of driving was not exercised by the 60 s run (the truck moves
   170 m); check it on a longer drive.
+
+## Night run (2026-12-05, after the day/night merge)
+
+`just drive-check "--traffic --trailer --time 23:00 --headlights"` prints `PLAY PASS`: 24 vehicles,
+25.7 µs per step, smallest gap 2.48 m. The lit lamps show at night because `MAT_LAMP` (bit 64) skips
+the sun, fog and tone curve. `MAT_GLOW` (16) and `MAT_LIGHT` (32) belong to the day/night work.
+
+Defects in the night pictures:
+
+1. `traffic-green-head.png`, centre: the green disc is flat and full bright with no halo, and it
+   throws no light on the head's housing, which is black around it.
+2. `traffic-red.png`, centre distance: the two red lamps are 4 pixels wide with no bloom; the stock
+   game shows a glow many times the lens size at night.
+3. `traffic-red.png`, centre: the standing AI vehicles have no head or tail lamps and are close to
+   invisible; the player's truck is a dark box too.
+4. `traffic-red.png`, upper left mast: the heads seen from behind are black on a black sky.
