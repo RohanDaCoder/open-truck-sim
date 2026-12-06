@@ -1,66 +1,140 @@
 # Open Truck Sim: open-source engine for American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2)
 
-Open Truck Sim is a free, open-source truck simulator engine written in Rust. It plays the maps, trucks, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs on a new GPU-driven, fully multithreaded Vulkan renderer, the way OpenMW plays Morrowind.
+Open Truck Sim is a free, open-source truck simulator engine written in Rust. It plays the maps, trucks, models and textures from your own American Truck Simulator (ATS) and Euro Truck Simulator 2 (ETS2) installs on a new GPU-driven, multithreaded Vulkan renderer, the way OpenMW plays Morrowind.
 
-> Not affiliated with, endorsed by or sponsored by SCS Software. Bring your own legal copy of ATS or ETS2. This repository contains no game files, and the engine reads them from your install.
+> Not affiliated with, endorsed by or sponsored by SCS Software. Bring your own legal copy of ATS or ETS2. This repository contains no game files. The engine reads them from your install.
 
-![Open Truck Sim rendering a junction in Barstow, California from American Truck Simulator map data: road markings, traffic lights, desert plants and buildings](docs/media/engine-render-barstow.png)
+![A Kenworth W900 seen from behind at a signal junction in Barstow, California, drawn by Open Truck Sim with the stock route advisor and mini-map](docs/media/play-day-chase.jpg)
 
-*Barstow, California, drawn by Open Truck Sim from a stock ATS install. Known defects in this picture: traffic light lamps are unlit, two buildings are too pale, and plants are not in the game's exact spots.*
+*`ots play --spot barstow`: the game's own Kenworth W900 on the stock ATS map, with the route advisor read from the game's files. Known defects in this picture: the cab is plain white where stock has paint, the speed dial's numbers are on the wrong scale, the signal lamps are dark, and the help strip is a placeholder.*
+
+| From the seat | Traffic at a red light |
+|---|---|
+| ![View through the windshield of the Kenworth W900 cab in Open Truck Sim, with dashboard, steering wheel and mini-map](docs/media/play-day-interior.jpg) | ![Three traffic cars waiting at a red light at a Barstow junction in Open Truck Sim](docs/media/play-traffic-red.jpg) |
+| Known defects: the left mirror is black, the gauges do not move, the dash screens show placeholder text, and a flat blue patch covers ground at the left. | Known defects: flat blue patches at the left corner and over the far parking lot, bright yellow ground at the right, white houses with no roof texture, and one car stopped at an angle. |
+
+Every picture on this page is an unedited capture from the engine. Each caption lists what is wrong in it.
+
+## Progress
+
+![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 to M5 have items partly working or not started](docs/media/progress.svg)
+
+You can drive the stock truck around the stock ATS map today. It is not a game yet: there are no jobs, no saves and no menus.
+
+| | Item | State |
+|---|---|---|
+| **M0** | Archives, map sectors, models, materials and textures load from the install | Works |
+| | Roads, prefabs, terrain and vegetation built from map data | Works |
+| | Vulkan renderer with GPU culling and indirect draws | Works |
+| | Job system | Works |
+| | Asset cooker and cooked cache | Works |
+| | Tracy profiling and headless screenshots | Works |
+| **M1** | Free camera over the map (`ots fly`) | Works |
+| | Sector streaming while moving | Works |
+| | 64-bit world positions, camera-relative drawing | Works |
+| | Start in any ATS city (`ots play --city <name>`) | Works |
+| | Timed against the real game on the gate route | Partly: our side is measured, the matched run in the game is still owed |
+| **M2** | The game's own truck model, outside and cab | Works |
+| | Truck data read from the game's definitions (engine, gearbox, chassis) | Works |
+| | Chase and cab cameras | Works |
+| | Collisions with the world | Works |
+| | Wheels, pedals, shifters and force feedback | Partly: tested with a simulated wheel only |
+| | Truck behavior matched to the stock game | Partly: 265 of 336 measured rows are within 2.5% of stock |
+| **M3** | Day and night clock, headlights | Partly: night is too dark and street lamps cast no light |
+| | Sky and clouds | Partly |
+| | Lit lamps on vehicles, signals and signs | Partly |
+| | Traffic cars and working traffic lights | Partly: first version, no long run yet |
+| | Sound from the game's own sound banks | Partly: plays, not yet compared with stock by ear |
+| | Weather | Not started |
+| **M4** | Trailers: drawn, coupled, towed | Partly: no comparison with stock yet |
+| | Route advisor, mini-map and world map | Partly: clock and speed dial are wrong |
+| | Jobs and cargo | Not started |
+| | Economy | Not started |
+| | Saves | Not started |
+| | Mod loading | Not started |
+| | Two-player sessions | Not started |
+| **M5** | ETS2 content | Partly: the map draws, the truck falls through the ground on a city start |
+| | ATS and ETS2 in one world | Not started |
+| | Community maps | Not started |
+| | Variable map scale | Not started |
+| | Editor | Not started |
+| | Photo mode | Not started |
+
+A milestone counts as done only when its outside check passes, for example a side-by-side with the real game at the same spot, or the same route driven in both. The checks are in [docs/goal.md](docs/goal.md), and every measurement taken so far is in the [research ledger](docs/research/README.md).
+
+### Numbers so far
+
+| Measurement | Result | Notes |
+|---|---|---|
+| Scripted 60 s drive at Barstow, day | 506 fps mean, 99th percentile frame 5.25 ms | 1920x1080, development PC, other work running on the same GPU |
+| Same drive at night with trailer and headlights | 295 fps mean, 99th percentile frame 5.69 ms | Same conditions |
+| Truck behavior rows within 2.5% of stock | 265 of 336 | Speed, braking and turning traces recorded in the real game |
+| Picture difference from the game, 12 ATS spots | mean color difference (dE) 23.1 | Lower is closer. A perfect match is 0 |
+| Automated tests | 203 | |
+
+These come from one PC. No number here is a comparison with the stock game's frame rate. That run has not been done on a quiet machine yet.
+
+### Where the code is
+
+![Bar chart of lines of Rust per crate: wts-app 9,671, wts-world 7,868, wts-render 7,278, wts-audio 7,096, wts-drive 6,441 and fifteen smaller crates](docs/media/code-by-crate.svg)
+
+About 76,000 lines of Rust in 20 crates, plus about 950 lines of GLSL.
 
 ## What is Open Truck Sim?
 
-- **A new engine for ATS and ETS2 content.** It reads the game's archives (HashFS `.scs`), map sectors, models, materials, textures and definitions straight from your install.
-- **Fast by design.** Vulkan through `ash`, GPU culling, indirect draws, mesh shaders where the GPU supports them, and a work-stealing job system that keeps every CPU core busy.
+- **A new engine for ATS and ETS2 content.** It reads the game's archives (HashFS `.scs`), map sectors, models, materials, textures, sound banks and definitions straight from your install.
+- **Built to use every core.** The stock engine does most of its work on one CPU core. Here streaming, cooking, the simulation and audio run as jobs, and moving the rest of the frame onto the job system is active work.
+- **GPU-driven.** Vulkan through `ash`, GPU culling and indirect draws.
 - **Made for big maps.** 64-bit world positions with camera-relative rendering, sector streaming, and a cooked asset cache that re-converts only what changed after a game update.
-- **Open to mods.** One data bus is planned as the source for exact telemetry, a local API, an MCP server and mods that can replace whole systems.
-- **A reimplementation, not a recompile or a decompile.** No SCS code is copied or translated. Only the file parsers depend on the game.
-
-## Status
-
-Milestone M1 (stream the whole ATS map) is in progress. Nothing here is playable yet.
-
-Works today:
-- Loading archives, sectors, models, materials and textures from an ATS install.
-- Rendering a map area with roads, prefabs, terrain, vegetation, buildings, traffic lights, sun shadows and a cloud sky.
-- Cooking every model, material and texture of the ATS base map into a GPU-ready cache.
-- The job system, the sector streamer, the benchmark routes and Tracy profiling.
-- A `ots` command line for listing archives, finding cities and roads, and taking headless screenshots and benchmarks.
-
-Does not work yet:
-- Flying or driving across the streamed map. The streaming pieces exist but are not wired into the app.
-- Trucks, physics, traffic, sound, jobs, saves and any user interface.
-- ETS2. The readers are shared, but only ATS is tested so far.
-- Linux. Development is on Windows 11.
+- **Open to mods.** One data bus is the planned source for exact telemetry, a local API, an MCP server and mods that can replace whole systems.
+- **A reimplementation.** No SCS code is copied or translated. Only the file parsers depend on the game.
 
 ## Roadmap
 
 | Milestone | Goal |
 |---|---|
-| M0 | One stock-map spot renders, checked side by side with the game (done) |
+| M0 | One stock-map spot renders, checked side by side with the game |
 | M1 | Stream the whole ATS map with a free camera, faster than the game |
-| M2 | Drive one truck with our own physics |
+| M2 | Drive one truck with our own physics, matched to the stock game |
 | M3 | Living world: day and night, sky, weather, lights, traffic, sound |
 | M4 | The full game loop: jobs, trailers, economy, saves, UI, mod loading, two-player sessions |
 | M5 | ATS, ETS2 and community maps merged into one world, variable map scale, editor, photo mode |
 
-Each milestone has a check that does not rely on opinion. The full plan and the performance rules are in [docs/goal.md](docs/goal.md).
+The order of work is parity first: the same picture at the same spot and the same truck behavior as the stock game. New looks come after that.
 
 ## Build and run
 
 Requirements:
 - Windows 11 and a recent stable Rust toolchain (edition 2024).
-- The Vulkan SDK, for `glslc`.
+- The Vulkan SDK, for `glslc`. Set `VULKAN_SDK`, or set `GLSLC` to the path of `glslc`.
 - A GPU with Vulkan 1.3 support.
 - Your own copy of American Truck Simulator.
 
 ```
 cargo build --release -p wts-app
 target/release/ots probe --game "C:/path/to/American Truck Simulator"
-target/release/ots shot --game "C:/path/to/American Truck Simulator" --at x,y,z --look yaw,pitch --out out/shot.png
+target/release/ots play --spot barstow
+target/release/ots play --city las_vegas --trailer --traffic
 ```
 
-Run `ots` with no arguments to see all commands. Cities and coordinates come from `ots cities` and `ots near`.
+The first run cooks the game's assets into a cache, which takes a while. Later runs read the cache.
+
+Keys in `ots play`:
+
+| Key | Action |
+|---|---|
+| W / S, A / D | Throttle and brake, steer |
+| C | Switch between chase and cab camera |
+| P | Parking brake |
+| H | Couple or uncouple the trailer |
+| L | Lights |
+| T / G, Y | Clock forward and back 30 minutes, run or stop the clock |
+| M, F5 | World map, map zoom |
+| F2 | Next city |
+| F3, F4 | Frame time, collision view |
+| F12 | Save a picture |
+
+Run `ots` with no arguments to see all commands.
 
 ## Questions
 
@@ -69,6 +143,9 @@ No. It is a separate program that reads the game's files. It does not change you
 
 **Do I need to own American Truck Simulator or Euro Truck Simulator 2?**
 Yes. The engine ships no maps, trucks or other game content. It reads them from the copy you bought.
+
+**Can I play it now?**
+You can drive around the ATS map with traffic and a trailer. There are no jobs, saves or menus, and the pictures above list faults you will see.
 
 **Will my ATS and ETS2 map mods work?**
 That is the goal for M5: stock maps and community map mods loaded into one world. It does not work yet.
