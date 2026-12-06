@@ -507,14 +507,21 @@ pub struct Bank {
 
 // ---------------------------------------------------------------- parsing
 
+/// Reads a condition block: a u32 byte count, then tokens. Token 0x11 is one
+/// parameter range test. Blocks with several tests also hold tokens 0x1002
+/// (before each test after the first) and 0x30 (one fewer than the tests,
+/// placed like the operators of a postfix expression); we read every test and
+/// treat the block as "all must hold", which is not confirmed.
 fn conditions(r: &mut R) -> Result<Vec<Condition>> {
     let n = r.u32()? as usize;
     let mut blk = R::new(r.bytes(n)?);
     let mut out = Vec::new();
     while blk.left() > 0 {
-        let kind = blk.u32()?;
-        ensure!(kind == 0x11, "condition kind {kind:#x} not known");
-        out.push(Condition { kind, parameter: blk.guid()?, flags: blk.u32()?, min: blk.f32()?, max: blk.f32()? });
+        match blk.u32()? {
+            0x11 => out.push(Condition { kind: 0x11, parameter: blk.guid()?, flags: blk.u32()?, min: blk.f32()?, max: blk.f32()? }),
+            0x1002 | 0x30 => {}
+            kind => bail!("condition token {kind:#x} not known"),
+        }
     }
     Ok(out)
 }
@@ -542,8 +549,11 @@ fn event(d: &[u8]) -> Result<Event> {
     e.tracks = r.guid_array()?;
     let hashes = r.array()?;
     let tail = r.array()?;
-    e.min_distance = r.f32()?;
-    e.max_distance = r.f32()?;
+    // Banks of format 132 and 135 end here: no distances.
+    if r.left() >= 8 {
+        e.min_distance = r.f32()?;
+        e.max_distance = r.f32()?;
+    }
     let rest = r.rest();
     e.unknown = [&zero.0[..], &cap.to_le_bytes(), head, fixed, &(hashes.len() as u32).to_le_bytes(), &(tail.len() as u32).to_le_bytes(), &rest].concat();
     Ok(e)
@@ -1104,6 +1114,9 @@ impl Bank {
                     add(&mut softens, "automation of an instrument property other than volume, pitch or crossfade");
                 }
             }
+            if ins.body.conditions.len() > 1 {
+                add(&mut softens, "instrument with several conditions (read; how they combine is unconfirmed)");
+            }
             if !ins.body.unknown_28.is_zero() || ins.body.unknown_20 != 0 {
                 add(&mut softens, "instrument fields of unknown meaning are set");
             }
@@ -1271,3 +1284,11 @@ pub const EFFECT_SPATIALIZER: u32 = 27;
 /// default crossovers of FMOD's three-band EQ) and whose properties 1000 to
 /// 1002 are automated in dB.
 pub const EFFECT_THREE_EQ: u32 = 28;
+
+/// Auto-pitch factor at parameter value `v`, from the stored root and the
+/// stored "at minimum" number. Which reading of those two numbers is right
+/// was tested against the samples (format doc, "Auto-pitch").
+pub fn autopitch_factor(root: f32, at_min: f32, parameter_min: f32, v: f32) -> f32 {
+    let span = root - parameter_min;
+    if span.abs() < 1e-9 { 1.0 } else { at_min + (1.0 - at_min) * (v - parameter_min) / span }
+}

@@ -58,6 +58,7 @@ fn main() -> Result<()> {
     let stats = flag("--stats");
     let sizes = flag("--sizes");
     let field = flag("--field");
+    let pitchcheck = flag("--pitchcheck");
     let events = flag("--events");
     let coverage = flag("--coverage");
     let mut take = |name: &str| {
@@ -120,6 +121,148 @@ fn main() -> Result<()> {
                 }
             }
             n += 1;
+        }
+        return Ok(());
+    }
+    if pitchcheck {
+        // --pitchcheck PATH.bank EVENT: for the looping samples of the event's parameter sheets, measures how
+        // much higher or lower each sample sounds than the others (the shift of its log-frequency spectrum)
+        // and prints it beside the ratio of the stored auto-pitch roots.
+        let b = vfs.read(&args[0])?;
+        let mut bank = fev::Bank::parse(&b)?;
+        if let Ok(g) = vfs.read(&format!("{}.guids", args[0])) {
+            bank.apply_guids(&String::from_utf8_lossy(&g));
+        }
+        let ev = bank.event_by_path(&args[1]).context("no such event")?;
+        let img = wts_audio::fsb5::bank_fsb5(&b)?.into_iter().next().context("no samples")?;
+        let fsb = wts_audio::fsb5::Fsb5::parse(&b[img.clone()])?;
+        const BINS: usize = 720; // 20 Hz upward, 120 bins per octave: 6 octaves
+        let spectrum = |i: u32| -> Result<Vec<f32>> {
+            let s = wts_audio::decode::fsb5_sample(&b[img.clone()], &fsb, i as usize)?;
+            let ch = s.channels as usize;
+            let n = (s.frames() as usize).min(4 * s.rate as usize);
+            let mono: Vec<f32> = (0..n).map(|k| (0..ch).map(|c| s.data[k * ch + c]).sum::<f32>() / ch as f32).collect();
+            let mut out = vec![0.0f32; BINS];
+            for (k, o) in out.iter_mut().enumerate() {
+                let f = 20.0 * 2f64.powf(k as f64 / 120.0);
+                let w = std::f64::consts::TAU * f / f64::from(s.rate);
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (j, &x) in mono.iter().enumerate() {
+                    let hann = 0.5 - 0.5 * (std::f64::consts::TAU * j as f64 / n as f64).cos();
+                    let (sn, cs) = (w * j as f64).sin_cos();
+                    re += f64::from(x) * hann * cs;
+                    im += f64::from(x) * hann * sn;
+                }
+                *o = (10.0 * ((re * re + im * im) / (n as f64 * n as f64)).max(1e-16).log10()) as f32;
+            }
+            let top = out.iter().cloned().fold(f32::MIN, f32::max);
+            for o in &mut out {
+                *o = (*o - top).max(-50.0);
+            }
+            let mean = out.iter().sum::<f32>() / BINS as f32;
+            out.iter_mut().for_each(|o| *o -= mean);
+            Ok(out)
+        };
+        // Shift (in bins) of `b` against `a` with the highest correlation, as a frequency ratio b/a.
+        let shift = |a: &[f32], b: &[f32]| -> (f64, f32) {
+            let mut best = (0i32, f32::MIN);
+            for sh in -180i32..=180 {
+                let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
+                for k in 0..BINS as i32 {
+                    let j = k + sh;
+                    if j >= 0 && j < BINS as i32 {
+                        dot += a[k as usize] * b[j as usize];
+                        na += a[k as usize] * a[k as usize];
+                        nb += b[j as usize] * b[j as usize];
+                    }
+                }
+                let c = dot / (na * nb).sqrt().max(1e-9);
+                if c > best.1 {
+                    best = (sh, c);
+                }
+            }
+            (2f64.powf(f64::from(best.0) / 120.0), best.1)
+        };
+        for l in &ev.layouts {
+            let Some(l) = bank.layouts.get(l) else { continue };
+            // Group by track, order by root.
+            let mut rows: Vec<(fev::Guid, f32, f32, f32, f32, u32, String)> = Vec::new();
+            for g in &l.instruments {
+                let (Some(ins), Some(i)) = (bank.instruments.get(g), bank.sample_of(g)) else { continue };
+                if ins.body.autopitch_parameter.is_zero() {
+                    continue;
+                }
+                let (lo, hi) = ins.body.conditions.first().map_or((0.0, 0.0), |c| (c.min, c.max));
+                rows.push((ins.body.routing.output, ins.body.autopitch_root, ins.body.autopitch_at_min, lo, hi, i, fsb.samples[i as usize].name.clone().unwrap_or_default()));
+            }
+            rows.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
+            let pmin = bank.parameters.get(&l.parameter).map_or(0.0, |p| p.min);
+            // Each sample's strongest frequency within 25 % of root / 20 (three firings per turn of a six-cylinder
+            // four-stroke): tells whether the sample was recorded at its root.
+            let band_peak = |i: u32, centre: f64| -> Result<f64> {
+                let s = wts_audio::decode::fsb5_sample(&b[img.clone()], &fsb, i as usize)?;
+                let ch = s.channels as usize;
+                let n = (s.frames() as usize).min(2 * s.rate as usize);
+                let mono: Vec<f32> = (0..n).map(|k| (0..ch).map(|c| s.data[k * ch + c]).sum::<f32>() / ch as f32).collect();
+                let (mut best, mut f) = ((0.0f64, centre), centre * 0.75);
+                while f <= centre * 1.25 {
+                    let w = std::f64::consts::TAU * f / f64::from(s.rate);
+                    let (mut re, mut im) = (0.0f64, 0.0f64);
+                    for (j, &x) in mono.iter().enumerate() {
+                        let hann = 0.5 - 0.5 * (std::f64::consts::TAU * j as f64 / n as f64).cos();
+                        let (sn, cs) = (w * j as f64).sin_cos();
+                        re += f64::from(x) * hann * cs;
+                        im += f64::from(x) * hann * sn;
+                    }
+                    if re * re + im * im > best.0 {
+                        best = (re * re + im * im, f);
+                    }
+                    f *= 1.002;
+                }
+                Ok(best.1)
+            };
+            let mut peaks = Vec::new();
+            for r in &rows {
+                let p = band_peak(r.5, f64::from(r.1) / 20.0)?;
+                println!("{:16} root {:7.1}  root/20 {:6.2} Hz  strongest nearby {:6.2} Hz  ratio {:.3}", r.6, r.1, r.1 / 20.0, p, p / (f64::from(r.1) / 20.0));
+                peaks.push(p);
+            }
+            for (k, w) in rows.windows(2).enumerate() {
+                if w[0].0 != w[1].0 {
+                    continue;
+                }
+                let v = (w[0].4.min(w[1].4) + w[0].3.max(w[1].3)) / 2.0;
+                let lerp = |r: &(fev::Guid, f32, f32, f32, f32, u32, String)| f64::from(r.2 + (1.0 - r.2) * (v - pmin) / (r.1 - pmin));
+                let prop = |r: &(fev::Guid, f32, f32, f32, f32, u32, String)| f64::from(v / r.1);
+                println!(
+                    "{:16} -> {:16} at {:6.0} rev/min ({:6.2} Hz firing): proportional {:6.2} / {:6.2} Hz, line {:6.2} / {:6.2} Hz",
+                    w[0].6, w[1].6, v, v / 20.0, peaks[k] * prop(&w[0]), peaks[k + 1] * prop(&w[1]), peaks[k] * lerp(&w[0]), peaks[k + 1] * lerp(&w[1])
+                );
+            }
+            for w in rows.windows(2) {
+                if w[0].0 != w[1].0 {
+                    continue;
+                }
+                let (a, b2) = (spectrum(w[0].5)?, spectrum(w[1].5)?);
+                let (ratio, corr) = shift(&a, &b2);
+                // Middle of the overlap of the two ranges (or the meeting point).
+                let v = (w[0].4.min(w[1].4) + w[0].3.max(w[1].3)) / 2.0;
+                let lerp = |r: &(fev::Guid, f32, f32, f32, f32, u32, String)| r.2 + (1.0 - r.2) * (v - pmin) / (r.1 - pmin);
+                println!(
+                    "{:16} -> {:16} roots {:7.1} {:7.1}  root ratio {:.3}  measured pitch ratio {:.3} (corr {:.2})  at {:6.0}: mismatch if pitch = v/root {:+.1}%, if line through (min, at-min) {:+.1}%",
+                    w[0].6,
+                    w[1].6,
+                    w[0].1,
+                    w[1].1,
+                    w[1].1 / w[0].1,
+                    ratio,
+                    corr,
+                    v,
+                    // Sounding frequency of b over a at v, each = own pitch x factor. 0% means the two loops agree.
+                    (ratio * f64::from((v / w[1].1) / (v / w[0].1)) - 1.0) * 100.0,
+                    (ratio * f64::from(lerp(&w[1]) / lerp(&w[0])) - 1.0) * 100.0
+                );
+            }
         }
         return Ok(());
     }
