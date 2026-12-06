@@ -37,7 +37,7 @@ use wts_jobs::Jobs;
 use std::sync::Arc;
 
 use crate::bent::{BendParams, CurveRec, KIND_CURVE, PieceMemo, SourcePiece};
-use crate::build::{Built, Instance, ModelWant, Region, Sizes, basis, dpos, dquat, hermite};
+use crate::build::{Built, Instance, ModelWant, ONLY_PARTS, Region, Sizes, basis, dpos, dquat, hermite};
 use crate::map::Loaded;
 
 /// What the item pass found.
@@ -286,6 +286,77 @@ fn bend_curve(
     }
 }
 
+/// A railing building model (`railing_model: true` in `def/world/building_model*.sii`).
+///
+/// Read from the game's model files (`railing_survey` example: ETS2 has 940
+/// building models, 909 of them railings; ATS 505 and 433): the parts are named
+/// `start`, `center` and `end`, each with a twin whose name carries `col`
+/// (`startcol`, `center_coll`, `colend`). The twins are plain boxes with a
+/// placeholder material: stand-ins for collision, not for drawing. In 491 of
+/// the ETS2 models (142 in ATS) the three parts follow one another along Z (a 45 m file holding three 15 m
+/// pieces); drawn whole, such a model overshoots a short row by two pieces.
+/// Our own rule for those, since no public page describes it: a row is as many
+/// pieces as fit its length, `start` first, `end` last, `center` between, each
+/// stretched along the row to fill its share.
+struct Railing {
+    /// Parts drawn when the model is set down whole: all but the collision stand-ins.
+    drawn: Vec<u64>,
+    /// `start`, `center`, `end` with their Z ranges, when they follow one another.
+    apart: Option<[(u64, f32, f32); 3]>,
+}
+
+impl Railing {
+    fn of(m: &Model) -> Railing {
+        let text: Vec<String> = m.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
+        let drawn = (0..text.len()).filter(|&i| !text[i].contains("col") && m.shows(0, i)).map(|i| m.part_names[i]).collect();
+        let range = |name: &str| {
+            let i = text.iter().position(|t| t == name)?;
+            let (lo, hi) = m.pieces.iter().filter(|p| p.part == i).flat_map(|p| &p.positions).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+            (hi - lo > 0.05).then_some((m.part_names[i], lo, hi))
+        };
+        let apart = (|| {
+            let three = [range("start")?, range("center")?, range("end")?];
+            let short = three.iter().map(|r| r.2 - r.1).fold(f32::MAX, f32::min);
+            let over = |a: (u64, f32, f32), b: (u64, f32, f32)| a.2.min(b.2) - a.1.max(b.1);
+            (over(three[0], three[1]) < 0.1 * short && over(three[1], three[2]) < 0.1 * short && over(three[0], three[2]) < 0.1 * short).then_some(three)
+        })();
+        Railing { drawn, apart }
+    }
+}
+
+/// Lays a railing model whose parts follow one another along the row from `a`
+/// to `b` (see [`Railing`]). Each piece is rigid, upright, the model's X origin
+/// on the row, and its `+Z` along the row at the middle of its share. `+Z`,
+/// unlike the whole models above, on two findings: `start` lies at the low Z
+/// end in 456 of the 491 ETS2 models with parts apart, and with `-Z` the 12 m
+/// deep end piece of a Stockholm retaining wall (25909, -48498) stood across
+/// the carriageway it runs beside.
+fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64, f32, f32); 3], wants: &mut Vec<ModelWant>) {
+    let piece = f64::from(parts[1].2 - parts[1].1);
+    let n = ((len / piece).round() as usize).clamp(1, 2000);
+    let share = len / n as f64;
+    for k in 0..n {
+        let (name, lo, hi) = match k {
+            _ if n == 1 => parts[1],
+            0 => parts[0],
+            k if k + 1 == n => parts[2],
+            _ => parts[1],
+        };
+        let (p, d) = hermite(a, b, ((k as f64 + 0.5) * share / len).clamp(0.0, 1.0));
+        let rot = DQuat::from_rotation_y(d.x.atan2(d.z));
+        let stretch = (share / f64::from(hi - lo)).clamp(0.25, 4.0);
+        let pos = p - rot * DVec3::new(0.0, 0.0, f64::from(lo + hi) * 0.5 * stretch);
+        wants.push(ModelWant {
+            pmd: pmd.to_string(),
+            look,
+            variant: ONLY_PARTS,
+            parts: vec![name],
+            tints: Vec::new(),
+            instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::new(1.0, 1.0, stretch as f32)) },
+        });
+    }
+}
+
 /// Collects every building, curve, sign and far model of `area`.
 pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region, memo: &PieceMemo) -> Items {
     wts_trace::zone!("world items");
@@ -396,6 +467,18 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 .collect()
         })
         .collect();
+    // Railing models: which parts are drawn and whether they are laid one after another.
+    let railing_paths: Vec<String> = buildings
+        .iter()
+        .filter_map(|x| defs.building_schemes.get(&x.b.scheme.to_string()))
+        .flat_map(|s| s.all("models"))
+        .filter_map(|m| defs.building_models.get(m.split_once('.').map_or(m, |p| p.1)))
+        .filter(|u| u.get("railing_model") == Some("true"))
+        .filter_map(|u| u.get("model_desc").map(str::to_string))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let railings: HashMap<&str, Railing> = railing_paths.iter().map(String::as_str).zip(jobs.map(&railing_paths, 4, &|p| Model::load(vfs, p).ok().map(|m| Railing::of(&m)))).filter_map(|(p, r)| Some((p, r?))).collect();
     let paths: Vec<String> = bld_models.iter().flatten().map(|m| m.0.clone()).collect::<HashSet<_>>().into_iter().collect();
     let sizes: HashMap<String, Option<([f32; 3], [f32; 3])>> =
         paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| sizes(p))).collect();
@@ -424,6 +507,12 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 out.missing.insert(format!("model {pmd}"));
                 break;
             };
+            let railing = railings.get(pmd.as_str());
+            if let Some(parts) = railing.and_then(|r| r.apart.as_ref()) {
+                lay_railing(x.a, x.c, len, pmd, *look, parts, &mut out.wants);
+                placed = true;
+                break;
+            }
             let m_len = f64::from(max[2] - min[2]).max(0.5);
             let remaining = len - at;
             if remaining < m_len * 0.5 && placed {
@@ -438,8 +527,9 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             out.wants.push(ModelWant {
                 pmd: pmd.clone(),
                 look: *look,
-                variant: 0,
-                parts: Vec::new(),
+                // A railing model is drawn without its collision stand-ins.
+                variant: if railing.is_some() { ONLY_PARTS } else { 0 },
+                parts: railing.map_or(Vec::new(), |r| r.drawn.clone()),
                 tints: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
