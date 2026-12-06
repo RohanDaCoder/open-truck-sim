@@ -114,6 +114,8 @@ pub(crate) struct Cab {
     pub(super) test_view: bool,
     shot_at: Option<f64>,
     log: Option<f64>,
+    /// With `log`: seconds spent in [`Cab::frame`] and calls since the last line.
+    spent: (f64, u32),
     camera: Option<[f32; 5]>,
     parking: bool,
 }
@@ -329,6 +331,7 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
         test_view,
         shot_at,
         log,
+        spent: (0.0, 0),
         camera,
         parking,
     })
@@ -385,11 +388,15 @@ impl Cab {
     /// Writes this frame's instances. Drawn from the driver's seat only. True when the
     /// test switch wants a picture of this frame.
     pub(super) fn frame(&mut self, r: &mut Renderer, state: &TruckState, lights: bool, seated: bool, time_s: f64) -> bool {
+        wts_trace::span!("cab instruments");
+        let t0 = self.log.map(|_| std::time::Instant::now());
         if seated {
             self.pose(state, lights);
         }
         if self.log.is_some_and(|next| time_s >= next) {
             self.log = Some(time_s.floor() + 1.0);
+            println!("cab: update {:.1} us mean of {} frames", self.spent.0 * 1e6 / f64::from(self.spent.1.max(1)), self.spent.1);
+            self.spent = (0.0, 0);
             let at = |key: &str| self.tracks.iter().find(|t| t.key == key).map_or(0.0, |t| self.position(t, state, lights));
             println!("cab: t {time_s:.2} s  {:.1} mph (needle at {:.3} of its sweep)  {:.0} rpm ({:.3})  brake {:.2}  parking {}  lights {}  seated {seated}", state.speed.abs() * 2.236_936, at("speedometer_anim"), state.rpm, at("tachometer_anim"), state.brake, state.flags & 2 != 0, lights);
         }
@@ -398,6 +405,9 @@ impl Cab {
             let skin = self.world[bone] * self.bind_inverse[bone];
             let m = if seated { basis * Mat3::from(skin.matrix3) } else { Mat3::ZERO };
             r.set_dynamic_instance(instance, (pos + basis * Vec3::from(skin.translation)).to_array(), m.to_cols_array_2d());
+        }
+        if let Some(t0) = t0 {
+            self.spent = (self.spent.0 + t0.elapsed().as_secs_f64(), self.spent.1 + 1);
         }
         self.shot_at.take_if(|at| time_s >= *at).is_some()
     }

@@ -115,13 +115,10 @@ color and width for every road, no shields, no route; city names sit at the midd
 map items, which is 4 km north of Barstow's streets; panning and zooming were not exercised by
 the scripted run.
 
-### Cab gauges: not done
+### Cab gauges
 
-The needles and lamps of the cab are bones of the interior's `animated_model`, moved by `.pma`
-clips named in `/def/vehicle/truck/<truck>/interior/animations.sui` (`oil_pressure_anim` with its
-`_min` and `_max`, `blinker_anim`, `parking_stick_anim` and so on). The engine does not read
-skinned models or `.pma` clips yet (`truck_model.rs` notes the model as not drawn), so the cab
-shows empty gauge holes. That reader and a skinned draw path come first.
+Done 2026-12-05 for the speedometer, tachometer, brake gauge and parking brake; the other dials
+show fixed placeholders. See "Cab instruments" in `docs/truck-model.md`.
 
 ## Sources
 
