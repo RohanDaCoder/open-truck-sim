@@ -15,6 +15,9 @@ and `--example play_sound -- --check-all` on the local ATS and ETS2 installs tha
 - FMOD's own runtime is proprietary and cannot ship in a GPLv3 program.
 - Recommended path: play samples under our own rules now, and write our own reader of the
   event data in stages.
+- Update, same day: the first stages of that reader exist. `docs/audio-bank-format.md` lists what
+  is decoded (events, parameters, sample ranges, auto-pitch, crossfade and volume curves, loop
+  regions), how sure each field is, and what is still unknown.
 
 Each claim below carries a mark:
 
