@@ -195,6 +195,96 @@ Still visible, of these four kinds:
   "no detail vegetation" flags and distribution maps are not read; patch paint and prefab
   corner ground still use per-vertex lookups on per-quad values.
 
+## Vegetation and ground pass (2026-12-05, branch `claude/quirky-knuth-18c71b`)
+
+Three faults seen from the seat in `ots play --spot barstow --script` (interior shot at 39 s,
+truck at -95859, 12400 heading north-north-west). No stock picture of this view exists: the
+capture failed because Steam was not running, so "matches stock" is not claimed for any of them.
+
+1. **Flat bright-blue patches left and right of the road: fixed.** They were holes (the clear
+   colour, no geometry) in the ground beside prefab nodes, in both draw paths. A prefab item's
+   per-node ground lists are in the prefab descriptor's node order, and the author-moved
+   vertices are relative to the item's first node; `sidewalk.rs` paired list `i` with the
+   item's node `i` and then threw the moved vertices away with a distance guard. Wrong for
+   every prefab whose origin is not node 0 (here `2o01a`, `2k013`, `2o0bn`).
+2. **Smeared, streaked leaves on the cottonwood at the upper right: reduced, not gone.** The
+   streaks are in the sun-shadow term (`WTS_DEBUG=4`), in both draw paths: a leaf card that
+   lies along the sun's rays reads one shadow-map texel along its whole length. Such a card now
+   takes its shadow from a point lifted 4 m towards the sun (`LEAF_LIFT` in `draw.frag`, a look
+   choice, not measured from stock). Left over: two or three darker vertical bands at the left
+   of the crown.
+3. **No small plants in streamed sectors: added.** A sector package now lists its plants
+   (place, turn, size, model; 24 bytes each), placed by the same code and seeds as the still
+   path. `crates/wts-app/src/detail_ring.rs` keeps one mesh of the plants within 105 m of the
+   camera, every sprite facing it, rebuilt on a job each 3 m of travel. `WTS_NO_DETAIL=1`
+   turns it off. Sector builder version 8.
+
+Small plants at Barstow (nine sectors around the spot):
+
+| Sector | plants | | Sector | plants | | Sector | plants |
+|---|---|---|---|---|---|---|---|
+| -25,2 | 229,558 | | -24,2 | 134,637 | | -23,2 | 268,087 |
+| -25,3 | 487,334 | | -24,3 | 463,496 | | -23,3 | 442,794 |
+| -25,4 | 410,285 | | -24,4 | 206,326 | | -23,4 | 65,019 |
+
+2,707,536 plants, 65 MiB of package memory for the nine. In the 60 s drive the ring was built
+94 times, held 1,318 plants on average (2,420 at the end; the still path grows 2,625 around
+the same point, the difference was not traced), and a build took 4.8 ms on a job on average,
+32 ms at worst.
+
+Frame time, scripted drive, 60 s, GPU to itself, one run each:
+
+| | mean | median | 99th percentile | worst | GPU mean | result |
+|---|---|---|---|---|---|---|
+| ring on | 2.34 ms | 2.30 ms | 3.68 ms | 15.99 ms | 1.581 ms | PLAY PASS |
+| ring off (`WTS_NO_DETAIL=1`) | 2.34 ms | 2.17 ms | 9.21 ms | 21.89 ms | 1.551 ms | PLAY PASS |
+
+Scores, `ots parity --ours-only` against the same stock pictures (dE all):
+
+| Spot | before | after | | Spot | before | after |
+|---|---|---|---|---|---|---|
+| `barstow` | 21.6 | 21.0 | | `interchange` | 18.0 | 18.0 |
+| `desert_i15` | 13.7 | 13.6 | | `rest` | 16.6 | 16.5 |
+| `forest` | 19.3 | 18.9 | | `yard` | 22.4 | 22.5 |
+| `grade` | 15.6 | 15.6 | | `farmland` | 46.9 | 46.9 |
+| `bridge` | 22.9 | 22.9 | | `main_street` | 41.1 | 41.1 |
+| `tunnel` | 22.8 | 22.8 | | `long_view` | 15.8 | 15.7 |
+
+Mean 23.1 to 23.0. `yard` is 0.1 worse: its shrubs use the leaves effect, the lift takes a
+little shadow off them, and that spot was already too bright (vegetation box 18.9 to 19.1).
+
+Vegetation and ground faults still visible in the Barstow drive, by position:
+
+- Interior, 39 s: a thin bright-green line along the near edge of the yellow field, left of
+  the road, middle height.
+- Interior, 39 s: cottonwood at the upper right, two or three darker vertical bands at the
+  left of the crown; leaf edges are blocky.
+- Chase, 20 s: a short blue strip (hole) at the far left, at the horizon, between the trees
+  and the low white fence.
+- Chase at the brake, 54 s: a blue slab and a black quad beside it left of the guardrail,
+  centre left (ground missing at the bridge end).
+- Chase at the brake, 54 s: a flat bright-green strip along the guardrail, bottom left.
+- Chase at the brake, 54 s: two blue areas at the far left beside the lower road, on the pink
+  ground. Not checked whether they are water or holes.
+- Chase at the brake, 54 s: a yellow grass patch with a straight hard edge on the sand, right,
+  middle height.
+- Chase at the brake, 54 s: the tree at the upper right has pale, blown-out leaf tips.
+- Top view north of the bridge (`ots shot`, not in the drive): a blue sliver along the north
+  edge of the west field, a blue rectangle beside the next prefab north, a blue triangle on
+  the east side.
+- Any streamed view in the first seconds after a sector loads: leaf cards at the lowest
+  texture mip draw as solid green strips until the textures stream in.
+- Small plants: sprites face the point the ring was built around, so one 3 m to the side of
+  the camera is up to half a radian off square at 6 m; plants appear and vanish at 105 m
+  without a fade; their density is still fitted by eye.
+
+Not checked: any of this against a stock picture of the same view; sector build time and
+cache file size with the plant lists; ETS2; `ots fly` along the gate route.
+
+Pictures (outside the repo): `A:/dev/wts-parity/vegfix-after/crop-tree-before-after.png`,
+`crop-ground-before-after.png`, `interior-ba.png`, `chase-both.png`, `tree/ba.png` (still,
+lit and shadow term), `probe/two.png` (top view); before shots in `A:/dev/wts-parity/vegfix-before/`.
+
 ## Defects per spot
 
 Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,
