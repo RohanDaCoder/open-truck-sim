@@ -166,12 +166,11 @@ mod os {
 /// ADAPTER: the one place that reads a package's generated meshes
 /// (`SectorPackage::mesh_count` / `decode_mesh`). Decoding bends recipe meshes
 /// (tens of milliseconds for the largest), so this runs on a job only.
-fn generated_mesh(pkg: &SectorPackage, index: usize) -> CookedMesh {
+fn generated_mesh(pkg: &SectorPackage, index: usize) -> Arc<CookedMesh> {
     wts_trace::span!("decode generated mesh");
     let _load = wts_trace::load::scope("generated mesh").values(u64::from(pkg.mesh_is_recipe(index)), pkg.mesh_vertex_count(index) as u64, pkg.mesh_stored_bytes(index) as u64);
-    let mut mesh = CookedMesh::default();
-    pkg.decode_mesh(index, &mut mesh);
-    mesh
+    // Shared with the ground build of the same sector: whoever comes second takes the first one's.
+    pkg.shared_mesh(index)
 }
 
 struct MatRec {
@@ -307,8 +306,8 @@ impl Assets {
     /// the list needs from the cache comes in grouped reads
     /// (`Store::read_many`), each path once. `None` in: nothing asked for.
     /// `None` out: not in the cache, or its blob would not decode.
-    fn fetch<T>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, make: impl Fn(&[u8]) -> Option<T>) -> Vec<Option<Arc<T>>> {
-        let out = self.load(k, paths, shelf, &make, true);
+    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync) -> Vec<Option<Arc<T>>> {
+        let out = self.load(k, paths, shelf, &make, true, jobs);
         let lost = paths.iter().zip(&out).filter(|(p, v)| p.is_some() && v.is_none()).count();
         missing.fetch_add(lost as u32, Ordering::Relaxed);
         out
@@ -318,7 +317,13 @@ impl Assets {
     /// share most of their textures and models, so a job claims what it is
     /// about to load a few megabytes at a time: no asset is loaded twice, and
     /// no job sits on a long list while the others have nothing to do.
-    fn load<T>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &dyn Fn(&[u8]) -> Option<T>, first_try: bool) -> Vec<Option<Arc<T>>> {
+    ///
+    /// With `jobs` the claims of one list are read and decoded side by side
+    /// on the workers (streaming class): one sector's reads in a row on one
+    /// worker were the longest chain left in a sector's load (docs/threads.md).
+    /// A claim is taken, read, decoded and handed over inside one piece of
+    /// that loop, so nothing waits for a claim whose owner is not running.
+    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
         /// One claim: at most this many stored bytes and blobs.
         const CLAIM_BYTES: u64 = 4 << 20;
         const CLAIM_BLOBS: usize = 64;
@@ -350,28 +355,37 @@ impl Assets {
             }
         }
         todo.sort_by_key(|(_, e)| (e.pack, e.offset));
-        let mut wait = Vec::new();
-        let mut claims = Claims { shelf, keys: Vec::new() };
-        let mut next = 0;
-        let mut batch = Vec::new();
-        let mut entries = Vec::new();
-        while next < todo.len() {
-            batch.clear();
-            entries.clear();
-            let mut bytes = 0;
+        // The list in pieces of one claim each (neighbours in the pack stay together).
+        let mut pieces: Vec<std::ops::Range<usize>> = Vec::new();
+        let (mut from, mut bytes) = (0, 0u64);
+        for (n, (_, e)) in todo.iter().enumerate() {
+            if n > from && (bytes >= CLAIM_BYTES || n - from >= CLAIM_BLOBS) {
+                pieces.push(from..n);
+                (from, bytes) = (n, 0);
+            }
+            bytes += u64::from(e.stored_len);
+        }
+        if from < todo.len() {
+            pieces.push(from..todo.len());
+        }
+        // One piece: what it loaded (or found in memory), and what another job is loading.
+        type Got<T> = (Vec<(usize, Arc<T>)>, Vec<usize>);
+        let run = |piece: std::ops::Range<usize>| -> Got<T> {
+            let (mut got, mut wait): Got<T> = (Vec::new(), Vec::new());
+            let mut claims = Claims { shelf, keys: Vec::new() };
+            let mut batch = Vec::new();
+            let mut entries = Vec::new();
             {
                 let mut slots = shelf.slots.lock().unwrap();
-                while next < todo.len() && bytes < CLAIM_BYTES && batch.len() < CLAIM_BLOBS {
-                    let (i, e) = todo[next];
-                    next += 1;
+                for &(i, e) in &todo[piece] {
                     match slots.get(&keys[i]) {
                         Some(Slot::Loading) => {
                             wait.push(i);
                             continue;
                         }
                         Some(Slot::Have(held)) => {
-                            out[i] = held.upgrade();
-                            if out[i].is_some() {
+                            if let Some(v) = held.upgrade() {
+                                got.push((i, v));
                                 continue;
                             }
                         }
@@ -379,32 +393,50 @@ impl Assets {
                     }
                     slots.insert(keys[i], Slot::Loading);
                     claims.keys.push(keys[i]);
-                    bytes += u64::from(e.stored_len);
                     batch.push(i);
                     entries.push(e);
                 }
             }
-            if batch.is_empty() {
-                continue;
+            if !batch.is_empty() {
+                let read = with_decoder(|dec, reader| {
+                    self.store.read_many(&entries, reader, |n, stored| {
+                        let i = batch[n];
+                        let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
+                        // Handed over at once, for a job that waits for this one asset.
+                        if let Some(v) = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new) {
+                            shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(&v)));
+                            shelf.done.notify_all();
+                            got.push((i, v));
+                        }
+                    })
+                });
+                if let Some(Err(e)) = read {
+                    eprintln!("ots: cooked cache read failed: {e:#}");
+                }
             }
-            let read = with_decoder(|dec, reader| {
-                self.store.read_many(&entries, reader, |n, stored| {
-                    let i = batch[n];
-                    let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
-                    out[i] = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new);
-                    // Handed over at once, for a job that waits for this one asset.
-                    if let Some(v) = &out[i] {
-                        shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(v)));
-                        shelf.done.notify_all();
+            // What did not load stops being claimed here.
+            drop(claims);
+            (got, wait)
+        };
+        let results: Vec<Got<T>> = match jobs {
+            Some(jobs) if pieces.len() > 1 => {
+                let slots: Vec<Mutex<Got<T>>> = pieces.iter().map(|_| Mutex::new((Vec::new(), Vec::new()))).collect();
+                jobs.par_for_at(Priority::Streaming, "asset reads", 0..pieces.len(), 1, |r| {
+                    for n in r {
+                        *slots[n].lock().unwrap_or_else(|e| e.into_inner()) = run(pieces[n].clone());
                     }
-                })
-            });
-            if let Some(Err(e)) = read {
-                eprintln!("ots: cooked cache read failed: {e:#}");
+                });
+                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
             }
+            _ => pieces.iter().cloned().map(run).collect(),
+        };
+        let mut wait = Vec::new();
+        for (got, waits) in results {
+            for (i, v) in got {
+                out[i] = Some(v);
+            }
+            wait.extend(waits);
         }
-        // What did not load stops being claimed here.
-        drop(claims);
         if !wait.is_empty() {
             let mut left = wait.clone();
             let mut slots = shelf.slots.lock().unwrap();
@@ -425,7 +457,7 @@ impl Assets {
             let again: Vec<usize> = wait.into_iter().filter(|i| out[*i].is_none()).collect();
             if !again.is_empty() && first_try {
                 let retry: Vec<Option<&str>> = again.iter().map(|i| paths[*i]).collect();
-                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false)) {
+                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false, jobs)) {
                     out[*i] = v;
                 }
             }
@@ -438,9 +470,9 @@ impl Assets {
         out
     }
 
-    fn models(&self, pmds: &[String]) -> Vec<Option<Arc<CookedMesh>>> {
+    fn models(&self, pmds: &[String], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedMesh>>> {
         let paths: Vec<Option<&str>> = pmds.iter().map(|p| Some(p.as_str())).collect();
-        self.fetch(&MODELS, &paths, &self.models, &self.missing_models, |blob| {
+        self.fetch(&MODELS, &paths, &self.models, &self.missing_models, jobs, |blob| {
             wts_trace::span!("decode model");
             let v = MeshView::new(blob)?;
             Some(CookedMesh {
@@ -458,8 +490,8 @@ impl Assets {
         })
     }
 
-    fn textures(&self, tobjs: &[Option<&str>]) -> Vec<Option<Arc<CookedTexture>>> {
-        self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, |blob| {
+    fn textures(&self, tobjs: &[Option<&str>], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedTexture>>> {
+        self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, jobs, |blob| {
             wts_trace::span!("decode texture");
             let v = TextureView::new(blob)?;
             Some(CookedTexture {
@@ -477,7 +509,7 @@ impl Assets {
     /// archive: a material is the blob the cook made of its `.mat`. A name
     /// may carry a `#rrggbb` suffix (a terrain colour), so several names can
     /// share one blob.
-    fn materials(&self, names: &[String]) -> Vec<SharedMaterial> {
+    fn materials(&self, names: &[String], jobs: Option<&Jobs>) -> Vec<SharedMaterial> {
         let split: Vec<(&str, Option<&str>)> = names.iter().map(|n| n.rsplit_once('#').map_or((n.as_str(), None), |(p, h)| (p, Some(h)))).collect();
         let keys: Vec<u64> = names.iter().map(|n| path_hash(n)).collect();
         let mut recs: Vec<Option<Arc<MatRec>>> = {
@@ -527,7 +559,7 @@ impl Assets {
         for l in 0..2 {
             tobjs.extend(recs.iter().map(|r| r.layers[l].as_deref().filter(|_| !r.hidden)));
         }
-        let textures = self.textures(&tobjs);
+        let textures = self.textures(&tobjs, jobs);
         let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
         recs.iter()
             .zip(&keys)
@@ -551,7 +583,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
     let mut map = Vec::with_capacity(pkg.models.len() + generated);
-    for (path, mesh) in pkg.models.iter().zip(assets.models(&pkg.models)) {
+    for (path, mesh) in pkg.models.iter().zip(assets.models(&pkg.models, Some(jobs))) {
         let key = path_hash(path);
         match mesh {
             Some(mesh) => {
@@ -578,7 +610,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     // The meshes are decoded side by side on the workers and taken in order below: one sector's
     // decode on one worker was the longest chain of the start-up (3 s at Barstow, docs/threads.md).
     let wanted: Vec<usize> = (0..generated).filter(|&i| !bent.as_ref().is_some_and(|b| b.on_gpu[i])).collect();
-    let slots: Vec<Mutex<Option<CookedMesh>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<Arc<CookedMesh>>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
     jobs.par_for_at(Priority::Streaming, "generated meshes", 0..wanted.len(), 1, |r| {
         for k in r {
             *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(generated_mesh(pkg, wanted[k]));
@@ -602,7 +634,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
                 g.cpu_fallback.fetch_add(1, Ordering::Relaxed);
             }
         }
-        meshes.push(SharedMesh { key, data: Arc::new(mesh) });
+        meshes.push(SharedMesh { key, data: mesh });
     }
     let mut piece_mesh = u32::MAX;
     let mut layout = None;
@@ -627,7 +659,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     g.bytes.fetch_add(bytes, Ordering::Relaxed);
     g.worst_bytes.fetch_max(bytes, Ordering::Relaxed);
     g.recipe_bytes.fetch_add(recipe_bytes, Ordering::Relaxed);
-    let materials = assets.materials(&pkg.materials);
+    let materials = assets.materials(&pkg.materials, Some(jobs));
     let (bent_slots, bent_draws) = layout.as_ref().map_or((0, 0), |(b, slots)| (*slots, b.draws.len()));
     let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len() + bent_slots, pkg.draws.len() + bent_draws);
     for i in &pkg.instances {
@@ -752,6 +784,8 @@ struct Flight {
     pub(crate) stream_worst: [f64; 4],
     /// Small plants around the camera (see `detail_ring.rs`).
     ring: detail_ring::Ring,
+    /// `ots play`: chunks prepared before the streamer asked (see `head_start.rs`).
+    early: Option<Arc<head_start::HeadStart>>,
 }
 
 impl Flight {
@@ -801,6 +835,9 @@ impl Flight {
             self.generation += 1;
             let generation = self.generation;
             self.tracked.insert(id, Tracked::Preparing(generation));
+            if self.early.as_ref().is_some_and(|e| e.claim(id, generation)) {
+                continue;
+            }
             let (pkg, assets, out) = (pkg.clone(), self.assets.clone(), self.prepared.clone());
             let jobs = self.jobs.clone();
             self.jobs.spawn_at(Priority::Streaming, "fly chunk", move || {
@@ -1061,6 +1098,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         worst_update_ms: 0.0,
         stream_worst: [0.0; 4],
         ring: detail_ring::Ring::new(),
+        early: None,
     };
 
     // ---- start-up: stand at the route start until everything around it is drawn
@@ -1462,6 +1500,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
 /// `ots play` builds on the streaming code above (a child module, so it can use it as it is).
 #[path = "detail_ring.rs"]
 mod detail_ring;
+#[path = "head_start.rs"]
+mod head_start;
 #[path = "play.rs"]
 pub(crate) mod play;
 

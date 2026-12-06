@@ -158,6 +158,25 @@ pub struct SectorPackage {
     pub info: BuildInfo,
     /// Set by `measure` when the package is built or read.
     bytes: u64,
+    /// Generated meshes some user holds decoded right now (see [`SectorPackage::shared_mesh`]).
+    decoded: Decoded,
+}
+
+/// One slot per generated mesh: the decoded mesh while anything holds it.
+/// A copy of a package starts with none.
+#[derive(Default)]
+struct Decoded(std::sync::OnceLock<Box<[Mutex<Weak<CookedMesh>>]>>);
+
+impl Clone for Decoded {
+    fn clone(&self) -> Self {
+        Decoded::default()
+    }
+}
+
+impl std::fmt::Debug for Decoded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Decoded")
+    }
 }
 
 fn mesh_bytes(m: &CookedMesh) -> usize {
@@ -202,6 +221,25 @@ impl SectorPackage {
             StoredMesh::Baked(m) => out.clone_from(m),
             StoredMesh::Bent(b) => b.expand(&self.pieces, out),
         }
+    }
+
+    /// Generated mesh `i` decoded, shared with whoever else holds it: the
+    /// drawing chunk and the ground build ask for the same meshes at the same
+    /// time, and a mesh that one of them still holds is not decoded again
+    /// (it was decoded once per user: docs/threads.md). Two callers that ask
+    /// for the same mesh at once: one decodes, the other waits for it. The
+    /// bytes are those of [`Self::decode_mesh`]. Call it from a job.
+    pub fn shared_mesh(&self, i: usize) -> Arc<CookedMesh> {
+        let slots = self.decoded.0.get_or_init(|| (0..self.meshes.len()).map(|_| Mutex::new(Weak::new())).collect());
+        let mut slot = slots[i].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = slot.upgrade() {
+            return m;
+        }
+        let mut m = CookedMesh::default();
+        self.decode_mesh(i, &mut m);
+        let m = Arc::new(m);
+        *slot = Arc::downgrade(&m);
+        m
     }
 
     /// The number of the generated mesh a draw uses, if it is one.
@@ -375,6 +413,7 @@ impl SectorPackage {
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
             bytes: 0,
+            decoded: Decoded::default(),
         };
         p.measure();
         Some(p)
@@ -890,6 +929,7 @@ mod tests {
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0 }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
             bytes: 0,
+            decoded: Decoded::default(),
         };
         p.measure();
         let bytes = p.to_bytes(42);

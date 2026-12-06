@@ -970,6 +970,139 @@ The spec lists this as not determined (what unloads the bristle while a gate is 
   against a recording (needs the telemetry's brake temperature channel in the bridge); the
   cabin as a body; the altitude term anywhere but the bench strip and Barstow (1.2 degrees
   there).
+## Pass 6, 2026-12-06: brake temperature measured
+
+Stock's brake temperature is now on file, per frame, from the telemetry SDK channel
+`truck.brake.temperature`. No truck constant changed in this pass.
+
+Recordings: `bench/drive/stock-brake-temp/abs1-full-half` (defaults) and `abs0-full-half`
+(`g_abs 0`). Each launch ran `brake_full`, then `brake_half`. The `.wheels.csv.gz` files end
+with three new columns: brake temperature (C), effective brake, game time (minutes).
+
+| | ABS on | ABS off |
+|---|---:|---:|
+| game time at the start of the launch, minutes | 600 | 600 |
+| temperature on the first frame, C | 30.12 | 29.42 |
+| when the brake goes on for the full stop | 30.45 | 29.63 |
+| at the end of the full stop | 163.51 | 141.69 |
+| rise over the full stop | 133.1 | 112.1 |
+| stopping distance, ft | 108.0 | 90.3 |
+| rise per metre of the stop | 4.04 | 4.07 |
+| first frame of the next script (6 s later) | 155.89 | 135.34 |
+| when the brake goes on for the half stop | 128.19 | 112.00 |
+| end of the half stop | 200 (reached 14.5 m/s) | 200 (reached 9 m/s) |
+
+What this settles:
+
+1. **Start temperature: about 30 C in both launches.** ABS on and off start 0.7 C apart, at
+   the same game time (10:00, the preview save's). Neither 37 C nor 20 C is the start. The
+   two fits differed for another reason: the ABS-off stop is 18 % shorter, so its brakes end
+   21 C cooler and fade less in the stop that follows.
+2. **The air temperature is a little above the start value.** With no pedal the brakes warm
+   from 30.13 to 30.45 C in the 22 s run-up. At the spec's cooling rate that puts the air
+   near 31.5 C. The SDK has no air temperature channel, so this is inferred.
+3. **Warming follows the spec's formula at the data file's rate, 4.0.** Run on the recorded
+   speed and pedal from the recorded start, `T += (|v| * u * 4.0 - (T - T_amb) * 0.01) * dt`
+   gives 161.75 C at the end of the ABS-on full stop (recorded 163.51, 1.3 % more rise) and
+   199.93 C at the end of the half stop (recorded 199.93). Our `brake_heat` 1.3 is 30 % too
+   fast.
+4. **Cooling is the spec's 0.01 per second.** 155.89 to 152.21 C over 2.98 s at rest gives
+   0.0100 with the air at 30 C; the 22 s run-up at speed gives the same rate, so road speed
+   does not cool the brakes faster.
+5. **The top temperature is 200 C,** and the half stop that follows a full stop spends its
+   second half there.
+6. **Fade is consistent with `P = 1 - 0.5 * T / 200`, loosely.** In the ABS-on half stop no
+   wheel locks. From 163 to 200 C the formula with the speed curve of 5.6 predicts 10 % less
+   brake force and stock loses 4 % (7.20 to 6.92 m/s2). At a steady 200 C the speed curve
+   predicts 17 % more from 14 to 1 m/s and stock gains 13 %. The deceleration includes drag
+   and tire effects, so this is a check within about 6 %, not a measurement of the factor.
+
+Not determined: the air temperature itself and how it moves with the hour and the weather
+(one hour recorded, clear sky); a first stop of a launch at half pedal with ABS on or off
+(the two `half, full` launches were dropped to keep the owner's PC free); the fade factor
+by itself; why the half-pedal deceleration takes 0.6 s to build.
+
+The channel is not in Roadwright's bridge yet. These launches used a copy of Roadwright's
+committed source with three lines added to `rw-bridge` (`plugin.rs`: a `BrakeTemp` channel
+kind, the row `truck.brake.temperature` as a float, its store; `protocol.rs`: the field
+`brake_temperature` in `Telemetry`), built into its own target folder and passed as
+`--runner`. Roadwright itself was not touched. `drive --wheels` writes 0 in the temperature
+column with a bridge that lacks the channel.
+
+## Pass 7, 2026-12-06: the measured air temperature and a fade curve fitted to it
+
+Result first: 269 of 336 rows are within 2.5 %, 67 are outside. Main has 70 outside. This is
+the spec-based truck of passes 4 and 5 with two values changed from pass 6's recordings:
+
+1. **Air temperature 31.5 C** (`Tuning::ambient_c`, was 37), one value for ABS on and off.
+   The brakes start at it; stock starts 1.4 C under it. The warming rate stays 4.0.
+2. **Fade `P = 1 - 0.5 * (T / 200)^0.85`** (`Tuning::brake_fade_power`, new; 1 is the spec's
+   straight line). Fitted, one number. Both ends stay where the spec has them: 1 at 0 C and
+   0.5 at 200 C. In between it takes up to 3.5 % more than the line (at 100 C 0.723, line 0.750).
+
+The recordings' "effective brake" column could not be used for the fit: it is the pedal after
+the game's input handling (0.50 through the whole half stop), not a force. The fit is against
+stopping distance in the launch with the recorded temperatures and no wheel lock in the half
+stop (`abs1-full-half`), the cleanest fade measure on file:
+
+| `bench/drive/stock-brake-temp`, distance against stock | power 1 | 0.85 | 0.7 | 0.55 |
+|---|---:|---:|---:|---:|
+| ABS on, full stop from 30 C (108.0 ft) | -2.0 % | +0.5 % | +1.5 % | +5.4 % |
+| ABS on, half stop from 128 C to the limit (183.1 ft) | -2.3 % | -0.2 % | +1.6 % | +3.8 % |
+| ABS off, full stop from 29 C (90.3 ft) | +3.2 % | +4.7 % | +7.5 % | +10.1 % |
+| ABS off, half stop from 112 C (169.5 ft) | +1.7 % | +4.2 % | +7.0 % | +9.6 % |
+| rows outside 2.5 %, all 336 | 88 | 67 | 66 | 74 |
+
+In the ABS-on half stop between 175 and 196 C the line gives 7.6 to 7.8 m/s2 where stock has
+7.35 to 7.39; at a steady 200 C below 12 m/s both have 7.25 to 7.33. So stock's brakes at
+150 to 190 C are about 5 % weaker than the line and equal to it at the top. 0.85 was taken
+because it fits that launch; 0.7 has one row fewer outside but is worse on all four stops.
+
+### Rows outside 2.5 %, by group
+
+| group | main | pass 5 | pass 7 |
+|---|---:|---:|---:|
+| Full stops with ABS at brake intensity 1 | 29 | 20 | 19 |
+| Half pedal with ABS at brake intensity 1 | 6 | 19 | 16 |
+| Brake intensity 0.5, 2.0 and 3.0, full and half pedal | 20 | 21 | 19 |
+| `steer_step`, steering used and sideways move | 6 | 6 | 6 |
+| ABS off | 5 | 6 | 6 |
+| Coast-down in gear | 4 | 1 | 1 |
+| all | 70 | 73 | 67 |
+
+Against main 26 rows moved inside and 23 outside. The default label's cold full stop is
+108.5 ft (stock 107.9).
+
+### Rows that pass on main and fail here (23)
+
+| label | script | rows | stopping distance against stock |
+|---|---|---:|---:|
+| `default`, `motor-brake-auto-1`, `retarder-auto-1` | `brake_half`, the first braking of its launch | 11 | -7.0 %, -5.0 %, -5.4 % |
+| `hardcore-simulation-1` | `brake_full` after the stop from 99 mph | 3 | -4.2 % |
+| `retarder-auto-1`, `suspension-stiffness-0`, `trailer-stability-0`, `trailer-stability-1` | `brake_full`, stopping time | 4 | -2.4 %, -2.2 %, -1.5 %, -2.1 % |
+| `suspension-stiffness-0`, `truck-stability-1` | `brake_full`, peak | 2 | -2.2 %, -9.7 % |
+| `abs-0` | `brake_full`, distance and mean | 2 | +4.6 % |
+| brake intensity 3.0 | `brake_half`, peak | 1 | -13.0 % |
+
+What is still wrong, by cause:
+
+- **ABS off is 3 to 5 % long at a known temperature**, with the line or the curve, while ABS
+  on is right. The fade cannot be the cause (same temperatures, opposite sign). With ABS off
+  stock's rear wheels are locked and its fronts are not, so the miss is in what a locked rear
+  tire or a front tire at its limit gives, not in the brake.
+- **The first half-pedal stop of a launch is 5 to 7 % short.** No recording has the
+  temperature of this case (pass 6 dropped the `half, full` launches).
+- **Full stops that start at the temperature limit are 4 % short** (`hardcore-simulation-1`).
+  Both fade forms give 0.5 there.
+- **Stopping time** with the distance inside: ours ends the stop faster below 5 mph.
+- **Rear wheel timing under ABS** is as in pass 5.
+
+Checked: `drive_test` 27 checks pass, 0 allocations in `Truck::tick`, 13 replay hashes
+identical; `cargo test -p wts-drive`; `cargo check --workspace --all-targets`. Not run again:
+`just drive-check` (CPU-only pass; it passed on pass 5's truck, and only two brake values
+changed since). Not checked: the fade curve against a force measurement (none exists; the
+check is distance and deceleration, which include tires and drag); the air temperature at
+another hour or place; a trailer or a second truck against stock.
 
 ## Repeat tolerance
 

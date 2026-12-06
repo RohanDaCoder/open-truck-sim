@@ -113,8 +113,8 @@ pub struct Tuning {
     /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`). The one named value for it: the engine
     /// reads the sun profiles' `temperature[]` but not the climate profile's offset or which
     /// climate a place has, so nothing feeds this yet (`Truck::set_air_temperature` is the way in).
-    /// 37 is the spec's reading of the data files for a Barstow afternoon (16 to 31 through the
-    /// day plus 6 for the desert climate), `[inferred]`, not measured.
+    /// 31.5 is measured in stock on the bench strip at 10:00, clear sky: the brakes start at 30.1
+    /// and warm toward it with no pedal (`docs/bench-drive.md` "Pass 6").
     pub ambient_c: f32,
     /// `g_brake_intensity`. 5.7 `[code]`: default 1.
     pub brake_intensity: f32,
@@ -150,6 +150,12 @@ pub struct Tuning {
     /// Share of the brake torque lost at the top brake temperature. The spec's 0.5 (5.6): the stops
     /// made on hot brakes (`brake_half` of `default-r2` and `brake-intensity-0.5`) match with it.
     pub brake_fade: f32,
+    /// Shape of the fade below the top temperature: `P = 1 - brake_fade * (T / max)^brake_fade_power`.
+    /// 1 is the spec's straight line (`brake-torque` 3.3). 0.85 is fitted (`docs/bench-drive.md`
+    /// "Pass 7"): with stock's recorded brake temperature it puts the ABS-on full stop and the
+    /// half stop after it within 0.5 % of stock on distance, where 1 leaves both 2 % short. It
+    /// leaves the end of the scale alone (half the torque at the top temperature).
+    pub brake_fade_power: f32,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -191,7 +197,7 @@ impl Default for Tuning {
             rolling_hold: 0.0,
             crr_ratio: 1.0,
             wetness: 0.0,
-            ambient_c: 37.0,
+            ambient_c: 31.5,
             brake_intensity: 1.0,
             abs: true,
             adaptive_shift: 0.0,
@@ -203,6 +209,7 @@ impl Default for Tuning {
             brake_torque: 1.0,
             brake_rise: 0.0,
             brake_fade: 0.5,
+            brake_fade_power: 0.85,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -1255,7 +1262,7 @@ impl Truck {
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
-        let fade = 1.0 - self.tuning.brake_fade * self.brake_temp / self.spec.physics.max_brake_temperature;
+        let fade = 1.0 - self.tuning.brake_fade * (self.brake_temp / self.spec.physics.max_brake_temperature).max(0.0).powf(self.tuning.brake_fade_power);
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         self.torque_sent = t_wheel * c.driven;

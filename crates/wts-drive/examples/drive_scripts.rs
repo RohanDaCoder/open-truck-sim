@@ -79,6 +79,7 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "brake_torque" => tuning.brake_torque = value,
         "brake_rise" => tuning.brake_rise = value,
         "brake_fade" => tuning.brake_fade = value,
+        "brake_fade_power" => tuning.brake_fade_power = value,
         "rolling_hold" => tuning.rolling_hold = value,
         "fuel_fraction" => tuning.fuel_fraction = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
