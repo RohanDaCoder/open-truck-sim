@@ -119,6 +119,11 @@ const UPLOAD_ORDER: [usize; 8] = [A_VERT, A_INDEX, A_MESHLET, A_MVERT, A_MTRI, A
 const TEX_SLOTS_MAX: u32 = 16384;
 /// The staging buffer. One frame copies at most `RenderConfig::upload_bytes_per_frame` of it.
 const STAGING: u64 = 8 << 20;
+/// The staging buffer of [`Renderer::flush_uploads`] (loading screens): each batch is one submit
+/// and one wait for the GPU, and through the 8 MiB buffer a start-up of a few gigabytes was
+/// several hundred such round trips in a row on the main thread (docs/threads.md). Made at the
+/// first flush that has something to copy, freed when the next frame is drawn.
+const FLUSH_STAGING: u64 = 256 << 20;
 /// Frames between sweeps for unused sparse-array pages, and the unused pages each array keeps.
 const TRIM_FRAMES: u64 = 256;
 const TRIM_KEEP: usize = 2;
@@ -366,6 +371,8 @@ pub struct Renderer {
     /// One vec4 per chunk slot: offset from the camera, visible flag.
     chunk_buf: Buf,
     staging: Buf,
+    /// See [`FLUSH_STAGING`].
+    flush_staging: Option<Buf>,
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
 
@@ -700,6 +707,7 @@ impl Renderer {
             stats_buf,
             chunk_buf,
             staging,
+            flush_staging: None,
             pool,
             set,
             tex: Vec::new(),
@@ -1584,7 +1592,18 @@ impl Renderer {
     /// Finishes every queued upload now, without drawing. For loading screens and tests.
     pub fn flush_uploads(&mut self) -> Result<()> {
         self.pump_streaming(f32::INFINITY);
-        self.flush_transfers(true)
+        if self.flush_staging.is_none() && !self.queue.is_empty() {
+            // Without it (no memory for it) the flush goes through the small buffer, as before.
+            self.flush_staging = self.ctx.buffer(FLUSH_STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "flush staging").ok();
+        }
+        if let Some(big) = &mut self.flush_staging {
+            std::mem::swap(&mut self.staging, big);
+        }
+        let done = self.flush_transfers(true);
+        if let Some(big) = &mut self.flush_staging {
+            std::mem::swap(&mut self.staging, big);
+        }
+        done
     }
 
     fn flush_transfers(&mut self, uploads: bool) -> Result<()> {
@@ -1593,7 +1612,7 @@ impl Renderer {
                 self.ctx.device.reset_command_buffer(self.cb, vk::CommandBufferResetFlags::empty())?;
                 self.ctx.device.begin_command_buffer(self.cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             }
-            self.record_transfers(if uploads { STAGING } else { 0 });
+            self.record_transfers(if uploads { u64::MAX } else { 0 });
             unsafe { self.ctx.device.end_command_buffer(self.cb)? };
             self.submit_wait()?;
         }
@@ -1611,7 +1630,7 @@ impl Renderer {
         let started = Instant::now();
         let d = &self.ctx.device;
         let cb = self.cb;
-        let budget = budget.min(STAGING);
+        let budget = budget.min(self.staging.size);
         unsafe {
             for (old, new, bytes) in self.grow_copies.drain(..) {
                 d.cmd_copy_buffer(cb, old, new, &[vk::BufferCopy::default().size(bytes)]);
@@ -1861,6 +1880,10 @@ impl Renderer {
             if let Some(t) = &self.pass_timer {
                 t.begin(d, cb);
             }
+        }
+        if let Some(big) = self.flush_staging.take() {
+            // Loading is over: frames copy through the small buffer.
+            self.ctx.free_buffer(big);
         }
         self.record_transfers(self.config.upload_bytes_per_frame.max(1 << 16));
         self.record_dynamic();
@@ -2522,6 +2545,9 @@ impl Drop for Renderer {
                 continue;
             }
             self.ctx.free_buffer(b);
+        }
+        if let Some(big) = self.flush_staging.take() {
+            self.ctx.free_buffer(big);
         }
         for buf in [&mut self.readback, &mut self.frame_ubo, &mut self.cmds, &mut self.counts, &mut self.stats_buf, &mut self.chunk_buf, &mut self.staging] {
             let b = std::mem::replace(buf, no_buf());

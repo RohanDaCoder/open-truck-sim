@@ -18,6 +18,7 @@
 //!                                  fly a bench route with streaming, write the frame log (see fly.rs)
 //! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
+//! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -821,6 +822,7 @@ fn main() -> Result<()> {
         "parity" => parity::parity(&c, args),
         "pick" => pick::pick(&c, args),
         "worldmap" => worldmap::worldmap(args),
+        "jobs" => fly::play::freight::jobs(&c, args),
         "logo" => logo::logo(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
