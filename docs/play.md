@@ -241,3 +241,9 @@ panels. Text at 1:1 is sharp.
 
 Not seen in a picture: the lit parking-brake lamp, `R` and `N`, the red part of the rpm bar
 filling, and km/h. The scripted run never produces them at the two picture times.
+
+After main was merged (sound in `ots play`), one more run with the overlay on and the GPU at 100%
+from other sessions: PLAY PASS, frame mean 72.67 ms, 99th percentile 136.54 ms, scene GPU mean
+61.27 ms, overlay GPU mean 0.012 ms, overlay CPU 12.7 microseconds. Present mean was 6.14 ms in
+that run against 0.3 ms in the four above; present waits for the frame before it on the GPU, with
+or without the overlay, so this needs an on/off pair on a quiet PC before it is blamed on either.
