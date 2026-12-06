@@ -473,3 +473,6 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2drive4: two hours went to a Roma and Paris stall that main already had. Fix: when a drive that passed before fails, run it on main's own binary first, before reading the branch diff.
 - 2026-12-06 ets2drive4: the Duisburg wall was found by printing every field of the map item at the stall point; `height_offsets` was parsed and never used. Fix: when geometry sits wrong, list the item's unread fields before looking at physics.
 - 2026-12-06 ets2drive4: queued ten GPU jobs at once. Fix: two at a time (now a rule in AGENTS.md).
+- 2026-12-06 ets2census: three of eleven first spots showed something other than their label (a street for "tunnel", a parking lot for "country road", a bridge for "interchange") and one stock picture was the loading screen; each cost a game launch. Fix: look at the first stock picture of every spot before rendering our side, and put a spot that follows a long teleport first in its launch.
+- 2026-12-06 ets2census: `wts-baseline shots` assumes ATS (no `--game`, screenshot folder name fixed). Worked with `ROADWRIGHT_GAME_DIR` and a folder junction; the tool should take the game.
+- 2026-12-06 ets2census: `cargo build -p A -p B --example X` builds only the example. Fix: build programs and examples in two commands.
