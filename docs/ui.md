@@ -75,7 +75,8 @@ widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::o
 - The script is laid out with the time-to-destination row (1200) under the map. Without a route
   stock hides that row and the map reaches the panel's bottom; ours does the same, and the zoom key
   moves down with it. There is no route in free play, so the row stays blank as in stock. The
-  scripted `--route-follow` route is not passed to the overlay yet.
+  scripted `--route-follow` route is not passed to the overlay yet. A cargo job (`--job N`,
+  `docs/jobs.md`) does show the row (time, distance left, company) and a red route line on both maps.
 - Mini-map: flat fill in the game's `road_color` (the color of a road not driven yet: there is no
   profile), no outline, widths by `road_size_factor`, truck in the middle, heading up.
 - Tachometer, bottom left: rpm needle, a mark and a number every 500 rpm from 0 (the numbers 5, 10,
