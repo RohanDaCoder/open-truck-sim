@@ -25,6 +25,7 @@
 pub mod decode;
 #[cfg(feature = "device")]
 pub mod device;
+pub mod fev;
 pub mod fsb5;
 pub mod limiter;
 pub mod mixer;
