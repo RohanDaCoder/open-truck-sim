@@ -69,7 +69,7 @@ impl SparseBuf {
 const SPARE_PAGES: usize = 4;
 /// Pages kept ready while chunks arrive faster than that: set when a commit found none ready,
 /// back to [`SPARE_PAGES`] once none has been missed for [`SPARE_CALM`] seconds.
-const SPARE_BURST: usize = 8;
+const SPARE_BURST: usize = 12;
 const SPARE_CALM: f32 = 10.0;
 
 #[derive(Default)]
@@ -101,6 +101,17 @@ fn spare_pages(device: ash::Device, spare: std::sync::Arc<Spare>, us: std::sync:
     while !s.quit {
         let short = s.types.iter().copied().find(|t| s.ready.iter().filter(|r| r.0 == *t).count() < s.keep.max(SPARE_PAGES));
         let Some(mem_type) = short else {
+            // More than wanted (a burst is over): one page goes back, then look again.
+            let keep = s.keep.max(SPARE_PAGES);
+            let over = s.types.iter().copied().find(|t| s.ready.iter().filter(|r| r.0 == *t).count() > keep);
+            if let Some(i) = over.and_then(|t| s.ready.iter().position(|r| r.0 == t)) {
+                let (_, m) = s.ready.swap_remove(i);
+                drop(s);
+                // Never bound, so nothing waits on it.
+                unsafe { device.free_memory(m, None) };
+                s = spare.lock();
+                continue;
+            }
             s = spare.wake.wait(s).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -146,8 +157,10 @@ pub struct SparseQueue {
     spare: Option<(std::sync::Arc<Spare>, std::thread::JoinHandle<()>)>,
     /// Spare pages counted in the memory report so far.
     spare_counted: usize,
-    /// When a commit last found no page ready.
+    /// When a commit last found no page ready or a chunk last arrived, and whether the
+    /// thread keeps [`SPARE_BURST`] pages since.
     spare_missed: Option<std::time::Instant>,
+    spare_burst: bool,
     /// Microseconds the page thread has spent in `vkAllocateMemory`.
     pub spare_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Pages a commit took ready, and whole pages it had to allocate itself because none was.
@@ -243,6 +256,18 @@ impl Ctx {
         }
     }
 
+    /// Mesh data is on its way (a chunk arrived): the page thread keeps [`SPARE_BURST`] pages
+    /// ready until [`SPARE_CALM`] seconds after the last call.
+    pub fn sparse_expect(&mut self) {
+        let q = &mut self.sparse_q;
+        q.spare_missed = Some(std::time::Instant::now());
+        if let (false, Some((spare, _))) = (q.spare_burst, &q.spare) {
+            q.spare_burst = true;
+            spare.lock().keep = SPARE_BURST;
+            spare.wake.notify_one();
+        }
+    }
+
     /// A ready page of `mem_type`, when there is one; the page thread makes the next.
     fn spare_take(&mut self, mem_type: u32) -> Option<vk::DeviceMemory> {
         let q = &mut self.sparse_q;
@@ -258,6 +283,7 @@ impl Ctx {
             None => {
                 q.spare_late += 1;
                 q.spare_missed = Some(std::time::Instant::now());
+                q.spare_burst = true;
                 spare.lock().keep = SPARE_BURST;
                 spare.wake.notify_one();
             }
@@ -270,7 +296,9 @@ impl Ctx {
         let Some((spare, _)) = &self.sparse_q.spare else { return };
         if self.sparse_q.spare_missed.is_some_and(|t| t.elapsed().as_secs_f32() > SPARE_CALM) {
             self.sparse_q.spare_missed = None;
+            self.sparse_q.spare_burst = false;
             spare.lock().keep = SPARE_PAGES;
+            spare.wake.notify_one();
         }
         let now = spare.lock().ready.len();
         if now == self.sparse_q.spare_counted {

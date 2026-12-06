@@ -496,6 +496,7 @@ impl Renderer {
                 self.chunks.len() as u32 - 1
             }
         };
+        self.ctx.sparse_expect(); // sparse.rs: spare pages are made before the chunk is placed
         let info = c.info.take().unwrap_or_else(|| flat_info(&c.flat));
         self.generation += 1;
         self.chunks[slot as usize] = Some(Chunk {
