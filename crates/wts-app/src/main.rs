@@ -35,6 +35,7 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod compare;
+mod daynight;
 mod fly;
 mod gputimes;
 mod parity;

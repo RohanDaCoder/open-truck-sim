@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default)]
@@ -344,11 +344,17 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     let s = shading(m, &|_| None);
     let kind = if s.kind >= FX_LEAVES { s.kind } else { FX_DIF };
     let mask = if kind == FX_LEAVES { m.texture("texture_mask").map(str::to_string) } else { None };
+    // Night light (docs/day-night.md): textures that shine by their alpha, and quads that
+    // only add light. The second kind is hidden by day in the shader, not left out here.
+    let e = m.effect.as_str();
+    let light = (e.contains("light.tex") || e.contains("lightmap.night")) && m.base_texture().is_some();
+    let glow = if e.contains(".lum") || e.starts_with("eut2.building") { MAT_GLOW } else { 0 };
+    let class = if light { MAT_BLEND | MAT_LIGHT } else { class | glow };
     MaterialInfo {
         flags: class | veg,
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
-        hidden: matches!(m.class(), MaterialClass::Hidden),
+        hidden: matches!(m.class(), MaterialClass::Hidden) && !light,
         kind,
         mask,
         add_ambient: s.add_ambient,

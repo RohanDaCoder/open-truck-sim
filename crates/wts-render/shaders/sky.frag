@@ -34,8 +34,17 @@ void main() {
     vec3 dir = normalize(p.xyz / p.w);
     // The stock dome shows the fog colour (common.glsl); clouds and the sun disc are ours.
     vec3 sky = fog_color(dir);
-    float sd = max(dot(dir, F.sun.xyz), 0.0);
-    sky += F.sun_color.rgb * (pow(sd, 2000.0) * 8.0 + pow(sd, 24.0) * 0.06);
+    // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
+    // for the game's sky and star textures (docs/day-night.md).
+    sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
+    if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
+        vec3 g = dir * 190.0, cell = floor(g);
+        float h = hash(cell.xy + cell.z * 37.0);
+        float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
+        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
+    }
+    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
+    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 + pow(sd, 24.0) * 0.06);
     if (dir.y > 0.01) {
         // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
         vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;

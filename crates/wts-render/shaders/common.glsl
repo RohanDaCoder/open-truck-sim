@@ -37,6 +37,8 @@ const uint MAT_CUTOUT = 1u;
 const uint MAT_BLEND = 2u;
 const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
+const uint MAT_GLOW = 16u;
+const uint MAT_LIGHT = 32u;
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u;
@@ -49,7 +51,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cam_hi;
     vec4 cam_lo;
     vec4 planes[5];     // camera-relative, inside when dot(n, p) + d >= 0
-    vec4 sun;           // xyz towards the sun; w ambient
+    vec4 sun;           // xyz towards the directional light (sun, or moon stand-in); w 1 when lamps are on (night)
     vec4 fog;           // rgb fog colour away from the sun; w clear distance (m)
     vec4 horizon;       // rgb fog colour towards the sun; w halvings per metre
     vec4 zenith;        // x fog height offset (m), y halvings of fog density per metre up
@@ -64,6 +66,14 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants
+    vec4 sun_disc;      // xyz towards the sun itself (the disc); w star brightness
+    vec4 disc_color;    // rgb sun disc radiance
+    vec4 sun_spec;      // rgb specular colour of the directional light
+    vec4 sky_top;       // rgb sky colour added towards the zenith
+    vec4 spot_pos[2];   // spot lights: xyz relative to the camera; w range (m), 0 = off
+    vec4 spot_dir[2];   // xyz forward; w tangent of the half angle across
+    vec4 spot_right[2]; // xyz right; w tangent of the half angle up and down
+    vec4 spot_col[2];   // rgb diffuse colour; w specular over diffuse
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };

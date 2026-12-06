@@ -28,6 +28,7 @@
 //! A frame records about forty commands and allocates nothing.
 
 pub mod chunks;
+pub mod daylight;
 pub mod dynamic;
 pub mod present;
 pub mod ctx;
@@ -316,6 +317,10 @@ pub struct Renderer {
     shadow_ready: bool,
     /// Unit vector towards the sun.
     sun: Vec3,
+    /// Light of the time of day; `None` is the fixed 1:00 pm frame.
+    daylight: Option<daylight::Daylight>,
+    /// Headlights.
+    spots: [daylight::SpotLight; 2],
     readback: Buf,
     frame_ubo: Buf,
     queries: vk::QueryPool,
@@ -634,6 +639,8 @@ impl Renderer {
             shadow,
             shadow_ready: false,
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
+            daylight: None,
+            spots: Default::default(),
             readback,
             frame_ubo,
             queries,
@@ -1966,6 +1973,8 @@ impl Renderer {
         let (shadow_vp, shadow_info) = self.cascade_matrices(cam);
         let ss = self.opts.supersample as f32;
         let proj_scale = self.opts.height as f32 * ss / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
+        let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
+        let spots = self.spots;
         let v = &self.view;
         Frame {
             view_proj: vp.to_cols_array_2d(),
@@ -1973,20 +1982,46 @@ impl Renderer {
             cam_hi: [hx, hy, hz, 0.0],
             cam_lo: [lx, ly, lz, 0.0],
             planes,
-            sun: [sun.x, sun.y, sun.z, 0.0],
-            fog: [FOG[0], FOG[1], FOG[2], FOG_CURVE[0]],
-            horizon: [FOG_SUN[0], FOG_SUN[1], FOG_SUN[2], FOG_CURVE[1]],
-            zenith: [FOG_CURVE[2], FOG_CURVE[3], 0.0, 0.0],
+            sun: [sun.x, sun.y, sun.z, day.night],
+            fog: [day.fog[0], day.fog[1], day.fog[2], day.fog_curve[0]],
+            horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
+            zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, self.arenas[A_DRAW].ranges.high_water() as f32, self.arenas[A_DRAW].ranges.cap().max(1) as f32],
             flags: [u32::from(self.mesh), debug_view(), self.cascade_count(), cascade_mask],
             shadow_vp,
             shadow_info,
-            sun_color: [SUN[0], SUN[1], SUN[2], exposure()],
-            sky_amb: SKY_AMB,
-            ground_amb: GROUND_AMB,
+            sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
+            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            ground_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
+            sun_disc: [day.sun_dir.x, day.sun_dir.y, day.sun_dir.z, day.stars],
+            disc_color: [day.disc[0], day.disc[1], day.disc[2], 0.0],
+            sun_spec: [day.sun_specular[0], day.sun_specular[1], day.sun_specular[2], 0.0],
+            sky_top: [day.sky_top[0], day.sky_top[1], day.sky_top[2], 0.0],
+            spot_pos: spots.map(|s| [(s.position[0] - cam.position[0]) as f32, (s.position[1] - cam.position[1]) as f32, (s.position[2] - cam.position[2]) as f32, s.range]),
+            spot_dir: spots.map(|s| [s.forward.x, s.forward.y, s.forward.z, s.tan_h]),
+            spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
+            spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
+        }
+    }
+
+    /// Sets the light of a time of day (`None`: back to the fixed 1:00 pm frame).
+    pub fn set_daylight(&mut self, d: Option<daylight::Daylight>) {
+        let sun = d.map_or_else(|| sun_dir(DAY_SUN.0, DAY_SUN.1), |d| d.light_dir);
+        if sun != self.sun {
+            self.sun = sun;
+            self.casc_valid = 0;
+        }
+        self.daylight = d;
+    }
+
+    /// Sets the headlights (at most two; a range of 0 is off).
+    pub fn set_spot_lights(&mut self, lights: &[daylight::SpotLight]) {
+        self.spots = Default::default();
+        for (s, l) in self.spots.iter_mut().zip(lights) {
+            *s = *l;
         }
     }
 
@@ -2268,7 +2303,6 @@ fn debug_view() -> u32 {
 /// Fixed for now; the game's climate profiles (`def/climate/*`) are not read yet.
 const SUN: [f32; 3] = [23.14, 19.54, 15.24];
 const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
-const GROUND_AMB: [f32; 4] = SKY_AMB;
 /// Fog colour looking away from the sun and towards it (same spec).
 const FOG: [f32; 3] = [1.233, 2.220, 4.723];
 const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
@@ -2279,10 +2313,31 @@ const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
 /// compare spot. Env `WTS_EXPOSURE` overrides it.
 const EXPOSURE: f32 = 0.165;
 
-fn exposure() -> f32 {
-    static E: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()).unwrap_or(EXPOSURE))
+
+fn exposure_override() -> Option<f32> {
+    static E: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var("WTS_EXPOSURE").ok().and_then(|v| v.parse().ok()))
 }
+
+/// The fixed 1:00 pm frame as a [`daylight::Daylight`]: what is drawn when no clock is set.
+fn fixed_day(sun: Vec3) -> daylight::Daylight {
+    daylight::Daylight {
+        light_dir: sun,
+        sun_dir: sun,
+        sun_color: SUN,
+        sun_specular: SUN,
+        ambient: [SKY_AMB[0], SKY_AMB[1], SKY_AMB[2]],
+        fog: FOG,
+        fog_sun: FOG_SUN,
+        fog_curve: FOG_CURVE,
+        exposure: EXPOSURE,
+        night: 0.0,
+        disc: SUN,
+        sky_top: [0.0; 3],
+        stars: 0.0,
+    }
+}
+
 /// Sun for the same frame: azimuth clockwise from north and elevation, degrees.
 const DAY_SUN: (f32, f32) = (194.5, 78.5);
 
