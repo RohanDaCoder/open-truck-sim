@@ -1,4 +1,8 @@
 # Process lessons
+- 2026-12-06 dash and plates: a plate hidden at its chassis locator was inside an accessory with its own locator of the same name. Fix: list the accessory's locators (`probe model`) first and prefer them.
+- 2026-12-06 dash and plates: UI pictures for the screen and plate quads must be flipped vertically (V runs bottom up). Fix: flip rows before upload; test with a text picture first.
+- 2026-12-06 dash and plates: the worktree sandbox refuses piped or multi-sed Bash. Fix: use Edit or one simple command.
+- 2026-12-06 dash and plates: outside stills use `play --stand x,y,z --cam dist,... --still`; cam dist is from the truck origin, so a rear view needs dist above 5 m.
 
 One line per lesson: date, what was slow, wrong or wasted, and the fix. Newest at the bottom.
 Lessons that change how everyone works also go into `AGENTS.md` as rules.

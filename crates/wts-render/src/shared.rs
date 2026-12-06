@@ -889,6 +889,22 @@ impl Renderer {
         }
     }
 
+    /// Swaps the picture of the texture stored under `key` for `t` (same size and format), for a
+    /// screen the game draws live (docs/truck-model.md, dash screens). Uploaded like a streamed
+    /// mip change, so the old picture shows until the new one is complete. False when the key is
+    /// not on the GPU (yet), the previous swap is still uploading, or the shape differs.
+    pub fn replace_texture(&mut self, key: u64, t: &Arc<CookedTexture>) -> bool {
+        let Some(&slot) = self.tex_ids.get(&key) else { return false };
+        let Some(e) = self.tex[slot as usize].as_mut() else { return false };
+        if e.pending.is_some() || e.tex.width != t.width || e.tex.height != t.height || e.tex.mips.len() != t.mips.len() {
+            return false;
+        }
+        let base = e.base;
+        let old = std::mem::replace(&mut e.tex, t.clone());
+        self.trash(Garbage::Texture(old));
+        self.restream(slot, base).is_ok()
+    }
+
     /// Starts the upload of a replacement image holding mips `base..`.
     fn restream(&mut self, slot: u32, base: u32) -> Result<()> {
         let tex = self.tex[slot as usize].as_ref().unwrap().tex.clone();

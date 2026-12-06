@@ -97,6 +97,12 @@ pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.
 pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the cargo job behind --job N
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
+#[path = "cpu_ui.rs"]
+mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
+#[path = "dash.rs"]
+mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
+#[path = "plates.rs"]
+mod plates; // license plate hook (plates.rs, docs/truck-model.md)
 
 /// The Barstow compare spot (memory note `m0-compare-spot`): on the road at the T-junction.
 const SPOT_BARSTOW: [f64; 3] = [-95851.8, 23.3, 12555.4];
@@ -1268,6 +1274,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
+    let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
     let start_eye = [lane[0], lane[1] + 4.0, lane[2]];
     let start = WorldPos::new(start_eye[0], start_eye[1], start_eye[2]);
@@ -1565,6 +1572,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if let Some(m) = &mirrors {
             m.frame(&mut f.renderer, pos, rot, seated, &outside, &inside); // mirrors hook
+        }
+        if let Some(d) = dash.as_mut().filter(|_| seated) {
+            d.frame(&vfs, &mut f.renderer, &cur, &dash::Values { hours: day.hours() }, time_s); // dash screen hook
         }
         // Cab instruments hook: needles, lamps and sticks follow the simulation.
         if let Some(c) = cab.as_mut() {
