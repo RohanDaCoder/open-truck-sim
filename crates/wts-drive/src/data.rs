@@ -150,6 +150,8 @@ pub struct PhysicsSii {
     pub brake_cooling_rate: f32,
     pub brake_friction_warming_rate: f32,
     pub cabin_mass: f32,
+    /// `cabin_suspension_travel`, metres.
+    pub cabin_suspension_travel: f32,
     pub damping_scaling_front_factor: f32,
     pub damping_scaling_rear_factor: f32,
     pub damping_scaling_trailer_factor: f32,
@@ -209,6 +211,10 @@ pub struct TruckSpec {
     pub body_max: [f32; 3],
     /// Fifth-wheel point of the chassis model (spec 8.3), model frame.
     pub fifth_wheel: [f32; 3],
+    /// Where the cabin joint holds the chassis, chassis model frame (behavior spec
+    /// `mass-and-centre` 9.2). `hinge2air`: on the hinge line at the front end of the cabin,
+    /// 0.15 m plus the cabin spring travel above the `cabin` locator. `4air`: the locator.
+    pub cabin_joint: [f32; 3],
     /// Things the loader had to guess; shown by `drive_test`.
     pub notes: Vec<String>,
 }
@@ -566,6 +572,7 @@ impl TruckSpec {
             brake_cooling_rate: f("brake_cooling_rate", 0.01),
             brake_friction_warming_rate: f("brake_friction_warming_rate", 4.0),
             cabin_mass: f("cabin_mass", 650.0),
+            cabin_suspension_travel: f("cabin_suspension_travel", 0.05),
             damping_scaling_front_factor: f("damping_scaling_front_factor", 0.68),
             damping_scaling_rear_factor: f("damping_scaling_rear_factor", 1.25),
             damping_scaling_trailer_factor: f("damping_scaling_trailer_factor", 0.35),
@@ -602,7 +609,36 @@ impl TruckSpec {
                 [0.0, 1.0, rear.iter().sum::<f32>() / rear.len().max(1) as f32]
             }
         };
+        // The cabin joint (`mass-and-centre` 9.1, 9.2). The reference point is the chassis
+        // model's `cabin` locator. For `hinge2air` the hinge is at the front end of the cabin's
+        // bounds; the cabin model's own box stands in for its collision bounds here, taken as
+        // sitting on the locator.
+        let cabin_at = locators(vfs, model, variant)?.into_iter().find(|l| l.name == "cabin").map(|l| l.pos);
+        let cabin_unit = pick(vfs, &base, &data, "cabin", None).and_then(|p| unit(vfs, &p, "accessory_cabin_data"));
+        let cabin_joint = match (cabin_at, cabin_unit) {
+            (Some(at), Ok(cab)) => {
+                let hinge = cab.get("suspension_type").is_some_and(|v| v.trim().trim_matches('"') == "hinge2air");
+                let front = cab.get("model").or_else(|| cab.get("detail_model")).and_then(|m| model_box(vfs, m).ok()).map(|(lo, _)| lo[2]);
+                match (hinge, front) {
+                    (true, Some(front)) => [0.0, at[1] + 0.15 + physics.cabin_suspension_travel, at[2] + front],
+                    (true, None) => {
+                        notes.push("cabin model not read: cabin hinge put over the cabin locator".into());
+                        [0.0, at[1] + 0.15 + physics.cabin_suspension_travel, at[2]]
+                    }
+                    (false, _) => at,
+                }
+            }
+            (Some(at), Err(_)) => {
+                notes.push("no cabin definition read: cabin joint put at the cabin locator".into());
+                at
+            }
+            (None, _) => {
+                notes.push("chassis model has no cabin locator: cabin joint put at the centre of mass height over the front axle".into());
+                [0.0, 0.5 * if cog < 0.0 { 0.9 } else { cog }, axles.first().map_or(0.0, |a| a.z)]
+            }
+        };
         Ok(TruckSpec {
+            cabin_joint,
             truck: choice.truck.to_string(),
             chassis: chassis.name.clone(),
             mass_kg: kerb.iter().sum(),
