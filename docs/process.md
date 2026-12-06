@@ -432,3 +432,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 perf round 1: `ots play` printed PLAY PASS while stderr said a sector was not placed. Fix: read `err.txt` of every run for "not placed" until the check fails on it (worker `ots-vertexcap`).
 - 2026-12-06 perf round 1: starting nine workers before the coordinator's last exclusive jobs put 28 jobs ahead of them in the FIFO queue. Fix: queue the coordinator's remaining timing jobs first, then start workers.
 - 2026-12-06: worker --exclusive-gpu runs serialized the queue (30 deep, coordinator waited over an hour). Fix: timing runs are the coordinator's, in one window; workers queue at most two GPU jobs (AGENTS.md).
+- 2026-12-06: `--route-follow --cruise 80` at Los Angeles covered 991 m in 120 s, so the fast sector-crossing run measured nothing. Fix: print distance covered in the first 20 s and stop early; pick a highway start for crossing runs.

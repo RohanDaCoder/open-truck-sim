@@ -151,20 +151,55 @@ pass ran while nine workers were building):
 
 ## Hitches
 
-- Measured: the one long frame per run (item 2) and the worst calls of item 6. Streaming worst on
-  the main thread since launch: streamer update 0.13 to 0.19 ms, finished chunks 1.3 to 2.9 ms.
-  Steps with a needed sector's obstacles not loaded: 103 at Los Angeles on the first (cold) run,
-  19 on a warm one.
-- Owed: the city-hop run (`--teleport-every`), a fast drive across sector borders and a cargo-job
-  run. They were queued behind 28 worker jobs when this was written; their numbers get appended.
+Runs added after the first write-up, each alone on the GPU inside one exclusive job (other
+sessions' use before each run: 18, 23 and 67%, so the cargo run is the least trustworthy).
+
+| Run | Mean ms | 99th | 99.9th | Worst ms | Result |
+|---|---|---|---|---|---|
+| City hop, Los Angeles start, a move every 12 s, 60 s (4 moves) | 1.26 | 4.70 | 6.94 | 135.2 | PLAY PASS |
+| Fast drive, Los Angeles, route follow at 80 mph, 120 s | 4.40 | 5.76 | 12.05 | 135.3 | PLAY FAIL: drove 991 m |
+| Cargo job 1, 60 s | 3.45 | 12.97 | 23.40 | 149.8 | PLAY FAIL: job not delivered in 60 s |
+
+- The worst frame is the same one long frame as everywhere else (item 2): 135 to 150 ms, once.
+  Past it, the 99.9th percentile is 7 to 23 ms.
+- City moves do not hitch beyond that: worst main-thread streaming step over 4 moves was
+  "finished chunks" at 6.3 ms; streamer update 0.16 to 0.28 ms; sectors in and out 0.02 to 0.32 ms.
+  No `vkFreeMemory` frame like the 59 ms one seen before frees left the main thread.
+- Sparse buffer page allocation is the largest allocation cost seen: worst 19.4 ms for one index
+  page and 5.8 ms for a vertex page, 86 ms in all for vertices over the hop run. This is the
+  `vkAllocateMemory` work still done on the main thread (item 6).
+- The fast drive is not a valid sector-crossing test: the scripted truck covered 991 m in 120 s,
+  so it crossed almost no sector borders. Finding: `--route-follow --cruise 80` does not hold
+  speed at Los Angeles. A fast crossing is still owed.
+- The cargo run failing at 60 s is the run length, not a fault: the job was in its road leg.
+- The hop run's low mean (0.61 ms GPU) says most of the 60 s was spent at light spots after the
+  moves; only its worst frame and streaming steps are used here.
 
 ## Stock ATS at Los Angeles
 
-Owed for the same reason: the run through `rw-runner` at the `ots play` start pose and at the
-`docs/bench.md` Los Angeles spot is queued. What exists: `docs/bench.md` has stock Los Angeles city
-centre at 5.91 ms (169 fps) standing still on automatic settings, measured under load on
-2026-12-05, at a different pose from our scripted drive (4.39 to 4.98 ms moving). That is not a
-like-for-like pair and must not be quoted as one.
+One pair at the `ots play` Los Angeles start pose (-103267.8, 12.0, 17303.8), 35 s each, the game
+through `rw-runner` in an exclusive job, ours right after it (8% other GPU use before the run).
+
+| | Mean ms | fps | 99th ms | Worst ms | Load |
+|---|---|---|---|---|---|
+| Stock ATS | 3.11 | 322 | 6.14 (blocks) | 7.80 (blocks) | 23.5 s |
+| Ours (`ots play --at ... --traffic`) | 4.21 | 238 | 5.00 | 136.8 | 5.2 s to drawn and solid |
+
+- At this pose stock is faster: 3.11 against 4.21 ms mean, so ours takes 35% longer per frame.
+  Our GPU time alone is 3.53 ms (opaque and sky 2.54, blended 0.55), more than stock's whole frame.
+- Limits, so this is one data point and not a verdict:
+  - Stock quality was the game's automatic choice (`r_setup_done` not set); on this PC that has
+    meant render scaling below 100% before. Ours renders 1920x1080 at 100%. Same-settings run owed.
+  - Stock stood at the start pose; ours ran the scripted drive from it with traffic.
+  - Stock percentiles and worst are averages over 16.67-frame blocks (telemetry counter), so they
+    hide single long frames. Only the means compare.
+  - One run each, no spread.
+- Start-up is ours: 5.2 s to drawn and solid against 23.5 s of stock loading (different end
+  points; stock's includes the profile load).
+- The second stock spot (city centre, `docs/bench.md` pose) did not run: the second game launch
+  failed with "file is being used by another process" in `rw-run`. Ours there: 2.92 ms mean
+  (342 fps), GPU 2.34 ms. `docs/bench.md` has stock at 5.91 ms for that spot, measured under load
+  on 2026-12-05; that pair is still not like-for-like.
 
 ## Not checked
 
@@ -172,3 +207,6 @@ like-for-like pair and must not be quoted as one.
 - Cargo route line and dash texture swaps as isolated costs: only the whole-build pairs above.
 - Second-by-second position of the long frame (no per-frame log in `ots play`).
 - Anything at view steps other than 2, and any resolution other than 1920x1080.
+- Stock ATS at the same quality settings as ours (`--cfg r_setup_done=1` with scaling 100%), three
+  runs, and the city-centre spot.
+- A fast drive that really crosses sectors (the route follower stalled at Los Angeles).
