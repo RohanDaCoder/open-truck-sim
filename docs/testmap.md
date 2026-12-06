@@ -34,7 +34,7 @@ Five pieces, each a square cut from the stock ATS map, set down one after anothe
 | `la-city` | Los Angeles centre, sector -26,+4 | 1000 m | dense city, 64 prefabs (junctions, ramps), 378 signs, 3 companies, 2 garages, a fuel pump, 7 service points |
 | `desert` | Nevada, sector -21,-2 | 700 m | open desert, 5 roads, terrain and brush |
 | `oakland-signs` | Oakland centre, sectors -29,-3 and -29,-2 | 900 m | 255 signs, 37 prefabs (city junctions), 132 trajectory items, a company |
-| `forest` | redwoods near Eureka, sector -30,-7 | 700 m | dense forest, 5 prefabs |
+| `forest` | near Eureka, sector -30,-7 | 700 m | a tree-lined town street, 5 prefabs; not dense forest |
 | `grade` | sector -24,-16 | 900 m | a climb of 27 m between the loop's way in and way out |
 
 How a piece is cut:
@@ -53,7 +53,7 @@ How a piece is cut:
 
 ```
 ots shot --map-mod run/testmap-loop --map otstest --cache run/cache-loop --at X,Y,Z --look YAW,PITCH
-ots play --map-mod run/testmap-loop --map otstest --cook run/cook-loop --sector-cache run/world-loop \
+ots play --map-mod run/testmap-loop --map otstest --sector-cache run/world-loop \
     --at X,Y,Z --script --route-loop run/testmap-loop/testmap.json [--laps N] --hidden --mute
 ```
 
@@ -82,12 +82,88 @@ wts-baseline shots --spots run/testmap-loop/spots.json --size 1920x1080 --out ru
     --queue "spira-tool heavy -n <name>-game -t 590 --game --"
 ots parity --spots run/testmap-loop/spots.json --out run/shots-loop --ours-only \
     --map-mod run/testmap-loop --map otstest
-wts-baseline run --spots run/testmap-loop/spots.json ...     # frame times at the same poses
+wts-baseline run --spots run/testmap-loop/spots.json --only POSE --secs 20 --warm 15 ...   # frame times; one pose per launch
 ```
 
 The game loads the mod with `rw-run launch --preview otstest --mod DIR --start x,y,z,fx,fz`.
 
-RESULTS
+## First results (2026-12-06, RTX 4090, 1920x1080)
+
+Loading:
+
+- The loop map loads in the real game: the truck is placed 14.6 s after launch, and the five
+  per-pose launches took 6.9 to 10.5 s from teleport to a drawn frame.
+- `ots` draws everything around the start 1.3 to 1.8 s after launch (3 sectors, shared GPU).
+- The four-sector block (`--plan block`) loads in `ots` but hangs the real game after the
+  teleport: one core busy, no log line. One desert sector loads in the game as cut, as stock files
+  and moved to the origin, so the fault is in that block and was not found.
+
+Stock game, 20 s standing at each pose after 15 s of warm-up, one launch per pose, each inside one
+`spira-tool heavy --game --exclusive-gpu` job:
+
+| Pose | mean ms | fps | p95 ms | p99 ms | worst ms | load s |
+|---|---|---|---|---|---|---|
+| `la-city` | 1.648 | 607 | - | 3.267 | - | 7.8 |
+| `desert` | 2.262 | 442 | 2.806 | 3.343 | 4.232 | 10.5 |
+| `oakland-signs` | 2.385 | 419 | 2.574 | 2.928 | 3.365 | 7.1 |
+| `forest` | 3.204 | 312 | 4.780 | 6.004 | 6.661 | 6.9 |
+| `grade` | 2.397 | 417 | 3.238 | 3.509 | 3.879 | 9.5 |
+
+`la-city` and `oakland-signs` were measured before the joining roads' strips were cleared (70
+items); the other three after.
+
+`ots`, scripted drive of the loop (shared GPU, so not a timing to compare): 235 s at
+`--cruise 55` covered 3.1 km through `la-city`, `desert`, `oakland-signs` and into `forest`, and
+ended PLAY PASS. Frame time mean 2.83 ms (354 fps), p99 5.69 ms, worst 27.79 ms; the truck stayed
+upright and never touched the ground with its body.
+
+Missing content in every `ots` drive: 0 models, 0 textures, 0 materials not in the store, 0 frames
+with a needed sector not drawn.
+
+The `ots` figures at the same five poses under an exclusive GPU are still owed. Timing runs are
+the coordinator's; the command is `ots parity --spots run/testmap-loop/spots.json --ours-only
+--map-mod run/testmap-loop --map otstest` for pictures and a standing `ots play --at POSE` per pose
+for frame times.
+
+Picture match at the five poses (`ots parity`, colour difference dE, lower is closer):
+
+| Pose | dE | brightness | edges missing % | edges extra % |
+|---|---|---|---|---|
+| `la-city` | 20.1 | +2.4 | 16 | 24 |
+| `desert` | 15.2 | +8.4 | 13 | 20 |
+| `oakland-signs` | 12.9 | +2.7 | 23 | 30 |
+| `forest` | 26.3 | +7.0 | 8 | 28 |
+| `grade` | 24.3 | -8.0 | 13 | 13 |
+| mean | 19.7 | +2.5 | 15 | 23 |
+
+Defects in the `ots` picture against the game's, by position:
+
+- `la-city`: a road surface seam across the lower third where the joining road starts; the hedge
+  on the left drawn as separate blocks; parked cars missing top centre; clouds where the game has
+  a clear sky.
+- `desert`: light slabs in both bottom corners and a sky-coloured hole bottom right at the join;
+  bushes a brighter green.
+- `oakland-signs`: power-line cables missing right of centre.
+- `forest`: a dry-grass terrain slab over the road in the bottom third; trees larger and more of
+  them; lamp posts missing.
+- `grade`: sky-coloured terrain holes left middle, right middle and bottom left; a wide gravel
+  wedge bottom right.
+
+In the game's own pictures the world ends at each piece's edge, and the left half of
+`oakland-signs` is flat grey ground.
+
+## Known faults
+
+- The lap does not finish in `ots`. At 4.4 km, inside the `grade` piece at 1494, 41, 2305, a slab
+  of terrain lies over a narrow ramp; the truck hits its edge and rolls. `ots` draws the same slab
+  on the stock map at -95251, -61689, so it is an engine fault in road-side terrain and not the
+  copy. Until it is fixed, a drive is cut off before the grade (`--seconds 235 --cruise 55`).
+- One lap is 8.6 km, of which 3.8 km is the closing road. At the speeds the pieces allow, a lap
+  takes about 9.5 minutes, so one lap does not fit a 10 minute job and three laps in one job is
+  out. Pieces cannot be turned, so the loop closes the long way round.
+- Two earlier faults of the copy are fixed in the tool: stock scenery standing in a joining road's
+  path (a 9 m strip is cleared, 70 items), and the copied road's hand-moved terrain vertices
+  standing up as walls beside it.
 
 ## What it does not cover
 
@@ -96,6 +172,8 @@ RESULTS
   The pieces are 700 to 1000 m squares, so everything beyond their edges is empty.
 - Weather, night, and the stock map's traffic density. City and census spots stay as the check
   that the test map is not hiding a case.
+- Dense forest. The `forest` slot found a town street; no redwood sector has a plain two-lane road
+  across a 700 m square.
 - A truck stop as its own piece, and ground changes (dirt, gravel). The `la-city` piece has a fuel
   pump, garages and company yards; nothing was cut for a highway truck stop.
 - The two joins at `oakland-signs` link a two-lane road to a one-way street with two lanes. `ots`
