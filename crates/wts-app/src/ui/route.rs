@@ -23,6 +23,8 @@ struct Shown {
     segment: usize,
     /// The row's text ("0h 12min  3.4 mi  Elegrid").
     row: TextBuf<64>,
+    /// False once the truck has parked: the lanes behind it are no longer the way, only the mark stays.
+    show_line: bool,
     /// The destination's place on the map (x, z).
     target: [f64; 2],
 }
@@ -34,7 +36,16 @@ static MAP_VIEW: Mutex<Option<(bool, [f64; 2], f64)>> = Mutex::new(None);
 /// A new route (or none).
 pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
     if let Ok(mut g) = SHOWN.lock() {
-        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target });
+        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true });
+    }
+}
+
+/// Stops drawing the line (the destination's mark stays): the truck is parked in the yard.
+pub fn hide_line() {
+    if let Ok(mut g) = SHOWN.lock()
+        && let Some(s) = g.as_mut()
+    {
+        s.show_line = false;
     }
 }
 
@@ -98,38 +109,24 @@ fn clip(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
     (t0 < t1).then(|| ([a[0] + dx * t0, a[1] + dy * t0], [a[0] + dx * t1, a[1] + dy * t1]))
 }
 
-/// Draws the route from the truck on, over a map drawn with `view`, `half`
-/// pixels to each side of its middle, and the destination's mark.
-pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
-    let Ok(g) = SHOWN.try_lock() else { return };
-    let Some(s) = g.as_ref() else { return };
-    let pts = &s.line.pts;
-    if pts.len() < 2 {
-        return;
-    }
-    let (cos, sin) = (view.turn.cos(), view.turn.sin());
-    let to_px = |x: f32, z: f32| {
-        let (dx, dy) = ((x - view.center[0]) * view.zoom, (z - view.center[1]) * view.zoom);
-        [view.origin[0] + dx * cos - dy * sin, view.origin[1] + dx * sin + dy * cos]
-    };
-    // The line keeps inside the map by its own half width.
-    let inner = [view.clip[0] + half, view.clip[1] + half, (view.clip[2] - 2.0 * half).max(0.0), (view.clip[3] - 2.0 * half).max(0.0)];
-    let first = s.segment.min(pts.len() - 2);
-    // Points closer together on screen than `step` pixels are joined; the step grows until the pieces fit.
+/// Walks the line from segment `first` on, as pieces in window pixels clipped to
+/// `inner`, and gives each to `emit` (start, end). Points closer together on
+/// screen than a step are joined; the step grows until the pieces fit.
+fn pieces(pts: &[[f32; 2]], first: usize, to_px: &dyn Fn(f32, f32) -> [f32; 2], inner: [f32; 4], emit: &mut dyn FnMut([f32; 2], [f32; 2])) {
     let mut step = 2.5f32;
     loop {
-        let (mut last, mut pieces) = (to_px(pts[first][0], pts[first][1]), 0usize);
+        let (mut last, mut count) = (to_px(pts[first][0], pts[first][1]), 0usize);
         for (i, p) in pts.iter().enumerate().skip(first + 1) {
             let q = to_px(p[0], p[1]);
             if (q[0] - last[0]).hypot(q[1] - last[1]) >= step || i == pts.len() - 1 {
-                pieces += usize::from(clip(last, q, inner).is_some());
+                count += usize::from(clip(last, q, inner).is_some());
                 last = q;
             }
         }
-        if pieces <= MAX_PIECES {
+        if count <= MAX_PIECES {
             break;
         }
-        step *= (pieces as f32 / MAX_PIECES as f32).max(1.3);
+        step *= (count as f32 / MAX_PIECES as f32).max(1.3);
     }
     let mut last = to_px(pts[first][0], pts[first][1]);
     for (i, p) in pts.iter().enumerate().skip(first + 1) {
@@ -138,14 +135,35 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
             continue;
         }
         if let Some((a, b)) = clip(last, q, inner) {
+            emit(a, b);
+        }
+        last = q;
+    }
+}
+
+/// Draws the route from the truck on, over a map drawn with `view`, `half`
+/// pixels to each side of its middle, and the destination's mark.
+pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
+    let Ok(g) = SHOWN.try_lock() else { return };
+    let Some(s) = g.as_ref() else { return };
+    let pts = &s.line.pts;
+    let (cos, sin) = (view.turn.cos(), view.turn.sin());
+    let to_px = |x: f32, z: f32| {
+        let (dx, dy) = ((x - view.center[0]) * view.zoom, (z - view.center[1]) * view.zoom);
+        [view.origin[0] + dx * cos - dy * sin, view.origin[1] + dx * sin + dy * cos]
+    };
+    // The line keeps inside the map by its own half width.
+    let inner = [view.clip[0] + half, view.clip[1] + half, (view.clip[2] - 2.0 * half).max(0.0), (view.clip[3] - 2.0 * half).max(0.0)];
+    if pts.len() >= 2 && s.show_line {
+        let first = s.segment.min(pts.len() - 2);
+        pieces(pts, first, &to_px, inner, &mut |a, b| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let len = dx.hypot(dy).max(1e-6);
             let (nx, ny) = (-dy / len * half, dx / len * half);
             o.solid([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny]], COLOR);
             // A square over the joint closes the notch a bend leaves between two pieces.
             o.rect(b[0] - half, b[1] - half, 2.0 * half, 2.0 * half, COLOR);
-        }
-        last = q;
+        });
     }
     // The destination: a white square with a dark rim, when it is inside the map.
     let t = to_px(s.target[0] as f32, s.target[1] as f32);
@@ -159,7 +177,7 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::clip;
+    use super::{clip, pieces};
 
     #[test]
     fn clip_keeps_the_part_inside() {
@@ -167,5 +185,40 @@ mod tests {
         assert_eq!(clip([0.0, 20.0], [200.0, 20.0], r), Some(([10.0, 20.0], [110.0, 20.0])));
         assert_eq!(clip([0.0, 0.0], [5.0, 100.0], r), None);
         assert_eq!(clip([20.0, 20.0], [30.0, 30.0], r), Some(([20.0, 20.0], [30.0, 30.0])));
+    }
+
+    fn collect(pts: &[[f32; 2]], first: usize, inner: [f32; 4]) -> Vec<([f32; 2], [f32; 2])> {
+        let mut out = Vec::new();
+        pieces(pts, first, &|x, z| [x, z], inner, &mut |a, b| out.push((a, b)));
+        out
+    }
+
+    #[test]
+    fn the_line_is_drawn_from_the_trucks_segment_on() {
+        // Three segments east, 40 m each; the truck is on the second: nothing of the first is drawn.
+        let pts = [[0.0, 50.0], [40.0, 50.0], [80.0, 50.0], [120.0, 50.0]];
+        let all = [0.0, 0.0, 200.0, 100.0];
+        let p = collect(&pts, 1, all);
+        assert_eq!(p.first().map(|p| p.0), Some([40.0, 50.0]));
+        assert_eq!(p.last().map(|p| p.1), Some([120.0, 50.0]));
+        // After the last segment's start only that segment is left.
+        let p = collect(&pts, 2, all);
+        assert_eq!((p.first().map(|p| p.0), p.last().map(|p| p.1)), (Some([80.0, 50.0]), Some([120.0, 50.0])));
+    }
+
+    #[test]
+    fn pieces_outside_the_map_are_not_drawn() {
+        let pts = [[0.0, 50.0], [300.0, 50.0]];
+        let p = collect(&pts, 0, [100.0, 0.0, 50.0, 100.0]);
+        assert_eq!(p, vec![([100.0, 50.0], [150.0, 50.0])]);
+    }
+
+    #[test]
+    fn a_long_line_is_joined_into_a_bounded_number_of_pieces() {
+        // 60000 points a pixel apart: more than the budget, so the step grows.
+        let pts: Vec<[f32; 2]> = (0..60_000).map(|i| [i as f32, 10.0 + (i % 2) as f32 * 0.1]).collect();
+        let p = collect(&pts, 0, [0.0, 0.0, 70_000.0, 100.0]);
+        assert!(p.len() <= super::MAX_PIECES, "{}", p.len());
+        assert!(!p.is_empty());
     }
 }

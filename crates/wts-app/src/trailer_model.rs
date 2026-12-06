@@ -46,8 +46,7 @@ use wts_render::{Renderer, SharedChunk, SharedMesh};
 use super::WheelDraw;
 use super::truck_model::{Cooked, Finished, Materials, cook, frame, triple};
 
-/// The body and the wheel parts that go with `TrailerChoice::default()`.
-const BODY: &str = "def/vehicle/trailer_owned/scs.box/body/dryvan_53.sii";
+/// The wheel parts that go with every trailer.
 const WHEEL_PARTS: [&str; 3] = ["def/vehicle/trailer_wheel/r_disc/rear_disc_01.sii", "def/vehicle/trailer_wheel/r_hub/rear_hub_01.sii", "def/vehicle/trailer_wheel/r_nuts/rear_nuts_01_steel.sii"];
 
 /// The fifth wheel has to be this close to the kingpin to couple, metres (ours).
@@ -119,7 +118,7 @@ fn word(u: &Unit, key: &str, default: &str) -> String {
 pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerChoice<'_>, rest_compression: &[f32], fifth_wheel_z: f32) -> Result<TrailerDraw> {
     let t0 = Instant::now();
     let chassis = unit_of(vfs, choice.chassis, "accessory_chassis_data")?;
-    let body = unit_of(vfs, BODY, "accessory_trailer_body_data")?;
+    let body = unit_of(vfs, choice.body, "accessory_trailer_body_data")?;
     let mut parts: Vec<Part> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut paint = Vec3::ONE;
@@ -134,7 +133,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         notes.push(format!("{}: trailer_brace_anim not read (the landing gear is drawn down or not at all)", choice.chassis));
     }
     if let Some(m) = text(&body, "model") {
-        parts.push(Part { source: BODY.into(), pmd: m, variant: word(&body, "variant", "default"), look: word(&body, "look", "default"), place: Place::Locator("body".into()), brace: false });
+        parts.push(Part { source: choice.body.into(), pmd: m, variant: word(&body, "variant", "default"), look: word(&body, "look", "default"), place: Place::Locator("body".into()), brace: false });
     }
     for d in chassis.all("defaults").chain(body.all("defaults")) {
         let path = d.trim().trim_matches('"').trim_start_matches('/');
@@ -526,9 +525,10 @@ impl Watch {
 
 /// Everything `ots play --trailer` needs at start-up: the stock 53 ft dry
 /// van's data, its model and its side of the simulation thread.
-pub(super) fn setup(vfs: &Vfs, jobs: &Jobs, truck: &wts_drive::TruckSpec, cargo_kg: f32, position: [f64; 3], heading: [f64; 2]) -> Result<(TrailerDraw, Hitch)> {
-    let choice = TrailerChoice::default();
-    let spec = TrailerSpec::load(vfs, &choice).context("the stock dry van trailer")?;
+pub(super) fn setup(vfs: &Vfs, jobs: &Jobs, truck: &wts_drive::TruckSpec, cargo_kg: f32, position: [f64; 3], heading: [f64; 2], choice: Option<&TrailerChoice<'_>>) -> Result<(TrailerDraw, Hitch)> {
+    let default = TrailerChoice::default();
+    let choice = choice.unwrap_or(&default);
+    let spec = TrailerSpec::load(vfs, choice).context("the trailer")?;
     if !(0.0..=spec.max_cargo_kg()).contains(&cargo_kg) {
         bail!("--cargo-kg {cargo_kg}: this trailer carries 0 to {:.0} kg", spec.max_cargo_kg());
     }
@@ -549,6 +549,6 @@ pub(super) fn setup(vfs: &Vfs, jobs: &Jobs, truck: &wts_drive::TruckSpec, cargo_
     for n in &spec.notes {
         println!("trailer: {n}");
     }
-    let draw = load(vfs, jobs, &spec, &choice, &rest, truck.fifth_wheel[2])?;
+    let draw = load(vfs, jobs, &spec, choice, &rest, truck.fifth_wheel[2])?;
     Ok((draw, Hitch::new(spec, cargo_kg)))
 }

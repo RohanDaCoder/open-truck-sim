@@ -292,6 +292,15 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             }
         }
     }
+    // Plates and dash screen hooks (plates.rs, dash.rs, docs/truck-model.md).
+    if !extra.foreign {
+        super::plates::add_parts(&mut |source, locator| parts.push(Part { source, pmd: "vehicle/truck/share/lp_proxy.pmd".into(), variant: "default".into(), look: "default".into(), place: Place::Locator(locator.into()), when: When::Always }));
+        if let Some((_, u)) = set.units.get("interior")
+            && let Some(p) = u.get("dashboard_path")
+        {
+            super::dash::note(p, u.get("dashboard_drawable_size"));
+        }
+    }
     paint = extra.paint.unwrap_or(paint);
     if extra.paint.is_none() && extra.first.is_empty() {
         // Dealer paint hook (truck_paint.rs): the colour the game's dealer sells this chassis in.
@@ -382,20 +391,27 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                         Place::Truck => Some((Vec3::ZERO, Quat::IDENTITY)),
                         // ETS2 cabs name some locators after the cab type (`mirror_s`, `doorhndl_s`, `f_logo_s`):
                         // once the exact name had its chance, a short suffix is accepted.
-                        Place::Locator(name) => locators.get(name).copied().or_else(|| {
+                        Place::Locator(name) => name.split('|').find_map(|n| locators.get(n).copied()).or_else(|| {
                             let mut close: Vec<&String> = locators.keys().filter(|k| pass >= 2 && k.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| !r.is_empty() && r.len() <= 3 && !r.contains('_'))).collect();
                             close.sort();
                             close.first().map(|k| locators[*k])
                         }),
                         Place::Wheels(_) => None,
                     };
-                    let Some((pos, rot)) = at else {
+                    let Some((mut pos, rot)) = at else {
                         next.push(part);
                         continue;
                     };
+                    if part.source.starts_with("plate:") {
+                        pos += rot * Vec3::new(0.0, 0.0, super::plates::lift()); // off the bracket behind it
+                    }
                     for l in &c.locators {
                         let (lp, lr) = frame(l);
                         locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
+                        if matches!(place, Place::Locator(n) if n == "r_bumper") {
+                            // The bumper carries its own rear plate locator; the chassis one sits inside it.
+                            locators.entry(format!("r_bumper:{}", l.name)).or_insert((pos + rot * lp, (rot * lr).normalize()));
+                        }
                     }
                     if *place == Place::Truck && wheel_at.is_empty() {
                         // The wheels, in the order `wts-drive` numbers them: axles front to back, left then right.
@@ -410,7 +426,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                     if part.when != When::Inside {
                         lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: part.when == When::Outside }); // flares hook
                     }
-                    placed.push(Placed { mesh, extras: c.extras, pos, rot, when: part.when, draws: draws_of(&part.variant, &mut material), wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
+                    placed.push(Placed { mesh, extras: c.extras, pos, rot, when: part.when, draws: if part.source.starts_with("plate:") { draws_of(&part.variant, &mut |p| material(&format!("{p}#{}", part.source))) } else { draws_of(&part.variant, &mut material) }, wheel: None, steering: part.place == Place::Locator("steering_w".into()) && part.when == When::Inside });
                     triangles[which] += c.triangles;
                 }
             }
@@ -553,20 +569,26 @@ impl Materials {
 
     /// The number of the material file `path`, read on first use.
     pub(super) fn index(&mut self, vfs: &Vfs, path: &str) -> u32 {
-        let (paint, backlight_always) = (self.paint, self.backlight_always);
+        let (paint, backlight_always, foreign) = (self.paint, self.backlight_always, self.foreign);
         let Materials { materials, material_at, texture_of, mask_of, effects, .. } = self;
         if let Some(i) = material_at.get(path) {
             return *i;
         }
-        let info = material_info(vfs, path);
-        let file = Material::load(vfs, path).ok();
+        // A license plate material carries its side after a `#` (plates.rs): same file, its own picture.
+        let (file_path, plate) = path.split_once('#').map_or((path, None), |(p, s)| (p, s.strip_prefix("plate:")));
+        let mut info = material_info(vfs, file_path);
+        if let Some(side) = plate {
+            info.texture = Some(format!("/play/plate/{side}.tobj"));
+        }
+        let file = Material::load(vfs, file_path).ok();
         let effect = file.as_ref().map_or_else(|| "(unreadable)".into(), |m| m.effect.clone());
         let has = |part: &str| effect.split('.').any(|p| p == part);
         let (glass, painted, lamp) = (has("glass"), has("truckpaint"), has("lamp"));
         // The dash computer and GPS screens bind a placeholder picture ("DASHBOARD", "GPS") that the
         // game paints its live UI over. Until that UI is drawn they are dark screens (docs/truck-model.md).
         let screen = info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj") || t.ends_with("/truck/share/gps.tobj"));
-        let tint = if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
+        let dash = screen && !foreign && super::dash::enabled() && info.texture.as_deref().is_some_and(|t| t.ends_with("/truck/share/dashboard.tobj"));
+        let tint = if dash { [1.0; 3] } else if screen { [0.0; 3] } else if painted { (Vec3::from_array(info.tint) * paint).to_array() } else { info.tint };
         // What the effect needs beyond `dif.spec` (docs/materials.md sections 3.4, 4.7, 4.17,
         // 4.18 and 4.19; names and attributes from SCS Blender Tools `eut2/*/__init__.py`
         // and the SCS modding wiki's "Supported shaders" page).
@@ -647,14 +669,20 @@ impl Materials {
         let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).flatten().cloned().collect();
         tobjs.sort();
         tobjs.dedup();
-        let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| texture(vfs, t));
+        let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| match t.strip_prefix("/play/plate/") {
+            // Plate pictures and the dash screen are made here, not read (plates.rs, dash.rs).
+            Some(side) => Ok(super::plates::texture(vfs, side.starts_with("front"))),
+            None if t.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() && !foreign => Ok(super::dash::placeholder()),
+            None => texture(vfs, t),
+        });
         let mut textures: HashMap<&str, SharedTexture> = HashMap::new();
         let mut texture_bytes = 0usize;
         for (path, t) in tobjs.iter().zip(loaded) {
             match t {
                 Ok(t) => {
                     texture_bytes += t.bytes();
-                    textures.insert(path, SharedTexture { key: if foreign { path_hash(&format!("/play/other-game{path}")) } else { path_hash(path) }, tex: Arc::new(t) });
+                    let key = if foreign { path_hash(&format!("/play/other-game{path}")) } else if path.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() { super::dash::key() } else { path_hash(path) };
+                    textures.insert(path, SharedTexture { key, tex: Arc::new(t) });
                 }
                 Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
             }
