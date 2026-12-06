@@ -189,6 +189,33 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         "cab" => fly::play::cab_anim::probe(&Vfs::open(&c.game)?, &args)?,
+        "tex" => {
+            // A game texture's top level (long side at most 1024) written as a DDS with a DX10
+            // header, to a local test folder (never into the repo), so a viewer can show it.
+            use wts_formats::texture::Format as F;
+            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("tex PATH.tobj OUT.dds") };
+            let t = Vfs::open(&c.game)?.texture(src, 1024)?;
+            let (dxgi, block) = match (t.format, t.srgb) {
+                (F::Bc1, s) => (71 + u32::from(s), true),
+                (F::Bc2, s) => (74 + u32::from(s), true),
+                (F::Bc3, s) => (77 + u32::from(s), true),
+                (F::Bc4, _) => (80, true),
+                (F::Bc5, _) => (83, true),
+                (F::Bc7, s) => (98 + u32::from(s), true),
+                (F::Rgba8 | F::Rg16, s) => (28 + u32::from(s), false),
+                (F::Bgra8, s) => (87 + 4 * u32::from(s), false),
+            };
+            let top = t.mips.first().context("no levels")?;
+            let mut h = vec![0u32; 31];
+            (h[0], h[1], h[2], h[3], h[6]) = (124, 0x1007 | if block { 0x80000 } else { 0x8 }, t.height, t.width, 1);
+            h[4] = if block { top.len() as u32 } else { t.width * 4 };
+            (h[18], h[19], h[20], h[26]) = (32, 4, u32::from_le_bytes(*b"DX10"), 0x1000);
+            let mut out = b"DDS ".to_vec();
+            h.iter().chain(&[dxgi, 3, 0, 1, 0]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+            out.extend_from_slice(top);
+            std::fs::write(dst, &out)?;
+            println!("{src}: {}x{} {:?} srgb {} repeat {:?}, {} levels, to {dst}", t.width, t.height, t.format, t.srgb, t.repeat, t.mips.len());
+        }
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).
             let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
@@ -273,7 +300,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         let e = prefabs.entry(pf.head.model.to_string()).or_insert((0, p));
                         e.0 += 1;
                     }
-                    ItemData::Model(m) => println!("model {} look {} variant {} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
+                    ItemData::Model(m) => println!("model {} look {} variant {} flags {:#x} parts {:?} at {:.1} {:.1} {:.1} scale {:.2} terrain {} color {:08x} rot {}", defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.look, m.variant, item.header.flags, m.additional_parts.iter().map(|t| t.to_string()).collect::<Vec<_>>(), p[0], p[1], p[2], m.scale.x, m.terrain_material, m.terrain_color, m.terrain_rotation),
                     ItemData::Terrain(t) => {
                         let e = item.data.node_uids().get(1).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
                         println!("  terrain end {:.1} {:.1} {:.1} offsets {:.2} {:.2} {:.2} | {:.2} {:.2} {:.2}", e[0], e[1], e[2], t.node0_offset.x, t.node0_offset.y, t.node0_offset.z, t.node1_offset.x, t.node1_offset.y, t.node1_offset.z);

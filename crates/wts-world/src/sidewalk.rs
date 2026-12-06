@@ -308,17 +308,6 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
     // One value per vertex on some grids, one per cell on others (Barstow `2o01a`: 6x6 with 36
     // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
     // drew its first material: yellow dirt where the map paints sand with scrub.
-    if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
-        eprintln!("  along {along} across {across}");
-        for o in &quads.offsets {
-            let m = node + DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
-            let w = pts[(usize::from(o.x).min(along)) * (across + 1) + usize::from(o.y).min(across)];
-            eprintln!("  moved r {} c {} -> {:.1} {:.1} used {}", o.x, o.y, m.x, m.z, (w.x - m.x).abs() < 0.01);
-        }
-        for r in 0..=along {
-            eprintln!("  row {r}: {}", (0..=across).map(|c| { let w = pts[r * (across + 1) + c]; format!("({:.1} {:.1})", w.x, w.z) }).collect::<Vec<_>>().join(" "));
-        }
-    }
     let cells = if along == qy { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
         for c in 0..across {
@@ -606,6 +595,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 look: c.look.0,
                 variant: c.variant.0,
                 parts: Vec::new(),
+                tints: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;

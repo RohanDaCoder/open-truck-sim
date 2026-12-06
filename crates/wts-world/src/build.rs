@@ -652,8 +652,6 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                     // A fan point can lie 80 m out (Barstow); only a broken record lands past the limit.
                     if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
                         w = moved_to;
-                    } else if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
-                        eprintln!("strip moved vertex rejected: r {r} c {c} computed {:.1} {:.1} moved {:.1} {:.1} dist {:.1} size {size:.1}", w.x, w.z, moved_to.x, moved_to.z, moved_to.distance(w));
                     }
                 }
             }
@@ -661,15 +659,6 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                 w.y -= GROUND_DROP;
             }
             pts.push(w);
-        }
-    }
-    if std::env::var_os("WTS_PROBE_CORNERS").is_some() && pts.iter().any(|w| (w.x + 95930.4).abs() < 2.0 && (w.z - 12346.2).abs() < 2.0) {
-        eprintln!("strip near fan: along {along} across {across} grid {qx}x{qy} moved {} size {size:.1} inner {inner:.1} length {length:.1}", quads.offsets.len());
-        for o in &quads.offsets {
-            eprintln!("  moved r {} c {} -> {:.1} {:.1}", o.x, o.y, a0.x + f64::from(o.value.x), a0.z + f64::from(o.value.z));
-        }
-        for r in 0..=along {
-            eprintln!("  row {r}: {}", (0..=across).map(|c| { let w = pts[r * (across + 1) + c]; format!("({:.1} {:.1})", w.x, w.z) }).collect::<Vec<_>>().join(" "));
         }
     }
     // Material of each cell: majority of its corners on the stored grid.
@@ -794,7 +783,30 @@ pub(crate) struct ModelWant {
     pub(crate) look: u64,
     pub(crate) variant: u64,
     pub(crate) parts: Vec<u64>,
+    /// The item's colour variant: (part name pattern, sRGB colour), see [`tinted`].
+    pub(crate) tints: Vec<(String, [u8; 3])>,
     pub(crate) instance: Instance,
+}
+
+/// The material name a model part draws with under a colour variant: the material plus the
+/// `#rrggbb` suffix the renderer multiplies by (as painted terrain does), when a pattern of
+/// the variant matches the part's name. A pattern is a part name with an optional `*` at
+/// either end (`*_c1` is every part whose name ends in `_c1`). The first match wins.
+pub(crate) fn tinted<'a>(mat: &'a str, part: u64, tints: &[(String, [u8; 3])]) -> std::borrow::Cow<'a, str> {
+    if tints.is_empty() {
+        return mat.into();
+    }
+    let name = wts_formats::token_text(part);
+    let hit = tints.iter().find(|(p, _)| match (p.strip_prefix('*'), p.strip_suffix('*')) {
+        (Some(tail), None) => name.ends_with(tail),
+        (None, Some(head)) => name.starts_with(head),
+        (Some(_), Some(_)) => name.contains(p.trim_matches('*')),
+        (None, None) => name == *p,
+    });
+    match hit {
+        Some((_, [r, g, b])) if [*r, *g, *b] != [255; 3] => format!("{mat}#{r:02x}{g:02x}{b:02x}").into(),
+        _ => mat.into(),
+    }
 }
 
 /// What a region holds before any model is resolved or mesh cooked: the
@@ -846,8 +858,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         pmd: lods[0].1.clone(),
                         look: m.look.0,
                         variant: m.variant.0,
-                        // Static models show no optional parts (matches the checked rw-render output).
-                        parts: Vec::new(),
+                        // The item's own extra parts (map format: the model item's additional parts list,
+                        // TruckLib `Model.AdditionalParts`): brand dressing such as the `_taco` roof and
+                        // signs of `co_fastfood1`, which no variant shows. Left out until 2026-12-06.
+                        parts: m.additional_parts.iter().map(|t| t.0).collect(),
+                        // Colour variant: bits 8-15 of the item's flags hold its number, counted from one, in
+                        // the model definition's `color_variant` list (measured on the stock map: the
+                        // `_cofibreak` fast food has 5 and `adv_cofibreak` is entry 4 from zero; the
+                        // `_burger` one has 2 and `burger` is entry 1).
+                        tints: match (item.header.flags >> 8) & 0xff {
+                            0 => Vec::new(),
+                            n => defs.model_colors(&token, n as usize - 1),
+                        },
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                 }
@@ -931,6 +953,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 look: *look,
                 variant: p.head.variant.0,
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
+                tints: Vec::new(),
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -946,6 +969,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         look: 0,
                         variant: 0,
                         parts: Vec::new(),
+                        tints: Vec::new(),
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -968,6 +992,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 look: 0,
                 variant: 0,
                 parts: Vec::new(),
+                tints: Vec::new(),
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;
@@ -1209,7 +1234,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
                 continue;
             }
             let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
-            let material = scene.material(&mut mat_ids, mat);
+            let material = scene.material(&mut mat_ids, &tinted(mat, m.part_names.get(part).copied().unwrap_or(0), &w.tints));
             scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
         }
         scene.stats.models += 1;
@@ -1240,6 +1265,18 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
 mod tests {
     use super::*;
     use wts_formats::model::Piece;
+
+    #[test]
+    fn a_colour_variant_tints_the_parts_its_patterns_name() {
+        let tints = vec![("*_c1".to_string(), [215, 97, 97]), ("new_tank".to_string(), [255, 255, 255]), ("old*".to_string(), [1, 2, 3])];
+        let part = wts_formats::token;
+        assert_eq!(tinted("/a.mat", part("part2_c1"), &tints), "/a.mat#d76161");
+        assert_eq!(tinted("/a.mat", part("part2_c2"), &tints), "/a.mat");
+        // White leaves the material as it is, so it shares the untinted draw.
+        assert_eq!(tinted("/a.mat", part("new_tank"), &tints), "/a.mat");
+        assert_eq!(tinted("/a.mat", part("old_pipes"), &tints), "/a.mat#010203");
+        assert_eq!(tinted("/a.mat", part("part2_c1"), &[]), "/a.mat");
+    }
 
     #[test]
     fn asymmetric_template_reaches_each_side_separately() {

@@ -108,6 +108,21 @@ impl WorldDefs {
         self.semaphore_models.get(name)?.get("model_desc")
     }
 
+    /// Colour variant `index` of a model token: (part name pattern, sRGB colour) pairs. A
+    /// `model_def` lists them as `color_variant[]: "name | pattern : r,g,b | ..."` (the
+    /// game's own `/def/world/model*.sii` text); the map item picks one by number.
+    pub fn model_colors(&self, token: &str, index: usize) -> Vec<(String, [u8; 3])> {
+        let Some(line) = self.models.get(token).and_then(|u| u.all("color_variant").filter(|v| v.contains('|')).nth(index)) else { return Vec::new() };
+        line.split('|')
+            .skip(1)
+            .filter_map(|e| {
+                let (pattern, rgb) = e.split_once(':')?;
+                let c: Vec<u8> = rgb.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (c.len() == 3).then(|| (pattern.trim().to_string(), [c[0], c[1], c[2]]))
+            })
+            .collect()
+    }
+
     /// LOD chain of a model token: (distance it starts at, `.pmd`), near first.
     /// Vegetation models give their hi-poly model, then the sprite card.
     pub fn model_lods(&self, token: &str) -> Option<Vec<(f32, String)>> {
