@@ -140,6 +140,116 @@ Start-up, program start to everything around the start drawn and solid:
 Cores busy during Barstow start-up went from 3.6 to 8.4. The busiest worker went from 63.7% (one
 2.97 s decode) to 45.4%.
 
+### 5. Loading from the first second (2026-12-06)
+
+Measured first, on the build before this change (Barstow, exclusive GPU): start-up 4.4 to 4.8 s,
+6.8 to 7.5 cores busy, and three things in the way.
+
+- One sector's ground was one triangle tree built by one job: 2.1 s in Barstow, 4.9 s in Los
+  Angeles. Nothing else at start-up was that long.
+- The workers had nothing to do until the renderer and the window existed (about 1.5 s in).
+- Once the chunks were prepared, the main thread copied them to the GPU through an 8 MiB staging
+  buffer, one submit and one wait per 8 MiB. With every chunk ready at once the start loop went
+  round three times, each round blocked about 2 s in `flush_uploads`.
+
+What changed:
+
+- **Ground in tiles.** `SectorCollision` is a grid of 250 m tiles, each its own triangle tree,
+  built in a streaming-class `par_for` ("ground tile"). A ray visits the tiles its box crosses.
+  One sector, one thread against the workers:
+
+  | Sector | One tree, as before ms | Tiles, one thread ms | Tiles, 31 workers ms | Triangles | Tiles |
+  |---|---|---|---|---|---|
+  | -26,4 | 6610 | 6740 | 1301 | 5,992,996 | 349 |
+  | -25,4 | 1271 | 1244 | 293 | 1,473,413 | 258 |
+  | -26,5 | 1008 | 1059 | 241 | 1,080,353 | 298 |
+
+- **Generated meshes decoded once.** `SectorPackage::shared_mesh` keeps a weak reference per
+  mesh; drawing and ground share the decode while both are at work (it was decoded once for each).
+- **Head start** (`crates/wts-app/src/head_start.rs`, `--no-head-start` turns it off). The
+  renderer is made on its own thread beside the reading of the game's files. As soon as the start
+  position is known the loader is asked for every sector in the load radius
+  (`WorldLoader::prefetch`); each package's chunk is prepared, and the ground under the truck
+  built, the moment the package arrives. The streamer later claims them; nothing is loaded twice.
+- **Asset reads in pieces.** `Assets::load` splits a sector's missing models, textures and
+  materials into pieces of 4 MiB or 64 blobs and reads and decodes each piece in a `par_for`
+  ("asset reads"). It was one read call for all of them, then the decode.
+- **Loading flushes through a 256 MiB staging buffer** (`FLUSH_STAGING` in `wts-render`), made at
+  the first loading flush and freed when the next frame is drawn. Frames still copy through the
+  8 MiB buffer with the per-frame byte budget, so a frame's cost does not change.
+
+Start-up, program start to everything around the start drawn and solid. Exclusive GPU, two runs
+each, old and new alternating, other workers' builds running on the CPU:
+
+| Drive | Before | After | Cores busy before | Cores busy after | Process CPU before / after |
+|---|---|---|---|---|---|
+| Barstow (14 sectors) | 4.38, 4.82 s | 3.83, 4.08 s | 7.5, 6.8 | 9.3, 8.5 | 33.7 / 36.1 s |
+| Los Angeles (12 sectors) | 7.11 (sectors not cached), 6.91 s | 4.61, 3.99 s | 7.3 | 10.9, 12.7 | 51.3 / 51.6 s |
+
+Longest single jobs at start-up (wall time of the worst call, which for the two jobs that hand
+work out includes waiting for their pieces; own CPU of all calls in brackets):
+
+| Job | Barstow before | Barstow after | Los Angeles before | Los Angeles after |
+|---|---|---|---|---|
+| `collision_build` (one sector's ground) | 2.07 to 2.14 s (2.4 to 4.0 s CPU) | 1.74 to 1.80 s (1.0 to 1.4 s CPU) | 4.92 s (7.0 s CPU) | 2.29 to 2.80 s (2.3 to 2.9 s CPU) |
+| `prepare chunk` | 1.80 to 1.83 s | 1.48 to 1.65 s | 2.25 s | 1.93 to 2.21 s |
+| `sector cached` (read one cached sector) | 0.40 to 0.41 s | 0.74 to 0.83 s | 0.33 s | 0.63 to 0.74 s |
+| Longest piece that is not a hand-out job | 0.21 s (`decode generated mesh`) | 0.28 s (`asset reads`, `bent expand`) | 0.45 s (`ground meshes`) | 0.57 to 0.80 s (`asset reads`) |
+
+What the numbers say, and what did not work:
+
+- Los Angeles gained 2.3 to 3.1 s (its ground was the 4.9 s job). Barstow gained 0.5 to 0.7 s.
+- The gain is smaller than the removed waits because work moved, it did not vanish. The window
+  phase went from 0.21 to 0.57-0.74 s and the truck model from 0.11 to 0.53-0.79 s: both run on
+  the main thread while 31 workers load, and the truck model's flush now also uploads world
+  chunks. Every worker zone shows about twice as much wall time as CPU time (`bent expand`
+  11.9 s CPU, 24.8 s wall): the workers are being preempted or are waiting for memory, on a PC
+  where other builds were running.
+- What is left of `collision_build`'s own time is the join of the per-mesh triangle lists and the
+  counting sort into tiles, on one thread. `sector cached` got slower per call (0.4 to 0.8 s)
+  because 14 of them now run at once in place of 8.
+- The tiles are not bit-identical to the one tree for every ray; see Checks.
+
+Start-up against workers (`--workers N`, Barstow, new build), exclusive GPU, one run a row except
+31. The exclusive queue waited 8 to 25 minutes a run behind other workers' jobs, so the row for 4
+was dropped from it and is the best of three shared-queue runs (an upper bound):
+
+| Workers | Start-up s | World around the start s | Cores busy | Queue |
+|---|---|---|---|---|
+| 1 | 10.51 | 7.52 | 1.1 | exclusive, 1 run |
+| 2 | 6.41 | 5.03 | 2.1 | exclusive, 1 run |
+| 4 | 6.30 | 3.90 | 2.0 to 3.0 | shared, best of 3 (6.30, 7.09, 9.38) |
+| 8 | 3.33 | 1.91 | 6.2 | exclusive, 1 run |
+| 16 | 3.06 | 1.48 | 9.3 | exclusive, 1 run |
+| 31 | 3.83 to 4.36 | 1.38 to 1.84 | 7.6 to 9.3 | exclusive, 3 runs |
+
+16 workers were faster than 31 in this round (3.06 against 3.83 to 4.36 s). One run is not
+proof, but it fits the wall-against-CPU gap above: past the physical cores the workers get in
+each other's way and in the main thread's. Owed: this table on a quiet PC, three runs a row.
+
+Streaming while driving (`--script --route-follow --seconds 100` from Barstow, exclusive GPU):
+
+| Build | Run | Start-up s | Mean ms | p99 ms | p99.9 ms | Worst frame ms | Truck step worst ms | Sector loads after the start |
+|---|---|---|---|---|---|---|---|---|
+| Before | 1 | 3.19 | 2.12 | 3.77 | 4.62 | 22.93 | 5.9 | 1 |
+| Before | 2 | 3.80 | 2.10 | 4.75 | 15.02 | 43.48 | 8.7 | 1 |
+| After | 1 | 6.11 | 2.00 | 4.02 | 9.27 | 36.26 | 44.5 | 1 |
+| After | 2 | 1.93 | 1.98 | 3.78 | 4.22 | 47.02 | 0.55 | 1 |
+
+No change that these runs can show: the worst frame is 23 to 43 ms before and 36 to 47 ms after,
+and the drive (1.4 km at up to 64 mph) loads only one sector after the start, so it is a weak
+test of streaming. A route that crosses many sectors fast is owed. Frames never waited for ground
+or for a needed sector in any run.
+
+These four runs came late in the session, when the PC was quieter, and show how much the load
+matters: the old build started in 3.19 and 3.80 s here against 4.38 and 4.82 s in the table
+above, the new one in 1.93 s (and 2.08 s in a shared-queue repeat, 2.64 s with `--no-head-start`).
+
+Defect, seen once: in "After, run 1" the window phase took 4.66 s (0.4 to 0.7 s in every other
+new run) with the main thread blocked, not busy (0.8 s of CPU in 5.5 s outside any zone), and the
+truck thread later lost 40 of 6000 steps in one 44 ms stall. Three repeats of the same command
+started in 3.08, 2.08 and 1.93 s. The cause was not found; it may be the PC and it may be the
+head start.
 ## After
 
 New code, default frame order. Round 1 is the quiet round; round 2 ran while other jobs used the PC.
@@ -179,10 +289,17 @@ Everything else is under 0.003 ms.
 
 ## What would use more cores next
 
-1. Build the ground triangle tree in parallel, or cook it once and cache it like the obstacle
-   shapes. It is 0.7 to 0.9 s per sector on one worker at start-up.
-2. Generated meshes are decoded three times per sector (drawing, ground, obstacles). Decode once
-   and share.
+1. Done in change 5 (tiles). Left of it: the join of the triangle lists and the sort into tiles
+   run on one thread (1.0 to 2.9 s of CPU a start); cooking the tiles into the sector cache would
+   remove the build.
+2. Done for drawing and ground in change 5. The obstacles thread still decodes its own.
+2a. The truck model and the window phase (day and night data, swapchain, dashboard) run on the
+   main thread while the workers load, and got slower for it (0.1 to 0.5-0.8 s and 0.2 to
+   0.6-0.7 s). Start the truck model's cook on a thread when the truck data is known.
+2b. `bent expand` is the largest item at start-up (9 to 12 s of CPU, 4476 calls) and is redone
+   every start; it could be kept in the sector cache.
+2c. 16 workers started faster than 31 in the one round measured. Retest on a quiet PC; if it
+   holds, cap loading at the physical cores.
 3. The `obstacles` thread polls with 2 ms sleeps and loads one sector at a time. Make it a job
    chain.
 4. A render thread (frames in flight) would take `present`, record and submit off the main
@@ -379,6 +496,25 @@ and they depend on content (mirrors, shadows, traffic) that is arriving on other
 - Same obstacle bytes and same ground mesh: `collide_par` and `ground_par` above.
 - Pictures: with `--fixed-step` the three scripted shots are taken at the same truck pose in every run. The late shot (`chase-brake.png`, world fully loaded) matches between the build before change 4 and the build after it: 9 of 2,073,600 pixels differ by more than 2 levels, 1 by more than 8 (`ots diff`); two runs of one build differ by the same 1 pixel. Overlap against `--no-overlap`: 9 pixels over 2, 1 over 8. The two early shots (`chase.png`, `interior.png`) differ on road and building textures by 3 to 57% of pixels, and two runs of the same build differ from each other just as much (57%): textures are still streaming in at that point and how far they have got depends on wall time. Truck, sky and geometry edges match in those shots. No baseline picture from before change 1 exists at a fixed pose (the flag came with this work); the free-running baseline shots were taken at different poses and cannot be compared pixel by pixel.
 - `just drive-check`: PLAY PASS.
+- Change 5 (2026-12-06):
+  - Ground tiles on one thread and on 31 workers: same vertices and triangles in every tile
+    (`ground_par`, sectors -26,4, -25,4, -26,5 and two more). Obstacles: `collide_par` same bytes.
+  - Tiles against the one tree they replace are **not** bit-identical. `ground_par` casts 7 to
+    9.5 million rays a sector (down every 3 m, slanted, up from below) at both: 0 rays hit in one
+    and miss in the other, 0 differ by more than 1 mm, 0.05 to 2% have other bits (largest
+    difference 0.03 mm), and 2 to 11 rays a sector hit a crease and return the other face's
+    normal. Where two layers of ground lie in one plane, which one a tree reports is float
+    rounding; the one tree's choice was no more right.
+  - So the `--fixed-step` hash changed: `46e4c9254d89a97d` on the build before, `216092815fb648bb`
+    after, equal at `--workers 1` and at 31 workers (3601 steps, moved 166 m in both builds).
+  - Pictures, late fixed-step shot (`chase-brake.png`): 1 worker against 31 workers, 13 of
+    2,073,600 pixels differ by more than 2 levels, 0 by more than 8. Before against after, 25%
+    differ by more than 2 and 5.8% by more than 8; side by side they show the same scene, and the
+    difference picture is thin lines on edges (trees, guardrail, lane lines), which is what a
+    truck pose a fraction of a pixel away gives. Not proven beyond that look.
+  - Parallel asset reads have no byte check of their own; the 1-against-31-workers picture is
+    their check.
+  - `just drive-check`: PLAY PASS after the merge of main.
 
 Not checked: other PCs and core counts (8 or fewer cores would show different job-system
 numbers); ETS2 maps; Tracy captures (the zones exist, the tables here come from the recorder).
