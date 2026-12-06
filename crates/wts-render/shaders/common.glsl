@@ -39,6 +39,7 @@ const uint MAT_WATER = 4u;
 const uint MAT_VEG = 8u;
 const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
+const uint MAT_LAMP = 64u;
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
