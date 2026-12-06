@@ -2,7 +2,9 @@
 //!
 //! ```text
 //! ots probe cities                 every City item of the map, with its position
-//! ots probe near X Z R             item counts and prefabs within R metres
+//! ots probe near X Z R             items, prefabs and their node ground within R metres
+//! ots probe cover X Z              roads, terrain, patches and prefab nodes whose ground should reach a point
+//! ots probe ppd PATH|TOKEN         a prefab descriptor's ground outlines and semaphores
 //! ots probe ls DIR | cat PATH      the game's virtual file system
 //! ots probe model PATH.pmd        parts, variants, looks, materials and locators of one model
 //! ots probe extract PATH OUT       copy one game file out (for local test homes only)
