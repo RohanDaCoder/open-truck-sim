@@ -24,7 +24,7 @@ use anyhow::{Context, Result, bail};
 use crate::measure::{self, RpmPoint};
 use crate::mixer::{self, Config, Handle, Mixer};
 use crate::truck_sound::{TruckSound, TruckSoundState, TurnSignal};
-use crate::truck_synth::{RATE, RealSamples, SynthBank, SynthTruck};
+use crate::truck_synth::{RATE, RealSamples, SynthBank};
 
 /// The longest run `--sound-wav` keeps, seconds (its buffer is made at start-up).
 pub const TAPE_SECONDS: usize = 130;
@@ -40,11 +40,13 @@ pub struct Options {
     pub wav: Option<PathBuf>,
     /// Go quiet while the window is not in front.
     pub pause_unfocused: bool,
+    /// Use the game's authored FMOD events (`--sound events`) instead of the calibrated synth (`--sound synth`).
+    pub events: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true }
+        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: false }
     }
 }
 
@@ -53,6 +55,7 @@ impl Options {
     pub const HELP: &'static str = "\
 --mute           starts with the sound off (M turns it on and off)
 --volume X       master level, 0 to 2 (default 1)
+--sound MODE     synth (default) or events (authored FMOD banks)
 --sound-wav FILE renders the run's sound (up to 130 s) to a WAV file and prints its measurements
 Sound keys: M mute, H horn, [ and ] turn signals.
 ";
@@ -75,6 +78,13 @@ Sound keys: M mute, H horn, [ and ] turn signals.
         if let Some(v) = value("--volume")? {
             let x: f32 = v.parse().ok().filter(|x: &f32| x.is_finite()).with_context(|| format!("--volume {v}: not a number"))?;
             o.volume = x.clamp(0.0, 2.0);
+        }
+        if let Some(mode) = value("--sound")? {
+            match mode.as_str() {
+                "synth" => o.events = false,
+                "events" => o.events = true,
+                other => bail!("--sound {other}: expected synth or events"),
+            }
         }
         o.wav = value("--sound-wav")?.map(PathBuf::from);
         Ok(o)
@@ -136,15 +146,25 @@ impl Session {
         let t = std::time::Instant::now();
         let bank = Arc::new(SynthBank::new(cylinders));
         let real: Arc<OnceLock<RealSamples>> = Arc::new(OnceLock::new());
+        let events: Option<Arc<OnceLock<crate::truck_events::LoadedEvents>>> = options.events.then(|| Arc::new(OnceLock::new()));
         let synth_ms = t.elapsed().as_secs_f64() * 1e3;
         {
             let real = real.clone();
+            let events_slot = events.clone();
             let truck_bank = format!("sound/truck/{}.bank", truck.replace('.', "_"));
             let spawned = std::thread::Builder::new().name("sound-load".into()).spawn(move || {
                 let t = std::time::Instant::now();
                 let samples = RealSamples::load(&read, &truck_bank);
                 println!("sound: {} ({:.0} ms on the loader thread)", samples.summary, t.elapsed().as_secs_f64() * 1e3);
                 let _ = real.set(samples);
+                if let Some(slot) = events_slot {
+                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank) {
+                        println!("sound: FMOD events loaded ({:.0} ms total)", t.elapsed().as_secs_f64() * 1e3);
+                        let _ = slot.set(ev);
+                    } else {
+                        println!("sound: FMOD event load failed; keeping synth");
+                    }
+                }
             });
             if let Err(e) = spawned {
                 eprintln!("sound: no loader thread ({e}); every one-shot is synthesized");
@@ -152,7 +172,7 @@ impl Session {
         }
         // The interface the real-event implementation plugs into: build it
         // here instead and nothing else changes.
-        let make = || -> Box<dyn TruckSound> { Box::new(SynthTruck::new(bank.clone(), real.clone())) };
+        let make = || crate::truck_events::make_truck(bank.clone(), real.clone(), events.clone());
 
         #[cfg(feature = "device")]
         let live = match crate::device::open(Config::default()) {

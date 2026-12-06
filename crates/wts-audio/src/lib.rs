@@ -36,6 +36,7 @@ pub mod limiter;
 pub mod measure;
 pub mod mixer;
 pub mod session;
+pub mod truck_events;
 pub mod truck_sound;
 pub mod truck_synth;
 pub mod vorbis_setup;
