@@ -41,7 +41,7 @@ fn still_valid(e: &IndexEntry) -> bool {
     e.status == STATUS_OK || e.key[0] == READER_REVISION
 }
 
-pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook-v3";
+pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook-3002";
 
 /// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
 /// source (R16G16), which has no [`Format`] of its own.

@@ -17,7 +17,7 @@ ots fly  --spot barstow --time 19:30
 | `--headlights` | Start with the low beams on (`play` only). |
 | T / G | Clock forward / back 30 minutes (`play`). The first press starts from 1:00 pm. |
 | Y | Clock runs or stops (`play`). |
-| L | Low beams on or off (`play`). |
+| L | Lights on or off (`play`): the lamp lenses (truck looks work) and the two beams together. |
 
 `fly` takes `--time` only; it has no keys for the clock yet.
 

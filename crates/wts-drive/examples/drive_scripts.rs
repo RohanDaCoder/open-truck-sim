@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! drive_scripts --out DIR [--label NAME] [--scripts a,b] [--strip M] [--set CVAR=VALUE]...
-//!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec]
+//!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec] [--trace]
 //!               [--game DIR] [--truck NAME] [--chassis NAME] [--engine NAME] [--transmission NAME]
 //! ```
 //!
@@ -79,12 +79,17 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "brake_torque" => tuning.brake_torque = value,
         "brake_rise" => tuning.brake_rise = value,
         "brake_fade" => tuning.brake_fade = value,
+        "brake_heat" => tuning.brake_heat = value,
+        "tire_viscous" => tuning.tire_viscous = value,
+        "mu_static_steered" => tuning.mu_static_steered = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
         "start_accel" => tuning.start_accel = value,
         "throttle_follow" => tuning.throttle_follow = value,
+        "launch_rpm" => tuning.launch_rpm = value,
         "rolling_radius" => tuning.rolling_radius = value,
         "ambient_c" => tuning.ambient_c = value,
+        "steer_sensitivity" => tuning.steer_sensitivity = value,
         _ => return false,
     }
     true
@@ -100,13 +105,14 @@ fn attitude(q: [f32; 4]) -> (f64, f64) {
 
 /// Runs one script. `heat` is the brake temperature to start with (None: cold) and gets the
 /// temperature at the end.
-fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>) -> Result<Vec<Sample>> {
+fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>, trace: bool) -> Result<Vec<Sample>> {
     let mut truck = Truck::new(spec.clone(), tuning.clone(), START, [0.0, -1.0]);
     if let Some(t) = *heat {
         truck.set_brake_temperature(t);
     }
-    // The stock side feeds the game's steering axis a position, so we do the same.
-    truck.set_steering_mode(SteeringMode::Absolute);
+    // The bridge feeds the game's `steering` input, which the game treats as a keyboard or gamepad
+    // command: a rate with self-centering (spec 7.3), not a wheel position.
+    truck.set_steering_mode(SteeringMode::Relative);
     let mut runner = Runner::new(script, strip);
     let mut state = TruckState { position: START, ..TruckState::default() };
     let mut samples = Vec::new();
@@ -114,6 +120,10 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     let dt = 1.0 / f64::from(TICK_HZ);
     let mut last_speed = 0.0;
     let mut tick = 0u64;
+    let mut in_neutral = false;
+    // Stock shows a steering command as its input after the bridge sets it (the `steer_step`
+    // recording): ours gets it one tick late, which fits that recording best.
+    let mut steer_line = [0.0f32; 3];
     loop {
         let t = tick as f64 * dt;
         let along = START[2] - state.position[2];
@@ -129,8 +139,19 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
             break;
         };
         let view = world.view(truck.position()).context("the truck left the strip")?;
-        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer: cmd.steer_right, ..Controls::default() }, &view);
+        // Neutral: one press of the range selector, from D.
+        let gear_down = cmd.neutral && !in_neutral;
+        in_neutral = cmd.neutral;
+        let steer = steer_line[0];
+        steer_line = [cmd.steer_right, steer_line[0], steer_line[1]];
+        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer, gear_down, ..Controls::default() }, &view);
         tick += 1;
+        if trace && cmd.phase == script::phase::ACT {
+            let n = state.wheel_count as usize;
+            let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", state.wheel_speed[i])).collect();
+            let load: Vec<String> = (0..n).map(|i| format!("{:.0}", state.wheel_load[i] / 1000.0)).collect();
+            println!("trace {:.3} v {:.2} w {} kN {} T {:.0}", tick as f64 * dt, state.speed, rim.join(" "), load.join(" "), truck.brake_temperature());
+        }
         if tick % every == 0 {
             let (yaw, pitch) = attitude(state.orientation);
             let speed = f64::from(state.speed);
@@ -144,7 +165,7 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
                 rpm: f64::from(state.rpm),
                 throttle: f64::from(state.throttle),
                 brake: f64::from(state.brake),
-                steer: f64::from(state.steer),
+                steer: f64::from(truck.steering()),
                 accel: (speed - last_speed) * f64::from(SAMPLE_HZ),
                 yaw,
                 pitch,
@@ -189,6 +210,8 @@ fn main() -> Result<()> {
         sets.push(format!("tune:{s}"));
     }
     let carry = args.iter().position(|a| a == "--carry-heat").map(|i| args.remove(i)).is_some();
+    // --trace: print wheel speeds (rad/s), wheel loads and the brake temperature for every tick of the manoeuvre.
+    let trace = args.iter().position(|a| a == "--trace").map(|i| args.remove(i)).is_some();
     // --dump-spec: print what was read from the game files and stop.
     let dump = args.iter().position(|a| a == "--dump-spec").map(|i| args.remove(i)).is_some();
     if !args.is_empty() {
@@ -210,7 +233,7 @@ fn main() -> Result<()> {
             _ => None,
         };
         let brakes_start = heat.unwrap_or(tuning.ambient_c);
-        let samples = run(&spec, &tuning, &world, script, strip, &mut heat)?;
+        let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace)?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![
             ("side".into(), "ours".into()),
@@ -227,7 +250,7 @@ fn main() -> Result<()> {
             ("brake temperature at the start, C".into(), format!("{brakes_start:.0}")),
             ("strip m".into(), format!("{strip}")),
             ("tick".into(), format!("simulated at {TICK_HZ} Hz, every {} tick written", TICK_HZ / SAMPLE_HZ)),
-            ("steering".into(), "absolute (the command is the steering value)".into()),
+            ("steering".into(), "relative (the command is a rate, with self-centering)".into()),
             ("accel column".into(), "speed difference between written ticks".into()),
             ("shifts".into(), s.iter().map(|x| format!("{}>{} at {:.2} s {:.1} mph {:.0} rpm", x.from, x.to, x.t, x.speed_mph, x.rpm)).collect::<Vec<_>>().join("; ")),
         ];

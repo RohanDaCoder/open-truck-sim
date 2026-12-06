@@ -34,6 +34,7 @@ pub mod present;
 pub mod ctx;
 pub mod gpu_types;
 pub mod occlusion;
+pub mod overlay;
 pub mod scene;
 pub mod shared;
 pub mod timing;
@@ -321,6 +322,8 @@ pub struct Renderer {
     daylight: Option<daylight::Daylight>,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
+    /// See `set_lamps`.
+    lamps: [f32; 4],
     readback: Buf,
     frame_ubo: Buf,
     queries: vk::QueryPool,
@@ -641,6 +644,7 @@ impl Renderer {
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
             spots: Default::default(),
+            lamps: [0.0; 4],
             readback,
             frame_ubo,
             queries,
@@ -1522,16 +1526,18 @@ impl Renderer {
                     let e = self.meshes[*slot as usize].as_ref().unwrap();
                     let mesh = e.data.mesh();
                     loop {
-                        if *part as usize == shared::MESH_ARENAS.len() {
+                        if *part as usize == shared::MESH_PARTS {
                             break true;
                         }
-                        let a = shared::MESH_ARENAS[*part as usize];
+                        // The last part is the vertex extras, which follow the vertices in their array.
+                        let (range, skip) = if *part as usize == shared::MESH_ARENAS.len() { (0, mesh.vertices.len() as u64) } else { (*part as usize, 0) };
+                        let a = shared::MESH_ARENAS[range];
                         let bytes = shared::mesh_part(mesh, *part as usize);
                         let elem = ELEM[a];
                         let n = (budget.saturating_sub(used) / elem * elem).min(bytes.len() as u64 - *done);
                         if n > 0 {
                             self.staging.mapped()[used as usize..(used + n) as usize].copy_from_slice(&bytes[*done as usize..(*done + n) as usize]);
-                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset(u64::from(e.ranges[*part as usize].0) * elem + *done).size(n)];
+                            let region = [vk::BufferCopy::default().src_offset(used).dst_offset((u64::from(e.ranges[range].0) + skip) * elem + *done).size(n)];
                             unsafe { d.cmd_copy_buffer(cb, stage, self.arenas[a].buf.buf, &region) };
                             *done += n;
                             used += n;
@@ -1991,8 +1997,8 @@ impl Renderer {
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], exposure_override().unwrap_or(day.exposure)],
-            sky_amb: [day.ambient[0] + day.lamp_fill[0], day.ambient[1] + day.lamp_fill[1], day.ambient[2] + day.lamp_fill[2], 0.0],
-            ground_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], 0.0],
+            lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
@@ -2004,6 +2010,7 @@ impl Renderer {
             spot_dir: spots.map(|s| [s.forward.x, s.forward.y, s.forward.z, s.tan_h]),
             spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
             spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
+            lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
         }
     }
 

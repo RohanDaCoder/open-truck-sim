@@ -55,9 +55,10 @@ vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : v
 // eut2/dif_spec_over_dif_opac/__init__.py, eut2/dif_spec_oclu/__init__.py and
 // eut2/std_node_groups/vcolor_input_ng.py; `amod` has no public graph and follows
 // our behaviour spec of the stock frame (layer by mask times vertex alpha).
-vec4 surface(Material M, bool extras, out float base_a) {
+vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float env_strength) {
     vec4 base = tex_or_white(M.m.x, i_uv);
-    vec3 vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
+    vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
+    env_strength = 1.0;
     float va = extras ? i_col.a : 0.5;
     // A mesh with no second UV set or colour draws the base layer of any effect.
     uint kind = extras || M.k.x >= FX_LEAVES ? M.k.x : FX_DIF;
@@ -82,11 +83,16 @@ vec4 surface(Material M, bool extras, out float base_a) {
         vec4 over = tex(M.m.z, i_uv12.xy);
         c.rgb = M.tint.rgb * mix(base.rgb, over.rgb, over.a);
     } else if (kind == FX_OCLU) {
-        c.rgb *= tex(M.m.z, i_uv12.xy).r;
+        // The occlusion also scales the reflection (docs/materials.md section 4.17).
+        env_strength = tex(M.m.z, i_uv12.xy).r;
+        c.rgb *= env_strength;
+    } else if (kind == FX_GLASS) {
+        // Glass has no base colour: diffuse times tint (docs/materials.md section 4.18).
+        c.rgb = M.tint.rgb * unpackUnorm4x8(M.k.w).rgb;
     }
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
-    c.rgb *= kind >= FX_LEAVES ? vec3(vc2.r) : vc2;
+    c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
@@ -97,7 +103,9 @@ void main() {
     uint mat = i_mat & ~HAS_EXTRAS;
     Material M = mats[mat];
     float base_a;
-    vec4 c = surface(M, extras, base_a);
+    vec3 vc2;
+    float env_strength;
+    vec4 c = surface(M, extras, base_a, vc2, env_strength);
     // Cut-outs keep every pixel with alpha of 0.05 or more (docs/materials.md section 4.1
     // and our behaviour spec of the stock frame). Plants fade out over the last fifth of
     // their draw distance through a screen dither; the stock dither changes every frame
@@ -110,7 +118,8 @@ void main() {
             if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
         }
     }
-    if (PASS == 2u && c.a < 0.02 && (M.m.y & MAT_LIGHT) == 0u) discard;
+    // Glass keeps every pixel: its base alpha is a specular map, not coverage.
+    if (PASS == 2u && c.a < 0.02 && M.k.x != FX_GLASS && (M.m.y & MAT_LIGHT) == 0u) discard;
     if ((M.m.y & MAT_WATER) != 0u) c = vec4(0.16, 0.24, 0.27, 1.0);
     vec3 n = normalize(i_nrm);
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
@@ -147,10 +156,14 @@ void main() {
     float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
     float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
         * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
-    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + F.sky_amb.rgb * A;
+    vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + (F.sky_amb.rgb + F.lamp_fill.rgb) * A;
     vec3 H = normalize(L + V);
     vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), M.spec.a) * min(10.0 * max(d, 0.0), 1.0) * sh;
-    vec3 col = c.rgb * (diffuse + add_amb * F.sky_amb.rgb) + spec_c * specular;
+    // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
+    // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
+    if (M.k.x == FX_PAINT) spec_c *= vc2;
+    vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
+    vec3 shine = spec_c * specular;
     // Headlights: up to two spot lights (docs/day-night.md). Range, colour and beam size
     // are the truck's own (`accessory_head_lights_data`); the falloff with distance and
     // the shape inside the beam stand in for the game's beam mask texture. No shadows.
@@ -174,13 +187,14 @@ void main() {
         float nl = dot(n, Ls);
         float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
         vec3 Hs = normalize(Ls + V);
-        col += F.spot_col[s].rgb * w * (c.rgb * ds + spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0));
+        body += F.spot_col[s].rgb * w * c.rgb * ds;
+        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), M.spec.a) * min(10.0 * ds, 1.0);
     }
     // Night glow (F.sun.w is 1 when lamps are on). `dif.lum` and `building.*`: the texture
     // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
     // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
     // mapping to light units is not known.
-    if ((M.m.y & MAT_GLOW) != 0u) col += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
+    if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
     if ((M.m.y & MAT_LIGHT) != 0u) {
         // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
         // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
@@ -190,7 +204,50 @@ void main() {
         o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
         return;
     }
-    col = tonemap(apply_fog(col, i_rel));
+    // Environment reflection (docs/materials.md section 3.4, from SCS Blender Tools (GPL-2.0-or-later)
+    // eut2/std_passes/add_env.py, eut2/std_node_groups/add_env_ng.py, fresnel_legacy_ng.py and
+    // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
+    // specular colour, the base alpha and a Fresnel term. The stock cube map is not read yet;
+    // env_radiance (common.glsl) is the sky this renderer draws over a flat ground.
+    uint ek = M.k.y;
+    if ((ek & ENV_ON) != 0u) {
+        vec3 ef = vec3(ek & 255u, (ek >> 8u) & 255u, (ek >> 16u) & 255u) * (2.0 / 255.0);
+        vec2 fr = vec2(M.k.z & 0xFFFFu, M.k.z >> 16u) * (4.0 / 65535.0);
+        float nv = clamp(dot(n, V), 0.0, 1.0);
+        float fk = (ek & ENV_NOFRESNEL) != 0u ? 1.0
+            : (ek & ENV_SCHLICK) != 0u ? clamp(pow(1.0 - nv, 5.0) * (1.0 - fr.x) + fr.x, 0.0, 1.0)
+            : clamp((1.0 - nv) * fr.y + fr.x, 0.0, 1.0);
+        vec3 w = (ek & ENV_WEIGHT) != 0u ? vc2 : vec3(1.0);
+        shine += env_radiance(reflect(-V, n)) * ef * M.spec.rgb * base_a * w * fk * env_strength;
+    }
+    // Lamps (docs/materials.md section 4.7, from SCS Blender Tools eut2/lamp/__init__.py,
+    // eut2/std_node_groups/lampmask_mixer_ng.py and the wiki's lamp system page): the mask
+    // (UV 1) says which lamp a texel belongs to, the whole part of UV1.x which corner of the
+    // vehicle. A lit lamp adds its base colour; the gain is ours (4 at display exposure),
+    // BT's preview has none and the game's HDR scale is not known.
+    if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) {
+        vec4 m = tex(M.m.z, i_uv12.xy);
+        float tile = floor(i_uv12.x);
+        float on = F.lamps.x * m.a;
+        if (tile < 2.0 || tile >= 4.0) on += F.lamps.y * m.b;
+        else on += F.lamps.z * m.g + F.lamps.w * m.b;
+        shine += tex_or_white(M.m.x, i_uv).rgb * on * (20.0 / F.sun_color.w);
+    }
+    vec3 col = tonemap(apply_fog(body + shine, i_rel));
+    float alpha = c.a;
+    if (M.k.x == FX_GLASS) {
+        // Glass (docs/materials.md section 4.18, from SCS Blender Tools eut2/glass/__init__.py):
+        // it is as opaque as its reflection is bright, or as its tint is dark, coloured or
+        // marked opaque. BT works in display range; here both parts are tone-mapped first and
+        // laid over the picture behind (premultiplied, then divided for the blend).
+        vec4 tint = unpackUnorm4x8(M.k.w);
+        float hi = max(tint.r, max(tint.g, tint.b)), lo = min(tint.r, min(tint.g, tint.b));
+        float va2 = extras ? 2.0 * i_col.a : 1.0;
+        float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
+        vec3 refl = tonemap(shine);
+        alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
+        col = min((refl + tint_a * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
+    }
     // Debug views (env WTS_DEBUG): 1 = UV fract, 2 = unlit texture, 3 = material id hash,
     // 4 = sun shadow term, 5 = vertex normal, 6 = facing (green front, red back).
     if (F.flags.y == 1u) col = vec3(fract(i_uv), 0.0);
@@ -204,5 +261,10 @@ void main() {
     if (F.flags.y == 8u) col = vec3(i_col.a);
     if (F.flags.y == 9u) col = vec3(fract(i_uv12.xy), extras ? 1.0 : 0.0);
     if (F.flags.y == 10u) col = vec3(float(M.k.x % 3u) / 2.0, float(M.k.x % 4u) / 3.0, float(M.k.x) / 8.0);
-    o_color = vec4(col, PASS == 2u ? c.a : 1.0);
+    // 11 = lamps: red the UV1.x tile / 5, green and blue the mask's green and alpha; 12 = the mask's rgb.
+    if (F.flags.y == 11u || F.flags.y == 12u) {
+        vec4 m = M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu ? tex(M.m.z, i_uv12.xy) : vec4(0.0);
+        col = M.k.x != FX_LAMP ? vec3(0.1) : F.flags.y == 11u ? vec3(floor(i_uv12.x) / 5.0, m.g, m.a) : m.rgb;
+    }
+    o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }

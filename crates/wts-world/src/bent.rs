@@ -281,6 +281,11 @@ pub struct BentMesh {
     pub segments: Vec<Segment>,
     /// Segments in each submesh.
     pub submeshes: Vec<u32>,
+    /// Per submesh, the bounds `expand` measures from the bent vertices: middle
+    /// relative to `anchor`, radius ([`BentMesh::measure`]). Kept with the recipe
+    /// so drawing from the straight pieces culls and picks LODs with the same
+    /// sphere as the expanded mesh, without bending a vertex at load.
+    pub bounds: Vec<[f32; 4]>,
 }
 
 /// A meshlet being filled while expanding.
@@ -295,12 +300,41 @@ impl BentMesh {
     /// Memory the recipe holds, bytes.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.params[..]) + s(&self.segments[..]) + s(&self.submeshes[..]) + std::mem::size_of::<Self>()
+        s(&self.params[..]) + s(&self.segments[..]) + s(&self.submeshes[..]) + s(&self.bounds[..]) + std::mem::size_of::<Self>()
     }
 
     /// Vertices the expanded mesh has.
     pub fn vertex_count(&self, pieces: &[Arc<SourcePiece>]) -> usize {
         self.segments.iter().map(|s| pieces[s.piece as usize].pos.len()).sum()
+    }
+
+    /// The bounding sphere of every submesh as [`BentMesh::expand`] measures it
+    /// (the same 32-bit positions and order of operations, so the same bits):
+    /// the middle of the box of the bent vertices relative to `anchor`, and the
+    /// largest distance from it. Bends every vertex: for the package build only.
+    pub fn measure(&self, pieces: &[Arc<SourcePiece>]) -> Vec<[f32; 4]> {
+        let anchor = DVec3::from(self.anchor);
+        let mut out = Vec::with_capacity(self.submeshes.len());
+        let mut pos: Vec<Vec3> = Vec::new();
+        let mut first = 0usize;
+        for &count in &self.submeshes {
+            let segs = &self.segments[first..first + count as usize];
+            first += count as usize;
+            pos.clear();
+            for s in segs {
+                let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
+                pos.extend((0..piece.pos.len()).map(|i| (p.bend(s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
+            }
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for v in &pos {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+            let center = (lo + hi) * 0.5;
+            let radius = pos.iter().map(|v| v.distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+            out.push([center.x, center.y, center.z, radius]);
+        }
+        out
     }
 
     /// Builds the mesh into `out`, replacing what it held (its buffers are

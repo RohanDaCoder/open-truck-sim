@@ -23,7 +23,7 @@ struct Instance {
 struct Material {
     uvec4 m;        // base texture (~0 = none), flags, second layer, third layer
     vec4 tint;      // diffuse colour; a: add_ambient
-    uvec4 k;        // effect kind (FX_*), -, -, -
+    uvec4 k;        // effect kind (FX_*); y, z, w: reflection, Fresnel and glass tint (gpu_types.rs, pack_env)
     vec4 spec;      // specular colour; a: shininess
 };
 
@@ -41,7 +41,9 @@ const uint MAT_GLOW = 16u;
 const uint MAT_LIGHT = 32u;
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u;
+// Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
+const uint ENV_ON = 1u << 24, ENV_NOFRESNEL = 2u << 24, ENV_SCHLICK = 4u << 24, ENV_WEIGHT = 8u << 24;
 // Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
 const uint HAS_EXTRAS = 0x80000000u;
 
@@ -62,7 +64,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
-    vec4 ground_amb;    // rgb ambient without the night lamp stand-in (clouds)
+    vec4 lamps;         // the moving object's lamps, 0..1: x parking lights, y low beam, z brake, w reverse
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants
@@ -74,6 +76,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 spot_dir[2];   // xyz forward; w tangent of the half angle across
     vec4 spot_right[2]; // xyz right; w tangent of the half angle up and down
     vec4 spot_col[2];   // rgb diffuse colour; w specular over diffuse
+    vec4 lamp_fill;     // rgb added to the ambient light on surfaces at night (stands in for street lamp pools)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -151,6 +154,67 @@ vec3 apply_fog(vec3 col, vec3 rel) {
     float thin = min(exp2(-F.zenith.y * (rel.y + F.zenith.x)), 1.0);
     float t = min(exp2(-F.horizon.w * max(dist - F.fog.w, 0.0) * thin), 1.0);
     return mix(fog_color(rel / max(dist, 1e-4)), col, t);
+}
+
+float sky_hash(vec2 p) {
+    p = fract(p * vec2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x);
+}
+
+float sky_noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(sky_hash(i), sky_hash(i + vec2(1, 0)), f.x), mix(sky_hash(i + vec2(0, 1)), sky_hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+float sky_fbm(vec2 p) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        s += a * sky_noise(p);
+        p = p * 2.03 + vec2(17.0, 5.0);
+        a *= 0.5;
+    }
+    return s;
+}
+
+// The sky towards `dir`, scene-linear: the fog colour (the stock dome shows it), the sun
+// glow, the sun disc times `disc`, and one cloud layer from value noise on a flat sheet.
+// Clouds and the sun disc are ours. Used by the sky pass and by reflections.
+vec3 sky_radiance(vec3 dir, float disc) {
+    vec3 sky = fog_color(dir);
+    // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
+    // for the game's sky and star textures (docs/day-night.md).
+    sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
+    if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
+        vec3 g = dir * 190.0, cell = floor(g);
+        float h = sky_hash(cell.xy + cell.z * 37.0);
+        float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
+        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y);
+    }
+    float sd = max(dot(dir, F.sun_disc.xyz), 0.0);
+    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06);
+    if (dir.y > 0.01) {
+        // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
+        vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
+        float v = sky_fbm(at);
+        float cover = smoothstep(0.50, 0.66, v);
+        // Thick middles are brighter than thin edges; one noise lookup serves both.
+        float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
+        vec3 cloud = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
+        sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
+    }
+    return sky;
+}
+
+// What a shiny surface sees towards `dir`: the sky above the horizon and a flat sunlit
+// ground of albedo 0.12 below it, fogged towards the horizon. It stands in for the stock
+// `texture_reflection` cube map, which is not read yet.
+vec3 env_radiance(vec3 dir) {
+    vec3 sky = sky_radiance(normalize(vec3(dir.x, max(dir.y, 0.0), dir.z)), 0.0);
+    vec3 ground = vec3(0.13, 0.12, 0.11) * (F.sun_color.rgb * max(F.sun.y, 0.0) + F.sky_amb.rgb);
+    ground = mix(fog_color(dir), ground, clamp(-dir.y * 8.0, 0.0, 1.0));
+    return mix(sky, ground, smoothstep(-0.01, 0.01, -dir.y));
 }
 
 // Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's
