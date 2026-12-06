@@ -523,7 +523,7 @@ impl Assets {
             .zip(&keys)
             .enumerate()
             .map(|(i, (rec, key))| {
-                let shading = SharedShading { kind: rec.kind, mask: shared(n + i), add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess };
+                let shading = SharedShading { kind: rec.kind, mask: shared(n + i), add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: [0; 3] };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()

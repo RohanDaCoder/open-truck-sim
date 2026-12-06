@@ -316,6 +316,8 @@ pub struct Renderer {
     shadow_ready: bool,
     /// Unit vector towards the sun.
     sun: Vec3,
+    /// See `set_lamps`.
+    lamps: [f32; 4],
     readback: Buf,
     frame_ubo: Buf,
     queries: vk::QueryPool,
@@ -634,6 +636,7 @@ impl Renderer {
             shadow,
             shadow_ready: false,
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
+            lamps: [0.0; 4],
             readback,
             frame_ubo,
             queries,
@@ -1983,7 +1986,7 @@ impl Renderer {
             shadow_info,
             sun_color: [SUN[0], SUN[1], SUN[2], exposure()],
             sky_amb: SKY_AMB,
-            ground_amb: GROUND_AMB,
+            lamps: self.lamps,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
@@ -2268,7 +2271,6 @@ fn debug_view() -> u32 {
 /// Fixed for now; the game's climate profiles (`def/climate/*`) are not read yet.
 const SUN: [f32; 3] = [23.14, 19.54, 15.24];
 const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
-const GROUND_AMB: [f32; 4] = SKY_AMB;
 /// Fog colour looking away from the sun and towards it (same spec).
 const FOG: [f32; 3] = [1.233, 2.220, 4.723];
 const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];

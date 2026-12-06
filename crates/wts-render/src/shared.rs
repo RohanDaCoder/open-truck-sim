@@ -94,15 +94,18 @@ pub struct SharedMaterial {
 #[derive(Clone)]
 pub struct SharedShading {
     pub kind: u32,
+    /// The second layer: the leaves mask, or for a moving object the `oclu` or lamp mask (UV 1).
     pub mask: Option<SharedTexture>,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
+    /// `Material::k[1..4]`: reflection, Fresnel and glass tint (`gpu_types::pack_env`), or zeros.
+    pub k: [u32; 3],
 }
 
 impl Default for SharedShading {
     fn default() -> Self {
-        SharedShading { kind: crate::gpu_types::FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 }
+        SharedShading { kind: crate::gpu_types::FX_DIF, mask: None, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 }
 
@@ -228,6 +231,17 @@ impl SharedChunk {
         }
         f.draws.push(item);
         true
+    }
+
+    /// [`SharedChunk::draw`] for a mesh whose `vertices` hold its vertex extras
+    /// (colour, UV sets 1 and 2 as `wts_cook::mesh::VertexExtra`) after the
+    /// `extras` real vertices, the way `scene::assemble` lays them out.
+    pub fn draw_extras(&mut self, mesh: u32, submesh: u32, instance: u32, material: u32, extras: u32) -> bool {
+        let drawn = self.draw(mesh, submesh, instance, material);
+        if let (true, Some(d)) = (drawn, self.flat_mut().draws.last_mut()) {
+            d.b[3] |= extras << 3;
+        }
+        drawn
     }
 
     /// Starts a mesh bent in the vertex stage (`shaders/common.glsl`, "models
@@ -594,7 +608,7 @@ impl Renderer {
         let value = Material {
             m: [tex, m.flags, mask, NO_TEXTURE],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
-            k: [s.kind, 0, 0, 0],
+            k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess],
         };
         self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, mask, value, seq: self.next_seq });
@@ -657,7 +671,9 @@ impl Renderer {
         }
         while let Some(mut inc) = self.incoming.pop_front() {
             let slot = inc.slot as usize;
-            let dist = self.chunks[slot].as_ref().and_then(|c| c.sector).map_or(0.0, |s| s.ground_distance(WorldPos(self.cam_pos)) as f32);
+            // The moving object is at the camera, whatever its stand-in sector says.
+            let moving = self.dynamic_slot() == Some(inc.slot);
+            let dist = self.chunks[slot].as_ref().and_then(|c| c.sector).filter(|_| !moving).map_or(0.0, |s| s.ground_distance(WorldPos(self.cam_pos)) as f32);
             let level = mip_level(dist, self.tex_bias);
             let step = loop {
                 if inc.next_mesh < inc.payload.meshes.len() {
@@ -752,12 +768,15 @@ impl Renderer {
         for e in self.tex.iter_mut().flatten() {
             e.dist = f32::INFINITY;
         }
-        for c in self.chunks.iter().flatten() {
+        let moving = self.dynamic_slot();
+        for (slot, c) in self.chunks.iter().enumerate() {
+            let Some(c) = c else { continue };
             let Some(sector) = c.sector else { continue };
             if c.mats.is_empty() {
                 continue;
             }
-            let d = sector.ground_distance(cam) as f32;
+            // The moving object (the truck) is always next to the camera: every mip.
+            let d = if moving == Some(slot as u32) { 0.0 } else { sector.ground_distance(cam) as f32 };
             for &m in &c.mats {
                 let entry = self.mats[m as usize].as_ref().unwrap();
                 for t in [entry.tex, entry.mask] {
