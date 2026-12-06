@@ -670,3 +670,98 @@ wts-baseline drive-report --repeat default=default-r2 \
     --ref truck-stability-0:brake_half=default-cold-a --ref truck-stability-1:brake_half=default-cold-a \
     --ref hardcore-simulation-1:brake_full=default --ref retarder-auto-1:brake_full=default-cold-b
 ```
+
+## Frame time of the scripted Barstow day drive, by merge (2026-12-06)
+
+Question: `just drive-check` read 506 fps at merge `3a94a05` and 204 fps on main at `5bf9175`. Which merge cost the time?
+
+Answer: none that these runs can show. The old build and main draw the same scene and time within the run-to-run spread of each other whenever both see the same GPU load. The 506 and 204 readings were taken under different loads. Neither build reached 506 fps here; the best reading of any build was 371 fps.
+
+### Why no quiet number exists
+
+Every run used `spira-tool heavy --gpu --exclusive-gpu`. That keeps other queue jobs out, but apps started outside the queue keep running. `nvidia-smi pmon`, sampled every 4 s during the runs, showed another project's game window ("Alder Creek") holding 45 to 69% of the GPU through every back-to-back job, with smaller shares from `chase_bevy.exe`, `Antigravity.exe`, `procgen-viewer` and a real `amtrucks.exe`. A reading is only comparable with the readings taken minutes from it.
+
+Each `ots` run also holds 9.6 GiB of video memory at Barstow (9,644 MiB at `3a94a05`, 9,653 MiB on main). The card has 24 GiB and the queue starts a GPU job when 4 GiB is free, so three `ots` runs side by side overcommit it. A shared run of main read 9 fps with a GPU mean of 97 ms that way, and a standing-still run read 8 fps.
+
+### All eight builds, one after another
+
+Same command as `just drive-check`, own sector cache, each build run once per round. Frame times in ms.
+
+Round "warm" (outside load steady through the round):
+
+| Build | Merge | Mean (fps) | Median | 99th pct | GPU mean |
+|---|---|---|---|---|---|
+| `3a94a05` | trailer | 4.27 (234) | 4.28 | 6.93 | 2.119 |
+| `71a68b6` | traffic (off) | 4.23 (236) | 4.19 | 7.33 | 2.099 |
+| `5a5b8fd` | vegetation, small plants | 4.42 (226) | 4.34 | 11.44 | 2.154 |
+| `4e5687d` | night lights | 4.12 (243) | 4.15 | 6.62 | 2.102 |
+| `8650bb7` | cab instruments | 4.16 (240) | 4.22 | 6.73 | 2.166 |
+| `79ed16d` | world map tool | 4.21 (238) | 4.23 | 6.74 | 2.181 |
+| `4e7874c` | route advisor, second pass | 4.13 (242) | 4.17 | 6.77 | 2.129 |
+| `5bf9175` | main (teaser stills) | 4.28 (234) | 4.28 | 6.77 | 2.190 |
+
+Round 1 (outside load dropped after the first run and rose again for the last two; the rows are not comparable across that change):
+
+| Build | Mean (fps) | Median | 99th pct | GPU mean |
+|---|---|---|---|---|
+| `3a94a05` | 4.23 (236) | 4.21 | 7.48 | 2.098 |
+| `71a68b6` | 2.87 (349) | 2.81 | 4.86 | 1.613 |
+| `5a5b8fd` | 2.71 (369) | 2.67 | 4.02 | 1.564 |
+| `4e5687d` | 2.70 (371) | 2.66 | 3.99 | 1.564 |
+| `8650bb7` | 2.73 (367) | 2.69 | 4.04 | 1.573 |
+| `79ed16d` | 2.86 (350) | 2.70 | 5.77 | 1.616 |
+| `4e7874c` | 3.29 (304) | 3.16 | 8.27 | 1.786 |
+| `5bf9175` | 3.35 (299) | 3.24 | 6.71 | 1.803 |
+
+In the warm round the eight means span 4.12 to 4.42 ms with no order by merge. In round 1 the vegetation, night-light and cab-instrument builds read 2.70 to 2.73 ms, so those three merges cost nothing that shows.
+
+### Old build, main and main with `--traffic`, back to back
+
+`ab` rows are three queue jobs in a row; `trio` rows are one queue job that runs all three, so nothing else from the queue can start between them. Mean / median / 99th percentile in ms.
+
+| Round | `3a94a05` | main `5bf9175` | main, `--traffic` | Main over old (mean) |
+|---|---|---|---|---|
+| ab1 | 3.26 / 3.21 / 4.91 | 4.03 / 3.55 / 7.28 | 4.93 / 4.90 / 7.99 | 1.24 (load rose during the round) |
+| ab2 | 4.26 / 4.28 / 6.81 | 4.51 / 4.52 / 7.24 | 4.30 / 4.36 / 6.79 | 1.06 |
+| ab3 | 4.31 / 4.33 / 7.13 | 4.43 / 4.44 / 7.25 | 4.98 / 4.74 / 12.13 | 1.03 |
+| trio1 (Alder Creek at 45 to 49%) | 4.18 / 3.75 / 12.64 | 4.43 / 4.16 / 10.59 | 4.09 / 4.03 / 6.49 | 1.06 |
+| trio2 (Alder Creek at 63 to 69%) | 9.84 / 9.45 / 20.72 | 8.05 / 8.50 / 18.02 | 10.51 / 9.79 / 20.68 | 0.82 |
+
+Main over old ranges from 0.82 to 1.06 in the rounds with steady load (1.00 in the warm round above). The GPU mean of main is 1 to 7% above the old build in four of those five pairs and 12% below it in the fifth. A cost of a few percent is possible and is below what this PC could resolve tonight. The 5% target is neither met nor missed on this evidence.
+
+### What the two builds draw
+
+Standing still at the spawn pose (`play --spot barstow --seconds 12`, `WTS_STATS=1`), so both builds see the same view:
+
+| Build | Camera draws | Camera triangles | Shadow triangles |
+|---|---|---|---|
+| `3a94a05` | 9,395 | 2,189,649 | 1,350,363 |
+| main `5bf9175` | 9,472 | 2,190,620 | 1,350,730 |
+
+Main adds 77 draws and 971 camera triangles (0.04%). Main-thread stages outside rendering stay under 0.03 ms mean in both builds (events 0.008, truck 0.013, stream 0.004 on main). By day `lamp_n` is 0, so the map-light loop in `draw.frag` runs no iterations; `day.map_lights` costs under the 0.013 ms the truck stage reads in total.
+
+Counters from the scripted drive itself are not comparable between runs: the truck drives 150 to 252 m depending on frame rate, so each run sees a different view. `--fixed-step` on the threads branch fixes that once it is merged.
+
+### `--traffic`
+
+With steady load, traffic on reads within the spread of traffic off (ab2 4.30 against 4.51 ms, trio1 4.09 against 4.43 ms). The simulation takes 37.8 us per step on a job, 1,346 steps in a minute.
+
+One long frame: in 1 of 9 traffic runs (ab3) the worst frame was 536 ms, of which 531 ms sat in the main-thread `stream` stage. It did not come back in 3 more traffic runs. The 93 fps and 242 ms reported from a shared-GPU run match the overcommitted-memory case above; that run's stage lines were not kept, so its long frame has no named stage.
+
+`ots play` now prints one line that splits the stream stage's worst time into streamer update, sectors in and out, finished chunks and plant ring, so the next long frame names its part:
+
+```
+stream, worst on the main thread since launch (start-up included): streamer update 0.107 ms, sectors in and out 0.134 ms, finished chunks 5.341 ms, plant ring 0.170 ms
+```
+
+"Finished chunks" (handing a prepared sector to the renderer) is the largest part in every run so far: 4 to 12 ms, during start-up.
+
+### Not done
+
+- No quiet-GPU reading. It needs the apps outside the queue closed (Alder Creek first), then one `trio` job.
+- Before/after pictures were not compared. The only change is the printed line; nothing in the renderer changed.
+- The 531 ms stream frame has no cause yet.
+
+### Run it again
+
+Build `ots` at each commit into `bins/`, then per round one exclusive job that runs old, main and main with `--traffic` in a row, with `nvidia-smi pmon -c 1` sampled every 4 s beside it. Give the queue Git Bash by its full path (`C:/Program Files/Git/usr/bin/bash.exe script.sh`); a bare `bash` resolves to WSL inside the queue and the script's `A:/` paths fail.
