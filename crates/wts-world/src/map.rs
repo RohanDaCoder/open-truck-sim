@@ -140,5 +140,10 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, sectors: &[&SectorName]) -> Resul
         out.data.extend(p.data);
         out.sectors += 1;
     }
+    // Items a visibility area switches off for a viewer standing at them (see `visibility.rs`).
+    let hidden = crate::visibility::hidden(out.items.iter(), &|u| out.nodes.get(&u));
+    if !hidden.is_empty() {
+        out.items.retain(|i| !hidden.contains(&i.header.uid));
+    }
     Ok(out)
 }

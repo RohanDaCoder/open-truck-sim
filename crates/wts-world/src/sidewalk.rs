@@ -21,6 +21,13 @@
 //!   outer edge and goes outward, rows following the corner. Its moved
 //!   vertices (`quads[i].offsets`, relative to prefab node `i`) pull the outer
 //!   row of a kerb corner into the arc's centre, so it fills the corner.
+//! - **Order of the payload arrays.** `corners`, `node_terrain` and `quads`
+//!   follow the prefab descriptor's node order, not the item's `node_uids`
+//!   order (the two differ when `origin_index` is not 0). Measured on stock
+//!   ETS2 data around Roma and London: of 188 nodes where the orders differ,
+//!   the stored grid has one row per outline segment for 187 by descriptor
+//!   index and for 76 by item index. `corners` is assumed to follow the same
+//!   order as the two arrays beside it.
 //!
 //! Sources (public): the SCS modding wiki "Map format" pages for the item
 //! and payload fields (as parsed by Roadwright's `rw_scsmap`), and the game's
@@ -499,7 +506,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         // Ground of a node without a corner model, from the descriptor's outline (see `outline_ground`).
         let variant = models.get(&w.pmd).and_then(Option::as_ref).map_or(0, |m| m.variant_index(w.p.head.variant.0));
         let outline = |i: usize, k: usize, out: &mut Ground| {
-            let (Some(t), Some(quads), Some(n)) = (w.data.node_terrain.get(i), w.data.quads.get(i), desc.nodes.get(k)) else { return };
+            let (Some(t), Some(quads), Some(n)) = (w.data.node_terrain.get(k), w.data.quads.get(k), desc.nodes.get(k)) else { return };
             let size = t.terrain_size.to_f64();
             let Some(points) = n.terrain_points.get(variant).or(n.terrain_points.first()) else { return };
             if size <= 0.1 || points.len() < 2 {
@@ -521,8 +528,10 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 out.outline_strips += 1;
             }
         };
-        for (i, c) in w.data.corners.iter().enumerate().take(w.p.head.node_uids.len()) {
+        for i in 0..w.p.head.node_uids.len() {
             let Some(k) = local(i) else { continue };
+            // The payload's per-node arrays follow the descriptor's node order (module doc).
+            let Some(c) = w.data.corners.get(k) else { continue };
             if c.model.0 == 0 && c.variant.0 == 0 {
                 outline(i, k, out);
                 continue;
@@ -574,8 +583,8 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             });
             out.corners += 1;
             // Ground beyond the corner.
-            let size = w.data.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
-            let Some(quads) = w.data.quads.get(i) else { continue };
+            let size = w.data.node_terrain.get(k).map_or(0.0, |t| t.terrain_size.to_f64());
+            let Some(quads) = w.data.quads.get(k) else { continue };
             if size <= 0.1 {
                 continue;
             }

@@ -692,13 +692,18 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
 }
 
 /// Tessellates a bezier patch into per-material batches.
+///
+/// The control points are offsets from the node in world axes: the node's
+/// rotation is not applied. Measured on stock ETS2 data at Roma: with the
+/// rotation applied a patch of a rotated node swings away from the roads it
+/// was drawn between and leaves a hole (the largest in the city, about
+/// 80 m across); without it the patch meets its neighbors.
 fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String], out: &mut Built) {
     if mats.is_empty() {
         return;
     }
     let origin = dpos(node);
-    let rot = dquat(node.rotation);
-    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + rot * DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
+    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
     let bern = |t: f64| {
         let u = 1.0 - t;
         [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
@@ -1029,6 +1034,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
+            }
+            if crate::legacy_road::is_legacy(look) {
+                // An old look has no template model: its surface comes from the look's numbers (legacy_road.rs).
+                // It goes with the side terrain, whose mesh holds plain triangles (the road mesh holds bent pieces).
+                if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
+                    half = crate::legacy_road::surface(a, b, length, look, mat, &mut side_terrain);
+                }
             }
             if !skip_railings {
                 for pair in &r.railings {
