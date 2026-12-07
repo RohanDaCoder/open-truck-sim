@@ -59,7 +59,7 @@ const TRUCK_ACCEL: f32 = 0.8;
 const PLAYER_HALF_WIDTH: f32 = 1.3;
 /// The trailer's nose ahead of the tractor's last axle, meters.
 const TRAILER_NOSE: f32 = 2.2;
-const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
+pub(super) const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
 
 /// One model instance of a pool slot's vehicle.
 struct PartInst {
@@ -83,6 +83,8 @@ pub(super) struct TrafficDraw {
     lens_first: [usize; 3],
     lens_used: [usize; 3],
     poses: [Pose; MAX_VEHICLES],
+    /// Per pool slot: origin to front and to rear, half width (`Kind`), for the job trailer test (spawn_sweep.rs).
+    boxes: Vec<[f32; 3]>,
     front: f32,
     back: f32,
     /// The trailer's front and rear end from its origin, taken when it is first seen.
@@ -145,7 +147,7 @@ fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
 }
 
 /// A flat disc of radius 1 around the origin, facing +Z and -Z.
-fn disc() -> CookedMesh {
+pub(super) fn disc() -> CookedMesh {
     const N: usize = 16;
     let mut positions = vec![[0.0f32; 3]];
     for k in 0..N {
@@ -369,9 +371,11 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
 
     // The player's truck as traffic sees it: bumper to the end of the frame (no trailer yet).
     let (first, last) = spec.axles.iter().fold((0.0f32, 0.0f32), |(a, b), x| (a.min(x.z), b.max(x.z)));
+    let boxes = kinds.iter().map(|k| [k.front, k.back, k.half_width]).collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
     let sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
     Ok(TrafficDraw {
         traffic: Traffic::new(sim),
+        boxes,
         signals,
         incoming: Arc::new(Mutex::new(None)),
         reading: Arc::new(AtomicBool::new(false)),
@@ -624,6 +628,13 @@ impl TrafficDraw {
 
     /// The camera of a picture that is due: used for the picture only, three
     /// frames in a row (the renderer's visibility comes from the frame before).
+    /// Every live vehicle's body box, for the test before a job trailer is made (spawn_sweep.rs).
+    pub(super) fn bodies(&self, out: &mut Vec<super::spawn_sweep::Body>) {
+        for (p, b) in self.poses.iter().zip(&self.boxes).filter(|(p, _)| p.alive) {
+            out.push(super::spawn_sweep::Body::upright(p.position, [f64::from(p.forward[0]), f64::from(p.forward[2])], f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), super::spawn_sweep::TRAFFIC_HEIGHT_M));
+        }
+    }
+
     pub(super) fn camera(&mut self) -> Option<Camera> {
         let (cam, _) = self.pending.front()?;
         self.held_frames += 1;

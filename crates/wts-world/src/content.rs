@@ -62,10 +62,6 @@ mod train;
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
 const DRESS_MINUTE: f32 = 13.0 * 60.0;
 
-/// `Hookup` item flags that name its local area. Read off the stock map at six spots (a house street
-/// has 0x100, shop car parks 0x200, a rail yard 0x1000, port and depot lots 0x2000): not confirmed
-/// by a public source.
-const AREAS: [(u32, &str); 4] = [(0x100, "residential"), (0x200, "commercial"), (0x1000, "industrial"), (0x2000, "company")];
 
 #[derive(Clone, Debug)]
 struct Vehicle {
@@ -94,6 +90,9 @@ enum Hook {
     Trailer { allowed: Vec<String>, rear_align: bool, day: f32 },
     /// A scene (`/map/scenes/prefab/*.sbd`) set down at the hookup: the cutscene tags it names.
     Scene { names: Vec<String> },
+    /// A standing or sitting person (`mover_hookup.<suffix>`): the mover group is `mover.<suffix>` (keyed by the suffix); seated and leaning
+    /// ones are off at night (`world-content-2.md` 2).
+    Mover { group: String, night: bool },
     /// A class this file does not place; the name is kept for the counts.
     Other(&'static str),
 }
@@ -270,7 +269,10 @@ impl Registry {
                         rear_align: u.get("rear_align").is_some_and(|v| v.trim() == "true"),
                         day: u.get("probability_day").and_then(|v| v.trim().parse().ok()).unwrap_or(1.0),
                     },
-                    "mover_hookup" => Hook::Other("mover_hookup"),
+                    "mover_hookup" => match u.get("mover_suffix") {
+                        Some(s) => Hook::Mover { group: s.trim().to_string(), night: u.get("active_during_night").is_none_or(|v| v.trim() != "false") },
+                        None => Hook::Other("mover_hookup"),
+                    },
                     "passenger_hookup" => Hook::Other("passenger_hookup"),
                     // The scene file carries the unit name: `cutscene.instance.wy.railroad.construction` is
                     // `/map/scenes/prefab/wy_railroad_construction.sbd` (read off the two listings).
@@ -533,8 +535,8 @@ impl Placer<'_> {
         }
     }
 
-    /// One hookup at a world position and rotation. `area` is the local area of a `Hookup` item.
-    fn place(&mut self, hook: &str, position: DVec3, rot: Mat3, area: Option<&str>) {
+    /// One hookup at a world position and rotation. The zone is the Traffic Areas covering it, nothing else (`world-content-2.md` 1.3).
+    fn place(&mut self, hook: &str, position: DVec3, rot: Mat3) {
         let p = position.to_array();
         match self.reg.hooks.get(hook) {
             Some(Hook::Model { model, looks }) => {
@@ -543,8 +545,7 @@ impl Placer<'_> {
                 self.count("hookup model placed");
             }
             Some(Hook::Parked { allowed, conditions }) => {
-                let mut tags = zone_tags(&self.zones, position.x, position.z);
-                tags.extend(area.map(String::from));
+                let tags = zone_tags(&self.zones, position.x, position.z);
                 if !self.reg.shown(conditions, &tags, chance(p, 2)) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
@@ -627,6 +628,19 @@ impl Placer<'_> {
                     *self.out.counts.entry("scene models placed".into()).or_default() += pieces.len();
                 }
             }
+            Some(Hook::Mover { group, night }) => {
+                // The world is dressed for 1 pm: every person is active by day (`night` only matters after dark).
+                let _ = night;
+                let Some((pmd, variant)) = self.reg.people.pick(group, chance(p, 5), chance(p, 6)) else {
+                    if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
+                        eprintln!("mover hookup: no body for {group}");
+                    }
+                    return self.count(format!("mover hookup: no body for {group}"));
+                };
+                let variant = variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
+                self.out.wants.push(ModelWant { hide: Vec::new(), pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                self.count("mover hookup person placed");
+            }
             Some(Hook::Other(kind)) => self.count(format!("{kind} hookup not built")),
             None => self.count("hookup with no unit this file reads"),
         }
@@ -651,9 +665,8 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
                 if !region.holds(p) {
                     continue;
                 }
-                let area = AREAS.iter().find(|(bit, _)| item.header.flags & bit != 0).map(|a| a.1);
                 let name = h.name.to_string_lossy();
-                pl.place(name.split('#').next().unwrap_or(&name), DVec3::from(p), Mat3::from_quat(dquat(node.rotation).as_quat()), area);
+                pl.place(name.split('#').next().unwrap_or(&name), DVec3::from(p), Mat3::from_quat(dquat(node.rotation).as_quat()));
             }
             ItemData::Mover(m) => {
                 let Some(node) = m.node_uids.first().and_then(|u| map.node(*u)) else { continue };
@@ -714,7 +727,7 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
             if !region.holds(position.to_array()) {
                 continue;
             }
-            pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation), None);
+            pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation));
         }
     }
     pl.trains(map, &|p| region.holds(p));

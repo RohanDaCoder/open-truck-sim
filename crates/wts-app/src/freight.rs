@@ -245,6 +245,8 @@ pub(super) struct Job {
     pub start: ([f64; 3], [f64; 2]),
     /// Job menu (job_menu.rs): the origin of the trailer standing in the pick-up place (Y is the place's node), and the kingpin's height above that origin.
     pub stand: ([f64; 3], f32),
+    /// The trailer's model box (min, max; -z forward), for the test before it is made (spawn_sweep.rs).
+    pub trailer_box: ([f32; 3], [f32; 3]),
     /// The pick-up place is a load point (`trailer-parking.md`, "Load points"): the rig starts at the node's height.
     at_load_point: bool,
     /// The sim harness: wait for the workers' results (route searches, the drive ground's steps) on the frame
@@ -271,8 +273,9 @@ pub(super) struct Job {
     leave_ground: LeaveGround,
     /// The point on the first lane's axis the scripted run goes to first, once looked for (None inside: straight to the lane).
     leave_stage: Option<Option<[f64; 2]>>,
-    /// A turn round before leaving: where it began, the straight metres first, to the right.
-    leave_turn: Option<Option<([f64; 2], [f64; 2], f64, bool, f64)>>,
+    /// A turn round before leaving: where it began, the straight metres first, to the right, the swing, and the
+    /// heading to turn on to when the plan turned on past the first heading facing the way out.
+    leave_turn: Option<Option<([f64; 2], [f64; 2], f64, bool, f64, Option<[f64; 2]>)>>,
     /// A straight reverse before that turn round: where it began, its heading, the metres to go back,
     /// the range presses made and the seconds to the next one.
     leave_back: Option<LeaveBack>,
@@ -487,7 +490,11 @@ fn leave_way(g: &wts_freight::yard::YardGrid, rig: RigShape, from: Pose, a: [f64
 /// the truck (from its rear axles less 1 m to `front` m ahead of its position, within [`TURN_CLEAR_M`]) or
 /// within 1 m of the trailer, taken as a rod from the rear axles to the tail pulled along behind every half
 /// metre, and `exit`, if given, holds for the end pose (position, heading, tail); without it, until it heads
-/// along the line from `me` to `a` and 8 m on. The trailer cuts the corner that
+/// along the line from `me` to `a` and 8 m on. With `exit`, where it fails at the first pose facing `a` the rig
+/// turns on at full lock while it still faces `a`, testing `exit` every 2 m: Elegrid's 9:1 rig, turned round
+/// to the right after a swing to the left, first faces the lane's start 35 degrees off the lane, a hole in the
+/// lot's ground ahead, and is lined up with the lane's way between the hole and the islands only 3 to 4 m of
+/// turn later. The end: the heading there, and whether the turn went on past the first pose. The trailer cuts the corner that
 /// way, and the rows of posts beside load points are what it meets. Cells within 1.5 m of where the
 /// trailer stands at the start do not count: the trailer waits wherever the load point puts it, over a
 /// kerb or not; with `lenient`, nothing behind the truck's start counts for the trailer (it stands there
@@ -496,7 +503,7 @@ fn leave_way(g: &wts_freight::yard::YardGrid, rig: RigShape, from: Pose, a: [f64
 /// turned that far, and the straight run starts there: a driver uses the far side of the lot for a turn
 /// too wide to make from where the rig stands.
 #[allow(clippy::too_many_arguments)]
-fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, swing: f64, d: f64, r: f64, right: bool, a: [f64; 2], lenient: bool, exit: Option<&dyn Fn([f64; 2], [f64; 2], [f64; 2]) -> bool>) -> bool {
+fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, swing: f64, d: f64, r: f64, right: bool, a: [f64; 2], lenient: bool, exit: Option<&dyn Fn([f64; 2], [f64; 2], [f64; 2]) -> bool>, turn_on: bool) -> Option<TurnEnd> {
     const STEP: f64 = 0.5;
     let axle = [me[0] - f[0] * rear, me[1] - f[1] * rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
@@ -530,14 +537,29 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
             };
             if done {
                 match exit {
-                    Some(exit) => return exit(pos, h, t),
+                    Some(exit) => {
+                        // At the first pose facing `a`, then every 2 m of turning on at full lock.
+                        if after % 2.0 < STEP * 0.5 && exit(pos, h, t) {
+                            return Some((h, after > 0.0));
+                        }
+                        if !turn_on {
+                            return None;
+                        }
+                        after += STEP;
+                        if h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]) > HITCH_COS * len {
+                            h = [h[0] * cos - h[1] * sin, h[1] * cos + h[0] * sin];
+                        }
+                    }
                     None => {
                         after += STEP;
                         if after > 8.0 {
-                            return true;
+                            return Some((h, false));
                         }
                     }
                 }
+            } else if exit.is_some() && after > 0.0 {
+                // Turned on past facing `a` with no way on found.
+                return None;
             } else if h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]) > HITCH_COS * len {
                 // Towards the right of a direction (x, z) is (-z, x).
                 h = [h[0] * cos - h[1] * sin, h[1] * cos + h[0] * sin];
@@ -550,18 +572,22 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
         t = [q[0] + bx / bl * len, q[1] + bz / bl * len];
         let (back, nose) = ([q[0] - h[0], q[1] - h[1]], [q[0] + h[0] * (rear + front), q[1] + h[1] * (rear + front)]);
         if !g.clear_line(back, nose, TURN_CLEAR_M) {
-            return false;
+            return None;
         }
         let n = len.ceil() as usize;
         if (0..=n).any(|k| {
             let s = [q[0] + (t[0] - q[0]) * k as f64 / n as f64, q[1] + (t[1] - q[1]) * k as f64 / n as f64];
             !at_start(s) && !g.clear_line(s, s, 1.0)
         }) {
-            return false;
+            return None;
         }
     }
-    false
+    None
 }
+
+/// Where a turn round ends ([`turn_round_clear`]): the heading there, and whether it turned on past the first
+/// pose facing the lane's start (the driver then turns to that heading, not to the first pose).
+type TurnEnd = ([f64; 2], bool);
 
 impl Job {
     /// Reads the definitions, makes the city's offers, takes number `n` and starts the route search.
@@ -651,6 +677,7 @@ impl Job {
             start,
             stand: (stand_at, trailer.kingpin[1]),
             at_load_point: pickup.is_load(),
+            trailer_box: (trailer.body_min, trailer.body_max),
             lockstep: false,
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),
@@ -910,13 +937,13 @@ impl Job {
                         // A turn whose end has a strict way on (`leave_way`) first, then one with the looser way.
                         let strict = std::cell::Cell::new(true);
                         let exit = |pos: [f64; 2], h: [f64; 2], tail: [f64; 2]| leave_way(g, rig, (pos, h, tail), a2, dx, dz, strict.get()).is_some();
-                        let search = |me: [f64; 2], tail: [f64; 2]| {
+                        let search = |me: [f64; 2], tail: [f64; 2], turn_on: bool| {
                             [0.0_f64, 15.0, 30.0, 45.0].into_iter().find_map(|sw| {
                                 let sw = sw.to_radians();
                                 [false, true].into_iter().find_map(|lenient| {
                                     [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0]
                                         .iter()
-                                        .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, tail, rear_axle_m, front_m, sw, d, r, right, a2, lenient, self.at_load_point.then_some(&exit as &dyn Fn(_, _, _) -> _))).map(|right| (d, right, sw)))
+                                        .find_map(|&d| [right_first, !right_first].into_iter().find_map(|right| turn_round_clear(g, me, f, tail, rear_axle_m, front_m, sw, d, r, right, a2, lenient, self.at_load_point.then_some(&exit as &dyn Fn(_, _, _) -> _), turn_on).map(|end| (d, right, sw, end))))
                                 })
                             })
                         };
@@ -928,26 +955,26 @@ impl Job {
                         let tn = tl.hypot(tz).max(1e-6);
                         let back_dir = [tl / tn, tz / tn];
                         let plan = behind
-                            .then(|| {
+                            .then(|| [false, true].into_iter().find_map(|turn_on| {
                                 [0.0_f64, 5.0, 10.0, 15.0].into_iter().find_map(|back| {
                                     if back > 0.0 && !(self.at_load_point && g.clear_line([self.tail[0] + back_dir[0] * 1.5, self.tail[1] + back_dir[1] * 1.5], [self.tail[0] + back_dir[0] * back, self.tail[1] + back_dir[1] * back], 1.0)) {
                                         return None;
                                     }
                                     let (me, tail) = ([me[0] - f[0] * back, me[1] - f[1] * back], [self.tail[0] + back_dir[0] * back, self.tail[1] + back_dir[1] * back]);
                                     strict.set(true);
-                                    search(me, tail)
+                                    search(me, tail, turn_on)
                                         .or_else(|| {
                                             self.at_load_point.then(|| {
                                                 strict.set(false);
-                                                search(me, tail)
+                                                search(me, tail, turn_on)
                                             })?
                                         })
-                                        .map(|(d, right, sw)| (back, d, right, sw))
+                                        .map(|(d, right, sw, end)| (back, d, right, sw, end))
                                 })
-                            })
+                            }))
                             .flatten();
                         if behind {
-                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(back, d, right, sw)| format!("{}{}{d:.0} m ahead, then round to the {}", if back > 0.0 { format!("{back:.0} m straight back, ") } else { String::new() }, if sw > 0.0 { format!("a {:.0} degree swing to the {}, ", sw.to_degrees(), if right { "left" } else { "right" }) } else { String::new() }, if right { "right" } else { "left" })));
+                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(back, d, right, sw, end)| format!("{}{}{d:.0} m ahead, then round to the {}{}", if back > 0.0 { format!("{back:.0} m straight back, ") } else { String::new() }, if sw > 0.0 { format!("a {:.0} degree swing to the {}, ", sw.to_degrees(), if right { "left" } else { "right" }) } else { String::new() }, if right { "right" } else { "left" }, if end.1 { format!(", on to {:.2}, {:.2}", end.0[0], end.0[1]) } else { String::new() })));
                             if std::env::var_os("OTS_YARD_TRACE").is_some() {
                                 // Rows ahead of the truck (T) down to behind it, the lane's start A.
                                 println!("{}", g.text_uv(me, f, (-30.0, 50.0), 36.0, &[("T", [0.0, 0.0]), ("A", [(a[0] - me[0]) * f[0] + (a[1] - me[1]) * f[1], (a[0] - me[0]) * -f[1] + (a[1] - me[1]) * f[0]])]));
@@ -958,7 +985,7 @@ impl Job {
                         {
                             self.leave_back = Some(LeaveBack { from: me, f, back, presses: 0, wait: 0.0, backed: false });
                         }
-                        self.leave_turn = Some(plan.map(|(_, d, right, sw)| (me, f, d, right, sw)));
+                        self.leave_turn = Some(plan.map(|(_, d, right, sw, end)| (me, f, d, right, sw, end.1.then_some(end.0))));
                     }
                     // The straight reverse first: into reverse at a standstill (two presses, as the yard
                     // driver does), back at walking pace with the wheels straight, stop, into drive again;
@@ -1002,12 +1029,12 @@ impl Job {
                             return Some(c);
                         }
                     }
-                    if let Some(Some((_, f0, d, right, sw))) = self.leave_turn
+                    if let Some(Some((_, f0, d, right, sw, on))) = self.leave_turn
                         && sw > 0.0
                     {
                         if f[0] * f0[0] + f[1] * f0[1] <= sw.cos() {
                             // Swung out: the straight run starts here, along this heading.
-                            self.leave_turn = Some(Some((me, f, d, right, 0.0)));
+                            self.leave_turn = Some(Some((me, f, d, right, 0.0, on)));
                         } else {
                             let (tx, tz) = (me[0] - self.tail[0], me[1] - self.tail[1]);
                             let folded = f[0] * tx + f[1] * tz < HITCH_COS * tx.hypot(tz);
@@ -1016,12 +1043,15 @@ impl Job {
                             return Some(c);
                         }
                     }
-                    if let Some(Some((from, f0, d, right, _))) = self.leave_turn {
+                    if let Some(Some((from, f0, d, right, _, on))) = self.leave_turn {
                         let (wx, wz) = (a[0] - me[0], a[1] - me[1]);
                         let wl = wx.hypot(wz).max(1e-6);
                         let facing = (f[0] * wx + f[1] * wz) / wl;
                         let run = (me[0] - from[0]) * f0[0] + (me[1] - from[1]) * f0[1];
-                        if facing > 0.8 {
+                        // A plan that turned on past the first heading at the way out ends at its own heading
+                        // (within 2 degrees, or past it): the turn still left to make, in the turn's sense.
+                        let left_to_turn = |he: [f64; 2]| (f[0] * he[1] - f[1] * he[0]).atan2(f[0] * he[0] + f[1] * he[1]) * if right { 1.0 } else { -1.0 };
+                        if facing > 0.8 && on.is_none_or(|he| left_to_turn(he) <= 0.035) {
                             // Pointing at the way out: look for the way to the lane again from here.
                             self.leave_turn = Some(None);
                             self.leave_stage = None;
@@ -1030,7 +1060,7 @@ impl Job {
                             // Straight until the run is done, then full lock to the end (d drops away so the
                             // run measured along the first heading, which falls again as the truck comes round, no longer counts).
                             if run >= d {
-                                self.leave_turn = Some(Some((from, f0, f64::NEG_INFINITY, right, 0.0)));
+                                self.leave_turn = Some(Some((from, f0, f64::NEG_INFINITY, right, 0.0, on)));
                             }
                             // Past the hitch angle a long trailer would fold against the cab at full lock: wheels
                             // straight until it follows round.

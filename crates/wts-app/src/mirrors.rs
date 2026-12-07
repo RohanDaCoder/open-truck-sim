@@ -41,6 +41,12 @@ pub(super) fn kind_of(texture: Option<&str>) -> Option<u32> {
         Some(0)
     } else if t.ends_with("/environment/close_mirror_reflection.tobj") {
         Some(1)
+    // The round lower glasses (specs/mirror-cameras.md 1 and 3, slots 1 and 3) have no view of their own yet: bit 2 marks them,
+    // they show their side's main view through their own texture coordinates and do not take part in fitting it.
+    } else if t.ends_with("/environment/far_s_mirror_reflection.tobj") {
+        Some(2)
+    } else if t.ends_with("/environment/close_s_mirror_reflection.tobj") {
+        Some(3)
     } else {
         None
     }
@@ -54,6 +60,8 @@ pub(super) fn enabled() -> bool {
 #[derive(Clone, Debug)]
 pub(super) struct Glass {
     driver_side: bool,
+    /// The round lower glass (slots 1 and 3 of specs/mirror-cameras.md), not the main one.
+    small: bool,
     /// From a model drawn only from the driver's seat.
     inside: bool,
     /// Position, unit normal, texture coordinate.
@@ -76,8 +84,8 @@ fn oct_decode(packed: u32) -> Vec3 {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Found {
     glass: Vec<Glass>,
-    /// The mirror model's camera locators in the chassis frame: `cam_d` (driver's side), `cam_p`.
-    cams: [Option<(Vec3, Quat)>; 2],
+    /// The mirror model's camera locators in the chassis frame: `cam_d` (driver's side), `cam_p`, `cam_ds` and `cam_ps` (the lower round glasses).
+    cams: [Option<(Vec3, Quat)>; 4],
     /// Per material: its mirror kind.
     kinds: Vec<Option<bool>>,
     /// The seat model's glass, each kind on an instance of its own so it can stay drawn in the
@@ -110,14 +118,15 @@ pub(super) fn find<'a>(meshes: &[&CookedMesh], materials: &[SharedMaterial], loc
             }
             let Some(s) = data.submeshes.get(submesh as usize) else { continue };
             let driver_side = m.shading.k[0] & 1 != 0;
+            let small = m.shading.k[0] & 2 != 0;
             for v in data.vertices.iter().skip(s.vertex_base as usize).take(s.vertex_count as usize) {
                 let p = pos + rot * Vec3::from_array(v.pos);
                 let n = rot * oct_decode(v.normal);
                 // One face per kind and side of the truck.
-                let at = match out.iter().position(|g| g.driver_side == driver_side && g.inside == inside && g.points[0].0.x.signum() == p.x.signum()) {
+                let at = match out.iter().position(|g| g.driver_side == driver_side && g.small == small && g.inside == inside && g.points[0].0.x.signum() == p.x.signum()) {
                     Some(i) => i,
                     None => {
-                        out.push(Glass { driver_side, inside, points: Vec::new() });
+                        out.push(Glass { driver_side, small, inside, points: Vec::new() });
                         out.len() - 1
                     }
                 };
@@ -126,7 +135,7 @@ pub(super) fn find<'a>(meshes: &[&CookedMesh], materials: &[SharedMaterial], loc
         }
     }
     let kinds = materials.iter().map(|m| (m.flags & MAT_MIRROR != 0).then_some(m.shading.k[0] & 1 != 0)).collect();
-    Found { glass: out, cams: [locators.get("cam_d").copied(), locators.get("cam_p").copied()], kinds, own: Vec::new() }
+    Found { glass: out, cams: ["cam_d", "cam_p", "cam_ds", "cam_ps"].map(|n| locators.get(n).copied()), kinds, own: Vec::new() }
 }
 
 /// A view in the chassis frame.
@@ -144,6 +153,9 @@ struct Fit {
     uv: [f32; 4],
     rect: [f32; 4],
 }
+
+/// Height of the main glass's part of the sheet, 0..1: 512 of 896 pixels (wts-render `SHEET`).
+const MAIN_H: f32 = 512.0 / 896.0;
 
 /// The picture of a mirror camera: degrees across and up (docs/mirrors.md says where they come from).
 const FOV: (f32, f32) = (56.0, 71.0);
@@ -317,10 +329,14 @@ impl Mirrors {
         let set = |inside: bool| -> Vec<Fit> {
             let mut out: Vec<Fit> = Vec::new();
             for g in glass.iter().filter(|g| g.inside == inside) {
-                // The sheet: the driver's mirror on the left half, the other on the right.
-                let rect = if g.driver_side { [0.0, 0.0, 0.5, 1.0] } else { [0.5, 0.0, 0.5, 1.0] };
+                // The sheet: the driver's mirrors on the left half, the others on the right; the main glass (256 x 512 in
+                // stock) above the round lower one (256 x 256), as wts-render's SHEET is laid out.
+                let x = if g.driver_side { 0.0 } else { 0.5 };
+                let rect = if g.small { [x, MAIN_H, 0.5, 1.0 - MAIN_H] } else { [x, 0.0, 0.5, MAIN_H] };
                 if out.len() < MAX_MIRRORS && !out.iter().any(|f| f.rect == rect) {
-                    let cam = found.cams[usize::from(!g.driver_side)].filter(|_| !fitted);
+                    let cam = found.cams[usize::from(!g.driver_side) + 2 * usize::from(g.small)].filter(|_| !fitted);
+                    // Extension 20 degrees each way against 5 and 10 (specs/mirror-cameras.md 1): 30 and 20 degrees more in all.
+                    let fov = if g.small { (fov.0 + 30.0, fov.1 + 20.0) } else { fov };
                     out.extend(cam.and_then(|c| from_locator(g, c, fov, rect)).or_else(|| fit(g, eye, rect)));
                 }
             }

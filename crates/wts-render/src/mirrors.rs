@@ -36,11 +36,11 @@ const MIRROR_PASSES: u32 = 3;
 pub(crate) const MIRROR_CMDS: u32 = 4096;
 /// Commands of all mirror buckets together, after the camera and cascade buckets.
 pub(crate) const EXTRA_CMDS: u64 = MAX_MIRRORS as u64 * MIRROR_PASSES as u64 * MIRROR_CMDS as u64;
-/// Bytes of the count array: 7 bucket counts, 7 triangle counts, 12 mirror bucket counts,
-/// 4 mirror triangle counts, padding.
-pub(crate) const COUNTS_BYTES: u64 = 128;
+/// Bytes of the count array: 7 bucket counts, 7 triangle counts, 15 mirror bucket counts,
+/// 5 mirror triangle counts, padding.
+pub(crate) const COUNTS_BYTES: u64 = 192;
 /// The picture sheet at scale 1, pixels. Env `WTS_MIRROR_SCALE` (0.25 to 4) scales both sides.
-const SHEET: (u32, u32) = (768, 512);
+const SHEET: (u32, u32) = (768, 896);
 
 /// One mirror view for the coming frames.
 #[derive(Clone, Copy, Debug, Default)]

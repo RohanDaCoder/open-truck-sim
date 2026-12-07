@@ -126,6 +126,10 @@ pub const MAT_LAMP: u32 = 64;
 pub const MAT_DECAL: u32 = 1024;
 /// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
 pub const MAT_MULT: u32 = 2048;
+/// Cast no sun shadow: terrain, road and sidewalk ground (spec terrain-edges.md 4). Set per draw by the sector loader.
+pub const MAT_NOCAST: u32 = 8192;
+/// The effect name has no `.shadow` token: the stock effect has no shadow-map program, so it cannot cast.
+pub const MAT_NO_SHADOW_FX: u32 = 16384;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
@@ -253,7 +257,7 @@ pub struct Frame {
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
-pub const MAX_MIRRORS: usize = 4;
+pub const MAX_MIRRORS: usize = 5;
 /// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = the mirror on the driver's side.
 pub const MAT_MIRROR: u32 = 256;
 

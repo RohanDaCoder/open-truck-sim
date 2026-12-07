@@ -131,7 +131,8 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 
 - Only the dry van is built. An offer on another trailer can still be taken: the dry van stands
   in and carries the cargo's mass, and the run says so.
-- No parked trailers are drawn in yards; the job's trailer is the only one.
+- Yards hold only the parked trailers and vehicles their prefabs place (hookups); stock adds none on
+  unused load nodes either.
 - No damage, no fuel cost, no deadline, no experience, no bank account.
 - `ots jobs` and `--job` share one seed; there is no clock that renews offers.
 
@@ -366,8 +367,15 @@ ahead of it. The origin is node + R·(0, 0, -zmax), zmax being the model box's l
 node forward: a lowboy's origin stands 8.2 m ahead of the node, its body 0 to 14.6 m. The truck stands coupled
 in line in front. L3 (`Job::start_height`, sim and play): at a load point the rig starts at the node's height,
 with no terrain snap. L5: the game sweeps the same box from 5 m above down to that pose against vehicles only
-(collision groups 6 to 8, inferred), not buildings, and fails the job start on a hit. The job test has no
-other vehicles and play's traffic keeps to the road lanes, so the sweep is not in yet. `box_in_static`
+(collision groups 6 to 8: parked hookup trailers and vehicles, traffic), not buildings, and fails the job
+start on a hit. `spawn_sweep.rs` does this once when an offer is taken, nothing per frame: it gathers the
+parked vehicle bodies (package models under `vehicle/`, wheels left out) of the loaded sectors within
+40 m, plus play's traffic bodies, and sweeps the trailer's box against them. On a hit the job menu shows
+"Trailer could not be created" (stock `mp_job_trailer_not_created`) and the offer stays listed. Stock
+drops the player's current trailer before the spawn, so a failed take there can leave the player without
+it; our take needs the truck uncoupled already, so that case does not arise. The job test runs the same
+sweep against parked bodies only (it has no traffic): no hit in all 14 rows, with 0 to 6 bodies within
+40 m. Stock puts no trailers on unused load nodes ("Answers 2" in the spec). `box_in_static`
 (`freight_yard.rs`) still logs how many columns of the trailer's box meet the static world: 0 in all 14
 rows since the correction. With the box behind the node, Elegrid's place 2 had 24 of 45.
 
@@ -429,6 +437,23 @@ driver and the turn-round plan then take the previous check: the stage leg alone
 its tail, a 1.5 m square of cells (`TRAILER_LOOSE_M`), and a straight line on from the stage. That picks
 the 20 m staging point, and the trailer clears the bollard. With the true-distance test in that fallback
 it took the 16 m one and the trailer met the bollard.
+
+Job 9, seed 1 (2026-12-07, sixth round): Elegrid's lot, load node -95894.6, 26.9, 13122.9, a 14.6 m dropdeck.
+No turn round fitted, so the run went straight at the lane and fell through a hole in the drive ground east of
+the place: 12 by 11 m at about -95875..-95865, 13105..13116, with no collision ground under it. The obstacle
+grid showed that stretch as open. Two changes:
+- `collide_view::ground_steps` now marks a hole: a cell with no ground under it or its eight neighbours, in a
+  stretch without ground that the ground closes round. A stretch that runs to the grid's edge is land outside
+  the drive ground and stays open, as before (marking those too blocked 12 262 cells at Eddy's and broke 34:1
+  and 35:3).
+- A forward turn round may now turn on at full lock past its first pose facing the lane, checking the way on
+  every 2 m until the rig faces back the way it came. The driver then keeps turning until it faces the planned
+  heading. This search runs only after the old one finds nothing, so the other 14 rows plan as before.
+
+9:1 now plans "a 30 degree swing to the right, 8 m ahead, then round to the left, on to 0.81, 0.58" and
+drives out of the lot and down the route. It does not deliver yet: in the Back leg at American Lines (place
+-96436.6, 20.1, 11864.2) it stalls forward four times at -96479.5, 11864.6 and gives up. The same happens
+with `OTS_LOAD_POINTS=0`, so this predates the change. The other 14 rows deliver.
 
 Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
 by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
@@ -587,3 +612,7 @@ where along the area it starts were not compared with the game.
 Rear plate: the chassis locator whose hookup is `license.plate_rear` gets the truck's plate quad with
 a picture of the state's `trailer` plate type (`plates::texture_kind`; California: "California Perm
 Trailer" background, template `3210000`).
+
+### Yard drive, third pass (2026-12-07)
+
+With load points on and the trailer ahead of the load node, the scripted run drives the whole way: road, yard way, a straightening pull-ahead along the trailer's axis (until under 5 degrees and 0.5 m off, or 16 m), backing, coupling at 0.14 m. No placement is used (`NOT DRIVEN` no longer prints on job 9, seed 1). The run then fails in the Leave leg, which is the yards worker's: "the way out lies behind the truck; no clear turn round found, straight at it" and the truck drives off the yard edge (y 26.9 to 24.8, up.y 0.09) at -95869, 13111.
