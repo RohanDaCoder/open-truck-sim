@@ -76,7 +76,7 @@ since the job test waits for its workers (lockstep). Elegrid 38:2 delivers, and 
 before it turns round (`docs/jobs.md`, "Pick-ups at load points"). The vehicle-body sweep before the trailer is
 made (spec L5) runs at every take; it hits nothing in the 14 rows. Row 9:1 (job 9, seed 1) is checked too, and it
 now delivers: the rig backs through the 4 m gap between American Lines' logo sign and a construction light on a
-line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines"). `just land-self` runs 3:1 as well as 45:34.
+line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines"). `just land-self` runs 3:1 as well as 17:34 (Chemso to Starbridge, 6 km; 45:34 moved out, see Known failures).
 3:3 delivers at 55 mph (0.50 m beside, 0.53 m along, 1.5 degrees). Angel City Airport leaves 39 m of axis before
 two parked cars, so the rig straightens on a line 40 degrees off the axis and curves onto it 18 m out (the
 short-lot back-in, `docs/jobs.md`, "Job 3, seeds 1 to 6"). It also delivers at 40, 50, 60 and 65 mph, but not at
@@ -107,7 +107,7 @@ With the same search at the delivery place (2026-12-07): 17 of 20 deliver; 35:3 
 ### Known back-leg failures (owner call, 2026-12-07)
 
 17 of 20 is enough for this round. Three rows are known failures in their Back leg: expected, not gate failures.
-`just land-self` keeps running 45:34 and 3:1, which deliver.
+`just land-self` runs 17:34 and 3:1, which deliver.
 
 | Row | Place | Where the rig stops | Why |
 |---|---|---|---|
@@ -382,3 +382,6 @@ script does. The yard rows are the script's own backing; a hand driver backs in 
 | 3 | 50 | sg_whs | ent_whs (wichita_fall) | dropdeck | 99.3 | not run (20 km or more) |
 | 3 | 51 | sg_whs | elm_whs (austin) | box | 120.4 | not run (20 km or more) |
 | 3 | 52 | sg_whs | ent_whs (harrison) | box | 125.1 | not run (20 km or more) |
+
+## Known failures (2026-12-08, jobmenu)
+- 45:34 (SellGoods to Bitumen, Barstow): stops at -96618.2, 11819.4, ends Driving. Cause: PAVEMENT ENDS sign pole at -96615.8, 11822.8 is solid here; stock's is a dynamic Sign body (world-content-2.md 22.3, mass 50/100). Out of the land-self gate until Sign items are dynamic.
