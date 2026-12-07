@@ -76,3 +76,39 @@ above it. The finish line these runs are judged against is `docs/slice.md`.
 | **mean census** | **16.51** | -0.5 |
 | **mean slice** | **19.86** | -2.0 |
 | **mean all** | **18.18** | -1.3 |
+
+## 2026-12-06 21:52, main 9296193, branch claude/ots-testloop-lap at f088171 (BEHIND that main): main with ab47d2e (curve models, builder 40) and b9fcd9b (cab view)
+
+| Spot | dE | Change |
+|---|---|---|
+| `census/barstow` | 18.8 | 0.0 |
+| `census/desert_i15` | 13.0 | 0.0 |
+| `census/forest` | 17.8 | 0.0 |
+| `census/grade` | 11.2 | 0.0 |
+| `census/bridge` | 16.9 | 0.0 |
+| `census/tunnel` | 20.1 | 0.0 |
+| `census/interchange` | 13.3 | 0.0 |
+| `census/rest` | 11.3 | 0.0 |
+| `census/yard` | 15.2 | -0.2 |
+| `census/farmland` | 17.3 | 0.0 |
+| `census/main_street` | 16.4 | 0.0 |
+| `census/long_view` | 12.4 | 0.0 |
+| `census/los_angeles` | 27.1 | 0.0 |
+| `census/oakland` | 20.1 | 0.0 |
+| `slice/a00` | 22.9 | 0.0 |
+| `slice/a01` | 20.4 | 0.0 |
+| `slice/a05` | 17.9 | 0.0 |
+| `slice/a10` | 47.9 | 0.0 |
+| `slice/a11` | 17.9 | 0.0 |
+| `slice/a13` | 17.3 | 0.0 |
+| `slice/b04` | 12.4 | 0.0 |
+| `slice/b12` | 12.3 | 0.0 |
+| `slice/b20` | 13.4 | 0.0 |
+| `slice/b27` | 12.5 | 0.0 |
+| `slice/b32` | 10.5 | 0.0 |
+| `slice/b33` | 14.9 | 0.0 |
+| `slice/b36` | 46.4 | 0.0 |
+| `slice/b43` | 11.3 | 0.0 |
+| **mean census** | **16.49** | 0.0 |
+| **mean slice** | **19.86** | 0.0 |
+| **mean all** | **18.17** | 0.0 |
