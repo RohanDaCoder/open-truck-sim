@@ -20,7 +20,7 @@ Same build otherwise (gate routing), 55 mph, 1500 s a job.
 
 | Rows (seed:job) | End (beside, along, off) | Now |
 |---|---|---|
-| 1:1 1:2 2:2 2:12 2:26 2:27 3:25 3:34, 34:45 | 0.12 to 0.63 m, 0.68 to 0.70 m, 0.4 to 2.3 degrees | deliver |
+| 1:1 1:2 2:2 2:12 2:26 3:25 3:34, 34:45 | 0.31 to 0.64 m, 0.68 to 0.70 m, 1.1 to 2.3 degrees | deliver |
 | 1:3 1:10 1:34 2:10 2:38 | 0.37 to 0.44 m, 0.67 to 0.70 m, 5.9 to 6.1 degrees | fail: heading only |
 | 1:9 1:26 1:27 1:37 (American Lines) | 1.6 to 7.3 m, 21 to 38 m, 98 to 164 degrees | fail, as before |
 | 1:40 2:13 1:36 3:35 3:42 1:28 3:40 1:46 (the gate table below) | nearest 5.8 m, 2.7 m, 36 degrees (re_train 3:35) | fail, as before |
@@ -30,6 +30,11 @@ off. The five rows that no longer pass finish their backing with the tail 0.4 m 
 degrees to take it out (`backing.rs` aims the trailer at the axis until the tail stops 0.8 m short of the node). Two
 finish changes were tried and dropped: capping that turn at 1.7 degrees in the last 10 m, and fading it to none over
 the last 10 m, left 9 and 11 of the 14 rows at 3.6 to 3.9 degrees. The land gate's job 45 seed 34 still delivers.
+Rerun on main 13f492d (after the landing; main had new truck, collision and drive-ground changes): the same 8
+deliver and the same 5 fail on heading, but hms_con_svc 2:27, which delivered on 14c9282 (1.1 m beside, 3.1 degrees on
+the pre-merge build), now folds twice in its back leg and stops against something at -104588.6, 9.9, 5998.7 with the
+trailer 34 m out and 47 degrees off. Not the parking rule; first bad commit not looked for (`just bisect-job 14c9282
+13f492d 27 2`).
 
 ## Routes end at the yard's gate (2026-12-07)
 

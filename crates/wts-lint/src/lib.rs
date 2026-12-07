@@ -292,6 +292,22 @@ pub fn check_file(path: &str, text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<
     out
 }
 
+/// Reads `pub const BUILDER_VERSION: u32 = N;` out of the text of sector.rs.
+pub fn parse_builder_version(text: &str) -> Option<u32> {
+    let rest = text.split("pub const BUILDER_VERSION: u32 =").nth(1)?;
+    rest.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The landing gate for the cook-cache version. `base` is the value before the branch's own newest
+/// edit of the line, `branch` the value after it, `main` the value on main's tip. Two branches that
+/// both bump N to N+1 merge cleanly (identical lines), so the second cook change would ship without
+/// a new version and caches would go stale. Returns the failure message, if any.
+pub fn check_builder_version(base: u32, branch: u32, main: u32) -> Option<String> {
+    (branch != base && branch <= main).then(|| {
+        format!("BUILDER_VERSION collision: main is already at {main}; set {}", main + 1)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +396,15 @@ mod tests {
         let got = check_root_budget(&[("AGENTS.md", ROOT_BUDGET), ("CLAUDE.md", 12)]);
         assert_eq!(rules(&got), ["root-budget"]);
         assert!(got[0].message.contains("crates/wts-lint"));
+    }
+
+    #[test]
+    fn builder_version_collision() {
+        let src = "x\npub const BUILDER_VERSION: u32 = 53;\n";
+        assert_eq!(parse_builder_version(src), Some(53));
+        assert_eq!(check_builder_version(52, 53, 53).unwrap(), "BUILDER_VERSION collision: main is already at 53; set 54");
+        assert!(check_builder_version(52, 53, 52).is_none());
+        assert!(check_builder_version(52, 54, 53).is_none());
+        assert!(check_builder_version(53, 53, 55).is_none());
     }
 }

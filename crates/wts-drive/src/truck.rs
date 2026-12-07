@@ -1276,6 +1276,7 @@ impl Truck {
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);
         }
+        self.lock_fifth_wheel();
 
         // Brake temperature (5.6; behavior spec `brake-torque` 3.1): one explicit step a frame,
         // here a tick. Chassis speed times the brake level before the ABS gates, at the data
@@ -1304,6 +1305,19 @@ impl Truck {
             self.hash.push_trailer(&t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel));
         }
         state
+    }
+
+    /// Spec 3.3: the fifth wheel is a hard lock solved once a step, after the sub-steps.
+    fn lock_fifth_wheel(&mut self) {
+        let c = self.c;
+        let Some(t) = self.trailer.as_mut() else { return };
+        let mut a = Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * c.com, inv_mass: 1.0 / (c.mass + c.cabin), inv_mass_up: 1.0 / c.mass - 1.0 / (c.mass + c.cabin), inv_inertia: c.inv_inertia };
+        let mut b = t.body();
+        trailer::project(&mut a, &mut b, self.fifth_wheel - c.com, t.kingpin - t.com);
+        self.rot = a.rot;
+        self.pos = a.com_w - a.rot * c.com;
+        t.rot = b.rot;
+        t.pos = b.com_w - b.rot * t.com;
     }
 
     fn substep(&mut self, input: &Controls, view: &CollisionView, ground: &[Option<(Vec3, Vec3)>; 8]) {
