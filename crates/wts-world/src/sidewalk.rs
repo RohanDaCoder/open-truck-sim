@@ -89,14 +89,27 @@ fn token(s: &str) -> u64 {
 }
 
 /// The x range the shown parts of a template cover, plus `offset`.
-fn x_range(m: &Model, variant: u64, offset: f32) -> Option<(f32, f32)> {
-    let v = m.variant_index(variant);
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for p in m.pieces.iter().filter(|p| m.shows(v, p.part)).flat_map(|p| &p.positions) {
-        lo = lo.min(p[0] + offset);
-        hi = hi.max(p[0] + offset);
-    }
-    (lo <= hi).then_some((lo, hi))
+fn x_range(vfs: &Vfs, m: &Model, look: u64, variant: u64, offset: f32) -> Option<(f32, f32)> {
+    let (li, v) = (m.look_index(look), m.variant_index(variant));
+    let mats = m.desc.materials.get(li);
+    // The edge model starts where the template's own surface ends: decal strips (`decal.over`, 0.5 to 0.6 m
+    // past it) are left out, as for the terrain start (`build::template_solid_reach`). With the edge laid past
+    // the strips, the strips hung over nothing and the sky showed through them (slice row 4, b12). A template
+    // of decals only keeps its full range.
+    let solid = |skip: bool| {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for p in m.pieces.iter().filter(|p| m.shows(v, p.part)) {
+            if skip && mats.and_then(|ms| ms.get(p.material)).is_some_and(|mt| crate::build::is_decal(vfs, mt)) {
+                continue;
+            }
+            for q in &p.positions {
+                lo = lo.min(q[0] + offset);
+                hi = hi.max(q[0] + offset);
+            }
+        }
+        (lo <= hi).then_some((lo, hi))
+    };
+    solid(true).or_else(|| solid(false))
 }
 
 /// The `road_edge` and `prefab_corner` definitions, read once per run.
@@ -167,12 +180,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
         // (edge token, side the edge grows to, distance of its inner line from the centre line).
         let mut places: Vec<(Token, Side, f32)> = Vec::new();
-        if let Some((lo, hi)) = get(look.get("template_right")).and_then(|t| x_range(t, r.right_template_variant.0, offset)) {
+        if let Some((lo, hi)) = get(look.get("template_right")).and_then(|t| x_range(vfs, t, r.right_template_look.0, r.right_template_variant.0, offset)) {
             places.push((tokens[0], Side::Right, hi));
             places.push((tokens[1], Side::Left, -lo));
         }
         // The left template is laid turned half round: its +x is the world's -x.
-        if let Some((lo, hi)) = get(look.get("template_left")).and_then(|t| x_range(t, r.left_template_variant.0, offset)) {
+        if let Some((lo, hi)) = get(look.get("template_left")).and_then(|t| x_range(vfs, t, r.left_template_look.0, r.left_template_variant.0, offset)) {
             places.push((tokens[2], Side::Left, hi));
             places.push((tokens[3], Side::Right, -lo));
         }
