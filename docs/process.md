@@ -713,3 +713,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 
 - 2026-12-07: `land-self` checked development metadata and then rebuilt the release app test. It now builds all release test targets once, reuses them for both required job deliveries, and prints per-step times; cold split was compile 404 s, lint 3 s, bvcheck 3 s, jobs 103 s. Details and the warm comparison: docs/research/gate-timing.md.
 - 2026-12-07 coordinator: publish was wrapped in 'exec 9>run/land.lock', which made a FILE; land-self locks with mkdir, so every landing waited 40 min. Fix: take the lock with 'mkdir run/land.lock' and rmdir after, never redirect to it.
+- 2026-12-08 coordinator: land-check compiles from a cold per-branch target dir with 4 cargo jobs while 7 builds share the CPU; it passed 580 s and killed four landings. A 1200 s limit did nothing (spira-tool clamps -t to 600). Fix: land-self retries the build up to 3 times on a timeout; each try keeps what it built.
