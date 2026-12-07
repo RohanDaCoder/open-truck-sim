@@ -359,6 +359,7 @@ impl SharedChunk {
             meshes: self.meshes.clone(),
             materials: self.materials.clone(),
             flat: Arc::new((*self.flat).clone()),
+            info: None,
             mesh_slots: Vec::with_capacity(self.mesh_slots.capacity()),
             mat_slots: Vec::with_capacity(self.mat_slots.capacity()),
             bases: Vec::with_capacity(self.bases.capacity()),

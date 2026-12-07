@@ -524,3 +524,6 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2census: `wts-baseline shots` assumes ATS (no `--game`, screenshot folder name fixed). Worked with `ROADWRIGHT_GAME_DIR` and a folder junction; the tool should take the game.
 - 2026-12-06 ets2census: `cargo build -p A -p B --example X` builds only the example. Fix: build programs and examples in two commands.
 - 2026-12-06: nine finished branches waited up to an hour for one coordinator landing, and two workers twice fixed the same thing (yard routing; curve-model vertex streams). Fix: workers land themselves through `just land-self` (gate + lock), every brief names files, the slice in `docs/slice.md` orders the work.
+- 2026-12-06 jobmenu: after merging main a build error went unseen because the GPU run was chained with `;` and ran the old binary (one wasted 5-minute run). Fix: start the run only when the build log says Finished (`grep -q Finished log && run`).
+- 2026-12-06 jobmenu: `sccache` dropped its server connection three times under load ("error reading compile response from server") and failed unrelated crates. Fix: retry once, then build with `RUSTC_WRAPPER=` empty.
+- 2026-12-06 jobmenu: overlay panels with alpha 235 let bright ground show through (the overlay blends in linear light). Fix: 252 for panels that carry text.
