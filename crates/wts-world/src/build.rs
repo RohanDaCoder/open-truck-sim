@@ -621,6 +621,17 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
     mats.get(key).or(mats.first()).cloned()
 }
 
+/// A road template copy is laid on the template's nominal 15 m (z 0 to -15), not on the box of the
+/// parts shown: every stock template spans exactly that, only `us_2_freeway`'s optional parts stick
+/// out (to 15.27 m). Neighbouring copies then share end vertices, so a decal strip is drawn once at
+/// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
+pub(crate) const COPY_LENGTH: f32 = 15.0;
+
+/// Copies on a road piece of `length` metres: `round(length / 15)`, at least one.
+pub(crate) fn copy_count(length: f64) -> usize {
+    ((length / f64::from(COPY_LENGTH)).round() as usize).max(1)
+}
+
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
@@ -628,17 +639,10 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
     let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
-    // One copy is as long as the pieces shown (the model box can be longer).
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in shown.iter().flat_map(|p| &p.positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
-    }
-    if z_lo >= z_hi {
+    if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
-    let (z0, span) = (z_hi, (z_hi - z_lo).max(1.0));
-    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    let (z0, span, copies) = (0.0_f32, COPY_LENGTH, copy_count(length));
     for piece in shown {
         let Some(mat) = mats.get(piece.material) else { continue };
         let ground = stand_in.ground_for(mat);
@@ -677,16 +681,10 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
     let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in shown.iter().flat_map(|i| &template.pieces[*i].positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
-    }
-    if z_lo >= z_hi {
+    if shown.iter().all(|i| template.pieces[*i].positions.is_empty()) {
         return;
     }
-    let span = (z_hi - z_lo).max(1.0);
-    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    let (z_hi, span, copies) = (0.0_f32, COPY_LENGTH, copy_count(length));
     let params = out.bent.add_params(BendParams {
         kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
         copies: copies as u32,
