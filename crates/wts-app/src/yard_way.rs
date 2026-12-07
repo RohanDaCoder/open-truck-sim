@@ -35,6 +35,9 @@ pub struct Shape {
 }
 /// Search nodes after which there is no way.
 const MOST: usize = 700_000;
+/// How near the goal pose the way may end (the backing that follows is steered at the trailer's axis and takes the rest).
+const GOAL_M: f64 = 2.0;
+const GOAL_RAD: f64 = 0.3;
 
 /// Where the truck's centre line may be.
 struct Free {
@@ -135,7 +138,7 @@ pub fn plan(grid: &YardGrid, shape: Shape, from: ([f64; 2], [f64; 2]), to: ([f64
             continue;
         }
         let turned = (a - goal_a).rem_euclid(TAU);
-        if left(p) < 1.2 && turned.min(TAU - turned) < 0.2 {
+        if left(p) < GOAL_M && turned.min(TAU - turned) < GOAL_RAD {
             // Back over the nodes, then cut where the direction changes.
             let mut chain = Vec::new();
             let mut at = i;
@@ -199,7 +202,7 @@ mod tests {
         // Facing +z at the goal's place, to stand there facing -z: it has to turn around.
         let way = plan(&grid(|_, _| false), TRUCK, ([40.0, 30.0], [0.0, 1.0]), ([40.0, 30.0], [0.0, -1.0]), &|_| false, &|_| false).expect("a way");
         let end = way.last().and_then(|s| s.pts.last()).copied().unwrap();
-        assert!((end[0] - 40.0).hypot(end[1] - 30.0) < 1.2);
+        assert!((end[0] - 40.0).hypot(end[1] - 30.0) < 2.1);
         assert!(way.iter().all(|s| s.pts.len() >= 2));
     }
 
