@@ -704,3 +704,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-08 (vertexcap): a sed -i on a CRLF doc turned the whole file to LF (522-line diff); use sed -b or check git diff --stat before commit.
 - 2026-12-07 (c2 specs): stock console offence trigger is `cheat police.report_offence <id>` after `rw_enable_cheats`; the bare name is "unknown command". Fix: use the cheat prefix (fines then show in rw-game events as player.fined).
 - 2026-12-07 C2: hookmatch drive --pipe <bridge pipe> from Git Bash reaches the exe with one of the two leading backslashes lost (os error 3) even with MSYS_NO_PATHCONV; call it from PowerShell. Also 'cheat teleport' does nothing until rw_enable_cheats has run.
+- 2026-12-07 C2: a stray 'python -' in a shell chain sat on stdin for 120 s; never leave an interpreter reading stdin in a command.
