@@ -293,6 +293,10 @@ pub struct YardDriver {
     pulses: u32,
     wait: f64,
     unstick_count: u32,
+    /// The staging point and the point that leads into it, kept for a truck that starts its backing
+    /// where it stopped and finds neither turn round clear there.
+    stage: ([f64; 2], Option<[f64; 2]>),
+    restaged: bool,
     pub log: Option<String>,
     origin: [f64; 2],
     axis: [f64; 2],
@@ -331,6 +335,9 @@ impl YardDriver {
             // side first, then on the far side of the axis (re_train Bakersfield: a pile 2 m right of
             // the axis 50 m out stopped the rig with its trailer still 12 m off; 3 m left is free).
             let lane = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, -3.0, -6.0, -9.0].into_iter().map(|d| d * side).find(|&lv| g.clear_line(at(su.max(16.0), lv), at(su + 40.0, lv), if lv == 0.0 { 2.5 } else { 3.5 }));
+            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                println!("yard: stage at {su:.1} out, {sv:+.1} beside; lane {lane:?}; axis 16..{:.0} clear {}", su.max(16.0), g.clear_line(at(16.0, 0.0), at(su.max(16.0), 0.0), 1.5));
+            }
             if let Some(lv) = lane.filter(|lv| *lv != 0.0) {
                 backing.set_lane(lv);
                 if std::env::var_os("OTS_JOB_DEBUG").is_some() {
@@ -354,19 +361,7 @@ impl YardDriver {
                 }
             }
         }
-        let waypoints = if need_approach {
-            match (&grid, lead) {
-                (Some(g), Some(lead)) => {
-                    let mut way = g.plan_path(truck_pos, lead);
-                    way.push(stage_pt);
-                    way
-                }
-                (Some(g), None) => g.plan_path(truck_pos, stage_pt),
-                (None, _) => vec![stage_pt],
-            }
-        } else {
-            Vec::new()
-        };
+        let waypoints = if need_approach { Self::way_to_stage(grid.as_ref(), truck_pos, stage_pt, lead) } else { Vec::new() };
         Self {
             backing,
             params,
@@ -383,10 +378,24 @@ impl YardDriver {
             pulses: 0,
             wait: 0.0,
             unstick_count: 0,
+            stage: (stage_pt, lead),
+            restaged: need_approach,
             log: None,
             origin,
             axis,
             trace: std::env::var_os("OTS_YARD_TRACE").map(|_| Vec::new()),
+        }
+    }
+
+    fn way_to_stage(grid: Option<&YardGrid>, truck: [f64; 2], stage_pt: [f64; 2], lead: Option<[f64; 2]>) -> Vec<[f64; 2]> {
+        match (grid, lead) {
+            (Some(g), Some(lead)) => {
+                let mut way = g.plan_path(truck, lead);
+                way.push(stage_pt);
+                way
+            }
+            (Some(g), None) => g.plan_path(truck, stage_pt),
+            (None, _) => vec![stage_pt],
         }
     }
 
@@ -599,6 +608,34 @@ impl YardDriver {
                     let _ = self.backing.try_reverse_early(i);
                 } else if self.backing.phase == Phase::PullUp && self.obstacle_ahead(i, 7.0) {
                     self.backing.end_pull_up(i);
+                }
+                if self.backing.turn_open() && let Some(g) = &self.grid {
+                    // The backing's own pick of the turn round looks at the axis only: where that turn runs
+                    // into something and the other one is clear, take the other (Angel City Airport, job 3
+                    // seed 3: the truck came in facing the place and turned towards a sign 23 m beside the axis).
+                    let r = self.params.wheelbase / (self.params.max_steer * 0.95).tan().max(0.2) + 1.0;
+                    let want = self.backing.preferred_turn(i);
+                    let clear = |right: bool| g.turn_clear(i.truck, i.heading, if right { 1.0 } else { -1.0 }, r, self.axis);
+                    if !clear(want) && clear(!want) {
+                        self.backing.set_turn(!want);
+                        if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                            println!("yard: the {} turn round is not clear, the {} one is: taking it", if want { "right" } else { "left" }, if want { "left" } else { "right" });
+                        }
+                    } else if !clear(want) && !self.restaged {
+                        // Neither turn round is clear where the lane follower handed over (the same
+                        // airport: a parked car on the right, the entrance sign on the left): drive to
+                        // the staging point, whose turn was checked, and start from there.
+                        self.restaged = true;
+                        let (stage_pt, lead) = self.stage;
+                        self.waypoints = Self::way_to_stage(Some(g), i.truck, stage_pt, lead);
+                        self.wp_idx = 0;
+                        self.travelled = 0.0;
+                        self.since = 0.0;
+                        self.stalled_s = 0.0;
+                        self.mode = Mode::Approach;
+                        self.log = Some(format!("yard: neither turn round is clear here; driving to the staging point ({} waypoints)", self.waypoints.len()));
+                        return self.step(i);
+                    }
                 }
                 let cmd = self.backing.step(i);
                 if let Some(l) = self.backing.log.take() {
