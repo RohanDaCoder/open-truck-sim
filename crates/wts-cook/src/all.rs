@@ -211,10 +211,21 @@ fn quoted(text: &str, mut each: impl FnMut(&str)) {
     }
 }
 
-/// The definition folders a map needs: the world's models, and the sign
+/// The definition folders a map needs: the world's models; the sign
 /// boards' atlases, frames and fonts (`wts-world/src/signs.rs` draws them, and
-/// no model names their materials).
-pub const MAP_ROOTS: [&str; 3] = ["def/world", "def/sign", "font/sign"];
+/// no model names their materials); and what `wts-world/src/content.rs` places
+/// at hookups: hookup models, parked AI vehicles and their wheels.
+pub const MAP_ROOTS: [&str; 9] = [
+    "def/world",
+    "def/sign",
+    "font/sign",
+    "unit/hookup",
+    "def/vehicle/ai",
+    "def/vehicle/ai_wheel",
+    "def/vehicle/f_wheel",
+    "def/vehicle/r_wheel",
+    "def/vehicle/t_wheel",
+];
 
 /// The page materials of a `.font` file: its `image:` lines name them
 /// unquoted (`image:/font/sign/big_0.mat, 256, 128, ...`), as the comment
