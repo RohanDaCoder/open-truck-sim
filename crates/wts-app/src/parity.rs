@@ -518,6 +518,12 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sky_all: Option<usize> = take(&mut args, "--sky").map(|s| s.parse().with_context(|| format!("--sky {s}: want a sky entry number"))).transpose()?;
     let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
+    if let Some(only) = &only {
+        ensure!(!only.is_empty(), "--only needs at least one spot id");
+        for id in only {
+            ensure!(file["spots"].as_array().is_some_and(|spots| spots.iter().any(|spot| spot["id"].as_str() == Some(id))), "unknown spot id in --only: {id}");
+        }
+    }
     let size = file["size"].as_str().unwrap_or("1920x1080").to_string();
     let (w, h) = size.split_once('x').context("size WxH")?;
     let (w, h): (u32, u32) = (w.parse()?, h.parse()?);
