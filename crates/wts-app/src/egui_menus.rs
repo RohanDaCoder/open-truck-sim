@@ -17,6 +17,16 @@ use super::job_menu::Menu;
 pub struct Hook {
     ui: Ui,
     market_sent: bool,
+    /// CPU time of `Ui::frame` (egui pass, tessellation, overlay adds): frames, total and worst, microseconds; frames with a screen open.
+    cost: (u64, f64, f64),
+    idle: (u64, f64),
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let (n, sum, worst) = self.cost;
+        println!("egui menus: {n} frames with a screen open, UI CPU mean {:.0} us, worst {worst:.0} us; {} frames with none open, mean {:.2} us", sum / n.max(1) as f64, self.idle.0, self.idle.1 / self.idle.0.max(1) as f64);
+    }
 }
 
 /// `--ui [--ui-show SCREEN]`: none without `--ui`.
@@ -36,7 +46,7 @@ pub fn take(args: &mut Vec<String>, bindings: &Bindings) -> Option<Hook> {
         Some(other) => eprintln!("ots play: --ui-show {other}: debug, menu, settings, graphics, sound, controls, units or market"),
         None => {}
     }
-    Some(Hook { ui, market_sent: false })
+    Some(Hook { ui, market_sent: false, cost: (0, 0.0, 0.0), idle: (0, 0.0) })
 }
 
 impl Hook {
@@ -72,7 +82,16 @@ impl Hook {
             self.market_sent = true;
         }
         let info = DebugInfo { frame_ms: dt * 1e3, gpu_ms, overlay_quads: overlay.quad_count(), overlay_dropped: overlay.dropped };
-        self.ui.frame(overlay, r, window, dt, &info)
+        let t = std::time::Instant::now();
+        let open = self.ui.visible();
+        let res = self.ui.frame(overlay, r, window, dt, &info);
+        let us = t.elapsed().as_secs_f64() * 1e6;
+        if open {
+            self.cost = (self.cost.0 + 1, self.cost.1 + us, self.cost.2.max(us));
+        } else {
+            self.idle = (self.idle.0 + 1, self.idle.1 + us);
+        }
+        res
     }
 
     /// What the menus asked for. Returns true to quit.
