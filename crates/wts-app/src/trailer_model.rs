@@ -374,7 +374,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     }
     drop(material);
 
-    let Finished { materials, textures: texture_count, .. } = mats.finish(vfs, jobs, &mut notes);
+    let Finished { materials, textures: texture_count, effects, .. } = mats.finish(vfs, jobs, &mut notes);
 
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
@@ -407,6 +407,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         paint.z,
         t0.elapsed().as_secs_f64(),
     );
+    println!("trailer model: material effects: {}", effects.iter().map(|(e, n)| format!("{e} x{n}")).collect::<Vec<_>>().join(", "));
     for n in &notes {
         println!("trailer model: {n}");
     }
