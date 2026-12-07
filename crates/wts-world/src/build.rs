@@ -622,11 +622,11 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
+pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part)).collect();
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
     // One copy is as long as the pieces shown (the model box can be longer).
     let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
     for p in shown.iter().flat_map(|p| &p.positions) {
@@ -671,11 +671,11 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
 /// [`bend_template`] as a recipe: the same copies of the same pieces, kept as
 /// segments in `out.bent` instead of as vertices.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: StandIn<'_>, memo: &PieceMemo, out: &mut Built) {
+pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, memo: &PieceMemo, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part)).collect();
+    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
     let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
     for p in shown.iter().flat_map(|i| &template.pieces[*i].positions) {
         z_lo = z_lo.min(p[2]);
@@ -1295,6 +1295,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
+            // Parts the road look adds to its template on top of the variant's own (`add_parts_right[]`,
+            // `add_parts_left[]` in `def/world/road_look*.sii`): the rumble strips `rmbl` of `us_tmpl12`,
+            // reflectors. Collision parts are never drawn.
+            let add = ["add_parts_right", "add_parts_left"].map(|k| look.all(k).map(|p| wts_formats::token(p.trim())).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect::<Vec<u64>>());
             let mut half = [0.0f32; 2];
             // Inner edges of the two carriageways, for the ground between them (standin.rs).
             let mut inner = [f32::MAX; 2];
@@ -1303,15 +1307,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let is = |m: &str| is_stand_in(vfs, m);
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
             if let Some(t) = right {
-                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), memo, &mut out);
+                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), &mut side_terrain);
+                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), memo, &mut out);
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
             }
             if let Some(t) = left {
-                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), memo, &mut out);
+                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), &mut side_terrain);
+                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), memo, &mut out);
                 inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);

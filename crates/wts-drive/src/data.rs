@@ -408,7 +408,14 @@ impl TruckSpec {
         }
         // The wheels of this chassis are the ones in parts its variant shows
         // (front and rear wheels can carry different suffixes).
-        let shown: Vec<(bool, u32, [f32; 3], bool)> = sets.values().flatten().filter(|w| w.3).copied().collect();
+        let mut shown: Vec<(bool, u32, [f32; 3], bool)> = Vec::new();
+        for w in sets.values().flatten().filter(|w| w.3) {
+            // A shown part can carry one wheel under two suffixes (Peterbilt 389 `ch_bc`:
+            // `wheel_r_0_0` and `wheel_r_0_2` at one place): the lowest suffix stays.
+            if !shown.iter().any(|s| s.0 == w.0 && s.1 == w.1) {
+                shown.push(*w);
+            }
+        }
         let chosen = if shown.len() == kerb.len() * 2 {
             shown
         } else {
