@@ -99,7 +99,7 @@ pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fuel {
     pub defs: FuelDefs,
-    fraction: f32,
+    pub(crate) fraction: f32,
     pending: f32,
     /// Smoothed instant rate, liters per real second (spec 1.6).
     pub smoothed_lps: f32,

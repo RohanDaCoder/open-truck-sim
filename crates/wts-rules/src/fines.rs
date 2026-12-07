@@ -73,6 +73,16 @@ pub fn speeding_threshold(limit_mps: f32) -> f32 {
 /// How long a crashed-into vehicle stays on the list.
 const CRASH_MEMORY_S: f32 = 9.0;
 
+/// A map trigger's `speed` check (spec 2.4, speed cameras): one number is an exact match, two are an
+/// interval, in m/s. The camera's threshold is its trigger's own numbers.
+pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
+    match values {
+        [v] => speed_mps == *v,
+        [lo, hi] => speed_mps >= *lo && speed_mps <= *hi,
+        _ => false,
+    }
+}
+
 /// Offence state: a timer per offence, report holds, the police cooldown, the crash list and the draw.
 #[derive(Clone, Debug)]
 pub struct Offences {
@@ -328,5 +338,13 @@ mod tests {
         assert!(!o.crash(c(2, 20.0, 1.0, 10.0), 3.0), "it drove into us");
         assert!(o.crash(c(3, 5.0, 8.0, 2.0), 8.0), "we drove into it");
         assert!(!o.crash(c(4, 0.0, 0.5, 0.0), 0.5), "truck under 1 m/s");
+    }
+
+    #[test]
+    fn a_camera_triggers_inside_its_own_interval() {
+        assert!(trigger_speed_check(&[30.0, 200.0], 31.0));
+        assert!(!trigger_speed_check(&[30.0, 200.0], 29.0));
+        assert!(trigger_speed_check(&[0.0], 0.0));
+        assert!(!trigger_speed_check(&[], 31.0));
     }
 }
