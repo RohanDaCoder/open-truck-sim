@@ -59,6 +59,9 @@ enum Place {
     Locator(String),
     /// Every wheel.
     Wheels,
+    /// On the body's loading area of this number (its `larea_s_<n>` and `larea_e_<n>` locators),
+    /// this many metres along it from its start, in the middle of its width.
+    Area(usize, f32),
 }
 
 struct Part {
@@ -95,6 +98,60 @@ pub(super) struct TrailerDraw {
     spin: [f32; MAX_WHEELS],
     /// How far behind the truck's origin the trailer's tail is, metres.
     pub reach: f32,
+}
+
+/// The cargo the next trailer loaded carries on its deck: the cargo's name in `/def/cargo` and how
+/// many units of it. The job sets it before the trailer is loaded.
+pub(super) static CARGO: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// The cargo's models on the body's loading areas. From the game's files: the body states
+/// `cargo_areas[]` (width, length) and its model has their corners as `larea_s_<n>` and
+/// `larea_e_<n>`; `/def/vehicle/cargo/<name>/` has `cargo_model_match` units with the model's
+/// `dimensions` and the `accessory_cargo_data` file of the model. How many are put where is ours:
+/// as many as the job counts and fit end to end, the first area first, each row in the middle of
+/// its area.
+fn cargo_parts(vfs: &Vfs, body: &Unit, name: &str, count: u32) -> Result<Vec<Part>> {
+    let areas: Vec<(f32, f32)> = body
+        .all("cargo_areas")
+        .filter_map(|t| {
+            let mut it = t.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
+            Some((it.next()?.ok()?, it.next()?.ok()?))
+        })
+        .collect();
+    if areas.is_empty() {
+        bail!("the body states no cargo_areas");
+    }
+    let dir = format!("def/vehicle/cargo/{name}");
+    let (mut files, _) = vfs.list(&dir);
+    files.sort();
+    for f in files {
+        let path = format!("{dir}/{f}");
+        let Some(m) = units(vfs, &path).into_iter().find(|u| u.kind == "cargo_model_match") else { continue };
+        let Some(dim) = m.get("dimensions").and_then(triple) else { continue };
+        let Some(data) = m.all("data_path").next().map(|d| d.trim().trim_matches('"').trim_start_matches('/').to_string()) else { continue };
+        let Some(acc) = units(vfs, &data).into_iter().find(|u| u.kind == "accessory_cargo_data") else { continue };
+        let Some(pmd) = text(&acc, "model") else { continue };
+        let mut out = Vec::new();
+        let mut left = count.max(1);
+        for (i, &(width, len)) in areas.iter().enumerate() {
+            if dim.x > width + 0.05 || dim.z < 0.1 {
+                continue;
+            }
+            let n = (((len + 0.01) / dim.z).floor() as u32).min(left);
+            let first = (len - n as f32 * dim.z) * 0.5;
+            for k in 0..n {
+                out.push(Part { source: path.clone(), pmd: pmd.clone(), variant: word(&acc, "variant", "default"), look: word(&acc, "look", "default"), place: Place::Area(i, first + (k as f32 + 0.5) * dim.z), brace: false });
+            }
+            left -= n;
+            if left == 0 {
+                break;
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    bail!("no cargo_model_match in /{dir} fits the body's cargo areas")
 }
 
 fn unit_of(vfs: &Vfs, path: &str, kind: &str) -> Result<Unit> {
@@ -147,6 +204,25 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         match text(&u, "exterior_model") {
             Some(m) => parts.push(Part { source: path.into(), pmd: m, variant: word(&u, "variant", "default"), look: word(&u, "look", "default"), place: Place::Locator(slot), brace: false }),
             None => notes.push(format!("{path}: no exterior_model")),
+        }
+    }
+    // ---- the cargo on the deck
+    if let Some((name, count)) = CARGO.lock().ok().and_then(|g| g.clone()) {
+        match cargo_parts(vfs, &body, &name, count) {
+            Ok(list) => {
+                notes.push(format!("cargo {name}: {} model(s) on the deck from {}", list.len(), list[0].source));
+                parts.extend(list);
+            }
+            Err(e) => notes.push(format!("cargo {name}: not drawn ({e:#})")),
+        }
+    }
+    // ---- the rear plate: the chassis locator whose hookup is `license.plate_rear`, with the truck's
+    // plate quad and a picture of the state's `trailer` plate type (plates.rs)
+    if super::plates::enabled() {
+        let hook = vfs.read(&format!("{}.pmg", chassis_pmd.trim_end_matches(".pmd"))).ok().and_then(|b| wts_formats::locator::hookups(&b).ok()).and_then(|h| h.iter().position(|n| n.as_deref() == Some("license.plate_rear")));
+        match hook.and_then(|i| wts_formats::locator::load(vfs, &chassis_pmd).ok()?.get(i).map(|l| l.name.clone())) {
+            Some(name) => parts.push(Part { source: "plate:trailer".into(), pmd: "vehicle/truck/share/lp_proxy.pmd".into(), variant: "default".into(), look: "default".into(), place: Place::Locator(name), brace: false }),
+            None => notes.push(format!("{chassis_pmd}: no locator with the hookup license.plate_rear; no rear plate")),
         }
     }
     for file in spec.wheel_parts.iter().map(String::as_str) {
@@ -225,12 +301,20 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             }
             let at = match &part.place {
                 Place::Locator(name) => locators.get(name).copied(),
+                Place::Area(i, along) => match (locators.get(&format!("larea_s_{i}")), locators.get(&format!("larea_e_{i}"))) {
+                    (Some(&(s, r)), Some(&(e, _))) => Some((Vec3::new((s.x + e.x) * 0.5, s.y, s.z + along * (e.z - s.z).signum()), r)),
+                    _ => None,
+                },
                 _ => Some((Vec3::ZERO, Quat::IDENTITY)),
             };
-            let Some((pos, rot)) = at else {
+            let Some((mut pos, rot)) = at else {
                 next.push(part);
                 continue;
             };
+            let plate = part.source.starts_with("plate:");
+            if plate {
+                pos += rot * Vec3::new(0.0, 0.0, super::plates::lift()); // off what is behind it, as on the truck
+            }
             for l in &c.locators {
                 let (lp, lr) = frame(l);
                 locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
@@ -243,7 +327,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
                 continue;
             }
             lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: false }); // flares hook
-            placed.push(Placed { mesh, extras: c.extras, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: None });
+            // A plate's material carries its side after a `#`: same file, its own picture (truck_model.rs).
+            let draws = if plate { draws_of(&part.variant, None, &mut |p: &str| material(&format!("{p}#{}", part.source))) } else { draws_of(&part.variant, None, &mut material) };
+            placed.push(Placed { mesh, extras: c.extras, pos, rot, draws, wheel: None, legs: None });
             triangles += c.triangles;
             if part.pmd == chassis_pmd {
                 for (name, down) in [("brace_on", true), ("brace_off", false)] {
@@ -263,6 +349,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     for part in &waiting {
         if let Place::Locator(n) = &part.place {
             notes.push(format!("{}: {} not drawn (no locator '{n}' on the placed models)", part.source, part.pmd));
+        }
+        if let Place::Area(i, _) = &part.place {
+            notes.push(format!("{}: {} not drawn (the body model has no larea_s_{i} and larea_e_{i} locators)", part.source, part.pmd));
         }
     }
     drop(material);
