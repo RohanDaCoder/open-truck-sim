@@ -64,8 +64,11 @@ The lane check now wants 2.5 m clear on the axis (the truck stops for anything 1
 metre off its line) and may pick a lane on the far side of the axis: the rig straightens 3 m left of it and backs in
 straight. A planned 90-degree approach (across the front of the bays, then a reverse arc) was not needed for this row.
 The other 12 rows: 10 deliver as before; seed:job 1:10, 1:34 and 2:10 (Coastline Mining) now stop against something on
-the way to the staging point (-98063.1, 28.2, 9818.1), before any lining up, and do so without this change too: they
-broke with the obstacle landing 933f753.
+the way to the staging point (-98063.1, 28.2, 9818.1), before any lining up, and do so without this change too.
+`just bisect-job 502373e 04ba8ab 10 1` names the merge ac45314 (ground6 into main, after the spot flag word moved this
+row to the place at -98037.2, 27.0, 9790.0). The staging turn there runs onto drive ground at 32.3 m, 5.3 m over the
+yard, in a strip about 2.5 m long at -98062.3..-98064.2, 9818.4..9819.1 (`OTS_SIM_LINE`): above the obstacle band, so
+the yard grid does not see it. A ground defect, for the ground worker.
 
 ## Routes end at the yard's gate (2026-12-07)
 
