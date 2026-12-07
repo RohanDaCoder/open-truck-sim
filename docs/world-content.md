@@ -201,3 +201,8 @@ streak top left, dark trees.
   `traffic_trailer` units in `def/vehicle/ai/train_cars*.sui`, reached only through `traffic_storage_train*.sii`). So the
   map data places no railcar: stock draws them from its traffic spawner on the rail `Trajectory` items (38 near b37),
   which is not world content. Needs the RE answer on how trains are spawned before anything can be built.
+- Implemented 2026-12-07 from the RE spec (`hookup-conditions.md`): a hookup's zone is the set of tags of the Traffic
+  Area items covering its position (node polygon, or `range` around the nodes) plus the `data_context` tags of each
+  area's rule (`def/data_context.sii`); `Hookup` item flag areas still add their tag. The roll stays a stable hash of the
+  hook position (stock's seed is untraced). At `b40` the car park now fills (6 cars and 4 light trucks in the lot; stock
+  shows 7 cars, different mix by chance). Not checked: residential streets (home zone lines) against stock.
