@@ -99,3 +99,27 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         scsc_header: Some(bytes[..DATA_AT].try_into().unwrap()),
     })
 }
+
+/// Wraps inner bytes in `ScsC`. `header` supplies magic, HMAC and IV (from [`Decoded`]); the
+/// HMAC is copied, not recomputed, because its key is not public. Pads the deflate stream
+/// to whole AES blocks with PKCS#7 (matches game-written files).
+pub fn encode_scsc(inner: &[u8], header: &[u8; DATA_AT], level: u32) -> Vec<u8> {
+    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut};
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+    z.write_all(inner).unwrap();
+    let packed = z.finish().unwrap();
+    let iv: [u8; 16] = header[IV_AT..SIZE_AT].try_into().unwrap();
+    let mut buf = packed.clone();
+    let n = packed.len();
+    buf.resize(n + 16 - n % 16, 0);
+    let ct = cbc::Encryptor::<aes::Aes256>::new(&KEY.into(), &iv.into())
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, n)
+        .unwrap()
+        .to_vec();
+    let mut out = Vec::with_capacity(DATA_AT + ct.len());
+    out.extend_from_slice(&header[..SIZE_AT]);
+    out.extend_from_slice(&(inner.len() as u32).to_le_bytes());
+    out.extend_from_slice(&ct);
+    out
+}

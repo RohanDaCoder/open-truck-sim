@@ -9,6 +9,8 @@
 
 pub mod bsii;
 pub mod container;
+pub mod game;
+pub mod profile;
 pub mod text;
 
 pub use container::{decode, Encoding, Error};

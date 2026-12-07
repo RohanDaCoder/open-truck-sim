@@ -19,14 +19,21 @@ pub fn float_text(bits: u32) -> String {
     }
 }
 
-fn quote(s: &str) -> String {
+pub fn quote_str(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
     for c in s.chars() {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            _ => o.push(c),
+            c if c.is_ascii() => o.push(c),
+            // Game-written text escapes every non-ASCII UTF-8 byte as \xNN.
+            c => {
+                let mut b = [0u8; 4];
+                for x in c.encode_utf8(&mut b).bytes() {
+                    let _ = write!(o, "\\x{x:02x}");
+                }
+            }
         }
     }
     o.push('"');
@@ -41,6 +48,10 @@ fn token_text(t: u64) -> String {
 fn tuple(parts: &[u32]) -> String {
     let p: Vec<String> = parts.iter().map(|b| float_text(*b)).collect();
     format!("({})", p.join(", "))
+}
+
+fn quat_text(a: &[u32]) -> String {
+    format!("({}; {}, {}, {})", float_text(a[0]), float_text(a[1]), float_text(a[2]), float_text(a[3]))
 }
 
 fn place_text(p: &[u32]) -> String {
@@ -62,13 +73,13 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
     use Value::*;
     let one = |s: String| vec![s];
     match v {
-        Str(s) => one(quote(s)),
+        Str(s) => one(quote_str(s)),
         Token(t) => one(token_text(*t)),
         F32(b) => one(float_text(*b)),
         V2(a) => one(tuple(a)),
         V3(a) => one(tuple(a)),
         V3i(a) => one(format!("({}, {}, {})", a[0], a[1], a[2])),
-        V4(a) => one(tuple(a)),
+        V4(a) => one(quat_text(a)),
         Place(p) => one(place_text(p)),
         I32(x) => one(x.to_string()),
         U32(x) => one(x.to_string()),
@@ -80,12 +91,12 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
             ordinals.iter().find(|(k, _)| k == o).map(|(_, s)| s.clone()).unwrap_or_else(|| o.to_string()),
         ),
         Id(id) => one(id.to_string()),
-        StrArr(a) => a.iter().map(|s| quote(s)).collect(),
+        StrArr(a) => a.iter().map(|s| quote_str(s)).collect(),
         TokenArr(a) => a.iter().map(|t| token_text(*t)).collect(),
         F32Arr(a) => a.iter().map(|b| float_text(*b)).collect(),
         V3Arr(a) => a.iter().map(|x| tuple(x)).collect(),
         V3iArr(a) => a.iter().map(|x| format!("({}, {}, {})", x[0], x[1], x[2])).collect(),
-        V4Arr(a) => a.iter().map(|x| tuple(x)).collect(),
+        V4Arr(a) => a.iter().map(|x| quat_text(x)).collect(),
         PlaceArr(a) => a.iter().map(|p| place_text(p)).collect(),
         I32Arr(a) => a.iter().map(|x| x.to_string()).collect(),
         U32Arr(a) => a.iter().map(|x| x.to_string()).collect(),
