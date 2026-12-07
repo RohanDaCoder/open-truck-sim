@@ -430,7 +430,7 @@ impl Assets {
             "img" => {
                 let Some(img) = get("src").and_then(|p| self.mat(vfs, o, r, p)) else { return };
                 let dim = |k: &str, stretch: &str| -> Dim {
-                    if get(stretch) == Some("stretch") {
+                    if matches!(get(stretch), Some("stretch" | "stretch_full")) {
                         return Dim::Stretch;
                     }
                     match get(k).and_then(|v| v.parse::<f32>().ok()) {
@@ -507,6 +507,9 @@ impl Assets {
         };
         let (mut line, mut x, mut y, mut started) = (0usize, 0.0f32, 0.0f32, false);
         let (mut shift_x, mut shift_y) = (0.0f32, 0.0f32);
+        // Width already taken on this line: a stretched or negative width fills what is left of it
+        // (stock's three-piece rows only add up to the box this way).
+        let mut used = 0.0f32;
         if !drawing {
             *lines = Lines::default();
         }
@@ -547,6 +550,7 @@ impl Assets {
                     }
                     line += 1;
                     started = false;
+                    used = 0.0;
                     shift_x = 0.0;
                 }
                 Op::Ret => {}
@@ -561,11 +565,15 @@ impl Assets {
                             Piece::Arg(n) => arg(*n),
                         };
                         match o.as_deref_mut() {
-                            None => lines.w[l] += f.width(px, s),
+                            None => {
+                                lines.w[l] += f.width(px, s);
+                                used += f.width(px, s);
+                            }
                             Some(o) => {
                                 // The glyph table is in x units; a different y scale is rare and small.
                                 let ty = y + shift_y + (lines.h[l] - height) * 0.5;
                                 x = f.draw(o, (x + shift_x).round() - shift_x, ty.round(), px, fade(st.color), s);
+                                used += f.width(px, s);
                             }
                         }
                     }
@@ -588,7 +596,8 @@ impl Assets {
                         Dim::Less(v) => room - v * u,
                         Dim::Natural => natural * span.abs() * u,
                     };
-                    let width = size(*w, img.natural[0], uv[2] - uv[0], rect[2]);
+                    let width = size(*w, img.natural[0], uv[2] - uv[0], (rect[2] - used).max(0.0)).max(0.0);
+                    used += width;
                     let height = size(*h, img.natural[1], uv[3] - uv[1], rect[3]);
                     let l = line.min(MAX_LINES - 1);
                     match o.as_deref_mut() {

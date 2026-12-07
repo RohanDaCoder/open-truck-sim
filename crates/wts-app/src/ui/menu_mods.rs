@@ -562,7 +562,9 @@ impl ModManager {
         }
 
         if self.dialog != Dialog::None {
-            o.rect(0.0, 0.0, fit.ox * 2.0 + super::DESIGN_WIDTH * fit.u, fit.oy * 2.0 + DESIGN_HEIGHT * fit.u, [0, 0, 0, 170]);
+            if self.dialog == Dialog::Leave {
+                o.rect(0.0, 0.0, fit.ox * 2.0 + super::DESIGN_WIDTH * fit.u, fit.oy * 2.0 + DESIGN_HEIGHT * fit.u, [0, 0, 0, 170]);
+            }
             let screen = match self.dialog {
                 Dialog::Help => &self.help,
                 Dialog::Details(_) => &self.details,
