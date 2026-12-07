@@ -152,7 +152,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     let Some(obstacles) = OBSTACLES.get() else { return (0, None) };
     let view = obstacles.view(pos);
     // Triangles by kind, relative to the truck; a smaller reach when there are too many.
-    let mut tris: [Vec<[Vec3; 3]>; 3] = Default::default();
+    let mut tris: [Vec<[Vec3; 3]>; 4] = Default::default();
     for reach in [REACH, 50.0, 30.0, 18.0] {
         tris.iter_mut().for_each(Vec::clear);
         for s in view.sectors() {
@@ -165,7 +165,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
         }
     }
     let edges: usize = tris.iter().map(|t| 3 * t.len()).sum();
-    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0]];
+    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0], [1.0, 0.2, 0.8]];
     let (mut meshes, mut materials) = (Vec::new(), Vec::new());
     for (kind, list) in tris.iter().enumerate() {
         if list.is_empty() {
@@ -193,7 +193,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
                 }
             }
         }
-        let name = ["real", "visible", "bent"][kind];
+        let name = ["real", "visible", "bent", "coll"][kind];
         materials.push(SharedMaterial { key: path_hash(&format!("/play/collide/{name}")), flags: 0, tint: tints[kind], texture: None, hidden: false, shading: Default::default() });
         meshes.push(SharedMesh { key: path_hash(&format!("/play/collide/{serial}/{name}")), data: Arc::new(cook_mesh(&[MeshInput { material: 0, part: 0, positions: &pos, normals: &nrm, uvs: &uvs, indices: &idx }])) });
     }
@@ -220,6 +220,9 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
         let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
         let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
         sec.query(lo, hi, &mut |_, tri| {
+            if is_floor(&tri) {
+                return;
+            }
             let mut tlo = [f32::MAX; 2];
             let mut thi = [f32::MIN; 2];
             for v in tri {
@@ -314,6 +317,9 @@ pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_
         let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
         let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
         sec.query(lo, hi, &mut |_, tri| {
+            if is_floor(&tri) {
+                return;
+            }
             let (a, b, c) = (tri[0], tri[1], tri[2]);
             let m = ((f64::from((b - a).length().max((c - a).length())) / (step_m * 0.5)).ceil() as usize).clamp(1, 256);
             for i in 0..=m {
@@ -329,4 +335,12 @@ pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_
         });
     }
     Some(wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked))
+}
+
+/// A triangle facing up more than 45 degrees: ground a truck drives on. The game's `coll` parts
+/// hold the drive surface of a prefab as well as its walls (spec item-collision-and-curves 9.2);
+/// the yard grids want what blocks a truck, and the ground's own steps come from `ground_steps`.
+pub fn is_floor(tri: &[Vec3; 3]) -> bool {
+    let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+    n.y.abs() > 0.7 * n.length()
 }
