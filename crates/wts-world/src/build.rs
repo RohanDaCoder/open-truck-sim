@@ -556,15 +556,23 @@ impl<'a> StandIn<'a> {
 /// A one-layer effect also scales its colour by the vertex colour; that is left
 /// out here: it costs 24 bytes a vertex on every fence and rail.
 pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
-    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    layer_streams(vfs, mat) != 0
+}
+
+/// What a material reads besides UV set 0: 0 nothing, 1 the vertex colour and UV set 1
+/// (every layered effect), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
+/// renderer's `draw.frag` reads set 2 nowhere else).
+pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u8>>> = std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
     if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
         return *v;
     }
     let path = mat.split('#').next().unwrap_or(mat);
-    let v = wts_formats::material::Material::load(vfs, path).is_ok_and(|m| {
+    let v = wts_formats::material::Material::load(vfs, path).map_or(0, |m| {
         let e = m.effect.as_str();
-        !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k))
+        let layered = !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k));
+        u8::from(layered) + u8::from(layered && e.contains(".iamod."))
     });
     memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
     v
@@ -952,7 +960,8 @@ pub(crate) fn tinted<'a>(mat: &'a str, part: u64, tints: &[(String, [u8; 3])]) -
         (Some(tail), None) => name.ends_with(tail),
         (None, Some(head)) => name.starts_with(head),
         (Some(_), Some(_)) => name.contains(p.trim_matches('*')),
-        (None, None) => name == *p,
+        // `mat:<material path>`: this material on any part (the body paint of a parked vehicle, `content.rs`).
+        (None, None) => p.strip_prefix("mat:").map_or(name == *p, |m| m == mat),
     });
     match hit {
         Some((_, [r, g, b])) if [*r, *g, *b] != [255; 3] => format!("{mat}#{r:02x}{g:02x}{b:02x}").into(),
@@ -1187,6 +1196,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wants.extend(it.wants);
         missing.extend(it.missing);
         stats.drawn = it.counts;
+        // Parked vehicles and models at hookups (see content.rs).
+        wants.extend(crate::content::collect(vfs, map, region, &wants, sizes).wants);
         it.builds
     };
     clock.mark(&mut stage_ms, "items");
@@ -1403,7 +1414,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Vertex colour and UV sets 1 and 2 stay only with materials that draw a second layer from them.
     let mut plain: Vec<Built> = Vec::new();
     for b in &mut builds {
-        if let Some(bent) = b.bent.split_plain(&|m| is_layered(vfs, m), memo) {
+        if let Some(bent) = b.bent.split_plain(&|m| layer_streams(vfs, m), memo) {
             plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
         }
     }

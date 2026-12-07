@@ -41,6 +41,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
 mod compare;
+mod controls;
 mod daynight;
 mod fly;
 mod gputimes;
@@ -344,6 +345,32 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("  x{n:<5} {p}");
             }
         }
+        "route" => {
+            // Poses along the lane route between two places, one every STEP metres, as entries
+            // of a parity spots file (docs/slice-defects.md): `route X1 Z1 X2 Z2 STEP PREFIX`.
+            let v: Vec<f64> = args.iter().take(5).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("route X1 Z1 X2 Z2 STEP PREFIX")?;
+            let [x1, z1, x2, z2, step] = v[..] else { bail!("route X1 Z1 X2 Z2 STEP PREFIX") };
+            let prefix = args.get(5).map_or("r", String::as_str);
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game)?).context("lane graph cache (run ots play once)")?;
+            let hit = |x: f64, z: f64| graph.nearest([x, 0.0, z], 0.0).context("no lane near the place");
+            let (from, to) = (hit(x1, z1)?, graph.nearest_with([x2, 0.0, z2], 0.0, wts_nav::eflag::FROM_MAIN).map_or_else(|| hit(x2, z2), Ok)?);
+            let mut path = Vec::new();
+            let info = graph.route(from, to, &mut wts_nav::query::RouteScratch::default(), &mut path).context("no route")?;
+            eprintln!("route: {} lanes, {info:?}", path.len());
+            let pts: Vec<[f64; 3]> = path.iter().flat_map(|&e| (0..graph.local_points(wts_nav::link::edge(e)).len()).map(move |i| (wts_nav::link::edge(e), i))).map(|(e, i)| graph.point(e, i)).collect();
+            let (mut run, mut next, mut n) = (0.0, 0.0, 0);
+            for w in pts.windows(2) {
+                let d = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+                let len = d[0].hypot(d[1]);
+                // A lane change joins two lanes with a sideways jump: no pose on it.
+                if len > 1e-3 && len < 30.0 && run + len >= next {
+                    println!("    {{ \"id\": \"{prefix}{n:02}\", \"kind\": \"{:.0} m along\", \"place\": \"{prefix} route\", \"pos\": [{:.1}, {:.1}, {:.1}], \"forward\": [{:.3}, {:.3}] }},", next, w[0][0], w[0][1], w[0][2], d[0] / len, d[1] / len);
+                    next += step;
+                    n += 1;
+                }
+                run += len;
+            }
+        }
         "near" => {
             let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("near X Z R")?;
             let [x, z, r] = v[..] else { bail!("near X Z R") };
@@ -466,11 +493,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
+                    ItemData::FarModel(f) => {
+                        println!("FarModel at {:.1} {:.1} {:.1} flags {:#x} half size {:.0} x {:.0}, {} models, {} nodes, {} child items", p[0], p[1], p[2], item.header.flags, f.half_size[0], f.half_size[1], f.models.len(), f.node_uids.len(), f.child_uids.len());
+                        for (i, e) in f.models.iter().enumerate() {
+                            let at = f.node_uids.get(i + usize::from(f.node_uids.len() > f.models.len())).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                            let desc = defs.far_models.get(&e.model.to_string()).and_then(|u| u.get("model_desc")).unwrap_or("?").to_string();
+                            println!("  {} [{desc}] at {:.1} {:.1} {:.1} scale {:.2} {:.2} {:.2}", e.model, at[0], at[1], at[2], e.scale.x, e.scale.y, e.scale.z);
+                        }
+                    }
                     // Kinds the world build does not place yet (docs/parity-defects.md row 11).
                     ItemData::Hookup(h) => println!("Hookup {:?} at {:.1} {:.1} {:.1} flags {:#x}", h.name.to_string_lossy(), p[0], p[1], p[2], item.header.flags),
                     ItemData::Mover(m) => println!("Mover model {} look {} variant {} count {} speed {} nodes {} at {:.1} {:.1} {:.1} flags {:#x}", m.model, m.look, m.variant, m.count, m.speed, m.node_uids.len(), p[0], p[1], p[2], item.header.flags),
                     ItemData::AnimatedModel(a) => println!("AnimatedModel {} at {:.1} {:.1} {:.1} flags {:#x}", a.model, p[0], p[1], p[2], item.header.flags),
-                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
+                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}{}", other.name(), p[0], p[1], p[2], item.header.flags, wts_world::content::describe(other)),
                 }
             }
             println!("{counts:?}");

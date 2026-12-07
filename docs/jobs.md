@@ -214,3 +214,131 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
     at its gate (-95881, 13390).
 - What blocks a second-yard delivery is the yard driving, not the route: the Leave and Back legs
   steer a fixed pattern and do not see obstacles, which the collision world now stops.
+
+## The list on screen (2026-12-06)
+
+`ots play` without `--job` and without `--trailer` (American map) starts with no trailer at the
+Barstow start place. Code: `crates/wts-app/src/job_menu.rs`; `play.rs` holds nine hooks marked
+`job menu hook`.
+
+- **J** opens the list of Barstow's offers: cargo, from, to, distance, pay, the numbers
+  `ots jobs` prints. The selected offer's weight, trailer, estimated time and rate stand in a
+  column on the right. Up, Down, PageUp, PageDown move; Enter takes the offer; Esc or J closes.
+  The offers are read on a thread of their own at the first J ("Reading the offers ..." until
+  they are in).
+- **Taking an offer** loads its trailer's model on a thread. The trailer is put uncoupled in the
+  pick-up place once the truck is within 400 m and the ground there is solid. The route advisor
+  and both maps show the way to the yard (it ends where `offers::arrive` puts a truck bound for
+  that yard).
+- **The prompt** at the bottom of the window names the next step: drive to the trailer (with the
+  distance), back under it and couple (H), drive to the destination, back the trailer into the
+  unloading place, uncouple (H).
+- **Delivered**: a panel with the cargo, the destination, the distance driven and the pay. It
+  takes down the "Parked: uncouple the trailer" notice. J opens the list again; the next offer's
+  trailer replaces the delivered one.
+- A frame of the menu allocates nothing: each row's numbers are formatted once when the offers
+  arrive, the prompt goes into a fixed buffer.
+
+What is shown follows the stock game's job screen (a table of offers and a detail column). It is
+drawn with the dashboard's overlay and system font, not with the game's UI files.
+
+`ots play --menu-script N [--seed S]` plays the flow without a person. It sends J, Down, Enter and
+H through the same key queue the window's events use, takes offer N, drives it with the scripted
+job driver and opens the list again. It ends with PLAY PASS only when the list is open again
+after the delivery. One step is not driven: from the start to the pick-up yard the truck is put
+6 m in front of the waiting trailer; from there it backs under and couples.
+
+Checked 2026-12-06 (`--spot barstow --menu-script 9 --seed 1 --hidden --mute`, shared GPU): list
+up with 52 offers, offer 9 taken (Bitumen to American Lines, dropdeck), coupled with the fifth
+wheel 0.12 m from the kingpin, delivered after 1.3 mi, list open again, PLAY PASS in 285 s.
+
+Not done, or wrong:
+- Cargo names are the game's tokens made readable ("Jcb Bhl4cx", "Mixtank"), not the localized
+  names the stock screen shows. Trailer names likewise ("Dropdeck, single 48 3").
+- The list is not the stock screen's layout pixel for pixel: no company logos, no map, no
+  filters, no sorting; offers stand in the order `ots jobs` prints them.
+- A delivered offer stays in the list and pays again; money is not kept.
+- Only Barstow's offers, wherever the truck is.
+- No person has driven the leg from the start to the pick-up yard or the whole job by hand.
+- The lamps of a trailer that came from the list have no flares at night (the flare set is made
+  at start-up).
+- Swapping the trailer takes the truck's chunk out of the renderer and adds it again with the
+  trailer. Its cost was not timed apart from the run (the coordinator owns timing runs).
+- The arrow keys also reach the driving input while the list is up.
+
+## Pass 4 (2026-12-06): why the yard jobs stop
+
+Each failing Barstow job was run without a window (`sim_jobs_env` in `wts-app/src/freight_yard.rs`,
+about 8 s a job) and, where it stopped, the obstacle triangles around the truck and trailer were
+printed in each body's own frame (`OTS_SIM_TOUCH=1`). One window run of job 45 seed 34 gave the same
+stops to 0.2 m as the windowless run.
+
+### Causes outside the driver (world build, not changed here)
+
+1. **Straight fences and walls are built bent.** A curve item's flag bit 21 (`0x200000`) marks an item
+   that runs straight from node to node whatever way the nodes face. Evidence from the map files alone:
+   in 16 sectors, of 29,776 two-node curve items over 5 m, the stored length fits only the straight
+   distance for 1,326 and only our bend for 2,819; bit 21 is set on all 1,326 and on none of the 2,819
+   (test `curve_lengths`). `wts-world/src/items.rs` reads no item flags and bends every item through
+   its nodes' rotations. Where a fence ends on a node that faces along the next fence, the build hooks
+   it sideways:
+   - the brick wall `0i02y` from -96187.7, 12139.0 to -96254.7, 12116.4 (stored length 70.7 m, the
+     straight distance) hooks 7 m north across the eastbound lane at -96247, 12109. Jobs 1 and 2 stop
+     there: the truck climbs the wall's top (23.8 m, the road is at 21.9 m);
+   - the construction fence at Eddy's exit ends in the lane's right-hand bend at -96663, 11879. Job 33
+     stops there 11 m after joining its first lane.
+   A patch that runs flagged items straight is in `run/yards/items-straight-curves.patch` (not
+   committed: the file has another owner; it needs `BUILDER_VERSION` raised). With it, in a cache of
+   its own, jobs 1 and 2 pass the junction and reach Bitumen, and job 33 leaves Eddy's.
+2. **A grass strip lies over the eastbound lane at the same junction.** The curve item `86a`
+   (`us_grass_stripe_02_curve`, centre `5m_lowpoly`, item flags `0x400004`) from -96254.7, 23.6,
+   12116.6 to -96187.8, 23.6, 12139.2 belongs on the raised lot south of the wall. Our build lays its
+   5 m width to the north, 1.8 m above the road, over the lane at -96250, 12111. With the patch above
+   job 33 still hits it at 29 mph, is thrown off the lane and stops at -96204.7, 12124.3. Whether item
+   flag bit 2 mirrors the model is a guess; no check was made.
+
+### Fixed in the driver: leaving a pick-up place
+
+The first lane of a route can start through a gate at a right angle to the pick-up place, round the
+end of the fence the trailer stands along (SellGoods: fence end 7 m east of the lane, the trailer 3 m
+from the fence; Elegrid the same with a sign beside the gate). Steering straight at the lane took the
+truck or the trailer through the fence. Now, the first time the scripted run leaves, it samples the
+obstacles within 50 m in half-metre cells (`collide_view::yard_grid_fine`: a cell is marked where a
+triangle passes, not everywhere under its box, so a slanted fence stays thin). When the straight line
+from the truck's nose or the trailer's tail to the lane is not clear by 2 m, the truck first goes to
+a point on the lane's axis before its start (8, 12, 16, 20, 25 or 30 m before; the nearest with a
+clear line from the truck and on to the lane; then the same with 1.5 m), and turns up the axis 6 m
+from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text.
+
+| job | before | now |
+| --- | --- | --- |
+| 45 seed 34 (SellGoods) | stood at -95656.5, 13141.5, 36 m from the pick-up | on its first lane after 51 m with no contact, at Bitumen after 442 m |
+| 37 (Elegrid) | stood at -95881.0, 13390.7, 8 m from the pick-up | on its first lane after 48 m with no contact, at Coastline Mining after 6589 m |
+| 9 seed 1 | delivered | delivered (1.30 mi in 4 min 17 s, 0.14 m beside the axis) |
+
+### Still failing: backing in at the far yard
+
+No job to Bitumen or Coastline Mining is delivered; all stop in the backing leg (`wts-freight/src/yard.rs`).
+- Bitumen, place at -95856.0, 13106.3: a fence crosses the place's axis 11 m in front of it and another
+  stands 18 m behind it, so a 21 m truck and trailer has no straight run onto the axis from either
+  side. The driver stages, stalls forward four times and ends with the tail 22 m beside the axis.
+  Whether those fences are bent ones from cause 1 was not checked.
+- Coastline Mining, place at -98037.2, 9790.0: the lot in front of the place is open, but the approach
+  turn runs the truck into a fence line 15 to 20 m north-west of it four times (stops at -98052, 9771).
+
+### Window runs of this pass (binary with the straight-curve patch, cache of its own)
+
+| run | result |
+| --- | --- |
+| job 45 seed 34 | PLAY FAIL: at Bitumen after 442 m (80 s), stood at -95900.5, 13117.3 in the backing leg |
+| job 37 at 45 mph | no result line: at Coastline Mining after 6589 m (450 s), three forward stalls in the backing leg, stopped by the 560 s limit at -98045.4, 9780.7 |
+| ETS2 Prague `--trailer` | PLAY PASS: coupled, largest yaw 19.1 degrees, kingpin gap 0.000 m, uncoupled for 171 frames and coupled again. The earlier failure did not come back; no cause was found for it |
+
+Defects in the pictures, by position:
+- job 45 start (`job-start.png`): the dropdeck is empty (centre); a flat blue strip lies on the sand right of the fence (right third, mid height); no plate on the trailer's rear.
+- job 37 start: the dropdeck is empty (centre); no plate on the trailer's rear.
+- Prague chase: a flat blue shape lies on the grass right of the traffic lights (right edge, mid height); the trees along the road are bare trunks (centre top); the traffic lights are dark; the key help box covers the top left.
+
+Not done in this pass: cargo on the dropdeck, rear plates, and the "Parked: uncouple the trailer (H)"
+notice that stays up after delivery. The notice is a timed queue in `wts-app/src/hud.rs`; it needs a
+call that drops the showing notice when "Delivery complete" is queued, and that file was not mine.

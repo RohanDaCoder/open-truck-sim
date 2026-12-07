@@ -17,7 +17,7 @@ use wts_stream::SectorId;
 use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Flat {
     pub vertices: Vec<u8>,
     pub indices: Vec<u32>,
@@ -291,8 +291,6 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         meshlet: u32,
         mv: u32,
         mt: u32,
-        /// Vertices of the mesh when its extras follow them in the vertex array, else 0.
-        extras: u32,
     }
     let mut bases = Vec::with_capacity(meshes.len());
     for m in meshes {
@@ -302,11 +300,11 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             meshlet: (f.meshlets.len() / 48) as u32,
             mv: f.meshlet_vertices.len() as u32,
             mt: f.meshlet_triangles.len() as u32,
-            extras: if !m.vertices.is_empty() && m.extras.len() == m.vertices.len() { m.vertices.len() as u32 } else { 0 },
         });
         f.vertices.extend_from_slice(bytemuck::cast_slice(&m.vertices));
-        // The extras (colour, UV sets 1 and 2) of vertex i sit `vertices.len()` elements after it.
-        if m.extras.len() == m.vertices.len() {
+        // The extras (colour, UV sets 1 and 2) follow the vertices: one row per vertex, or packed
+        // per submesh (`shared::extras_bits` gives each draw its place).
+        if crate::shared::extras_rows(m) != 0 {
             f.vertices.extend_from_slice(bytemuck::cast_slice(&m.extras));
         }
         f.indices.extend_from_slice(&m.indices);
@@ -345,7 +343,7 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         let s = &meshes[d.mesh as usize].submeshes[d.submesh as usize];
         let mut item = DrawItem {
             a: [d.instance, d.material, base.vertex + s.vertex_base, base.index],
-            b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1) | base.extras << 3],
+            b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1) | crate::shared::extras_bits(&meshes[d.mesh as usize], d.submesh as usize)],
             sphere: [s.center[0], s.center[1], s.center[2], s.radius],
             ..Default::default()
         };
