@@ -133,7 +133,7 @@ pub fn jobs(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let (out, into) = (side(wts_nav::eflag::TO_MAIN), side(wts_nav::eflag::FROM_MAIN));
                 println!(
                     "  place {} (flags {:#x}) at {:.1}, {:.1}, {:.1} facing {:.2}, {:.2}; nearest lane of the network {:.1} m, lane out {:.1} m at {:.1}, {:.1}, lane in {:.1} m at {:.1}, {:.1}",
-                    wts_formats::ppd::spawn_kind_name(u32::from(p.kind())),
+                    p.name(),
                     p.flags,
                     p.position[0],
                     p.position[1],

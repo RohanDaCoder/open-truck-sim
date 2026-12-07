@@ -33,8 +33,15 @@ the last 10 m, left 9 and 11 of the 14 rows at 3.6 to 3.9 degrees. The land gate
 Rerun on main 13f492d (after the landing; main had new truck, collision and drive-ground changes): the same 8
 deliver and the same 5 fail on heading, but hms_con_svc 2:27, which delivered on 14c9282 (1.1 m beside, 3.1 degrees on
 the pre-merge build), now folds twice in its back leg and stops against something at -104588.6, 9.9, 5998.7 with the
-trailer 34 m out and 47 degrees off. Not the parking rule; first bad commit not looked for (`just bisect-job 14c9282
-13f492d 27 2`).
+trailer 34 m out and 47 degrees off. Not the parking rule: the first bad commit is 71917e4 (pull-away gear by time to
+1500 rpm, `wts-drive/src/truck.rs`, branch `claude/ots-drivematch`), found by `just bisect-job` with 1500 s a run (the
+recipe's 570 s is too short for this row: it reaches the yard at 782 s).
+
+The flag word is now read by the spec (`Spot::difficulty`, `is_load`, `is_unload`, `length_m`; `docs/jobs.md`). Routes
+still lead to the medium places, the only ones read as unloading places before; the same 14 rows end exactly as
+above. Pick-ups still start on the first easy unloading place: a rig put on a load point stands 0.5 to 1.4 m deep in
+something and cannot leave (rows 1:1, 1:3, 2:2, 34:45), so where a load point's node lies on a waiting trailer is an open
+question. Job 3 seed 35 and 3:36 traded numbers; re_train is now 3:36.
 
 ## Routes end at the yard's gate (2026-12-07)
 
