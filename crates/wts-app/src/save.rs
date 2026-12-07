@@ -151,6 +151,7 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
     if let Some(t) = &state.trailer {
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
     }
+    game.set_money(crate::ui::status::balance()).map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
         let saved_min = game.game_time().map_err(err)?;
@@ -343,6 +344,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         s.game_time_min % 1440,
         s.job.as_ref().map_or("none".into(), |j| format!("{} {} -> {}", j.cargo, j.source_company, j.target_company))
     );
+    crate::ui::status::set_balance(s.money); // the HUD money row starts from the save's bank
     Ok(SaveState {
         version: SAVE_VERSION,
         map: profile.map,

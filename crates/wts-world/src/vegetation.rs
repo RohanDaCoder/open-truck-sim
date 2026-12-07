@@ -675,25 +675,52 @@ pub(crate) fn road_half(defs: &WorldDefs, r: &Road, reach: &mut dyn FnMut(&str, 
     (half[0].max(half[1]) > 0.5).then(|| half.map(f64::from))
 }
 
+/// Where the ground grid of a road's two sides starts, metres from the centre line, right then left: the
+/// templates' own surface edge (decal strips left out) plus the width of that side's road edge model
+/// (spec terrain-edges 1; the same numbers as the ground build in build.rs). Looks without template
+/// models keep [`road_half`].
+fn road_start(vfs: &Vfs, defs: &WorldDefs, r: &Road, length: f64, templates: &mut HashMap<String, Option<Model>>, edges: &mut Option<crate::sidewalk::GroundDefs>) -> Option<[f64; 2]> {
+    let look = defs.road_looks.get(&r.road_look.to_string())?;
+    let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    for key in ["template_right", "template_left"] {
+        if let Some(path) = look.get(key) {
+            templates.entry(path.to_string()).or_insert_with(|| Model::load(vfs, path).ok());
+        }
+    }
+    let find = |key: &str| look.get(key).and_then(|p| templates.get(p)).and_then(Option::as_ref);
+    let (right, left) = (find("template_right"), find("template_left"));
+    let (mut half, mut solid) = ([0.0f32; 2], [0.0f32; 2]);
+    let decal = |m: &str| crate::build::is_decal(vfs, m);
+    if let Some(t) = right {
+        let (own, across) = crate::build::template_reach(t, r.right_template_variant.0, offset);
+        half = [half[0].max(own), half[1].max(across)];
+        let (own, across) = crate::build::template_solid_reach(t, r.right_template_look.0, r.right_template_variant.0, offset, &decal);
+        solid = [solid[0].max(own), solid[1].max(across)];
+    }
+    if let Some(t) = left {
+        let (own, across) = crate::build::template_reach(t, r.left_template_variant.0, offset);
+        half = [half[0].max(across), half[1].max(own)];
+        let (own, across) = crate::build::template_solid_reach(t, r.left_template_look.0, r.left_template_variant.0, offset, &decal);
+        solid = [solid[0].max(across), solid[1].max(own)];
+    }
+    if half[0].max(half[1]) <= 0.5 {
+        return None;
+    }
+    let has = [right.is_some(), left.is_some()];
+    let tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
+    let ground = edges.get_or_insert_with(|| crate::sidewalk::GroundDefs::load(vfs));
+    let long = usize::from(length >= 10.0);
+    let w = tok.map(|t| if t.0 == 0 { 0.0 } else { crate::build::edge_width_pair(vfs, &ground.edges, &t.to_string()).map_or(0.0, |p| p[long]) });
+    Some([0, 1].map(|i| f64::from((if solid[i] > 0.5 { solid[i] } else { half[i] }) + w[i])))
+}
+
 /// [`scatter`] for a region. A circle takes the plants that stand inside it;
 /// a sector takes every plant of the roads and terrain it owns (see
 /// [`Region`]), also those that stand past its edge.
 pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region, cap: usize) -> Vec<Placement> {
     let mut templates: HashMap<String, Option<Model>> = HashMap::new();
-    let mut reach = |path: &str, variant: u64, offset: f32| {
-        let t = templates.entry(path.to_string()).or_insert_with(|| Model::load(vfs, path).ok()).as_ref()?;
-        Some(crate::build::template_reach(t, variant, offset))
-    };
+    let mut edges: Option<crate::sidewalk::GroundDefs> = None;
     wts_trace::zone!("world vegetation");
-    let mut spheres = Vec::new();
-    for item in &map.items {
-        match (&item.data, map.data.get(&item.header.uid)) {
-            (ItemData::Road(_), Some(DataPayload::Road(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
-            (ItemData::Prefab(_), Some(DataPayload::Prefab(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
-            (ItemData::Terrain(t), _) => spheres_of(&t.vegetation_spheres, &mut spheres),
-            _ => {}
-        }
-    }
     let mut cache = HashMap::new();
     let mut dmaps: HashMap<String, Option<DistMap>> = HashMap::new();
     let mut out = Vec::new();
@@ -713,7 +740,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 if !grows(&data.right.vegetation) && !grows(&data.left.vegetation) {
                     continue;
                 }
-                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, road_half(defs, r, &mut reach).unwrap_or([ROAD_HALF_WIDTH; 2]));
+                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [ROAD_HALF_WIDTH; 2]);
                 sides = [
                     (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
                     (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
@@ -729,11 +756,27 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             _ => continue,
         }
         let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
+        let base = match &item.data {
+            ItemData::Road(r) => road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges).unwrap_or(base),
+            _ => base,
+        };
         let reach = sides
             .iter()
             .flat_map(|(_, width, bands, ..)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
             + base[0].max(base[1]);
+        // Spheres: only this item's own list (spec world-content-2 18.4), centres moved to world by the item origin
+        // (taken as node 0's position: the spec does not name the origin; the one item with spheres near b28 fits its bounds).
+        let mut spheres = Vec::new();
+        match (&item.data, map.data.get(&item.header.uid)) {
+            (ItemData::Road(_), Some(DataPayload::Road(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
+            (ItemData::Terrain(t), _) => spheres_of(&t.vegetation_spheres, &mut spheres),
+            _ => {}
+        }
+        let o = node_position(a);
+        for s in &mut spheres {
+            s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
+        }
         let curve = Curve::from_nodes(a, b);
         let near = match area.circle() {
             Some(c) => curve.pts.iter().any(|p| {

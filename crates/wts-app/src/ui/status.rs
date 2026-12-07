@@ -32,6 +32,16 @@ pub fn earned(pay: f64) {
     }
 }
 
+/// Save hook (save.rs): a stock save's bank balance replaces ours on load. Any thread.
+pub fn set_balance(v: i64) {
+    BALANCE.store(v, Ordering::Relaxed);
+}
+
+/// Save hook (save.rs): the balance written back into a stock save.
+pub fn balance() -> i64 {
+    BALANCE.load(Ordering::Relaxed)
+}
+
 /// Writes `v` with its thousands grouped after `sign`: "$12,340".
 pub fn amount<W: std::fmt::Write>(out: &mut W, v: i64, sign: &str) {
     let _ = out.write_str(if v < 0 { "-" } else { "" });
