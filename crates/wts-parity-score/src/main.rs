@@ -153,7 +153,8 @@ fn main() -> Result<()> {
     let (main, head, branch) = (git(&["rev-parse", "--short", "main"])?, git(&["rev-parse", "--short", "HEAD"])?, git(&["branch", "--show-current"])?);
     let mut title = format!("## {stamp}, main {main}");
     if head != main {
-        write!(title, ", branch {branch} at {head}")?;
+        let holds = Command::new("git").args(["merge-base", "--is-ancestor", "main", "HEAD"]).status().is_ok_and(|s| s.success());
+        write!(title, ", branch {branch} at {head} ({})", if holds { "holds that main" } else { "BEHIND that main" })?;
     }
     if let Some(n) = &note {
         write!(title, ": {n}")?;
