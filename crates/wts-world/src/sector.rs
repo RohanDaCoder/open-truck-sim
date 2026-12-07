@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 85;
+pub const BUILDER_VERSION: u32 = 86;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -553,6 +553,7 @@ impl SectorBuilder {
         std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
         let mut salt = Vec::new();
         salt.extend_from_slice(&wts_cook::store::CACHE_VERSION.to_le_bytes());
+        salt.push(u8::from(crate::build::dynamic_gates())); // gates left out of the sectors for `ots play --trains`
         if let Ok(m) = std::fs::metadata(store_index) {
             salt.extend_from_slice(&m.len().to_le_bytes());
             let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());

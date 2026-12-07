@@ -349,6 +349,13 @@ pub(super) struct Job {
     pushing_s: f64,
     backoffs: u8,
     replan_after_back: bool,
+    /// At the delivery place: its grid for ways planned with the trailer, the yard driver's recoveries since the last
+    /// plan, the plans asked for, and seconds to the next range press into drive.
+    back_grid: Option<wts_freight::yard::YardGrid>,
+    recovers: u8,
+    back_plans: u8,
+    shift_wait: f64,
+    shift_presses: u8,
 }
 /// The scripted run's way off a pick-up place: the square of obstacles looked at (half its side) and its cell, metres.
 const LEAVE_GRID_M: f64 = 50.0;
@@ -637,12 +644,37 @@ enum RigStep {
     Off,
 }
 
-/// The way out planned with the trailer: asks for it on a thread when wanted (from the rig `at`, to a pose on
-/// the axis of the lane starting at `a` along `d`, 2 to 40 m before its start, in line, the way on to `a`
-/// clear), then follows it: pure pursuit by the rear axles of the point 4 m on along the planned axles' path,
-/// at walking pace.
+/// Where a way planned with the trailer ends: true for a rig pose (position, heading, tail) there.
+type RigGoal = Box<dyn Fn(&rig_way::Room, rig_way::Pose) -> bool + Send>;
+
+/// Off a pick-up: in line on the axis of the lane starting at `a` along `d`, 2 to 40 m before its start, the
+/// way on to `a` clear; the search heads for the axis 10 m before the start.
+fn lane_goal(a: [f64; 2], (dx, dz): (f64, f64)) -> (RigGoal, [f64; 2]) {
+    let beside = move |q: [f64; 2]| ((q[0] - a[0]) * -dz + (q[1] - a[1]) * dx).abs();
+    let goal = move |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
+        let along = (p[0] - a[0]) * dx + (p[1] - a[1]) * dz;
+        (-40.0..=-2.0).contains(&along) && beside(p) < 1.0 && beside(t) < 1.5 && h[0] * dx + h[1] * dz > 0.95 && room.line(p, a, TURN_CLEAR_M)
+    };
+    (Box::new(goal), [a[0] - dx * 10.0, a[1] - dz * 10.0])
+}
+
+/// At a delivery place `n` facing out along `ax`: in line on its axis heading out, the tail 8 to 60 m out, and the
+/// straight reverse from the tail to 2 m out clear for the trailer (the yard driver backs it from there); the
+/// search heads for the axis 30 m out.
+fn place_goal(n: [f64; 2], ax: [f64; 2]) -> (RigGoal, [f64; 2]) {
+    let beside = move |q: [f64; 2]| ((q[0] - n[0]) * -ax[1] + (q[1] - n[1]) * ax[0]).abs();
+    let goal = move |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
+        let out = (t[0] - n[0]) * ax[0] + (t[1] - n[1]) * ax[1];
+        (8.0..=60.0).contains(&out) && beside(p) < 0.7 && beside(t) < 0.7 && h[0] * ax[0] + h[1] * ax[1] > 0.97 && room.line(t, [n[0] + ax[0] * 2.0, n[1] + ax[1] * 2.0], TRAILER_CLEAR_M)
+    };
+    (Box::new(goal), [n[0] + ax[0] * 30.0, n[1] + ax[1] * 30.0])
+}
+
+/// A way planned with the trailer: asks for it on a thread when wanted (from the rig `at` to where `goal` holds),
+/// then follows it: pure pursuit by the rear axles of the point 4 m on along the planned axles' path, at walking
+/// pace.
 #[allow(clippy::too_many_arguments)]
-fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGrid, rig: RigShape, at: Pose, a: [f64; 2], d: (f64, f64), pursue: &dyn Fn([f64; 2], f32) -> Controls) -> RigStep {
+fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGrid, rig: RigShape, at: Pose, goal: &dyn Fn() -> (RigGoal, [f64; 2]), pursue: &dyn Fn([f64; 2], f32) -> Controls) -> RigStep {
     const LOOK_M: f64 = 4.0;
     let (me, f, tail) = at;
     let axle = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
@@ -651,17 +683,12 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
         RigWay::Want => {
             let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
             let r = rig_way::Rig { rear: rig.rear, front: rig.front, wb: rig.wb, max_steer: rig.max_steer, pivot: (len - TRAILER_OVERHANG_M).max(len * 0.6), truck_clear: TURN_CLEAR_M, trailer_clear: TRAILER_CLEAR_M, hitch_cos: HITCH_COS };
-            let (g, (dx, dz)) = (g.clone(), d);
-            let toward = [a[0] - dx * 10.0, a[1] - dz * 10.0];
+            let g = g.clone();
+            let (goal, toward) = goal();
             let started = Instant::now();
             *way = RigWay::Planning(std::thread::spawn(move || {
-                let beside = |q: [f64; 2]| ((q[0] - a[0]) * -dz + (q[1] - a[1]) * dx).abs();
-                let goal = |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
-                    let along = (p[0] - a[0]) * dx + (p[1] - a[1]) * dz;
-                    (-40.0..=-2.0).contains(&along) && beside(p) < 1.0 && beside(t) < 1.5 && h[0] * dx + h[1] * dz > 0.95 && room.line(p, a, TURN_CLEAR_M)
-                };
-                let way = rig_way::plan(&g, r, at, toward, &goal);
-                println!("job: the way out with the trailer searched in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+                let way = rig_way::plan(&g, r, at, toward, &*goal);
+                println!("job: the way with the trailer searched in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
                 way
             }));
             RigStep::Stand
@@ -865,6 +892,11 @@ impl Job {
             pushing_s: 0.0,
             backoffs: 0,
             replan_after_back: false,
+            back_grid: None,
+            recovers: 0,
+            back_plans: 0,
+            shift_wait: 0.0,
+            shift_presses: 0,
         };
         job.search(jobs, Some(o.from), start.0);
         Ok(job)
@@ -1206,7 +1238,7 @@ impl Job {
                             return Some(c);
                         }
                     }
-                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), [a[0], a[1]], (dx, dz), &pursue) {
+                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), &|| lane_goal([a[0], a[1]], (dx, dz)), &pursue) {
                         RigStep::Stand => return Some(stand),
                         RigStep::Drive(c) => return Some(c),
                         RigStep::Done => (self.leave_turn, self.leave_stage) = (Some(None), None),
@@ -1375,6 +1407,7 @@ impl Job {
                                     println!("{}", g.text([spot.position[0], spot.position[2]], 40.0, &[("Truck", [s.position[0], s.position[2]]), ("tail", self.tail), ("Place", [spot.position[0], spot.position[2]]), ("axis", [spot.position[0] + ax[0] * 10.0, spot.position[2] + ax[1] * 10.0])]));
                                 }
                             }
+                            self.back_grid = grid.clone();
                             self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
                         }
@@ -1385,15 +1418,56 @@ impl Job {
                 line.at(self.tracker.along + 8.0).map(|t| pursue(t, 2.5))
             }
             Leg::Back => {
+                let spot = self.aim?;
+                let (n, ax) = ([spot.position[0], spot.position[2]], spot.axis());
+                let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
+                let params = BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) };
+                // A way planned with the trailer to the place's axis (below): into drive at a standstill, follow it,
+                // and the yard driver backs from where it ends.
+                if !matches!(self.rig_way, RigWay::None)
+                    && let Some(g) = self.back_grid.as_ref()
+                {
+                    let following = matches!(self.rig_way, RigWay::Follow(..));
+                    if following && s.gear <= 0 && self.shift_presses < 2 {
+                        let mut c = stand;
+                        if s.speed.abs() < 0.3 {
+                            self.shift_wait -= self.dt;
+                            if self.shift_wait <= 0.0 {
+                                (c.gear_up, self.shift_wait, self.shift_presses) = (true, 0.6, self.shift_presses + 1);
+                            }
+                        }
+                        return Some(c);
+                    }
+                    let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer) };
+                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), &|| place_goal(n, ax), &pursue) {
+                        RigStep::Stand => return Some(stand),
+                        RigStep::Drive(c) => return Some(c),
+                        RigStep::Done | RigStep::Off if following => {
+                            println!("job: the yard driver backs from {:.1}, {:.1}", me[0], me[1]);
+                            self.backing = Some(YardDriver::new(n, ax, me, params, Some(g.clone())));
+                        }
+                        RigStep::Done | RigStep::Off => {}
+                    }
+                }
                 let b = self.backing.as_mut()?;
-                let c = b.step(&BackInput { truck: [s.position[0], s.position[2]], heading: forward_xz(s.orientation), speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
+                let c = b.step(&BackInput { truck: me, heading: f, speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
                 if let Some(l) = b.log.take() {
                     println!("job: {l}");
+                    if l.contains("-> Recover") {
+                        self.recovers += 1;
+                    }
                     if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
                         if let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
                     }
+                }
+                // The yard driver goes round the same recovery (American Lines, 9:1: blocked 48.8 m out every
+                // time), or stands against something: a way with the trailer from where the rig stands.
+                if (self.recovers >= 2 || self.pushing_s > PUSH_S) && self.back_plans < RIG_PLANS && self.back_grid.is_some() && !b.done() {
+                    (self.back_plans, self.recovers, self.pushing_s, self.rig_way, self.shift_presses) = (self.back_plans + 1, 0, 0.0, RigWay::Want, if s.gear < 0 { 0 } else { 2 });
+                    println!("job: the yard driver does not get the trailer in from {:.1}, {:.1}; a way with the trailer to the place's axis ({} of {RIG_PLANS})", me[0], me[1], self.back_plans);
+                    return Some(stand);
                 }
                 if b.done() {
                     self.leg = Leg::Stop;

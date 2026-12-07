@@ -34,9 +34,12 @@ wts-bus = { path = "../wts-bus" }
 wts-drive = { path = "../wts-drive" }
 wts-nav = { path = "../wts-nav" }
 wts-freight = { path = "../wts-freight" }
+wts-economy = { path = "../wts-economy" }
 wts-traffic = { path = "../wts-traffic" }
 wts-audio = { path = "../wts-audio" }
 wts-input = { path = "../wts-input" }
+wts-save = { path = "../wts-save" }
+wts-rules = { path = "../wts-rules" }
 winit = "0.30.13"
 backtrace = { version = "0.3", optional = true }
 dhat = { version = "0.3.3", optional = true }

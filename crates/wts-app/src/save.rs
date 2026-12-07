@@ -114,6 +114,10 @@ pub struct TrailerSave {
     pub coupled: bool,
     pub position: [f64; 3],
     pub orientation: [f32; 4],
+    /// A stock save's trailer definition name (`scs.bottomdumper.single_45_3.horizontal`);
+    /// `None` takes the stock dry van.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,23 +129,79 @@ pub struct ClockSave {
 pub struct SaveHook {
     pub save_path: Option<PathBuf>,
     pub loaded: Option<SaveState>,
+    /// Stock profile folder and slot the play started from: exit and `F6` also write a
+    /// stock-format save into its `quicksave` slot.
+    pub stock: Option<(PathBuf, String)>,
+}
+
+/// Slot `ots` writes in a stock profile (exit and `F6`); the source slot is never overwritten.
+pub const STOCK_QUICKSAVE: &str = "quicksave";
+
+/// Writes `state` into the profile's [`STOCK_QUICKSAVE`] slot: the source slot's save with the
+/// truck, trailer and clock moved to where `ots` left them. Everything else stays as read.
+pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<PathBuf> {
+    use wts_save::game::Placement;
+    let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut game = profile.load_game(source_slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
+    // Ours are glam (x, y, z, w); the save's are (w, x, y, z).
+    let q = |r: [f32; 4]| [r[3], r[0], r[1], r[2]];
+    let coupled = state.trailer.as_ref().is_some_and(|t| t.coupled);
+    game.move_truck(Placement { pos: state.truck.position, rot: q(state.truck.orientation) }).map_err(err)?;
+    if let Some(t) = &state.trailer {
+        game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
+    }
+    if let (Some(h), Ok(s)) = (state.clock.hours, game.summary()) {
+        let day = s.game_time_min - s.game_time_min % 1440;
+        let mut minutes = day + (h.rem_euclid(24.0) * 60.0) as u32;
+        if minutes < s.game_time_min {
+            minutes += 1440; // the clock passed midnight
+        }
+        game.set_game_time(minutes).map_err(err)?;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    profile.write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(dir.join("save").join(STOCK_QUICKSAVE))
 }
 
 impl SaveHook {
+    /// `--script` from a stock save: the truck starts idling in D with the parking brake
+    /// off, so the scripted drive moves (a stock load is parked with the engine off).
+    pub fn script_start(&mut self) {
+        if let (Some(_), Some(s)) = (&self.stock, &mut self.loaded) {
+            let t = &mut s.truck;
+            (t.gear, t.range, t.rpm, t.engine_running, t.parking_brake) = (1, "D".into(), 600.0, true, false);
+        }
+    }
+
     pub const HELP: &'static str = "\
 --save FILE      save play state on exit (and with F6) to FILE (e.g. run/save.json)
 --load FILE      restore truck, trailer, position and clock from FILE
+--profile DIR    start from a stock ATS/ETS2 profile folder (with --save-slot N, default autosave)
 ";
 
-    /// Takes `--save FILE` and `--load FILE` out of `args`, reading `--load` immediately.
+    /// Takes `--save FILE`, `--load FILE` and `--profile DIR [--save-slot N]` out of `args`,
+    /// reading the save immediately.
     pub fn take(args: &mut Vec<String>) -> Result<Self> {
         let save_path = take(args, "--save").map(PathBuf::from);
-        let loaded = take(args, "--load").map(|p| load_file(Path::new(&p))).transpose()?;
-        Ok(Self { save_path, loaded })
+        let mut loaded = take(args, "--load").map(|p| load_file(Path::new(&p))).transpose()?;
+        let mut stock = None;
+        if let Some(dir) = take(args, "--profile") {
+            let slot = take(args, "--save-slot").unwrap_or_else(|| "autosave".into());
+            loaded = Some(load_stock(Path::new(&dir), &slot)?);
+            stock = Some((PathBuf::from(dir), slot));
+        }
+        Ok(Self { save_path, loaded, stock })
     }
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
+        if let Some((dir, slot)) = &self.stock {
+            match write_stock(dir, slot, state) {
+                Ok(p) => println!("save: wrote stock save {}", p.display()),
+                Err(e) => eprintln!("save: stock save failed: {e:#}"),
+            }
+        }
         let Some(path) = &self.save_path else { return };
         match write_atomic(path, state) {
             Ok(()) => println!("save: wrote {}", path.display()),
@@ -151,6 +211,13 @@ impl SaveHook {
 
     /// Spawns a background thread for `F6` quick-save so the frame loop never blocks.
     pub fn spawn_quick_save(&self, state: SaveState) {
+        if let Some((dir, slot)) = self.stock.clone() {
+            let st = state.clone();
+            let _ = std::thread::Builder::new().name("play-save-stock".into()).spawn(move || match write_stock(&dir, &slot, &st) {
+                Ok(p) => println!("save: quick-saved stock {}", p.display()),
+                Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
+            });
+        }
         let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
         let _ = std::thread::Builder::new().name("play-save".into()).spawn(move || match write_atomic(&path, &state) {
             Ok(()) => println!("save: quick-saved {}", path.display()),
@@ -230,6 +297,7 @@ pub fn snapshot(
             coupled,
             position: ts.position,
             orientation: ts.orientation,
+            definition: None,
         }),
         clock: ClockSave { hours, rate: clock_rate },
         headlights,
@@ -238,6 +306,68 @@ pub fn snapshot(
         job,
         destination,
     }
+}
+
+/// Reads a stock profile's save slot (via `wts-save`) into the state `ots play` starts from:
+/// truck model and pose, trailer and coupling, job destination, time of day. The truck starts
+/// idling in D (see the comment on `gear`).
+pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
+    let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let s = game.summary().map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
+    let truck = s.truck.context("save has no assigned truck")?;
+    // Save rotations are (w, x, y, z); ours are glam (x, y, z, w).
+    let q = |r: [f32; 4]| [r[1], r[2], r[3], r[0]];
+    let name = s
+        .truck_def
+        .as_deref()
+        .and_then(|p| p.strip_prefix("/def/vehicle/truck/")?.strip_suffix("/data.sii"))
+        .unwrap_or("kenworth.w900")
+        .to_string();
+    let cargo_kg = s.job.as_ref().map_or(0.0, |j| j.cargo_mass_kg);
+    println!(
+        "save: stock profile \"{}\" slot {slot}: {name}, money {}, xp {}, day minute {}, job {}",
+        profile.name,
+        s.money,
+        s.xp,
+        s.game_time_min % 1440,
+        s.job.as_ref().map_or("none".into(), |j| format!("{} {} -> {}", j.cargo, j.source_company, j.target_company))
+    );
+    Ok(SaveState {
+        version: SAVE_VERSION,
+        map: profile.map,
+        truck: TruckSave {
+            name,
+            position: truck.pos,
+            orientation: q(truck.rot),
+            heading: heading_from_orientation(q(truck.rot)),
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            // Parked as stock loads it: neutral, engine off (E starts it), parking brake on.
+            // `--script` drives off instead ([`SaveHook::script_start`]).
+            gear: 0,
+            range: "N".into(),
+            rpm: 0.0,
+            engine_running: false,
+            brake_temp: None,
+            steer: 0.0,
+            parking_brake: true,
+            odometer_m: 0.0,
+        },
+        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
+        clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
+        headlights: false,
+        view: "interior".into(),
+        weather: None,
+        job: None,
+        destination: s.job.map(|j| {
+            // `company.volatile.<company>.<city>`
+            let mut parts = j.target_company.rsplit('.');
+            let city = parts.next().map(str::to_string);
+            let company = parts.next().map(str::to_string);
+            DestinationSave { name: company.clone().unwrap_or_default(), city, company, position: j.target.pos }
+        }),
+    })
 }
 
 /// Reads and validates a saved state file (supports v1 and v2).
@@ -392,4 +522,17 @@ mod tests {
         let out = heading_from_orientation(q);
         assert!((out[0] - ux).abs() < 1e-5 && (out[1] - uz).abs() < 1e-5);
     }
+}
+
+/// The files of a stock save's trailer ([`TrailerSave::definition`]), found the
+/// way wts-freight finds a job's trailer; `None` without a definition or when
+/// the install lacks one of its files (the stock dry van stands in).
+pub fn trailer_assets(vfs: &wts_formats::vfs::Vfs, s: &SaveState) -> Option<wts_freight::assets::TrailerAssets> {
+    let name = s.trailer.as_ref()?.definition.as_deref()?;
+    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == name).collect();
+    let found = wts_freight::assets::resolve_all(vfs, &defs).into_iter().next().flatten();
+    if found.is_none() {
+        println!("save: trailer {name} not found in this install; the stock dry van stands in");
+    }
+    found
 }

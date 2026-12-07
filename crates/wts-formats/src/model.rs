@@ -100,6 +100,9 @@ pub struct Piece {
     /// Second and third UV sets; empty when the piece has fewer sets.
     pub uv1: Vec<[f32; 2]>,
     pub uv2: Vec<[f32; 2]>,
+    /// The set vertex slot 6 (the `tsnmapuv` normal map) names in `uv_mask`, when it is set 2 or later; else empty
+    /// (set 1 is `uv1`).
+    pub uv_nmap: Vec<[f32; 2]>,
     /// Which UV set each texture of the material reads: four bits per texture, texture 0
     /// lowest (ConverterPIX `pmg_0x15.h`, `m_texcoord_mask`). Not applied by the cooker yet
     /// (docs/parity-defects.md, rows 12 and 15).
@@ -278,6 +281,10 @@ impl Model {
                 }
                 if uv_count >= 3 && at + 24 <= pmg.len() {
                     piece.uv2.push([f32_at(pmg, at + 16)?, f32_at(pmg, at + 20)?]);
+                }
+                let n = (piece.uv_mask >> 24 & 0xF) as usize;
+                if n >= 2 && n < uv_count as usize && at + 8 * n + 8 <= pmg.len() {
+                    piece.uv_nmap.push([f32_at(pmg, at + 8 * n)?, f32_at(pmg, at + 8 * n + 4)?]);
                 }
                 if streams[3] >= 0 {
                     let c = streams[3] as usize + v * stride;

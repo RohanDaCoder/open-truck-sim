@@ -36,6 +36,7 @@ Rules:
 | `foliage-occlusion-research.md` | Our own web research (38 sources opened): can vegetation hide things with a guarantee. Answer: no published method does for alpha-tested, wind-moved plants over a camera region. Holds a conservative design and a three-count experiment. Prompt: `prompt-foliage-occlusion.md`. | 2026-12-05 |
 | `internal-surveys.md` | Our own three web surveys: libraries to borrow, rendering sources, newest techniques. | 2026-12-05 |
 | `bevy-crates.md` | Which Bevy pieces to take: egui (own Vulkan painter) and renet2 at M4; skip bevy_ecs, reflect, asset, scene/BSN, audio, tasks, input, ui. Nothing built. | 2026-12-08 |
+| `gate-timing.md` | Landing-gate step timings, artifact sharing, named census/job subsets and parser coverage. | 2026-12-07 |
 | `rust-crates-shortcuts.md` | Rust crates for systems we still have to build, 20 ranked by weeks saved (estimates, nothing built). Adopt now: rerun (dev telemetry), assert_no_alloc + dhat. No crate exists for tires, trailers, road meshes, terrain LOD or sky. | 2026-12-08 |
 | `heap-profile.md` | DHAT top 20 allocation sites for a Barstow load-only run and a 60-second drive, with totals and peaks. | 2026-12-07 |
 | `allocation-guard.md` | Every project file:line found by the guarded 60-second job route; the guard intentionally fails until these are fixed. | 2026-12-07 |
