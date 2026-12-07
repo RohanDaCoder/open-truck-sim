@@ -19,6 +19,7 @@ pub mod rail;
 pub mod map;
 pub mod sector;
 pub mod sidewalk;
+mod footprint;
 mod standin;
 mod veg_pool;
 pub mod signs;
