@@ -11,7 +11,55 @@ Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 becaus
 centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
 when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
 
-## Failures by place
+## Routes end at the yard's gate (2026-12-07)
+
+A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
+from the map items; `arrive_env` in `freight_yard.rs` prints them). Before this, `offers::arrive` ended a route on the
+lane nearest to the unloading place or to a point 34 m along its axis. In five of the nine new yards below, that lane
+was a street along the back or side fence, not the street that leads in. A route now ends on the lane at a gate, at
+the place nearest to that gate; yards without a gate the lane graph reaches keep the old rule.
+
+| Yard | Row then (seed:job) | Route ended on | Now |
+|---|---|---|---|
+| hms_con_svc Bakersfield | 2:27 | road behind the west fence, 80 m from the gate | delivers |
+| sb_whs Mojave | 1:48 (now 1:46) | road 70 m east; 14.7 km route | gate, 8.0 km route; stops in its back leg at -101501.0, 25.0, 10386.5 |
+| pns_con_whs Indio | 1:40 | street north of the lot | gate; stops at -94166.8, 10.0, 19650.4 (back leg, 61 m beside the place's axis) |
+| re_train Bakersfield | 3:35 | road west of the lot | gate; out of time with the trailer 5.8 m beside the axis, 2.7 m along, 36 degrees off |
+| lum_car_dlr Los Angeles | 3:40 | road south of the lot | gate; stops at -100251.0, 22.0, 16183.8 (back leg) |
+| gpw_rd_grg Indio | 2:13 | gate already | stops at the gate, -94060.1, 10.0, 20126.6 (end leg) |
+| pnp_wd_pln Oxnard | 1:36 | gate already | stops at -106398.5, 10.0, 13749.4 (back leg) |
+| aml_rail_str Bakersfield | 3:42 | gate already (on a lane 2 m apart) | stops 30.7 m out on the axis, 0.1 m beside it, at -105165.8, -0.1, 7658.3 |
+| pt_trk_dlr Bakersfield | 1:28 | gate already | stops at -104023.8, 0.1, 8665.1 (back leg), as before |
+
+The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offer order changes where two offers of a
+yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
+seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
+
+## Rerun on main 3b1e715 (2026-12-07)
+
+The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 s were rerun with 1500 s).
+12 deliver (10 before). Seed:job below.
+
+| Rows | Where it stops | Leg | Owner | Rows (seed:job) |
+|---|---|---|---|---|
+| 12 | delivered | | | 1:1 1:2 1:3 1:10 1:34 2:2 2:10 2:12 2:26 2:38 3:25 3:34 |
+| 10 | -102682.8, 12.1, 16708.2 (bridge pillar toward Los Angeles) | Road | ground | 1:4 1:12 1:35 1:39 2:11 2:35 3:3 3:4 3:28 3:47 |
+| 8 | -98993.0, 27.0, 9687.4 (Chemso curve item) | Leave | ground | 1:17 1:18 1:19 1:20 2:18 2:19 2:20 3:20 |
+| 6 | -95657.7, 26.9, 13136.7 (sg_whs kerb corner) | Leave | ground | 1:46 1:47 2:45 2:47 2:48 3:45 |
+| 4 | -104120 to -103985, about 0, 6260 to 6284 (Bakersfield road) | Road | ground | 1:13 2:4 2:28 3:27 |
+| 2 | -101877.8 and -101871.8, 25.0 | Road | ground | 3:10 3:39 |
+| 4 | -96426.9, 20.1, 11867.9 (American Lines; props as in stock) | Back | yards | 1:9 1:26 1:27 1:37 |
+| 3 | -99707.1, 22.3, 16729.4 (ent_whs Los Angeles) | Back | yards | 1:38 2:46 3:11 |
+| 4 | Elegrid: leave -95885.7, 27.0, 13386.9 (2); back -95887.5, 27.0, 13393.7 and -95866.1, 27.0, 13422.1 (2) | Leave, Back | yards | 2:40 3:41; 2:9 1:33 |
+| 1 | -96750.9, 24.5, 11922.0 (ed_mkt) | Back | yards | 1:45 |
+| 9 | one yard each, reached now that the long rows run 1500 s: -94223.1, -94060.5, -106398.4, -105478.7, -105181.7, -104622.1, -104023.8, -101417.8, -100283.5 | Back | yards | 1:40 2:13 1:36 3:35 3:42 2:27 1:28 1:48 3:40 |
+| 1 | -102055.1, 30.2 | End | yards | 2:39 |
+| 4 | arrived, not parked when the time ran out | Back | yards | 1:25 2:25 2:33 2:37 |
+| 2 | 9 to 18 m short of the route's end when the time ran out (16 km routes) | Road | time | 2:3 3:12 |
+
+The ed_mkt throw is gone: job 33 seed 1 now reaches Elegrid and stops in its back leg.
+
+## Failures by place (main 8239a76)
 
 | Rows | Where (x, y, z) | Leg | Cause | Owner |
 |---|---|---|---|---|

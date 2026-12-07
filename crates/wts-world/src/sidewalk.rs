@@ -61,7 +61,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
+use crate::build::{COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
@@ -196,7 +196,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             let surface = if i == 1 && r.left_template_look.0 != 0 { r.left_template_look.0 } else { r.right_template_look.0 };
             let look = u.get("look").map_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 }, token);
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-            bend_template(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, &mut built);
+            bend_template(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, COPY_LENGTH, &mut built);
             count += 1;
         }
         (built, count, missing)
