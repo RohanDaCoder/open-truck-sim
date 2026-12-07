@@ -1497,6 +1497,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
+    // Late sectors in run time (the time since the check before, so checks every 16th frame count
+    // their whole span). Late frames within 16 s of a frame over 250 ms (a busy GPU queue holds
+    // uploads back) are printed apart; both fail the run.
+    let (mut late_s, mut late_stalled, mut late_stalled_s, mut stall_until, mut last_check) = (0.0f64, 0u64, 0.0f64, f64::NEG_INFINITY, f64::NAN);
     let mut lost_frames = 0u64; // needed sectors the renderer could not place
     let (mut odometer, mut worst_off, mut next_log, mut touched_at) = (0.0f64, 0.0f32, 0.0f64, f64::NAN);
     let (mut next_title, mut shots_taken) = (0.0f64, 0u32);
@@ -1865,7 +1869,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
-            late_frames += u64::from(f.not_drawn(cam_pos) > 0);
+            if dt > 0.25 {
+                stall_until = time_s + 16.0;
+            }
+            let (late, stalled) = (f.not_drawn(cam_pos) > 0, time_s < stall_until);
+            late_frames += u64::from(late && !stalled);
+            late_stalled += u64::from(late && stalled);
+            let span = if last_check.is_nan() { dt } else { time_s - last_check };
+            last_check = time_s;
+            if late {
+                *(if stalled { &mut late_stalled_s } else { &mut late_s }) += span;
+                if late_frames + late_stalled <= 16 {
+                    println!("late frame at {time_s:.2} s ({:.0} ms after the frame before, {:.0} mph{}):{}", dt * 1e3, last.speed * 2.237, if stalled { ", within 16 s of a frame over 250 ms" } else { "" }, f.late_detail(cam_pos));
+                }
+            }
             lost_frames += u64::from(f.not_placed() > 0);
         }
         if let Some(client) = wts_trace::tracy_client::Client::running() {
@@ -2010,7 +2027,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     println!("window: {} frames presented, {} skipped (no free image), mode {}", presenter.presented, presenter.skipped, presenter.mode_name());
     println!("truck: {ticks} steps ({:.1} per second of play), step mean {tick_mean_us:.0} us, worst {tick_max_us} us; frames that waited for ground: {waits}; top speed {:.1} mph; moved {moved:.0} m from the start", ticks as f64 / time_s.max(1e-9), f64::from(top_speed) * MPH);
     println!("end: speed {:.1} mph, up.y {:.3}, {off_lane:.2} m from the nearest lane centre (worst during the run {worst_off:.2} m), driven {odometer:.0} m, body touched the ground: {touched} (first at {touched_at:.1} s)", f64::from(last.speed) * MPH, up.y);
-    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
+    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames ({late_s:.2} s of the run), and {late_stalled} more ({late_stalled_s:.2} s) within 16 s of a frame over 250 ms; streaming: {} loads, {} failed; models not in the store {}, textures not in the store {}, materials not in the store {}", f.streamer.stats().loaded, f.streamer.stats().failed, f.assets.missing_models.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_textures.load(std::sync::atomic::Ordering::Relaxed), f.assets.missing_materials.load(std::sync::atomic::Ordering::Relaxed));
     {
         let names = f.assets.missing_material_names.lock().unwrap();
         if !names.is_empty() {
@@ -2076,8 +2093,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
             }
         }
-        if late_frames > 0 {
-            failures.push(format!("{late_frames} checked frames had needed sectors not drawn"));
+        if late_frames + late_stalled > 0 {
+            failures.push(format!("needed sectors were not drawn for {:.2} s of the run ({} checked frames, {late_stalled} of them within 16 s of a frame over 250 ms)", late_s + late_stalled_s, late_frames + late_stalled));
         }
         f.placement_report(lost_frames, &mut failures);
         if trailer.is_some() && job.is_none() {

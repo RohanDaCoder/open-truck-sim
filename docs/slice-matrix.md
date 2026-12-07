@@ -1,0 +1,195 @@
+# Barstow offer matrix (2026-12-06)
+
+Every job the J list offers at Barstow for seeds 1, 2 and 3 (52 a seed), driven by the scripted run in the CPU
+simulation (`sim_jobs_env` in `crates/wts-app/src/freight_yard.rs`; same collision world and driver as the window)
+on main 8239a76, 55 mph, 1500 s a job. The offer list comes from `offer_list_env` in the same file.
+
+70 of the 156 rows were run: every row under 20 km whose source yard, destination yard and trailer type had not
+been run already. 10 deliver. Rows of 20 km or more were not run; their yards are the ones below.
+
+Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 because the truck was 5.3 m off the lane
+centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
+when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
+
+## Failures by place
+
+| Rows | Where (x, y, z) | Leg | Cause | Owner |
+|---|---|---|---|---|
+| 10 | -102682.8, 12.1, 16708.2 (bridge toward Los Angeles) | road | `/model/railing/bridge/us_bridge_pillar_01.pmd` placed at -102675.0, 13.1, 16709.7 stands on the bridge deck; its triangles reach 15 m above the road and 20 m to each side | ground |
+| 8 | -98993.0, 27.0, 9687.4 (Chemso storage, start) | leave | a 3 m tall curve item (mesh 1058 Item submesh 7, x -99073..-98865) runs diagonally across the place's axis about 15 m in front of the rig; the truck's nose touches it after 5 m | ground (wrong side or offset, like the wall fixed in ab47d2e?) |
+| 4 | -96192.1, 23.2, 12133.0 and -96208.1, 22.3, 12112.0 (east of ed_mkt) | road | the ground throws the truck 11 m up between -96231.1, 22.1, 12118.2 and -96220.9, 26.9, 12121.7 with no obstacle contact; it lands turned round | ground |
+| 4 | -96426.9, 20.1, 11867.8 (American Lines, deliver) | back | the route ends east of the place and the place opens west; the staging turn finds no clear circle, and the rig drives into the cones, barriers and machines in front of the place | yard (mine) |
+| 4 | -103990.7, -2.5, 6259.9 to -104119.4, -1.2, 6284.1 (Bakersfield) | road | stops on flat road (mesh 941, heights -2.50); nothing within 5 m but road, terrain and sidewalk | not found yet |
+| 9 | -95657.7, 26.9, 13136.7 (6 rows leaving), -95649.6, 26.8, 13139.9 and -95626.7, 26.2, 13118.9 (3 rows delivering; one ran out of time going round the recover loop) (sg_whs) | leave, back | the kerb corner `/prefab/corners/kerb_corner_r16_8.pmd` at -95649.3, 26.7, 13125.6 stops the truck; its touch reaches 2 m up | ground or yard |
+| 3 | -99707.1, 22.1, 16729.4 (ent_whs, Los Angeles) | back | backing gives up | yard (mine) |
+| 3 | -95885.7, 27.0, 13386.9 (Elegrid, 2 leaving) and -95887.5, 27.0, 13393.8 (1 delivering) | leave, back | leaving: the way to the first lane is not open; delivering: the backing gives up | yard (mine) |
+| 2 | -101871.8, 25.0, 10698.3 | road | the end of road mesh 535 (x -101969..-101872) | ground |
+| 11 | one each: -96767.0, 31.8, 12220.0 (road), -96750.9, 24.5, 11922.0 (ed_mkt), -94223.0 and -94060.6 (Indio), -106398.7 (Oxnard), -105153.1, -104622.1, -104023.8 (Bakersfield), -101417 and -102055.1 (Mojave), -100283.6 (Los Angeles); see the table | back, end, road | not looked at | |
+| 2 | Indio (bit_rd_wrk) | road | time up near the route's end (1500 s for 16 km): slow pull-away, with the gearbox author | |
+
+Delivered: every in-town row into Bitumen (bit_rd_svc) and into Coastline Mining (cm_brx_pln), and Bitumen to
+Bitumen at Kingman.
+
+A hand driver meets the ground rows (bridge pillar, the throw east of ed_mkt, the Chemso item) the same way the
+script does. The yard rows are the script's own backing; a hand driver backs in by eye.
+
+## All offers
+
+| Seed | Job | From | To | Trailer | km | Result |
+|---|---|---|---|---|---|---|
+| 1 | 1 | aml_rail_wrk | bit_rd_svc | dropdeck | 1.9 | Delivered |
+| 1 | 2 | aml_rail_wrk | bit_rd_svc | dropdeck | 1.9 | Delivered |
+| 1 | 3 | aml_rail_wrk | cm_brx_pln | dropdeck | 6.7 | Delivered |
+| 1 | 4 | aml_rail_wrk | re_train (los_angeles) | lowboy | 13.3 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 1 | 5 | aml_rail_wrk | pns_con_sit2 (salt_lake) | dropdeck | 49.5 | not run (20 km or more) |
+| 1 | 6 | aml_rail_wrk | lsf_crg_fwd (del_rio) | lowboy | 108.8 | not run (20 km or more) |
+| 1 | 7 | aml_rail_wrk | ven_whs (yankton) | dropdeck | 123.1 | not run (20 km or more) |
+| 1 | 8 | aml_rail_wrk | nmq_min_svc (peoria) | dropdeck | 157.6 | not run (20 km or more) |
+| 1 | 9 | bit_rd_svc | aml_rail_wrk | dropdeck | 2.0 | Back leg: stands at -96426.9, 20.1, 11867.9 |
+| 1 | 10 | bit_rd_svc | cm_brx_pln | dropdeck | 6.6 | Delivered |
+| 1 | 11 | bit_rd_svc | cm_brx_pln | dropdeck | 6.6 | not run (same yards and trailer as a run row) |
+| 1 | 12 | bit_rd_svc | dw_air_pln (los_angeles) | dropdeck | 14.3 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 1 | 13 | bit_rd_svc | gal_oil_svc (bakersfield) | lowboy | 18.1 | Road leg: stands at -104119.4, -1.2, 6284.1 |
+| 1 | 14 | bit_rd_svc | sc_frm (riverton) | flatbed | 77.7 | not run (20 km or more) |
+| 1 | 15 | bit_rd_svc | vor_oil_sit (longview_tx) | flatbed | 125.4 | not run (20 km or more) |
+| 1 | 16 | bit_rd_svc | garc_train (little_rock) | lowboy | 130.4 | not run (20 km or more) |
+| 1 | 17 | chm_che_str | chm_che_plnt (bakersfield) | gastank | 11.9 | Leave leg: stands at -98992.4, 27.0, 9687.6 |
+| 1 | 18 | chm_che_str | re_train (bakersfield) | gastank | 12.5 | Leave leg: stands at -98992.4, 27.0, 9687.6 |
+| 1 | 19 | chm_che_str | re_train (bakersfield) | fueltank | 12.5 | Leave leg: stands at -98992.8, 27.0, 9687.5 |
+| 1 | 20 | chm_che_str | gas_che_str (indio) | fueltank | 17.9 | Leave leg: stands at -98992.8, 27.0, 9687.5 |
+| 1 | 21 | chm_che_str | re_train (casper) | chemtank | 87.0 | not run (20 km or more) |
+| 1 | 22 | chm_che_str | ven_whs (st_joseph) | box | 134.2 | not run (20 km or more) |
+| 1 | 23 | chm_che_str | syn_che_plne (aberdeen_sd) | gastank | 135.5 | not run (20 km or more) |
+| 1 | 24 | chm_che_str | syn_che_str (port_fourcho) | chemtank | 162.8 | not run (20 km or more) |
+| 1 | 25 | cm_brx_pln | sg_whs | lowboy | 7.1 | Back leg: stands at -95649.6, 26.8, 13139.9 |
+| 1 | 26 | cm_brx_pln | aml_rail_wrk | dropdeck | 7.8 | Back leg: stands at -96426.9, 20.1, 11867.9 |
+| 1 | 27 | cm_brx_pln | aml_rail_wrk | lowboy | 7.8 | Back leg: stands at -96426.8, 20.1, 11867.7 |
+| 1 | 28 | cm_brx_pln | pt_trk_dlr (bakersfield) | dropdeck | 8.9 | Back leg: stands at -104023.8, 0.1, 8665.2 |
+| 1 | 29 | cm_brx_pln | nmq_min_plnt (omaha) | lowboy | 127.9 | not run (20 km or more) |
+| 1 | 30 | cm_brx_pln | mwm_wst_whs (little_rock) | lowboy | 135.6 | not run (20 km or more) |
+| 1 | 31 | cm_brx_pln | ali_car_dlr (des_moines) | dropdeck | 141.8 | not run (20 km or more) |
+| 1 | 32 | cm_brx_pln | ws_trk_dlr (baton_rouge) | dropdeck | 151.4 | not run (20 km or more) |
+| 1 | 33 | ed_mkt | ele_epw_svc | dropdeck | 2.2 | Road leg: stands at -96192.1, 23.2, 12133.0 |
+| 1 | 34 | ed_mkt | cm_brx_pln | box | 6.9 | Road leg: stands at -96208.1, 22.3, 12112.0 |
+| 1 | 35 | ed_mkt | re_train (los_angeles) | box | 12.8 | Road leg: stands at -102682.7, 12.1, 16708.4 |
+| 1 | 36 | ed_mkt | pnp_wd_pln (oxnard) | box | 16.2 | Back leg: stands at -106398.7, 10.0, 13750.4 |
+| 1 | 37 | ele_epw_svc | aml_rail_wrk | dropdeck | 2.0 | Back leg: stands at -96426.8, 20.1, 11867.7 |
+| 1 | 38 | ele_epw_svc | ent_whs (los_angeles) | lowboy | 9.3 | Back leg: stands at -99707.1, 22.1, 16729.4 |
+| 1 | 39 | ele_epw_svc | re_train (los_angeles) | dropdeck | 13.3 | Road leg: stands at -102682.7, 12.1, 16708.4 |
+| 1 | 40 | ele_epw_svc | pns_con_whs (indio) | gooseneck | 15.5 | Back leg: stands at -94223.0, 10.0, 19523.4 |
+| 1 | 41 | ele_epw_svc | vp_epw_sit (dodge_city) | log | 100.8 | not run (20 km or more) |
+| 1 | 42 | ele_epw_svc | avs_met_scr (glasgow_mt) | lowboy | 120.1 | not run (20 km or more) |
+| 1 | 43 | ele_epw_svc | apx_met_scr (sioux_city) | dropdeck | 129.0 | not run (20 km or more) |
+| 1 | 44 | ele_epw_svc | nmq_min_qry (davenport) | gooseneck | 151.2 | not run (20 km or more) |
+| 1 | 45 | sg_whs | ed_mkt | box | 1.9 | Back leg: stands at -96750.9, 24.5, 11922.0 |
+| 1 | 46 | sg_whs | wal_mkt (los_angeles) | box | 8.8 | Leave leg: stands at -95657.7, 26.9, 13136.7 |
+| 1 | 47 | sg_whs | 42p_pck_pln (los_angeles) | box | 12.0 | Leave leg: stands at -95657.6, 26.9, 13136.6 |
+| 1 | 48 | sg_whs | sb_whs (mojave) | box | 14.7 | Back leg: stands at -101417.8, 25.6, 10373.4 |
+| 1 | 49 | sg_whs | pns_con_sit (yuma) | dropdeck | 24.6 | not run (20 km or more) |
+| 1 | 50 | sg_whs | re_train (ogden) | box | 53.5 | not run (20 km or more) |
+| 1 | 51 | sg_whs | bit_rd_grg (roswell) | lowboy | 70.8 | not run (20 km or more) |
+| 1 | 52 | sg_whs | equ_whs (longview_tx) | box | 121.5 | not run (20 km or more) |
+| 2 | 1 | aml_rail_wrk | bit_rd_svc | dropdeck | 1.9 | not run (same yards and trailer as a run row) |
+| 2 | 2 | aml_rail_wrk | bit_rd_svc | lowboy | 1.9 | Delivered |
+| 2 | 3 | aml_rail_wrk | bit_rd_wrk (indio) | dropdeck | 16.2 | time up, driven 16225 m of a 16234 m |
+| 2 | 4 | aml_rail_wrk | gal_oil_svc (bakersfield) | dropdeck | 18.2 | Road leg: stands at -103990.7, -2.5, 6259.9 |
+| 2 | 5 | aml_rail_wrk | hms_con_svc (flagstaff) | lowboy | 31.9 | not run (20 km or more) |
+| 2 | 6 | aml_rail_wrk | vp_epw_sit (odessa) | gooseneck | 95.1 | not run (20 km or more) |
+| 2 | 7 | aml_rail_wrk | nmq_min_qry (fort_dodge) | dropdeck | 139.5 | not run (20 km or more) |
+| 2 | 8 | aml_rail_wrk | nmq_min_qrys (houma) | dropdeck | 149.4 | not run (20 km or more) |
+| 2 | 9 | bit_rd_svc | ele_epw_svc | dropdeck | 0.3 | Back leg: stands at -95887.5, 27.0, 13393.8 |
+| 2 | 10 | bit_rd_svc | cm_brx_pln | lowboy | 6.6 | Delivered |
+| 2 | 11 | bit_rd_svc | re_train (los_angeles) | lowboy | 13.2 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 2 | 12 | bit_rd_svc | bit_rd_svc (kingman) | dropdeck | 14.8 | Delivered |
+| 2 | 13 | bit_rd_svc | gpw_rd_grg (indio) | dropdeck | 15.1 | Back leg: stands at -94060.6, 9.9, 20134.3 |
+| 2 | 14 | bit_rd_svc | re_train (artesia) | flatbed | 74.9 | not run (20 km or more) |
+| 2 | 15 | bit_rd_svc | bit_rd_svc (aberdeen_wa) | dropdeck | 98.8 | not run (20 km or more) |
+| 2 | 16 | bit_rd_svc | jns_rail_str (des_moines) | dropdeck | 135.7 | not run (20 km or more) |
+| 2 | 17 | chm_che_str | chm_che_plnt (bakersfield) | gastank | 11.9 | not run (same yards and trailer as a run row) |
+| 2 | 18 | chm_che_str | chm_che_plnt (bakersfield) | chemtank | 11.9 | Leave leg: stands at -98993.0, 27.0, 9687.4 |
+| 2 | 19 | chm_che_str | blo_frm_str (oxnard) | chemtank | 13.3 | Leave leg: stands at -98993.0, 27.0, 9687.4 |
+| 2 | 20 | chm_che_str | gas_che_str (indio) | chemtank | 17.9 | Leave leg: stands at -98993.0, 27.0, 9687.4 |
+| 2 | 21 | chm_che_str | hs_mkt (modesto) | dropdeck | 24.9 | not run (20 km or more) |
+| 2 | 22 | chm_che_str | aport_den (denver) | fueltank | 89.2 | not run (20 km or more) |
+| 2 | 23 | chm_che_str | garc_train (dallas) | gooseneck | 120.0 | not run (20 km or more) |
+| 2 | 24 | chm_che_str | eg_che_str (joplin) | gastank | 126.8 | not run (20 km or more) |
+| 2 | 25 | cm_brx_pln | sg_whs | box | 7.1 | time up, driven 7601 m of a 7057 m |
+| 2 | 26 | cm_brx_pln | bit_rd_svc | dropdeck | 7.3 | Delivered |
+| 2 | 27 | cm_brx_pln | hms_con_svc (bakersfield) | dropdeck | 11.5 | Back leg: stands at -104622.1, 9.9, 5990.0 |
+| 2 | 28 | cm_brx_pln | gal_oil_svc (bakersfield) | lowboy | 15.4 | Road leg: stands at -104098.0, -1.3, 6281.2 |
+| 2 | 29 | cm_brx_pln | dg_wd_saw (redding) | dropdeck | 46.7 | not run (20 km or more) |
+| 2 | 30 | cm_brx_pln | re_train (clovis) | gooseneck | 81.5 | not run (20 km or more) |
+| 2 | 31 | cm_brx_pln | hms_con_svc (pueblo) | lowboy | 87.1 | not run (20 km or more) |
+| 2 | 32 | cm_brx_pln | xtm_con_svc (des_moines) | lowboy | 140.9 | not run (20 km or more) |
+| 2 | 33 | ed_mkt | sg_whs | box | 1.9 | Road leg: stands at -96208.1, 22.3, 12112.0 |
+| 2 | 34 | ed_mkt | ele_epw_svc | dropdeck | 2.2 | not run (same yards and trailer as a run row) |
+| 2 | 35 | ed_mkt | 42p_pck_pln (los_angeles) | box | 11.9 | Road leg: stands at -102682.7, 12.1, 16708.4 |
+| 2 | 36 | ed_mkt | pnp_wd_pln (oxnard) | box | 16.2 | not run (same yards and trailer as a run row) |
+| 2 | 37 | ele_epw_svc | sg_whs | dropdeck | 0.5 | Back leg: stands at -95626.7, 26.2, 13118.9 |
+| 2 | 38 | ele_epw_svc | cm_brx_pln | dropdeck | 6.6 | Delivered |
+| 2 | 39 | ele_epw_svc | ele_epw_sit (mojave) | dropdeck | 9.2 | End leg: stands at -102055.1, 30.2, 11093.0 |
+| 2 | 40 | ele_epw_svc | re_train (los_angeles) | lowboy | 13.3 | Leave leg: stands at -95885.7, 27.0, 13386.9 |
+| 2 | 41 | ele_epw_svc | tay_con_grg (amarillo) | lowboy | 80.7 | not run (20 km or more) |
+| 2 | 42 | ele_epw_svc | st_met_wrk (san_angelo) | dropdeck | 98.4 | not run (20 km or more) |
+| 2 | 43 | ele_epw_svc | dpw_oil_svc (buffalo) | lowboy | 108.6 | not run (20 km or more) |
+| 2 | 44 | ele_epw_svc | aport_ord (chicago) | lowboy | 164.2 | not run (20 km or more) |
+| 2 | 45 | sg_whs | chm_che_str | box | 6.7 | Leave leg: stands at -95657.7, 26.9, 13136.7 |
+| 2 | 46 | sg_whs | ent_whs (los_angeles) | dropdeck | 9.0 | Back leg: stands at -99707.1, 22.5, 16730.0 |
+| 2 | 47 | sg_whs | ent_whs (los_angeles) | box | 9.0 | Leave leg: stands at -95657.6, 26.9, 13136.5 |
+| 2 | 48 | sg_whs | ven_whs (los_angeles) | box | 11.6 | Leave leg: stands at -95657.4, 26.9, 13136.0 |
+| 2 | 49 | sg_whs | sb_whs (mojave) | box | 14.7 | not run (same yards and trailer as a run row) |
+| 2 | 50 | sg_whs | gas_che_str (camp_verde) | box | 33.8 | not run (20 km or more) |
+| 2 | 51 | sg_whs | hms_con_svc (riverton) | dropdeck | 76.5 | not run (20 km or more) |
+| 2 | 52 | sg_whs | oh_con_hom (san_antonio) | dropdeck | 117.6 | not run (20 km or more) |
+| 3 | 1 | aml_rail_wrk | bit_rd_svc | dropdeck | 1.9 | not run (same yards and trailer as a run row) |
+| 3 | 2 | aml_rail_wrk | bit_rd_svc | lowboy | 1.9 | not run (same yards and trailer as a run row) |
+| 3 | 3 | aml_rail_wrk | aport_lax (los_angeles) | lowboy | 14.0 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 3 | 4 | aml_rail_wrk | pns_con_sit1 (los_angeles) | dropdeck | 14.5 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 3 | 5 | aml_rail_wrk | gal_oil_svc (bakersfield) | dropdeck | 18.2 | not run (same yards and trailer as a run row) |
+| 3 | 6 | aml_rail_wrk | cm_min_qry (nogales) | dropdeck | 47.9 | not run (20 km or more) |
+| 3 | 7 | aml_rail_wrk | pet_oil_well (san_antonio) | dropdeck | 121.9 | not run (20 km or more) |
+| 3 | 8 | aml_rail_wrk | nls_rd_wrk (fayetteville) | lowboy | 123.0 | not run (20 km or more) |
+| 3 | 9 | bit_rd_svc | aml_rail_wrk | dropdeck | 2.0 | not run (same yards and trailer as a run row) |
+| 3 | 10 | bit_rd_svc | vp_epw_sit (mojave) | dropdeck | 8.7 | Road leg: stands at -101871.8, 25.0, 10698.3 |
+| 3 | 11 | bit_rd_svc | ent_whs (los_angeles) | box | 9.3 | Back leg: stands at -99707.2, 22.1, 16730.3 |
+| 3 | 12 | bit_rd_svc | bit_rd_wrk (indio) | dropdeck | 16.2 | time up, driven 16158 m of a 16176 m |
+| 3 | 13 | bit_rd_svc | pet_oil_well (san_antonio) | dropdeck | 120.7 | not run (20 km or more) |
+| 3 | 14 | bit_rd_svc | nls_rd_wrk (marysville) | lowboy | 123.9 | not run (20 km or more) |
+| 3 | 15 | bit_rd_svc | nmq_min_qry (sioux_falls) | dropdeck | 128.9 | not run (20 km or more) |
+| 3 | 16 | bit_rd_svc | tay_con_sit3 (cedar_rapids) | dropdeck | 145.1 | not run (20 km or more) |
+| 3 | 17 | chm_che_str | chm_che_plnt (bakersfield) | gastank | 11.9 | not run (same yards and trailer as a run row) |
+| 3 | 18 | chm_che_str | chm_che_plnt (bakersfield) | gastank | 11.9 | not run (same yards and trailer as a run row) |
+| 3 | 19 | chm_che_str | re_train (bakersfield) | gastank | 12.5 | not run (same yards and trailer as a run row) |
+| 3 | 20 | chm_che_str | gal_oil_svc (bakersfield) | box | 15.8 | Leave leg: stands at -98991.9, 27.0, 9687.7 |
+| 3 | 21 | chm_che_str | chm_che_plnt (phoenix) | gastank | 35.6 | not run (20 km or more) |
+| 3 | 22 | chm_che_str | re_train (pocatello) | chemtank | 71.3 | not run (20 km or more) |
+| 3 | 23 | chm_che_str | re_train (kennewick) | chemtank | 92.4 | not run (20 km or more) |
+| 3 | 24 | chm_che_str | sc_frm (havre) | chemtank | 123.0 | not run (20 km or more) |
+| 3 | 25 | cm_brx_pln | bit_rd_svc | lowboy | 7.3 | Delivered |
+| 3 | 26 | cm_brx_pln | aml_rail_wrk | dropdeck | 7.8 | not run (same yards and trailer as a run row) |
+| 3 | 27 | cm_brx_pln | gal_oil_well (bakersfield) | dropdeck | 15.3 | Road leg: stands at -103990.6, -2.5, 6260.9 |
+| 3 | 28 | cm_brx_pln | pns_con_sit1 (los_angeles) | lowboy | 15.9 | Road leg: stands at -102682.8, 12.1, 16708.3 |
+| 3 | 29 | cm_brx_pln | sg_whs (sacramento) | dropdeck | 38.8 | not run (20 km or more) |
+| 3 | 30 | cm_brx_pln | nmq_min_str (raton) | dropdeck | 79.7 | not run (20 km or more) |
+| 3 | 31 | cm_brx_pln | nls_rd_wrk (shreveport) | dropdeck | 133.6 | not run (20 km or more) |
+| 3 | 32 | cm_brx_pln | jns_rail_str (lafayette) | lowboy | 150.4 | not run (20 km or more) |
+| 3 | 33 | ed_mkt | sg_whs | box | 1.9 | not run (same yards and trailer as a run row) |
+| 3 | 34 | ed_mkt | bit_rd_svc | dropdeck | 2.2 | Road leg: stands at -96192.1, 23.2, 12133.0 |
+| 3 | 35 | ed_mkt | re_train (bakersfield) | box | 15.0 | Road leg: stands at -96767.0, 31.8, 12220.0 |
+| 3 | 36 | ed_mkt | pnp_wd_pln (oxnard) | box | 16.2 | not run (same yards and trailer as a run row) |
+| 3 | 37 | ele_epw_svc | aml_rail_wrk | dropdeck | 2.0 | not run (same yards and trailer as a run row) |
+| 3 | 38 | ele_epw_svc | cm_brx_pln | dropdeck | 6.6 | not run (same yards and trailer as a run row) |
+| 3 | 39 | ele_epw_svc | vp_epw_sit (mojave) | log | 8.7 | Road leg: stands at -101877.8, 25.0, 10699.1 |
+| 3 | 40 | ele_epw_svc | lum_car_dlr (los_angeles) | dropdeck | 9.7 | Back leg: stands at -100283.6, 21.3, 16233.9 |
+| 3 | 41 | ele_epw_svc | aml_rail_str (bakersfield) | lowboy | 13.4 | Leave leg: stands at -95885.7, 27.0, 13386.9 |
+| 3 | 42 | ele_epw_svc | aml_rail_str (bakersfield) | gooseneck | 13.4 | Back leg: stands at -105153.1, 0.0, 7653.6 |
+| 3 | 43 | ele_epw_svc | st_met_wrk (san_angelo) | dropdeck | 98.4 | not run (20 km or more) |
+| 3 | 44 | ele_epw_svc | asb_gen_pln (aberdeen_sd) | dropdeck | 130.5 | not run (20 km or more) |
+| 3 | 45 | sg_whs | ent_whs (los_angeles) | lowboy | 9.0 | Leave leg: stands at -95657.8, 26.9, 13136.9 |
+| 3 | 46 | sg_whs | ent_whs (los_angeles) | box | 9.0 | not run (same yards and trailer as a run row) |
+| 3 | 47 | sg_whs | re_train (los_angeles) | gooseneck | 12.9 | Road leg: stands at -102682.8, 12.1, 16708.2 |
+| 3 | 48 | sg_whs | sb_whs (mojave) | box | 14.7 | not run (same yards and trailer as a run row) |
+| 3 | 49 | sg_whs | sht_mkt (pueblo) | box | 80.7 | not run (20 km or more) |
+| 3 | 50 | sg_whs | ent_whs (wichita_fall) | dropdeck | 99.3 | not run (20 km or more) |
+| 3 | 51 | sg_whs | elm_whs (austin) | box | 120.4 | not run (20 km or more) |
+| 3 | 52 | sg_whs | ent_whs (harrison) | box | 125.1 | not run (20 km or more) |
