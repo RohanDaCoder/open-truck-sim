@@ -80,3 +80,42 @@ pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Vec<u8> {
+        let mut b = vec![0u8; 0xb1];
+        for (at, value) in [(0, PMG_MAGIC), (8, 1), (0x14, 1), (0x4c, 0x60), (0x50, 0x78), (0x58, 0xac), (0x5c, 5)] {
+            b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        b[0x70..0x74].copy_from_slice(&1u32.to_le_bytes());
+        b[0x78..0x80].copy_from_slice(&crate::token("lamp").to_le_bytes());
+        for (i, value) in [1.0f32, 2.0, 3.0, 1.5, 1.0, 0.1, 0.2, 0.3].into_iter().enumerate() {
+            b[0x80 + i * 4..0x84 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        b[0xac..].copy_from_slice(b"lamp\0");
+        b
+    }
+
+    #[test]
+    fn reads_generated_locator_and_hookup() {
+        let b = fixture();
+        let locators = parse(&b).unwrap();
+        assert_eq!(locators.len(), 1);
+        assert_eq!(locators[0].name, "lamp");
+        assert_eq!(locators[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(locators[0].scale, 1.5);
+        assert_eq!(locators[0].rotation, [0.1, 0.2, 0.3, 1.0]);
+        assert_eq!(locators[0].part, 0);
+        assert_eq!(hookups(&b).unwrap(), vec![Some("lamp".into())]);
+    }
+
+    #[test]
+    fn rejects_a_short_locator() {
+        let mut b = fixture();
+        b[0x50..0x54].copy_from_slice(&0x90u32.to_le_bytes());
+        assert!(parse(&b).is_err());
+    }
+}

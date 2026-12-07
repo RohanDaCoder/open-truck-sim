@@ -397,7 +397,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     // Built outside the lock: the frame thread never waits for it.
                     let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
                     t.set_steering_mode(mode);
-                    let restored = resume_init.take().inspect(|r| t.restore(r)).is_some();
+                    let restored = resume_init.take().inspect(|r| { t.restore(r); if r.stalled { t.set_engine(false) } }).is_some(); // save hook: saved with the engine off, it stays off until E
                     let trailer = hitch.as_mut().map(|h| h.start(&mut t));
                     let rs = t.resume_state();
                     truck = Some(t);
@@ -997,7 +997,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
-    let save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
     let with_trailer = with_trailer_flag || save_hook.loaded.as_ref().is_some_and(|s| s.trailer.is_some());
     let cargo_kg = cargo_kg_arg.unwrap_or_else(|| save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref()).map_or(0.0, |t| t.cargo_kg));
@@ -1407,7 +1408,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         })
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
-    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()); // freight hook 8 of 8: the trailer the job's cargo is on
+    let save_trailer = save_hook.loaded.as_ref().and_then(|s| crate::save::trailer_assets(&vfs, s)); // save hook: a stock save's trailer
+    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()) // freight hook 8 of 8: the trailer the job's cargo is on
+        .or(save_trailer.as_ref().map(|a| wts_drive::TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None }));
     let (mut trailer, mut hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref()).or_else(|e| match job_trailer {
         Some(_) => {
             println!("job: the job's trailer did not load ({e:#}); the dry van stands in");
@@ -1578,6 +1581,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     crate::spikes::start();
     crate::controls::script_start(); // controls hook: OTS_KEYS check run
+    crate::drive_port::start(); // drive port hook 1 of 3 (drive_port.rs)
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
@@ -1609,6 +1613,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.mapper.sample(dt as f32)
         };
         crate::controls::pad_gears(&mut controls);
+        if let Some(k) = crate::drive_port::apply(&mut controls) {
+            app.key(k, true); // drive port hook 2 of 3
+            app.key(k, false);
+        }
         controls.throttle = crate::cruise::frame(dt as f32, last.speed, controls.throttle, controls.brake); // cruise hook (cruise.rs)
         if std::mem::take(&mut app.parking_toggle) {
             controls.parking_brake = !controls.parking_brake;
@@ -1718,6 +1726,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sim.wake.notify_one();
         crate::controls::observe(time_s, &controls, cur.gear as i32, [app.lights, view_mode == View::Interior, coupled]); // controls hook: OTS_KEYS check run
+        crate::drive_port::observe(time_s, (cur.position, cur.orientation, cur.speed, cur.gear), coupled, (tcur.position, tcur.orientation)); // drive port hook 3 of 3
         if fixed_step {
             sim_settled(&sim, issued);
         }
