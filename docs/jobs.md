@@ -438,6 +438,23 @@ its tail, a 1.5 m square of cells (`TRAILER_LOOSE_M`), and a straight line on fr
 the 20 m staging point, and the trailer clears the bollard. With the true-distance test in that fallback
 it took the 16 m one and the trailer met the bollard.
 
+Job 9, seed 1 (2026-12-07, sixth round): Elegrid's lot, load node -95894.6, 26.9, 13122.9, a 14.6 m dropdeck.
+No turn round fitted, so the run went straight at the lane and fell through a hole in the drive ground east of
+the place: 12 by 11 m at about -95875..-95865, 13105..13116, with no collision ground under it. The obstacle
+grid showed that stretch as open. Two changes:
+- `collide_view::ground_steps` now marks a hole: a cell with no ground under it or its eight neighbours, in a
+  stretch without ground that the ground closes round. A stretch that runs to the grid's edge is land outside
+  the drive ground and stays open, as before (marking those too blocked 12 262 cells at Eddy's and broke 34:1
+  and 35:3).
+- A forward turn round may now turn on at full lock past its first pose facing the lane, checking the way on
+  every 2 m until the rig faces back the way it came. The driver then keeps turning until it faces the planned
+  heading. This search runs only after the old one finds nothing, so the other 14 rows plan as before.
+
+9:1 now plans "a 30 degree swing to the right, 8 m ahead, then round to the left, on to 0.81, 0.58" and
+drives out of the lot and down the route. It does not deliver yet: in the Back leg at American Lines (place
+-96436.6, 20.1, 11864.2) it stalls forward four times at -96479.5, 11864.6 and gives up. The same happens
+with `OTS_LOAD_POINTS=0`, so this predates the change. The other 14 rows deliver.
+
 Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
 by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
 trailer stands ahead of the node, clear of the building. The correction moves every rig 8 to 13 m further
