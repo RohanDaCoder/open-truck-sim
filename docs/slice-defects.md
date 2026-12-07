@@ -409,3 +409,53 @@ The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_b
 are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
 `medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
 screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
+
+### Row 14 (terrain-item trees) rewritten to the stock rules, 2026-12-07
+
+`crates/wts-world/src/vegetation.rs` now places plants as stock does (spec `yard-rows-14-17.md` section 7): one quad per grid cell with the bit-29 "no vegetation" mask,
+density as the side in metres of a 616-point lattice cell aligned to world x/z, two-triangle quads with the start/end clip, one MT19937 stream per side and slot
+(`((side+666+slot+item_seed)*333)`), draw order model, scale, rotation, first-sphere kind 1 removal, the nine scale pairs. `veg_pool.rs` holds the stream and the lattice cell.
+**The 616-point table is a placeholder** of our own (a seeded jittered 22 x 28 grid), so counts match stock but plant positions do not; the real table is not in the repo
+(owner decision) and one function (`veg_pool::point`) swaps it. Unconfirmed: which engine side index is left (default left 0, right 1; `WTS_VEG_SIDES=swap` flips it).
+Not done: the hi-poly distance rule, sphere kinds 2 and 3, distribution maps, detail vegetation (grass). BUILDER_VERSION 59.
+At the `sb_whs` item (right side) the pines are now 3 within 70 m of the gate, scale 0.35 to 0.5, with tamarisks at 0.6, 40 within the same radius; the 78 open cells of the grid are the only ones planted.
+The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by more than 0.2.
+
+### Row 14 follow-up: sphere kinds 2 and 3, hi-poly distance, distribution maps (2026-12-07)
+
+- Sphere kind 2 now draws the set model's `sprite_model` card and kind 3 its hi-poly model (first sphere in list order decides; kind 1 removes). A model without a sprite keeps its hi-poly model.
+- `high_poly_distance` (raw metres) rides on every `Placement` (`hi_distance`, `Placement::low_at(distance)`), with the camera as the reference point (our choice: the spec says the
+  reference is a per-side value computed at generation and not recovered). The world build does NOT apply it: it has no camera, the plants live in static sector meshes, and the renderer
+  has only geometric LODs (meshlet error), not a per-instance model switch. Open question for the renderer owner: how are plants to switch hi-poly to sprite by camera distance (two chunks with
+  distance ranges, or an instance flag)? Until then unforced plants are hi-poly at every distance, as before.
+- Per-side "no hi-poly by distance" item flags (spec 7.5 says bit 29 and bit 6, one per side): which bit belongs to which side is not stated; not read.
+- Distribution maps: section 7.4 gives the rule (byte 0 drops the point, else model index = min((byte+1)>>5, count-1), map tiled over world x/z by `distribution_tex_gen`), but not enough to read the texture: which channel of the
+  `distribution_map_path` texture, whether the u axis is world x and v is world z or the reverse and whether v is flipped, whether `distribution_tex_gen` is the tile side in metres or a scale, and which mip is read. Neither
+  set `76` nor `ut_8` has a map, so Barstow is unaffected. Exact question for the RE agent: for one set with a map (name it), the texel read for a plant at world (x, z): channel, u and v as functions of x and z and the tex_gen value, wrap rule.
+
+### Plant hi-poly / sprite chunks: the renderer hook needed (2026-12-07, no code changed)
+
+Decision (coordinator): two chunks with distance ranges, no per-instance flag. Can wts-world express it without wts-render? No. What the renderer has today: `cull.comp` decides per draw slot with
+one global distance per class (`near_enough = dist < (veg ? F.view.y : F.view.x)`, `veg` from the material's `MAT_VEG`) and a per-chunk-instance view mask (`I.lo.x`: 1 not in mirrors,
+2 mirrors only, 3 all but the vehicle cube). There is no per-mesh or per-instance distance window, and the geometric LODs (`d.lod_error`) pick a simplified mesh by projected size, not a different model.
+Hook needed (one owner of `crates/wts-render` and the shaders, so not done here):
+1. A distance window per chunk instance, `[near_m, far_m)`, default `[0, inf)`. The cleanest place is the instance record (`gpu_types::Instance`, a spare lane next to `lo.x`, or a second word packed with the view mask),
+   written by `Renderer::add_chunk` from a new field on the chunk's instance description.
+2. In `cull.comp::decide`, after `dist` is computed: `if (dist < I.window.x || dist >= I.window.y) return v;` before the `near_enough` test, and the same test with the mirror and shadow distances (a plant's window applies to the sun-shadow cascades too, or the sprite casts no shadow).
+   Distance is the nearest point of the draw's bounding sphere, as `dist` already is; a hi-poly tree whose sphere reaches past `hi_distance` stays until its nearest point passes it.
+World side once the hook exists (about 40 lines in `build.rs`/`vegetation.rs`, `BUILDER_VERSION` bump): plants are grouped by `Placement::hi_distance` (a handful of values); per value one hi-poly mesh with window `[0, hi_distance)` and one sprite mesh
+(`sprite_pmd`, only for models that have one) with window `[hi_distance, inf)`. Plants forced low by a kind-2 sphere go to the sprite mesh with `[0, inf)`; kind-3 plants to the hi mesh with `[0, inf)`. Reference point is the camera, as chosen.
+
+### Row 14 section 8: hi-poly at build time, flag bits, distribution maps (2026-12-07, BUILDER_VERSION 61)
+
+This replaces the "camera reference" paragraph and the "renderer hook needed" section above: no renderer change is needed.
+- Hi or sprite is decided once at build time. Reference = the 3D midpoint of the column-0 edge vertices of row r and r+1 (one point for the whole row, any column); a plant is hi when
+  its 3D squared distance to it is below `high_poly_distance^2` (the stored byte, metres as it stands; `U8Tenths.0`, not `to_f64`), else the sprite (a model without a sprite stays hi).
+  Kind 2 forces the sprite and kind 3 the hi model. No `hi_distance` on `Placement` any more.
+- Flags: item bit 13 turns the rule off for the item (terrain items; roads read 0 here); cell word `0x40000000` turns it off for that cell, `0x60000000` forces it back on, `0x20000000` still skips.
+  Bits 29 and 6 of the item flags are collider booleans, not hi-poly bits. Detail vegetation (grass) skips cells with bit 28 set; this module places no grass, so nothing to do yet.
+- Side index: left 0, right 1 (`WTS_VEG_SIDES` removed): right seeds 222111 / 222444. Not yet checked against one stock plant.
+- Distribution map (`.dmd`): 44-byte header, u16 W at 12 and H at 14, W*H bytes; `u = x / tex_gen.x`, `v = z / tex_gen.y` in world metres (a component under 0.001 becomes 1.0), nearest texel, 32-bit unsigned wrap.
+  Byte 0 drops the point before any draw; else model `min((byte+1)>>5, count-1)` from the set's models listed once each (occurrence weights unused), then scale and rotation draws.
+  The Barstow sets (76, ut_8) have no map, so only Oregon and Washington grounds change. Unit tests cover the row-midpoint split, the three flag cases and the map read.
+- Open: whether stock also fades or switches by camera distance inside the hi batches (RE: not recovered).

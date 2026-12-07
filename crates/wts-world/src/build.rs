@@ -1254,7 +1254,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
             wants.push(ModelWant {
-                pmd: v.model_pmd,
+                pmd: v.drawn_pmd().to_string(),
                 look: 0,
                 variant: 0,
                 parts: Vec::new(),
