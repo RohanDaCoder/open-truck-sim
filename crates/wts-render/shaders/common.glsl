@@ -498,7 +498,7 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
 //   the mesh's: hi = mesh centre (sector-local), 1; then two per curve:
 //   curve 0: hi = start - mesh centre, copies along the curve;  c0 = end - start, kind;
 //           c1 = start tangent, cover * copies;  c2 = end tangent, z_hi
-//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset
+//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset;  c1.x, c2.x = roll at the start, the end
 // The math is wts-world/src/bent.rs (BendParams::bend) in 32-bit, relative to
 // the mesh centre; wts-world/src/bent_gpu.rs (bend_f32) is its Rust twin.
 // Copies of a bent draw; 0 for every other draw.
@@ -545,6 +545,13 @@ void bend_vertex(uint mesh, uint e, vec3 v, vec3 n, out vec3 pos, out vec3 nrm) 
     vec3 up = cross(right, fwd);
     float ul = length(up);
     up = ul > 1e-12 ? up / ul : vec3(0.0, 1.0, 0.0);
+    if (B.c1.x != 0.0 || B.c2.x != 0.0) {
+        float rl = mix(B.c1.x, B.c2.x, t);
+        float sr = sin(rl), cr = cos(rl);
+        vec3 r2 = right * cr - up * sr;
+        up = up * cr + right * sr;
+        right = r2;
+    }
     pos = p + right * x + up * y;
     nrm = right * nn.x + up * nn.y - fwd * nn.z;
 }

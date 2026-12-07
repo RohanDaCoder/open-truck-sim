@@ -58,6 +58,8 @@ pub struct GpuCurve {
     pub offset: f32,
     pub start_off: [f32; 2],
     pub end_off: [f32; 2],
+    /// Roll at the start and the end (radians).
+    pub roll: [f32; 2],
 }
 
 /// One recipe mesh: the point its curves are relative to, and its curves.
@@ -301,6 +303,7 @@ fn curve(p: &BendParams, center: DVec3) -> (GpuCurve, Reach) {
         offset: p.offset,
         start_off: p.start_off,
         end_off: p.end_off,
+        roll: [c.r0 as f32, c.r1 as f32],
     };
     // The 32-bit curve differs from the 64-bit one by micrometres.
     (curve, Reach { mid: (mid - center).as_vec3(), reach: reach + 0.001 })
@@ -395,7 +398,12 @@ pub fn bend_f32(c: &GpuCurve, k: u32, v: [f32; 3], n: [f32; 3]) -> (Vec3, Vec3) 
     let flat = Vec3::new(dv.x, 0.0, dv.z).try_normalize().unwrap_or(Vec3::NEG_Z);
     let right = Vec3::new(-flat.z, 0.0, flat.x);
     let fwd = dv.try_normalize().unwrap_or(Vec3::NEG_Z);
-    let up = right.cross(fwd).try_normalize().unwrap_or(Vec3::Y);
+    let mut up = right.cross(fwd).try_normalize().unwrap_or(Vec3::Y);
+    let mut right = right;
+    if c.roll != [0.0; 2] {
+        let (s, co) = (c.roll[0] + (c.roll[1] - c.roll[0]) * t).sin_cos();
+        (right, up) = (right * co - up * s, up * co + right * s);
+    }
     (p + right * x + up * y, right * nx + up * n[1] - fwd * nz)
 }
 
@@ -442,7 +450,7 @@ mod tests {
 
     /// An S-bend that also climbs, far from the sector origin.
     fn bend() -> CurveRec {
-        CurveRec { p0: [-100_310.0, 12.0, 15_650.0], m0: [90.0, 6.0, -40.0], p1: [-100_230.0, 19.0, 15_600.0], m1: [40.0, -3.0, -90.0] }
+        CurveRec { p0: [-100_310.0, 12.0, 15_650.0], m0: [90.0, 6.0, -40.0], p1: [-100_230.0, 19.0, 15_600.0], m1: [40.0, -3.0, -90.0], r0: 0.0, r1: 0.0 }
     }
 
     #[test]
