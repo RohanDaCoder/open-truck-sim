@@ -236,6 +236,9 @@ pub(super) struct Job {
     pub stand: ([f64; 3], f32),
     /// The pick-up place is a load point (`trailer-parking.md`, "Load points"): the rig starts at the node's height.
     at_load_point: bool,
+    /// The sim harness: wait for the workers' results (route searches, the drive ground's steps) on the frame
+    /// they are asked for, so a run does the same at every machine load. Play polls them (`set_lockstep`).
+    lockstep: bool,
     summary: String,
     dest_name: String,
     dest_city: String,
@@ -572,6 +575,7 @@ impl Job {
             start,
             stand: (stand_at, trailer.kingpin[1]),
             at_load_point: pickup.is_load(),
+            lockstep: false,
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),
             dest_city: dest.city.clone(),
@@ -703,9 +707,6 @@ impl Job {
         }
     }
 
-    /// Hands the job the drive ground around the truck at `at`. Play and the job test call this
-    /// every frame; it is taken once, when the scripted run is about to leave its pick-up place,
-    /// and its steps are cast on a thread of their own.
     /// The height the rig starts at, given the ground's `ground` there: at a load point the node's own
     /// (`trailer-parking.md` L3: a spawn at a node does no terrain snap, the node's height is what puts the
     /// wheels on the ground), elsewhere the ground's.
@@ -713,6 +714,17 @@ impl Job {
         if self.at_load_point { Some(self.start.0[1]) } else { ground }
     }
 
+    /// The sim harness turns this on: a route search or the drive ground's steps are waited for on the
+    /// next frame instead of polled, so the truck starts and turns on the same frame at any machine load
+    /// (35:3 stopped on the road in runs where the steps came back three frames later).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_lockstep(&mut self, on: bool) {
+        self.lockstep = on;
+    }
+
+    /// Hands the job the drive ground around the truck at `at`. Play and the job test call this
+    /// every frame; it is taken once, when the scripted run is about to leave its pick-up place,
+    /// and its steps are cast on a thread of their own.
     pub fn give_ground(&mut self, view: Option<&wts_drive::CollisionView>, at: [f64; 3]) {
         let (LeaveGround::Want(_), Leg::Leave, Some(Some(g)), Some(v)) = (&self.leave_ground, self.leg, &self.leave_grid, view) else { return };
         let (v, origin, step, n) = (v.clone(), g.origin_xz, g.step, g.n);
@@ -771,6 +783,7 @@ impl Job {
                     self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
                 }
                 // The drive ground's steps join the grid before the truck moves (`give_ground`).
+                let lockstep = self.lockstep;
                 match &mut self.leave_ground {
                     _ if matches!(self.leave_grid, Some(None)) => self.leave_ground = LeaveGround::Done,
                     LeaveGround::Want(waited) if *waited < LEAVE_GROUND_WAIT => {
@@ -781,7 +794,7 @@ impl Job {
                         println!("job: no drive ground was handed over; the way out is planned on the obstacles alone");
                         self.leave_ground = LeaveGround::Done;
                     }
-                    LeaveGround::Casting(h) if !h.is_finished() => return Some(stand),
+                    LeaveGround::Casting(h) if !lockstep && !h.is_finished() => return Some(stand),
                     LeaveGround::Casting(_) => {
                         if let (LeaveGround::Casting(h), Some(Some(g))) = (std::mem::replace(&mut self.leave_ground, LeaveGround::Done), self.leave_grid.as_mut()) {
                             let steps = h.join().unwrap_or_default();
@@ -971,7 +984,7 @@ impl Job {
     pub fn frame(&mut self, jobs: &Jobs, truck: &TruckState, trailer: &TrailerState, coupled: bool, time_s: f64, dt: f64) -> Option<&'static str> {
         self.dt = dt;
         // ---- a finished search
-        if self.pending.as_ref().is_some_and(Handle::is_done) {
+        if self.pending.as_ref().is_some_and(|h| self.lockstep || h.is_done()) {
             match self.pending.take().and_then(Handle::join) {
                 Some(route) => {
                     self.routes += 1;
