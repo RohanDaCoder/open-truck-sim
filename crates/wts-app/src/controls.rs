@@ -76,6 +76,8 @@ pub enum Act {
     Lights,
     /// A signal light key, for `truck_lights::key`: 0 left signal, 1 right signal, 2 hazards, 3 high beam.
     Signal(u8),
+    /// Cruise control on at this speed, or off (`cruise.rs`).
+    Cruise,
     Wipers,
     /// Camera 1 (cab) or 2 (behind the truck).
     View(u8),
@@ -103,9 +105,17 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::BracketRight => Act::Signal(1),
         KeyCode::KeyF => Act::Signal(2),
         KeyCode::KeyK => Act::Signal(3),
+        KeyCode::KeyC => Act::Cruise,
         KeyCode::KeyP => Act::Wipers,
-        KeyCode::Digit1 => Act::View(1),
-        KeyCode::Digit2 => Act::View(2),
+        KeyCode::Digit1 | KeyCode::Digit2 => {
+            crate::cameras::select(0);
+            Act::View(if code == KeyCode::Digit1 { 1 } else { 2 })
+        }
+        // Cameras 3 to 8 (cameras.rs) sit on top of the outside view.
+        KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
+            crate::cameras::select(3 + [KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == code).unwrap_or(0) as u8);
+            Act::View(2)
+        }
         KeyCode::KeyM | KeyCode::F5 | KeyCode::F3 => Act::Hud(code),
         KeyCode::F10 | KeyCode::F12 => Act::Shot,
         // Ours: help, saving and test keys, on keys stock leaves alone or uses for things we lack.
@@ -185,6 +195,14 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
         (s.paused, s.menu_row)
     };
     let (w, h) = (window.0 as f32, window.1 as f32);
+    if let (Some(v), true) = (crate::cruise::set_speed(), h >= 1.0) {
+        // The speed cruise control holds, above the speed dial (both units: the dashboard's unit is not known here).
+        let px = |v: f32| (v * h / 900.0).round();
+        let text = format!("Cruise {:.0} mph ({:.0} km/h)", v * 2.236_936, v * 3.6);
+        let (x, y, tw) = (px(14.0), h - px(232.0), o.text_width(1, &text));
+        o.rect(x, y, tw + px(16.0), o.line_height(1) + px(8.0), [8, 10, 14, 200]);
+        o.text(1, x + px(8.0), y + px(4.0), [120, 220, 120, 255], &text);
+    }
     if !paused || w < 1.0 || h < 1.0 {
         return;
     }
@@ -228,7 +246,7 @@ struct Button {
 }
 
 /// The gamepad buttons with press-length rules, in the order of [`PAD_BUTTONS`].
-const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 10] = [
+const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 11] = [
     // (gilrs name, short press, long press): stock XInput layout.
     ("DPadUp", Some(Act::ViewNext), Some(Act::View(1))),
     ("DPadDown", Some(Act::Wipers), Some(Act::ParkingBrake)),
@@ -239,6 +257,7 @@ const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 10] = [
     ("Start", Some(Act::Menu), None),
     ("South", Some(Act::Activate), None),
     ("DPadRight", Some(Act::Signal(1)), None),
+    ("East", None, Some(Act::Cruise)),
     // The horn: held, not a press (see `pad_frame`).
     ("LeftThumb", None, None),
 ];
@@ -428,7 +447,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 41] = [
+const KEYS: [(&str, KeyCode); 48] = [
     ("Escape", KeyCode::Escape),
     ("Enter", KeyCode::Enter),
     ("KeyW", KeyCode::KeyW),
@@ -450,11 +469,18 @@ const KEYS: [(&str, KeyCode); 41] = [
     ("BracketRight", KeyCode::BracketRight),
     ("KeyF", KeyCode::KeyF),
     ("KeyK", KeyCode::KeyK),
+    ("KeyC", KeyCode::KeyC),
     ("KeyH", KeyCode::KeyH),
     ("KeyP", KeyCode::KeyP),
     ("KeyM", KeyCode::KeyM),
     ("Digit1", KeyCode::Digit1),
     ("Digit2", KeyCode::Digit2),
+    ("Digit3", KeyCode::Digit3),
+    ("Digit4", KeyCode::Digit4),
+    ("Digit5", KeyCode::Digit5),
+    ("Digit6", KeyCode::Digit6),
+    ("Digit7", KeyCode::Digit7),
+    ("Digit8", KeyCode::Digit8),
     ("Digit9", KeyCode::Digit9),
     ("F1", KeyCode::F1),
     ("F3", KeyCode::F3),
