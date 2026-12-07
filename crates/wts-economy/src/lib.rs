@@ -25,7 +25,15 @@ pub struct Economy {
 
 impl Economy {
     pub fn from_save(s: &save::EconomyState) -> Self {
-        Economy { bank: Bank::new(s.money), xp: s.xp, skills: s.skills }
+        let mut bank = Bank::new(s.money);
+        // The next noon run is `game_time + payment_timer`; a timer of 0 or none means the next
+        // 12:00 (spec 7.5). The save keeps seconds of the minute apart, so round to the minute.
+        bank.next_run_min = Some(match s.payment_timer_s {
+            Some(t) if t > 0.0 => s.game_time_min + (t / 60.0).round() as u32,
+            _ => bank::next_noon(s.game_time_min),
+        });
+        bank.loans = s.loans.iter().map(bank::Loan::from_saved).collect();
+        Economy { bank, xp: s.xp, skills: s.skills }
     }
 
     pub fn level(&self, d: &EconomyDefs) -> u32 {

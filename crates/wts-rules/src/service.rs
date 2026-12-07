@@ -3,8 +3,7 @@
 //! Source (public): the country files (`def/country.sii` and what it includes) with `fuel_price`,
 //! `petrol_price`, `driving_tired_offence`; field names as the files write them.
 //!
-//! Not specified: the fill rate, the garage discount's use, and the emergency liters of a tank under
-//! 100 l.
+//! Not specified: the garage discount's use and the emergency liters of a tank under 100 l.
 
 use std::collections::BTreeMap;
 
@@ -39,18 +38,44 @@ pub fn countries(vfs: &Vfs) -> BTreeMap<String, Country> {
     definitions(vfs, "def", "country").iter().map(|(name, u)| (name.rsplit('.').next().unwrap_or(name).to_string(), Country::from_unit(u))).collect()
 }
 
+/// A pump adds one step every this many real seconds (spec 1.7).
+const STEP_S: f32 = 0.3;
+/// The first nine steps, liters; then the big step, or the small one for a tank under 100 l.
+const SLOW_L: f32 = 0.618_034;
+const FAST_L: f32 = 16.180_34;
+const FAST_SMALL_L: f32 = 1.618_034;
+
 /// One stop at a pump.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StationRefuel {
     pub price_per_liter: f32,
     total: f64,
+    timer_s: f32,
+    steps: u32,
 }
 
 impl StationRefuel {
     pub fn new(price_per_liter: f32) -> Self {
-        StationRefuel { price_per_liter, total: 0.0 }
+        StationRefuel { price_per_liter, total: 0.0, timer_s: 0.0, steps: 0 }
     }
 
+    /// One frame of holding the pump. Returns false once the tank is full.
+    pub fn pump(&mut self, fuel: &mut Fuel, dt: f32) -> bool {
+        self.timer_s += dt;
+        while self.timer_s >= STEP_S && fuel.fraction < 1.0 {
+            self.timer_s -= STEP_S;
+            self.steps += 1;
+            let step = match self.steps {
+                1..=9 => SLOW_L,
+                _ if fuel.defs.tank_liters >= 100.0 => FAST_L,
+                _ => FAST_SMALL_L,
+            };
+            self.fill(fuel, step);
+        }
+        fuel.fraction < 1.0
+    }
+
+    /// Puts up to `want` liters in and adds their price to the stop's total.
     pub fn fill(&mut self, fuel: &mut Fuel, want: f32) -> f32 {
         let got = fuel.add(want);
         self.total += f64::from(got) * f64::from(self.price_per_liter);
@@ -129,5 +154,22 @@ mod tests {
         assert_eq!(emergency_refuel(&d, &mut empty_tank(), 2.0, &mut ev), Some(1800.0));
         assert_eq!(ev, vec![RulesEvent::Money { reason: MoneyReason::EmergencyRefuel, amount: (2.0f32 * 56.79 * 3.0 + 150.0) as i64 }]);
         assert_eq!(tow(&d, 1000.0, 2.0, 400.0), (550, 4800.0));
+    }
+
+    #[test]
+    fn the_pump_starts_slow_then_runs_fast_and_stops_full() {
+        let mut tank = empty_tank();
+        let mut s = StationRefuel::new(1.0);
+        // 2.75 s of frames: nine slow steps.
+        for _ in 0..275 {
+            assert!(s.pump(&mut tank, 0.01));
+        }
+        assert!((tank.liters() - 9.0 * 0.618_034).abs() < 0.01, "{}", tank.liters());
+        s.pump(&mut tank, 0.3);
+        assert!((tank.liters() - 9.0 * 0.618_034 - 16.180_34).abs() < 0.01);
+        assert!(!s.pump(&mut tank, 60.0));
+        assert_eq!(tank.liters(), 400.0);
+        let mut ev = Vec::new();
+        assert_eq!(s.finish(false, &mut ev), 400);
     }
 }
