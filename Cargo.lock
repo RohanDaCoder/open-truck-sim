@@ -3168,6 +3168,7 @@ dependencies = [
  "bcdec_rs",
  "bytemuck",
  "gdeflate",
+ "glam 0.34.3",
  "intel_tex_2",
  "lz4_flex",
  "memmap2",
@@ -3263,6 +3264,10 @@ dependencies = [
  "wts-trace",
  "wts-world",
 ]
+
+[[package]]
+name = "wts-lint"
+version = "0.0.1"
 
 [[package]]
 name = "wts-nav"

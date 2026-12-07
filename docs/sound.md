@@ -15,8 +15,8 @@ opt-in until its pitch check passes.
 
 | Sound | Stock source | Ours today | State |
 |---|---|---|---|
-| Engine start | the truck bank's `engine/engine` with `engine/play` going 0 to 1 (sample `start`), `engine/start_bad` | nothing: `engine_on` is always true, the engine is already running when the run starts | missing |
-| Engine stop | `engine/play` going 1 to 0 | nothing: no engine key | missing |
+| Engine start | the truck bank sample `start` (event `engine/engine`, `engine/play` 0 to 1) | real sample when the crank begins (E); the loudest point, where the engine catches, is at 1.0 to 1.1 s of its 4.2 s (`play_sound --envelope 100`); added 12-06, not heard | plays |
+| Engine stop | the truck bank sample `stop` | real sample when the engine switches off; added 12-06, not heard | plays |
 | Engine idle and load | `engine/engine` and `engine/exhaust`, by `engine/rpm` and `engine/load` | synthesized loops by rpm and load; pitch checked against rpm in every scripted sound run | plays, not the truck's samples |
 | Turbo | `engine/turbo` by `turbo` | synthesized, boost estimated from load and rpm (the physics has no turbo) | plays, estimated |
 | Engine brake | `engine/engine` by `engine/brake` | nothing: the state field is never set, and there is no engine brake key | missing |
@@ -30,7 +30,7 @@ opt-in until its pitch check passes.
 | Rain on the cab | `noise_rain` by `rain_int` | nothing, though rain is drawn | missing |
 | Indicator tick | `interior_blinkers.bank`: `blinker_on`, `blinker_off` | real samples, on `[` and `]`. No lamps, no stalk, no self-cancel; the keys are read only by the sound | plays, sound only |
 | Indicator stalk | the truck bank's `blinker_stick_*` samples | nothing | missing |
-| Wipers | `interior_wipers.bank`: `interior/wipers_up`, `interior/wipers_down` (samples `wiper_up`, `wiper_down`), quieter in rain by `rain_int`; stalk click `interior/stick_wipers` | nothing; the wipers are drawn (P) | missing |
+| Wipers | `interior_wipers.bank`: `interior/wipers_up`, `interior/wipers_down` (samples `wiper_up`, `wiper_down`), stalk click `interior/stick_wipers` | both strokes as real samples, the out stroke when the sweep leaves its park and the back stroke at the outer edge (added 12-07, not heard; a scripted run with P, E, E went from 22 to 60 real one-shots); the stalk click and the `rain_int` level are not done | plays |
 | Horn | `horn_default.soundref` | real sample while H is held. H is also couple and uncouple | plays, key clash |
 | Air horn | `air_horn_default.soundref` | nothing | missing |
 | Reverse beeper | `effects/reverse` (`effects.bank`, sample `reverse`, looped) | real sample, looped while reverse is selected | plays (added 12-06) |

@@ -72,7 +72,7 @@ use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, Sha
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
-use super::{Assets, FOV, Flight, HEIGHT, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
+use super::{Assets, Flight, HEIGHT, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
@@ -87,6 +87,8 @@ mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]
 mod collide_view; // collision hook
+#[path = "chase_cam.rs"]
+mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "trailer_model.rs"]
@@ -555,6 +557,8 @@ impl App {
             Act::Cruise => crate::cruise::key(),
             Act::CruiseStep(up) => crate::cruise::step(up),
             Act::Retarder(up) => crate::brakes::retarder(up),
+            Act::Engine => crate::brakes::engine_key(),
+            Act::Mute => crate::controls::request_mute(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -1400,6 +1404,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let mut flares = crate::flares::Flares::new(&truck_vfs, &shape.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)); // flares hook (flares.rs, docs/day-night.md)
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
+    let mut chase = chase_cam::Chase::default();
     phases.mark("truck model");
     let truck_only = menu.as_ref().and_then(|_| shape.chunk.as_ref().map(SharedChunk::duplicate)); // job menu hook 6 of 9: the truck's chunk again, for a taken job's trailer
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
@@ -1716,12 +1721,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: sound state");
         let signal_lights = crate::truck_lights::frame(dt as f32, controls.steer, app.lights); // lights hook (truck_lights.rs): signals, hazards, high beam, horn
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
+        if crate::controls::take_mute() {
+            sound.toggle_mute(); // F11 (controls.rs)
+        }
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
                 rpm: cur.rpm,
                 throttle: cur.throttle,
                 engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
                 engine_brake: crate::brakes::sound(cur.throttle),
+                engine_on: crate::brakes::engine_running(),
+                cranking: crate::brakes::cranking(),
+                wiper_phase: wipers.as_ref().map_or(0.0, wipers::Wipers::sweep_phase),
                 speed: cur.speed,
                 gear: cur.gear,
                 shifting: cur.flags & 1 != 0,
@@ -1755,6 +1766,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
         f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
+        f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
@@ -1825,13 +1837,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         chase_yaw = wrap(chase_yaw + wrap(truck_yaw - chase_yaw) * (1.0 - (-5.0 * dt).exp()));
         let cam = match view_mode {
             View::Chase => {
-                let a = (chase_yaw + orbit).to_radians();
-                let back = DVec3::new(-a.sin(), 0.0, a.cos());
-                camera((pos + back * (13.0 + trailer_view) + DVec3::Y * (4.6 + trailer_view * 0.17)).to_array(), chase_yaw + orbit, 11.0, FOV)
+                let (p, y, d, f) = chase.place(pos, chase_yaw + orbit, f64::from(wheels.iter().map(|w| w.center.z + 1.0).fold(0.0, f32::max)), trailer_view, dt); // chase_cam.rs
+                camera(p, y, d, f)
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
         };
-        let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
+        let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.

@@ -11,11 +11,35 @@ Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 becaus
 centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
 when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
 
-## Failures by place
+## Rerun on main 3b1e715 (2026-12-07)
+
+The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 s were rerun with 1500 s).
+12 deliver (10 before). Seed:job below.
+
+| Rows | Where it stops | Leg | Owner | Rows (seed:job) |
+|---|---|---|---|---|
+| 12 | delivered | | | 1:1 1:2 1:3 1:10 1:34 2:2 2:10 2:12 2:26 2:38 3:25 3:34 |
+| 10 | -102682.8, 12.1, 16708.2 (bridge pillar toward Los Angeles) | Road | ground | 1:4 1:12 1:35 1:39 2:11 2:35 3:3 3:4 3:28 3:47 |
+| 8 | -98993.0, 27.0, 9687.4 (Chemso curve item) | Leave | ground | 1:17 1:18 1:19 1:20 2:18 2:19 2:20 3:20 |
+| 6 | -95657.7, 26.9, 13136.7 (sg_whs kerb corner) | Leave | ground | 1:46 1:47 2:45 2:47 2:48 3:45 |
+| 4 | -104120 to -103985, about 0, 6260 to 6284 (Bakersfield road) | Road | ground | 1:13 2:4 2:28 3:27 |
+| 2 | -101877.8 and -101871.8, 25.0 | Road | ground | 3:10 3:39 |
+| 4 | -96426.9, 20.1, 11867.9 (American Lines; props as in stock) | Back | yards | 1:9 1:26 1:27 1:37 |
+| 3 | -99707.1, 22.3, 16729.4 (ent_whs Los Angeles) | Back | yards | 1:38 2:46 3:11 |
+| 4 | Elegrid: leave -95885.7, 27.0, 13386.9 (2); back -95887.5, 27.0, 13393.7 and -95866.1, 27.0, 13422.1 (2) | Leave, Back | yards | 2:40 3:41; 2:9 1:33 |
+| 1 | -96750.9, 24.5, 11922.0 (ed_mkt) | Back | yards | 1:45 |
+| 9 | one yard each, reached now that the long rows run 1500 s: -94223.1, -94060.5, -106398.4, -105478.7, -105181.7, -104622.1, -104023.8, -101417.8, -100283.5 | Back | yards | 1:40 2:13 1:36 3:35 3:42 2:27 1:28 1:48 3:40 |
+| 1 | -102055.1, 30.2 | End | yards | 2:39 |
+| 4 | arrived, not parked when the time ran out | Back | yards | 1:25 2:25 2:33 2:37 |
+| 2 | 9 to 18 m short of the route's end when the time ran out (16 km routes) | Road | time | 2:3 3:12 |
+
+The ed_mkt throw is gone: job 33 seed 1 now reaches Elegrid and stops in its back leg.
+
+## Failures by place (main 8239a76)
 
 | Rows | Where (x, y, z) | Leg | Cause | Owner |
 |---|---|---|---|---|
-| 10 | -102682.8, 12.1, 16708.2 (bridge toward Los Angeles) | road | `/model/railing/bridge/us_bridge_pillar_01.pmd` placed at -102675.0, 13.1, 16709.7 stands on the bridge deck; its triangles reach 15 m above the road and 20 m to each side | ground |
+| 10 | -102682.8, 12.1, 16708.2 (bridge toward Los Angeles) | road | Not the pillar: `us_bridge_pillar_01.pmd` hangs 2 to 17 m below its node (box y -4.0 to 11.1, under the 12.1 deck). The truck stopped against a tree wall: generated Item mesh (material `treewalls3.tobj`, effect `eut2.grass`), one 17 m tall, 42 m long quad across the road at x -102691..-102685. Generated Item meshes now leave out submeshes whose material draws plants (`collide.rs` `is_plant`, obstacle cache `VERSION` 4); the sector's obstacle triangles fall from 7.4 M to 3.6 M. Fixed at the landing of branch `claude/ots-ground4`: 9 of the 10 rows pass the bridge (seeds 1 to 3). They now stop later: jobs 4 and 35 (seed 1) at -102540.7, 8.0, 17360.1 and -102551.3, 8.9, 17354.0 with 0 contacts (driver at 0 mph, gear 1, in a city junction; job 39 passes the same spot), job 11 seed 2 at -102343.7, 8.0, 17486.3 (contacts 4 to 21) | ground (done); the later stops are new rows |
 | 8 | -98993.0, 27.0, 9687.4 (Chemso storage, start) | leave | a 3 m tall curve item (mesh 1058 Item submesh 7, x -99073..-98865) runs diagonally across the place's axis about 15 m in front of the rig; the truck's nose touches it after 5 m | ground (wrong side or offset, like the wall fixed in ab47d2e?) |
 | 4 | -96192.1, 23.2, 12133.0 and -96208.1, 22.3, 12112.0 (east of ed_mkt) | road | the ground throws the truck 11 m up between -96231.1, 22.1, 12118.2 and -96220.9, 26.9, 12121.7 with no obstacle contact; it lands turned round | ground |
 | 4 | -96426.9, 20.1, 11867.8 (American Lines, deliver) | back | the route ends east of the place and the place opens west; the staging turn finds no clear circle, and the rig drives into the cones, barriers and machines in front of the place | yard (mine) |

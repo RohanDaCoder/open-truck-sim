@@ -73,7 +73,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
     vec4 lamps;         // the moving object's lamps, 0..1: x parking lights, y low beam, z brake, w reverse
-    vec4 signals;       // the moving object's signal lamps, 0..1: x left arrow lit, y right arrow lit, z high beam
+    vec4 signals;       // the moving object's signal lamps, 0..1: x left arrow lit, y right arrow lit, z high beam, w engine off (screens dark)
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants
@@ -398,6 +398,12 @@ vec3 env_vehicle(vec3 dir, bool soft) {
 // tone curve, from our behaviour spec of its day frame. It works on the luminance of the
 // exposed colour in log2 steps (toe, straight middle of slope 1.2376, shoulder reaching
 // white at 11.52) and scales the colour by the result, so hue is kept.
+// The ID view (`F.flags.y == 17`): the linear colour the sRGB target stores as exactly the bytes `b`.
+vec3 id_bytes(uvec3 b) {
+    vec3 s = vec3(b) / 255.0;
+    return mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
+}
+
 vec3 tonemap(vec3 c) {
     c *= F.sun_color.w;
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));

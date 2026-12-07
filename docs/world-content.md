@@ -17,7 +17,7 @@ Cutscene) and ConverterPIX (`.pmg` locator hookup strings).
 | Loaders, digger, telehandler, dozer, small props on locators (yard, others) | `lod_model_hookup` units on locators of prefabs (yard: `wy_railroad_construction.pmd`) | locator hookups not read | placed, first model of the list, variant and look from the unit |
 | Silos, cable drums, pipes, pallets, generator (yard) | `cutscene_instance` hookup (`cutscene_names: wy_rail_con`) on the same prefab | not read | not built. The cutscene's own definition was not found under `/def` or `/unit`; see "Not built" |
 | Bins, mailbox, hydrant, bushes along the curb (los_angeles) | `Curve` map items, model `suburb_props_plane_curve.pmd`, variation `mix2`, fixed step 28 m; two curves of 299 m and 325 m pass the spot | read and laid by `items.rs`, nothing visible | unchanged, not my file: see "Needs another owner" |
-| Standing people (main_street 20, yard, barstow, oakland) | `Mover` map items with one node and speed 0, and `mover_hookup` locator units | read, not placed | not built: the models are skinned and need an animation pose. `WTS_STANDING_MOVERS=1` places them in bind pose (untested, off) |
+| Standing people (main_street 20, yard, barstow, oakland) | `Mover` map items with one node and speed 0, and `mover_hookup` locator units | read, not placed | placed in frame 0 of their idle clip, baked into a static model by the cooker (`wts-cook/src/posed.rs`) |
 | Walking people, moving machines, trains | `Mover` with a path, `Walker` areas, `Trajectory` | read, not placed | not built (animation and AI) |
 | Moving cars and trucks | spawned by the game on prefab and road lanes, no map item | `ots play --traffic` only | unchanged |
 | Parked trailers (oakland: 220 in one sector; yard, barstow) | `parked_trailer` hookup units | not read | not built |
@@ -88,7 +88,7 @@ texture named by those files are absent from the archives. The durable fix is to
 3. Walkers: an area and a count of people; pick points inside, walk between them.
 4. Cars and trucks: `wts-traffic` already spawns and drives them in `ots play --traffic`; parity
    stills would need a seeded spawn at the picture's hour.
-5. Standing people in their idle clip: they are placed now, in the bind pose (see below).
+5. Standing people in frame 0 of their idle clip: placed now as static posed models (see below).
 
 ## Scenes, standing people and parked trailers (second pass, 2026-12-06)
 
@@ -181,3 +181,23 @@ Streamed play with the store cooked: `A:/dev/wts-parity/worldcontent/preview/pla
 (`ots play --at -106059.7,68.2,-16139.2 --script`, PLAY PASS). Nine parked cars and a van stand in
 the stalls with wheels and paint. Wrong in that picture and not from this task: dark sky with a pale
 streak top left, dark trees.
+
+## Yard cars behind the fence (slice b32 to b43, traced 2026-12-07)
+
+- At `b40` stock shows seven cars in the Coastline Mining car park; we show one. The cars are `traffic.parked.car.common`
+  hookups on the locators of placed models (not `Hookup` items), so `place` gets `area = None`.
+- That unit's condition lines need `condition.zone.work & working.hours` (prob very high) or `zone.home`; with no
+  area only the last line holds (`not zone.home & not zone.work & not rest_area`, prob medium). At 13:00, 5 of 6 hooks
+  around (-98570, 9995) fail on the chance roll ("condition not met").
+- Not fixed: where stock gets the zone of a locator is unknown (not the item flags: bits 8-15 of a Model item hold its
+  colour variant, and the `Hookup` area bits `AREAS` are only read off `Hookup` items). Candidates: the prefab or
+  model item's own flags, or the city/zone polygons of the map. Next step: read the zone from items near
+  b40 that stock fills (car park `-98563,9997`) and compare their flags to an empty residential lot.
+- No moving mover (train) exists in the sectors around b40, so the "railcars" are the one maroon site building
+  (which we draw) and the cars above. No railcar item is missing there.
+- Checked 2026-12-07 for the dark train line behind the fence at `b36`, `b39`, `b40`: the sectors around it hold no
+  `Mover` with more than one node or a speed, no `AnimatedModel`, no `Walker`, and no hookup that names a train car
+  (the 99 `traffic.parked.trailer.custom` hooks allow only `truck context`, i.e. a semi trailer; the train cars are
+  `traffic_trailer` units in `def/vehicle/ai/train_cars*.sui`, reached only through `traffic_storage_train*.sii`). So the
+  map data places no railcar: stock draws them from its traffic spawner on the rail `Trajectory` items (38 near b37),
+  which is not world content. Needs the RE answer on how trains are spawned before anything can be built.

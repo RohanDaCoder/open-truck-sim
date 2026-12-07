@@ -118,9 +118,10 @@ void night_glow(Material M, vec4 c, float base_a, inout vec3 body) {
         // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
         float lum = float((M.m.y >> 16u) & 255u);
         // A truck whose `backlight_with_lights` is false, and every screen, glows without the light switch.
-        float on = (M.m.y & MAT_GLOW_ON) != 0u ? 1.0 : F.lamps.x;
+        float on = (M.m.y & MAT_GLOW_ON) != 0u ? 1.0 - F.signals.w : F.lamps.x; // screens go dark with the engine off
         // By day the material's `luminance_output` (nits, stored over 10 in bits 24 and up), taking
         // sunlit white paper (about 30,000 nits) as 21 scene units. The game's own scale is not known.
+        if ((M.m.y & MAT_GLOW_ON) != 0u) body *= 1.0 - 0.96 * F.signals.w; // engine off: dark glass (the picture is diffuse, not only glow)
         float day = float(M.m.y >> 24u) * (10.0 / 1400.0);
         body += c.rgb * base_a * on * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
     }
@@ -133,7 +134,9 @@ void night_glow(Material M, vec4 c, float base_a, inout vec3 body) {
 // vehicle. A lit lamp adds its base colour; the gain is ours (4 at display exposure),
 // BT's preview has none and the game's HDR scale is not known.
 // Returns what the lit lamps add to the highlight.
-vec3 vehicle_lamps(Material M) {
+// The lit lens takes the vertex colour like the unlit one: the trailer's round lamps are painted
+// red or amber there on a paint-coloured base texture, and lit without it they came out white.
+vec3 vehicle_lamps(Material M, vec3 vc2) {
     vec4 m = tex(M.m.z, i_uv12.xy);
     float tile = floor(i_uv12.x);
     float on = F.lamps.x * m.a;
@@ -143,5 +146,5 @@ vec3 vehicle_lamps(Material M) {
     // high beam: the mask's green on the front tiles (mask channels table, docs/materials.md 4.7).
     if (tile < 4.0) on += (mod(tile, 2.0) < 0.5 ? F.signals.x : F.signals.y) * m.r;
     if (tile < 2.0) on += F.signals.z * m.g;
-    return tex_or_white(M.m.x, i_uv).rgb * on * (20.0 / F.sun_color.w);
+    return tex_or_white(M.m.x, i_uv).rgb * vc2 * on * (20.0 / F.sun_color.w);
 }

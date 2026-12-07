@@ -69,10 +69,14 @@ const PLACE_M: f64 = 400.0;
 /// The scripted run's way through the yard ends this far in front of where the coupled truck stands,
 /// facing away from the trailer; it backs from there.
 const SCRIPT_GOAL_M: f64 = 6.0;
+/// The tightest turn the yard way may have, metres: measured at full lock of the 6x4 (about 15 m; the wheelbase formula says 10).
+const SCRIPT_TURN_M: f64 = 18.0;
+/// How often the yard way is searched again from where the truck stands.
+const SCRIPT_REPLANS: usize = 8;
 /// Where it is put when it finds no way through the yard or stands still in it (the run then fails).
 const SCRIPT_AHEAD_M: f64 = 6.0;
 /// Its speed in the yard and on the road to it, m/s.
-const SCRIPT_YARD: f32 = 3.0;
+const SCRIPT_YARD: f32 = 2.2;
 const SCRIPT_ROAD: f32 = 13.4;
 /// Picture names of the scripted run's first and second job.
 const SHOTS: [[&str; 6]; 2] = [
@@ -234,6 +238,8 @@ struct Script {
     presses: usize,
     stopped: bool,
     next_pulse: f64,
+    trace: f64,
+    replans: usize,
     want_hitch: bool,
     done: bool,
     failed: Option<&'static str>,
@@ -402,7 +408,7 @@ impl Menu {
             prompt: TextBuf::new(),
             result: [TextBuf::new(), TextBuf::new()],
             panel: false,
-            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, want_hitch: false, done: false, failed: None }),
+            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, done: false, failed: None }),
         })
     }
 
@@ -874,30 +880,9 @@ impl Menu {
                     let ground = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
                     let (from, to, center) = (([s.position[0], s.position[2]], [f64::from(ground.x), f64::from(ground.z)]), (on_axis(SCRIPT_GOAL_M), f), at);
                     // The body's ends from the model's box (forwards is -z), and a turn the steering makes with room to spare.
-                    let shape = Shape { body: (-f64::from(self.body.1) - 0.1, f64::from(-self.body.0) + 0.1), radius: f64::from(wheelbase / (max_steer * 0.9).tan()).max(8.0) };
+                    let shape = Shape { body: (-f64::from(self.body.1) - 0.1, f64::from(-self.body.0) + 0.1), radius: f64::from(wheelbase / (max_steer * 0.9).tan()).max(SCRIPT_TURN_M) };
                     println!("job menu: the truck for the way through the yard: {:.1} m behind and {:.1} m ahead of its place, turns of {:.1} m", -shape.body.0, shape.body.1, shape.radius);
-                    sc.planning = std::thread::Builder::new()
-                        .name("yard-way".into())
-                        .spawn(move || {
-                            let grid = super::collide_view::yard_grid_fine(center, 75.0, 0.5).ok_or_else(|| String::from("the yard's obstacles are not loaded"))?;
-                            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
-                                println!("{}", grid.text(to.0, 32.0, &[("Goal", to.0), ("Truck", from.0), ("Place", [center[0], center[2]])]));
-                            }
-                            let began = Instant::now();
-                            // The trailer stands behind the place (its nose about 2 m behind where the coupled truck's origin is): not in the grid, and not to be driven over.
-                            let axis = |p: [f64; 2]| {
-                                let (dx, dz) = (p[0] - center[0], p[1] - center[2]);
-                                (dx * to.1[0] + dz * to.1[1], (dx * -to.1[1] + dz * to.1[0]).abs())
-                            };
-                            // The place's own way out is driven by every truck that leaves it with this trailer: open, though a gate post may stand beside it.
-                            let way = yard_way::plan(&grid, shape, from, to, &|p| (-18.0..-2.0).contains(&axis(p).0) && axis(p).1 < 2.4, &|p| (-2.0..16.0).contains(&axis(p).0) && axis(p).1 < 0.8);
-                            match way.as_ref() {
-                                Ok(w) => println!("job menu: the way through the yard has {} stretches ({} backwards), {:.0} m, found in {:.0} ms", w.len(), w.iter().filter(|s| s.reverse).count(), w.iter().map(|s| (s.pts.len() - 1) as f64 * 2.5).sum::<f64>(), began.elapsed().as_secs_f64() * 1000.0),
-                                Err(why) => println!("job menu: no way through the yard: {why} ({:.0} ms)", began.elapsed().as_secs_f64() * 1000.0),
-                            }
-                            way
-                        })
-                        .ok();
+                    sc.planning = spawn_way(from, to, center, shape);
                     sc.leg = 1;
                     stand
                 }
@@ -937,8 +922,11 @@ impl Menu {
                         sc.still = sc.clock;
                         return Some(c);
                     }
-                    while sc.wp + 1 < st.pts.len() && away(st.pts[sc.wp]) < 3.5 {
-                        sc.wp += 1;
+                    // Progress is the nearest point of the way at or after the last one (the truck rolls on while the way is searched, so the first points can lie behind it); it steers at the first point 3.5 m or more away.
+                    sc.wp = (sc.wp..st.pts.len().min(sc.wp + 12)).min_by(|&a, &b| away(st.pts[a]).total_cmp(&away(st.pts[b]))).unwrap_or(sc.wp);
+                    let mut look = sc.wp;
+                    while look + 1 < st.pts.len() && away(st.pts[look]) < 2.5 {
+                        look += 1;
                     }
                     let last = st.pts[st.pts.len() - 1];
                     let ahead = Vec3::new((last[0] - s.position[0]) as f32, 0.0, (last[1] - s.position[2]) as f32).dot(fwd) * if st.reverse { -1.0 } else { 1.0 };
@@ -949,9 +937,27 @@ impl Menu {
                         sc.still = sc.clock;
                         return Some(stand);
                     }
+                    // Stopped near the place: close enough, the backing takes it from here.
+                    if sc.clock - sc.still > 1.5 && away(on_axis(SCRIPT_GOAL_M)) < 5.0 {
+                        sc.leg = 3;
+                        return Some(stand);
+                    }
+                    if sc.clock - sc.still > 1.5 && sc.replans < SCRIPT_REPLANS {
+                        sc.replans += 1;
+                        println!("job menu: the truck stands in stretch {} at its point {}: the way is searched again from here ({} of {SCRIPT_REPLANS})", sc.seg + 1, sc.wp, sc.replans);
+                        let ground = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+                        let shape = Shape { body: (-f64::from(self.body.1) - 0.1, f64::from(-self.body.0) + 0.1), radius: f64::from(wheelbase / (max_steer * 0.9).tan()).max(SCRIPT_TURN_M) };
+                        sc.planning = spawn_way(([s.position[0], s.position[2]], [f64::from(ground.x), f64::from(ground.z)]), (on_axis(SCRIPT_GOAL_M), f), at, shape);
+                        (sc.leg, sc.still) = (1, sc.clock);
+                        return Some(stand);
+                    }
                     let want = (if st.reverse { 1.6 } else { SCRIPT_YARD }).min(0.6 + 0.4 * away(last) as f32);
                     let v = s.speed.abs();
-                    let mut c = Controls { steer: steer_to(st.pts[sc.wp]), ..Controls::default() };
+                    let mut c = Controls { steer: steer_to(st.pts[look]), ..Controls::default() };
+                    if std::env::var_os("OTS_JOB_DEBUG").is_some() && sc.clock - sc.trace >= 1.0 {
+                        sc.trace = sc.clock;
+                        println!("job menu: trace seg {} wp {}/{} at {:.1}, {:.1} heading {:.2}, {:.2} target {:.1}, {:.1} steer {:.2} v {:.1}", sc.seg, sc.wp, st.pts.len(), s.position[0], s.position[2], fwd.x, fwd.z, st.pts[look][0], st.pts[look][1], c.steer, v);
+                    }
                     if v > want + 0.4 {
                         c.brake = ((v - want) * 0.4).clamp(0.2, 0.8);
                     } else {
@@ -1062,7 +1068,7 @@ impl Menu {
                 if self.staged.is_none() {
                     return fail(sc, "no job was taken");
                 }
-                (sc.leg, sc.arrived, sc.put, sc.give) = (0, false, false, None);
+                (sc.leg, sc.arrived, sc.put, sc.give, sc.replans) = (0, false, false, None, 0);
                 next(sc);
                 return Act::Shot(SHOTS[sc.job.min(1)][1]);
             }
@@ -1080,10 +1086,21 @@ impl Menu {
                     sc.arrived = true;
                 }
             }
-            4 if !sc.put && (sc.give.is_some() || (sc.leg == 2 && now - sc.still > 2.5) || t > 200.0) => {
+            4 if !sc.put && (sc.give.is_some() || (sc.leg == 2 && now - sc.still > 2.5) || t > 280.0) => {
                 let Some(job) = self.staged.as_ref() else { return fail(sc, "no job was taken") };
                 let (at, f) = job.start;
-                let why = sc.give.take().unwrap_or(if t > 200.0 { "the truck did not get in front of the trailer in time" } else { "the truck stood still in the yard" });
+                let why = sc.give.take().unwrap_or(if t > 280.0 { "the truck did not get in front of the trailer in time" } else { "the truck stood still in the yard" });
+                if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                    let p = c.truck.position;
+                    if let Some(g) = super::collide_view::yard_grid_fine([p[0], p[1], p[2]], 14.0, 0.25) {
+                        let q = Quat::from_array(c.truck.orientation) * Vec3::NEG_Z;
+                        let marks: Vec<(&str, [f64; 2])> = (0..12).map(|i| ("T", [p[0] + f64::from(q.x) * (i as f64 - 6.0), p[2] + f64::from(q.z) * (i as f64 - 6.0)])).collect();
+                        println!("job menu: the truck's heading {:.2}, {:.2}; the obstacles around it (T marks 12 m of its length, centered):\n{}", q.x, q.z, g.text([p[0], p[2]], 14.0, &marks));
+                    }
+                    if let Some(st) = sc.way.get(sc.seg) {
+                        println!("job menu: stretch points near: {:?}", &st.pts[sc.wp.saturating_sub(2)..(sc.wp + 3).min(st.pts.len())]);
+                    }
+                }
                 println!("job menu: in stretch {} of {} at its point {}, {} range, {:.1} m/s, {:.1} s without moving", sc.seg + 1, sc.way.len(), sc.wp, if sc.in_reverse { "reverse" } else { "drive" }, c.truck.speed, now - sc.still);
                 println!("job menu: {why} (at {:.1}, {:.1}, {:.1}): the truck is put {SCRIPT_AHEAD_M} m in front of the trailer's place instead", c.truck.position[0], c.truck.position[1], c.truck.position[2]);
                 *c.settle = Some(([at[0] + f[0] * SCRIPT_AHEAD_M, at[1], at[2] + f[1] * SCRIPT_AHEAD_M], f, false, Instant::now()));
@@ -1161,6 +1178,35 @@ impl Script {
     fn since_start(&self) -> f64 {
         self.clock - self.start
     }
+}
+
+/// The way through a yard from the truck's pose (position, heading) to the goal pose, searched on a thread of its own.
+/// `center` is the trailer's place. Used for the first way and again from wherever the truck stands when one stretch is done.
+fn spawn_way(from: ([f64; 2], [f64; 2]), to: ([f64; 2], [f64; 2]), center: [f64; 3], shape: Shape) -> Option<JoinHandle<Result<Vec<Stretch>, String>>> {
+    std::thread::Builder::new()
+        .name("yard-way".into())
+        .spawn(move || {
+            let grid = super::collide_view::yard_grid_fine(center, 75.0, 0.5).ok_or_else(|| String::from("the yard's obstacles are not loaded"))?;
+            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                println!("{}", grid.text(to.0, 32.0, &[("Goal", to.0), ("Truck", from.0), ("Place", [center[0], center[2]])]));
+            }
+            let began = Instant::now();
+            // The trailer stands behind the place (its nose about 2 m behind where the coupled truck's origin is): not in the grid, and not to be driven over.
+            let axis = |p: [f64; 2]| {
+                let (dx, dz) = (p[0] - center[0], p[1] - center[2]);
+                (dx * to.1[0] + dz * to.1[1], (dx * -to.1[1] + dz * to.1[0]).abs())
+            };
+            // The place's own way out is driven by every truck that leaves it with this trailer: open, though a gate post may stand beside it.
+            // So is the ground right around the truck: it stands there, whatever the room to the things beside it.
+            let (here_x, here_z) = (from.0[0], from.0[1]);
+            let way = yard_way::plan(&grid, shape, from, to, &|p| (-18.0..-2.0).contains(&axis(p).0) && axis(p).1 < 2.4, &|p| ((-2.0..16.0).contains(&axis(p).0) && axis(p).1 < 0.8) || (p[0] - here_x).hypot(p[1] - here_z) < 7.0);
+            match way.as_ref() {
+                Ok(w) => println!("job menu: the way through the yard has {} stretches ({} backwards), {:.0} m, found in {:.0} ms", w.len(), w.iter().filter(|s| s.reverse).count(), w.iter().map(|s| (s.pts.len() - 1) as f64 * 2.5).sum::<f64>(), began.elapsed().as_secs_f64() * 1000.0),
+                Err(why) => println!("job menu: no way through the yard: {why} ({:.0} ms)", began.elapsed().as_secs_f64() * 1000.0),
+            }
+            way
+        })
+        .ok()
 }
 
 #[cfg(test)]

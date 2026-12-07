@@ -83,7 +83,13 @@ impl Renderer {
     /// flashing, hazard on both), high beam. Read by `eut2.lamp` materials (`shaders/fx_lamps.glsl`):
     /// the mask's red channel on the tiles of that side, its green channel on the front tiles.
     pub fn set_lamp_signals(&mut self, left: f32, right: f32, high_beam: f32) {
-        self.signals = [left, right, high_beam, 0.0];
+        self.signals = [left, right, high_beam, self.signals[3]];
+    }
+
+    /// The engine is off: screens and gauges that glow without the light switch go dark.
+    /// `OTS_ENGINE=off` in the environment forces it for stills.
+    pub fn set_engine_off(&mut self, off: bool) {
+        self.signals[3] = f32::from(u8::from(off || std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")));
     }
 
     /// Takes the moving object out and frees its copy buffer.

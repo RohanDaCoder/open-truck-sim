@@ -78,6 +78,10 @@ pub struct TruckSoundState {
     /// A trailer hangs on the fifth wheel. A change between two updates is the
     /// couple or uncouple event.
     pub trailer_coupled: bool,
+    /// The starter is turning (the engine is not running yet). Its start is the starter sound.
+    pub cranking: bool,
+    /// Wiper sweep: 0 parked, 0.5 at the outer edge, back to 1 then parked again (the game's wiper animation phase).
+    pub wiper_phase: f32,
 }
 
 impl Default for TruckSoundState {
@@ -101,6 +105,8 @@ impl Default for TruckSoundState {
             surface: Surface::Asphalt,
             in_cab: false,
             trailer_coupled: false,
+            cranking: false,
+            wiper_phase: 0.0,
         }
     }
 }
