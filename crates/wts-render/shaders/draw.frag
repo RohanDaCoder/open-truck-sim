@@ -199,7 +199,7 @@ void main() {
         shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
     }
-    if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M);
+    if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
     vec3 col = tonemap(apply_fog(body + shine, i_rel));
     float alpha = c.a;
     if (M.k.x == FX_GLASS) glass_blend(M, extras, vc2, body, shine, col, alpha);
