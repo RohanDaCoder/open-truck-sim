@@ -905,15 +905,17 @@ fn ground_line_env() -> anyhow::Result<()> {
     let defs = Arc::new(WorldDefs::load(&vfs));
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
     let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
-    let builder = SectorBuilder::new(vfs, defs, store_index, &jobs, "usa", Path::new(&cache))?;
+    let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", Path::new(&cache))?;
     let store = Arc::new(wts_cook::open(store_index)?);
     for spec in std::env::var("OTS_SIM_LINE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
         let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
         let mut ground = CollisionWorld::new();
         ground.set_known(builder.sectors());
         let ids: Vec<SectorId> = ground.missing([v[0], v[4], v[1]]).collect();
+        let mut floors = Vec::new();
         for id in ids {
             let pkg = Arc::new(builder.build(id)?);
+            floors.push(Arc::new(wts_world::collide::build(&pkg, &vfs, &store)));
             ground.submit(&jobs, id, Some(store.clone()), move || Ok(pkg));
         }
         while ground.pending() > 0 {
@@ -921,16 +923,17 @@ fn ground_line_env() -> anyhow::Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let view = ground.view([v[0], v[4], v[1]]).expect("view");
+        let with = view.with_floors(floors.iter());
         let len = (v[2] - v[0]).hypot(v[3] - v[1]);
         let (dx, dz) = ((v[2] - v[0]) / len, (v[3] - v[1]) / len);
         println!("\n=== ground from {:.1}, {:.1} to {:.1}, {:.1} (left 1.2 m, centre, right 1.2 m)", v[0], v[1], v[2], v[3]);
         for k in 0..=(len * 2.0) as usize {
             let s = k as f64 * 0.5;
-            let h = [-1.2, 0.0, 1.2].map(|side| {
+            let h = [(-1.2, &view), (0.0, &view), (1.2, &view), (-1.2, &with), (0.0, &with), (1.2, &with)].map(|(side, view)| {
                 let (x, z) = (v[0] + dx * s + dz * side, v[1] + dz * s - dx * side);
                 view.cast([x, v[4] + 15.0, z], [0.0, -1.0, 0.0], 60.0).map_or(f64::NAN, |hit| v[4] + 15.0 - f64::from(hit.distance))
             });
-            println!("  {s:5.1} m  x {:9.1} z {:8.1}   {:7.2} {:7.2} {:7.2}", v[0] + dx * s, v[1] + dz * s, h[0], h[1], h[2]);
+            println!("  {s:5.1} m  x {:9.1} z {:8.1}   {:7.2} {:7.2} {:7.2}  floors {:7.2} {:7.2} {:7.2}", v[0] + dx * s, v[1] + dz * s, h[0], h[1], h[2], h[3], h[4], h[5]);
         }
     }
     jobs.shutdown();
