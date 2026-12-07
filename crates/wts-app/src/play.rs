@@ -83,6 +83,7 @@ mod truck_model;
 mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors show the world behind
 #[path = "truck_paint.rs"]
 mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
+mod nmap_uv;
 mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_job.rs)
 mod lift_axle; // trailer lift axles, key U (lift_axle.rs)
 #[path = "traffic.rs"]
@@ -95,6 +96,8 @@ pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
+#[path = "rules_hook.rs"]
+mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel, damage, fines and fatigue behind --rules
 #[path = "trailer_model.rs"]
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
@@ -441,6 +444,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             crate::brakes::apply(truck); // engine brake and retarder keys (brakes.rs)
             lift_axle::apply(truck); // trailer lift axles (lift_axle.rs)
             let state = collide_view::tick(truck, c, &view); // collision hook
+            rules_hook::sim_tick(truck); // rules hook
             let us = t.elapsed().as_micros() as u64;
             let rs = truck.resume_state();
             let trailer = hitch.as_mut().map(|h| h.tick(truck, &state, toggle && i == 0));
@@ -924,6 +928,7 @@ fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2
 pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
+        print!("{}", rules_hook::HELP); // rules hook
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
         print!("{}", crate::save::SaveHook::HELP); // save hook
         print!("{}", crate::weather::Weather::HELP); // weather hook
@@ -1002,6 +1007,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
+    let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
@@ -1315,6 +1321,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
+    let mut rules_hook = rules_on.then(|| rules_hook::Hook::new(&vfs, &spec)); // rules hook
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
             day.set_clock(s.clock.hours, s.clock.rate);
@@ -1727,6 +1734,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
             }
         }
+        if let Some(h) = rules_hook.as_mut() { h.frame(&cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
@@ -2130,6 +2138,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
         }
         stall.report(&mut failures); // progress hook
+        if let Some(h) = &rules_hook { h.report(); } // rules hook
         if moved < 100.0 && traffic_park.is_none() {
             failures.push(format!("the truck moved only {moved:.0} m"));
         }

@@ -72,9 +72,55 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
         Some(p) => crate::parity::camera_exact(&serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.clone())?)?, &id, "cam2")?,
         None => crate::parity::camera(&file, spot, &pose)?,
     };
+    // `--marks FILE`: world positions ("x,y,z" per line) to picture pixels, "px py distance" per line; no scene is built.
+    if let Some(p) = take(&mut args, "--marks") {
+        let (fwd, yaw) = (cam.forward(), cam.yaw.to_radians());
+        let right = DVec3::new(yaw.cos(), 0.0, yaw.sin());
+        let up = right.cross(fwd);
+        let tan = (f64::from(cam.fov_y).to_radians() * 0.5).tan();
+        for l in std::fs::read_to_string(&p).with_context(|| p.clone())?.lines() {
+            let v = crate::floats(l.trim(), 3, "--marks")?;
+            let d = DVec3::new(v[0], v[1], v[2]) - DVec3::from_array(cam.position);
+            let z = d.dot(fwd);
+            let (x, y) = if z > 0.1 { (d.dot(right) / z / (tan * w / h), d.dot(up) / z / tan) } else { (-9.0, -9.0) };
+            println!("{:.1} {:.1} {:.1}", (x + 1.0) * 0.5 * w - 0.5, (1.0 - y) * 0.5 * h - 0.5, d.length());
+        }
+        return Ok(());
+    }
     let world = World::open(c)?;
     let radius = spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0);
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
+    // `--ground FILE`: for each "x,y,z" line, the heights of the ground surfaces (`/umatlib/` generated meshes) over and under that spot: "y_plant top lowest count".
+    if let Some(p) = take(&mut args, "--ground") {
+        let pts: Vec<Vec<f64>> = std::fs::read_to_string(&p)?.lines().map(|l| crate::floats(l.trim(), 3, "--ground")).collect::<Result<_>>()?;
+        let mut ys: Vec<Vec<f64>> = vec![Vec::new(); pts.len()];
+        for d in scene.draws.iter().filter(|d| d.mesh >= scene.first_generated_mesh && scene.materials[d.material as usize].starts_with("/umatlib/")) {
+            let (mesh, inst) = (&scene.meshes[d.mesh as usize], &scene.instances[d.instance as usize]);
+            let basis = Mat3::from_cols_array_2d(&inst.basis);
+            let inv = basis.inverse();
+            let s = &mesh.submeshes[d.submesh as usize];
+            let lod = &s.lods[0];
+            let idx = &mesh.indices[lod.first_index as usize..(lod.first_index + lod.index_count) as usize];
+            for (k, q) in pts.iter().enumerate() {
+                let o = inv * (DVec3::new(q[0], 500.0, q[2]) - DVec3::from_array(inst.position)).as_vec3();
+                let dl = inv * Vec3::NEG_Y;
+                if !box_hit(o, dl, Vec3::from(mesh.min) - 0.01, Vec3::from(mesh.max) + 0.01) {
+                    continue;
+                }
+                for t in idx.chunks_exact(3) {
+                    let v = [t[0], t[1], t[2]].map(|i| Vec3::from(mesh.vertices[(i + s.vertex_base) as usize].pos));
+                    if let Some((t, _)) = tri_hit(o, dl, v[0], v[1], v[2]) {
+                        ys[k].push(500.0 - f64::from(t));
+                    }
+                }
+            }
+        }
+        for (q, y) in pts.iter().zip(&ys) {
+            let (hi, lo) = y.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |a, &v| (a.0.max(v), a.1.min(v)));
+            println!("{:.2} {hi:.2} {lo:.2} {}", q[1], y.len());
+        }
+        return Ok(());
+    }
 
     let fwd = cam.forward();
     let yaw = cam.yaw.to_radians();
