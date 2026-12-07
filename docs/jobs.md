@@ -355,6 +355,39 @@ from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text; `OTS_Y
 | 37 (Elegrid) | stood at -95881.0, 13390.7, 8 m from the pick-up | on its first lane after 48 m with no contact, at Coastline Mining after 6589 m |
 | 9 seed 1 | delivered | delivered (1.30 mi in 4 min 17 s, 0.14 m beside the axis) |
 
+### Pick-ups at load points (`OTS_LOAD_POINTS=1`, off by default)
+
+By the parking spec's load-point section (`trailer-parking.md`, "Load points 2026-12-07"). L1, the node
+(`offers::load_point`): a place with the load bit whose length code plus 14 m covers the trailer (code 15:
+any length), difficulty ignored; places that name no trailer type first, then any; one drawn per offer.
+L2/L4, the trailer (`freight.rs` `from_loaded`): the node's position and rotation unchanged, facing the
+node's forward; its origin goes the trailer box's centre (z) back from the node, which is the spec's
+reading of an unresolved sign and is marked so in the code. A dropdeck's body then runs from 9.1 m behind
+to 5.5 m ahead of the node, so neither reading puts the box wholly behind it, as the spec says it lies.
+The truck stands coupled in line in front. Not done: L5's overlap test of the trailer box (the sim has
+no other trailers) and the bounding-box height (the sim settles the rig on the ground).
+
+The rig then faces the node's forward, and at four Barstow yards the way out lies behind it. Before
+it heads for the lane, the scripted run turns round (ours, not the game's): of a straight run of 0 to 45 m
+then full lock either way, the first that `turn_round_clear` passes. That check moves the rear axles on the
+circle at 0.95 of full lock, swings the cab (4.9 m ahead of the truck's position) round them and pulls the
+trailer behind as a rod from the axles. Nothing may stand within 1 m of the truck on the straight, 1.5 m
+in the turn, or 1 m of the trailer. Past a 55-degree hitch angle the wheels go straight, in the check and
+on the road, because a 15 m trailer behind a 9 m circle would otherwise fold against the cab.
+
+Rows with the switch on (2026-12-07, branch claude/ots-yards; job numbers then change, because the
+pick-up changes each route's length and offers are sorted by it):
+- Deliver: 45:34 (turns round 35 m, left), 1:1, 2:1, 3:1, 2:2, 12:2 (Bitumen, turns round 17 m, right),
+  26:2, 25:3.
+- Coastline Mining backing, as on main: 10:1, 10:2 (both leave Bitumen with a turn round first).
+- Eddy's, 34:1, 34:3 and 35:3: the bay is lined with posts 3.5 m to the left and 6.5 m to the right.
+  The drive ground has them (2.3 m high: -96751.1, 11865.3 and -96749.8, 11860.9) but the obstacle set
+  the yard grid is built from does not, so the planned turn runs a front wheel into one (contacts 0).
+  Fix: build the yard grid from the drive ground's steps too.
+- Elegrid, 38:2: in the first 4 s the truck rolls 5 m back towards the trailer under forward throttle
+  and stands 6 m above the flat yard (27.0 m), then creeps down and stops. The rig blows apart at
+  the start. That is likely the trailer box overlapping something, the case L5 rejects. Not checked.
+
 ### Still failing: backing in at the far yard
 
 (Superseded by "Pass 5" below: both yards are backed into now.)
