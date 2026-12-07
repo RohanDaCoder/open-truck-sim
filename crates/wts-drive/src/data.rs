@@ -823,7 +823,9 @@ impl TrailerSpec {
         let offset = |key: &str, d: [f32; 3]| chassis.get(key).and_then(triple).unwrap_or(d);
         Ok(TrailerSpec {
             chassis: chassis.name.clone(),
-            mass_kg: num(&def, "chassis_mass").or_else(|_| num(&chassis, "trailer_mass")).unwrap_or(7000.0) + num(&def, "body_mass").unwrap_or(0.0),
+            // Stock weighs the trailer by the chassis' `trailer_mass` (`tire-slip` fifth pass A3: 5,600 kg for the bottom dump, not the
+            // definition's `chassis_mass` plus `body_mass` 8,451 kg); the definition only when the chassis has none.
+            mass_kg: num(&chassis, "trailer_mass").or_else(|_| num(&def, "chassis_mass").map(|m| m + num(&def, "body_mass").unwrap_or(0.0))).unwrap_or(7000.0),
             gross_limit_kg: num(&def, "gross_trailer_weight_limit").unwrap_or(0.0),
             axles,
             kingpin,

@@ -18,13 +18,16 @@ layout(set = 0, binding = 0, std140) uniform Params {
 } P;
 layout(set = 0, binding = 1) uniform sampler2D gbuf;   // world normal xyz, view distance along the axis w (0 = nothing drawn)
 layout(set = 0, binding = 2) uniform sampler2D zc;     // distance chain, mip 0 = full resolution
-layout(set = 0, binding = 3) uniform sampler2D zsrc;   // one level of it (for the next level)
-layout(set = 0, binding = 4, r16f) uniform writeonly image2D zdst;
-layout(set = 0, binding = 5) uniform sampler2D aosrc;
-layout(set = 0, binding = 6, rgba8) uniform writeonly image2D aodst;
-layout(set = 0, binding = 7) uniform sampler2D aohist;
-layout(set = 0, binding = 8) uniform sampler2D zhist;
-layout(push_constant) uniform Push { uint level; uint a; uint b; uint c; } pc;
+layout(set = 0, binding = 3) uniform sampler2D aosrc;  // the pass's input
+layout(set = 0, binding = 4) uniform sampler2D aohist; // last frame's result
+layout(set = 0, binding = 5) uniform sampler2D zhist;  // last frame's distance
+layout(set = 0, binding = 6, r16f) uniform writeonly image2D zdst0;   // the chain's levels
+layout(set = 0, binding = 7, r16f) uniform writeonly image2D zdst1;
+layout(set = 0, binding = 8, r16f) uniform writeonly image2D zdst2;
+layout(set = 0, binding = 9, r16f) uniform writeonly image2D zdst3;
+layout(set = 0, binding = 10, r16f) uniform writeonly image2D zhist_next;  // this frame's distance, for the next frame
+layout(set = 0, binding = 11, rgba8) uniform image2D aodst;
+layout(set = 0, binding = 12, rgba8) uniform writeonly image2D aohist_next; // this frame's result, for the next frame
 
 // The view-space position (right-handed, looking down -z) of texture coordinate uv at distance z along the axis.
 vec3 view_pos(vec2 uv, float z) {

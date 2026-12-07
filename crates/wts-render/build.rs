@@ -61,7 +61,6 @@ fn main() {
         ("ssao_z.comp", "ssao_z.comp", None),
         ("ssao_gtao.comp", "ssao_gtao.comp", None),
         ("ssao_blur.comp", "ssao_blur.comp", None),
-        ("ssao_temporal.comp", "ssao_temporal.comp", None),
         ("ssao_upscale.comp", "ssao_upscale.comp", None),
         ("overlay.vert", "overlay.vert", None),
         ("overlay.frag", "overlay.frag", None),
