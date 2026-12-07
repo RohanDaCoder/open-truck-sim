@@ -48,6 +48,7 @@ mod brakes;
 mod cameras;
 mod controls;
 mod cruise;
+mod sound_extra;
 mod truck_lights;
 mod daynight;
 mod fly;

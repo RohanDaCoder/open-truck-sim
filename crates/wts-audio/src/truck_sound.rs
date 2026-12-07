@@ -84,6 +84,31 @@ pub struct TruckSoundState {
     pub cranking: bool,
     /// Wiper sweep: 0 parked, 0.5 at the outer edge, back to 1 then parked again (the game's wiper animation phase).
     pub wiper_phase: f32,
+    /// Normalized engine torque for the `load` parameter (`sound-rules` section 7, `[code]` smoothing, `[inferred]`
+    /// normalization): 0 at the full engine-brake torque, 1 at the full torque. Negative: not given, `engine_load` is used.
+    pub torque_x: f32,
+    /// The torque level `A` where the engine delivers no torque (the spec's "zero-load torque level") on the same scale.
+    pub torque_zero: f32,
+    /// Global parameter `cabin_out`, 0..1 (1 with the windows closed; see `truck_buses::window_gain`).
+    pub cabin_out: f32,
+    /// Global parameters `wnd_left` and `wnd_right`, 0..1: how far each window is open.
+    pub wnd_left: f32,
+    pub wnd_right: f32,
+    /// Global parameter `cabin_rot`, -pi..pi: camera yaw against the truck. Carried; nothing reads it (the spec gives no use).
+    pub cabin_rot: f32,
+    /// Distance from the listener to the truck's sound sources, meters. 0 = at the source (no roll-off). The roll-off
+    /// shape and the source offsets are placeholders (`truck_buses::rolloff`); `play.rs` passes 0 for now.
+    pub source_distance: f32,
+    /// Stalk and switch positions, for the click sounds (`sound-rules` section 8): the blinker stalk's side
+    /// (not the hazard), the hazard switch, the wiper stalk's mode, the retarder lever's level, the light switch
+    /// (0 off, 1 parking, 2 low beam), the high beam and the flash-to-pass.
+    pub stalk: TurnSignal,
+    pub hazard_switch: bool,
+    pub wiper_mode: u8,
+    pub retarder_level: u8,
+    pub lights_stage: u8,
+    pub high_beam: bool,
+    pub flash_to_pass: bool,
 }
 
 impl Default for TruckSoundState {
@@ -110,6 +135,20 @@ impl Default for TruckSoundState {
             trailer_coupled: false,
             cranking: false,
             wiper_phase: 0.0,
+            torque_x: -1.0,
+            torque_zero: 0.0,
+            cabin_out: 1.0,
+            wnd_left: 0.0,
+            wnd_right: 0.0,
+            cabin_rot: 0.0,
+            source_distance: 0.0,
+            stalk: TurnSignal::Off,
+            hazard_switch: false,
+            wiper_mode: 0,
+            retarder_level: 0,
+            lights_stage: 0,
+            high_beam: false,
+            flash_to_pass: false,
         }
     }
 }
