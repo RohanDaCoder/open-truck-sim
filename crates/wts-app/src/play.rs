@@ -393,7 +393,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     // Built outside the lock: the frame thread never waits for it.
                     let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
                     t.set_steering_mode(mode);
-                    let restored = resume_init.take().inspect(|r| t.restore(r)).is_some();
+                    let restored = resume_init.take().inspect(|r| { t.restore(r); if r.stalled { t.set_engine(false) } }).is_some(); // save hook: saved with the engine off, it stays off until E
                     let trailer = hitch.as_mut().map(|h| h.start(&mut t));
                     let rs = t.resume_state();
                     truck = Some(t);
@@ -988,7 +988,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
-    let save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
     let with_trailer = with_trailer_flag || save_hook.loaded.as_ref().is_some_and(|s| s.trailer.is_some());
     let cargo_kg = cargo_kg_arg.unwrap_or_else(|| save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref()).map_or(0.0, |t| t.cargo_kg));

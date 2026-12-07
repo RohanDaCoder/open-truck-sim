@@ -165,6 +165,15 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
 }
 
 impl SaveHook {
+    /// `--script` from a stock save: the truck starts idling in D with the parking brake
+    /// off, so the scripted drive moves (a stock load is parked with the engine off).
+    pub fn script_start(&mut self) {
+        if let (Some(_), Some(s)) = (&self.stock, &mut self.loaded) {
+            let t = &mut s.truck;
+            (t.gear, t.range, t.rpm, t.engine_running, t.parking_brake) = (1, "D".into(), 600.0, true, false);
+        }
+    }
+
     pub const HELP: &'static str = "\
 --save FILE      save play state on exit (and with F6) to FILE (e.g. run/save.json)
 --load FILE      restore truck, trailer, position and clock from FILE
@@ -334,15 +343,15 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             heading: heading_from_orientation(q(truck.rot)),
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
-            // Stock parks the truck with the engine off; ots has no ignition step yet, so the
-            // truck starts idling in D with the parking brake off, like a fresh `ots play`.
-            gear: 1,
-            range: "D".into(),
-            rpm: 600.0,
-            engine_running: true,
+            // Parked as stock loads it: neutral, engine off (E starts it), parking brake on.
+            // `--script` drives off instead ([`SaveHook::script_start`]).
+            gear: 0,
+            range: "N".into(),
+            rpm: 0.0,
+            engine_running: false,
             brake_temp: None,
             steer: 0.0,
-            parking_brake: false,
+            parking_brake: true,
             odometer_m: 0.0,
         },
         trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
