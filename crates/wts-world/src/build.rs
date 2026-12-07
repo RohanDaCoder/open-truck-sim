@@ -1216,7 +1216,6 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     }
     clock.mark(&mut stage_ms, "collect");
     let mut stand_in_builds: Vec<Built> = Vec::new();
-    let mut footprints = crate::footprint::Footprints::default();
     // Prefab placement from each descriptor's origin node.
     {
         wts_trace::zone!("world prefabs");
@@ -1257,9 +1256,6 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 hide,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
-            if !terrains.is_empty() {
-                footprints.add(vfs, pmd, *look, p.head.variant.0, at, rot);
-            }
             stats.prefabs += 1;
             // Traffic signals: item flag bit 19 shows them (SCS modding wiki, prefab item).
             // The map item's profile wins; without one, each slot names its own.
@@ -1547,7 +1543,6 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         for mesh in &mut v {
             road_index.press(mesh);
             road_index.uncover(mesh, usize::MAX);
-            footprints.cut(mesh);
         }
         v
     };
