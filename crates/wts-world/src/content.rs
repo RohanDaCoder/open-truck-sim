@@ -121,6 +121,8 @@ struct ModelHooks {
     visible: Vec<Vec<bool>>,
     /// Wheel locators (name, position, rotation), for a vehicle chassis.
     wheels: Vec<(String, Vec3, Quat)>,
+    /// Rail couplers on the centerline: z of `hook_f` (front), `s_hook` (rear), `hook_t_0` (locomotive tow hook).
+    couplers: [Option<f32>; 3],
     /// Bones of the model. More than one: its parts hang on an animated skeleton, which the static
     /// world draw does not pose.
     bones: usize,
@@ -408,6 +410,12 @@ impl Registry {
             for (l, h) in locs.iter().zip(hooks) {
                 let rotation = Quat::from_array(l.rotation);
                 let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-6 { rotation.normalize() } else { Quat::IDENTITY };
+                match l.name.as_str() {
+                    "hook_f" => out.couplers[0] = Some(l.position[2]),
+                    "s_hook" => out.couplers[1] = Some(l.position[2]),
+                    "hook_t_0" => out.couplers[2] = Some(l.position[2]),
+                    _ => {}
+                }
                 if l.name.starts_with("wheel_") {
                     out.wheels.push((l.name.clone(), Vec3::from(l.position), rotation));
                 }
