@@ -35,10 +35,16 @@
 //! `height[]` and `step[]` are paired lists (usually 16 entries, 6..38 seen).
 //! `step[i]` is the width in metres of the i-th quad column counted from the
 //! road edge outward; `height[i]` is the height, in metres above the road
-//! edge, of the OUTER edge of that column, i.e. at distance `step[0..=i]`
-//! summed. The road-edge vertex itself is at height 0. (Inferred: the one
-//! unambiguous profile, "alpine ranges 4", rises 15 m per 15 m step. Heights
-//! reach -680..395 m. 123 of 130 profiles start at 0.) The profile heights are
+//! edge, of the INNER edge of that column, i.e. at distance `step[0..i]`
+//! summed, so `height[0]` is the road-edge vertex. (Inferred from the two
+//! profiles whose names say their shape: "down straight" falls a steady 0.2 m
+//! per metre and "down dam" a steady 0.7 with one flat berm only under this
+//! pairing; with the height at the outer edge neither is straight. Seen on
+//! the map: with the outer pairing the bank of a highway in sector -24,-16
+//! lay 5 m too high 30 m out and covered half of a ramp the game shows clear.
+//! Heights reach -680..395 m. 123 of 130 profiles start at 0; for the other
+//! seven the edge vertex is taken at `height[0]` too, which is not checked.)
+//! The profile heights are
 //! multiplied by the road's per-side `*_profile_coef` / `TerrainSide.profile_coef`.
 //!
 //! The number of columns is the count of steps needed to reach the terrain
@@ -69,14 +75,15 @@
 use wts_formats::sii::Unit;
 use wts_formats::map::common::QuadInfo;
 
-/// One terrain cross-section: column widths and the height at the outer edge
+/// One terrain cross-section: column widths and the height at the inner edge
 /// of each column, before the per-item coefficient.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Profile {
     pub name: String,
     /// Width of each column, metres, from the road edge outward.
     pub steps: Vec<f32>,
-    /// Height above the road edge at the outer end of each column, metres.
+    /// Height above the road edge at the inner end of each column, metres: `heights[0]` is the
+    /// road-edge vertex, `heights[k]` the vertex `steps[..k]` summed away from it.
     pub heights: Vec<f32>,
 }
 
@@ -95,11 +102,11 @@ impl Profile {
     }
 
     /// Cross-section vertices for a strip of `size_m`: `(distance from the
-    /// road edge, unscaled height)`, starting with `(0, 0)`. The last vertex
+    /// road edge, unscaled height)`, starting at the road edge with `heights[0]`. The last vertex
     /// is clamped to `size_m`. The vertex count is the quad grid's
     /// `size_x + 1`.
     pub fn vertices(&self, size_m: f32) -> Vec<(f32, f32)> {
-        let mut out = vec![(0.0, 0.0)];
+        let mut out = vec![(0.0, self.heights.first().copied().unwrap_or(0.0))];
         if size_m <= 0.0 || self.steps.is_empty() {
             return out;
         }
@@ -107,7 +114,7 @@ impl Profile {
         // The game's grid is capped at 63 columns (see rw-edit); no stock profile gets near it.
         for i in 0..64 {
             reach += self.steps[i.min(self.steps.len() - 1)];
-            let h = self.heights[i.min(self.heights.len() - 1)];
+            let h = self.heights[(i + 1).min(self.heights.len() - 1)];
             out.push((reach.min(size_m), h));
             if reach >= size_m - 1e-4 {
                 break;
@@ -134,7 +141,7 @@ pub fn height(profile: Option<&Profile>, coef: f32, across_m: f32, size_m: f32) 
         return v.last().map_or(0.0, |l| l.1 * coef);
     };
     if i == 0 {
-        return 0.0;
+        return v[0].1 * coef;
     }
     let ((d0, h0), (d1, h1)) = (v[i - 1], v[i]);
     let t = if d1 > d0 { (d - d0) / (d1 - d0) } else { 1.0 };
@@ -364,12 +371,12 @@ terrain_profile : terrain.profile12
         let p = Profile::parse(&unit(HILLS)).unwrap();
         assert_eq!(height(None, 1.0, 5.0, 20.0), 0.0);
         assert_eq!(height(Some(&p), 1.0, 0.0, 20.0), 0.0);
-        // Outer end of column 1 (2 m out).
-        assert!((height(Some(&p), 1.0, 2.0, 20.0) - -0.2).abs() < 1e-6);
-        // Halfway through column 2 (2..4 m): -0.2 -> 2.0.
-        assert!((height(Some(&p), 1.0, 3.0, 20.0) - 0.9).abs() < 1e-6);
+        // Inner end of column 1 (1 m out).
+        assert!((height(Some(&p), 1.0, 1.0, 20.0) - -0.2).abs() < 1e-6);
+        // Halfway through column 1 (1..2 m): -0.2 -> 2.0.
+        assert!((height(Some(&p), 1.0, 1.5, 20.0) - 0.9).abs() < 1e-6);
         // Coefficient scales; far past the strip holds the last vertex.
-        assert!((height(Some(&p), 0.5, 3.0, 20.0) - 0.45).abs() < 1e-6);
+        assert!((height(Some(&p), 0.5, 1.5, 20.0) - 0.45).abs() < 1e-6);
         let end = height(Some(&p), 1.0, 500.0, 20.0);
         assert_eq!(end, 20.0);
         assert_eq!(height(Some(&p), 1.0, 5.0, 0.0), 0.0);
@@ -385,11 +392,26 @@ terrain_profile : terrain.profile12
             assert!(h >= last, "{i}: {h} < {last}");
             last = h;
         }
-        // The last column is clamped to the size: 50 m reaches its height.
-        assert_eq!(height(Some(&p), 1.0, 50.0, 50.0), 45.0);
+        // The last column is clamped to the size: 50 m holds the height of its outer vertex.
+        assert_eq!(height(Some(&p), 1.0, 50.0, 50.0), 60.0);
+        // The road-edge vertex carries the first height.
+        assert_eq!(height(Some(&p), 1.0, 0.0, 50.0), 15.0);
         assert_eq!(p.columns(50.0), 3);
     }
 
+
+    #[test]
+    fn down_straight_is_straight() {
+        // The shape of stock `profile80` ("down straight"), written out here: a steady fall of
+        // 0.2 m per metre from 3 m out, which only holds with each height at its column's inner edge.
+        let pairs = [(0.0, 1), (0.0, 1), (0.0, 1), (-0.2, 2), (-0.6, 6), (-1.8, 6), (-3.0, 10), (-5.0, 10), (-7.0, 10), (-9.0, 20), (-13.0, 40)];
+        let body: String = pairs.iter().map(|(h, s)| format!(" height[]: {h}\n step[]: {s}\n")).collect();
+        let p = Profile::parse(&unit(&format!("SiiNunit\n{{\nterrain_profile : terrain.profile80\n{{\n name: \"down straight\"\n{body}}}\n}}\n"))).unwrap();
+        for d in [5.0f32, 11.0, 20.0, 37.0, 60.0] {
+            let want = -0.2 * (d - 2.0);
+            assert!((height(Some(&p), 1.0, d, 100.0) - want).abs() < 1e-4, "{d} m out: {} against {want}", height(Some(&p), 1.0, d, 100.0));
+        }
+    }
     #[test]
     fn offsets_index_along_then_across() {
         use wts_formats::map::common::{Float3, QuadVector};

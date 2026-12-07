@@ -18,7 +18,26 @@ use super::truck_model::triple;
 /// The paint job file and base colour of the dealer's offer of `truck` on the chassis file
 /// `chassis_file` (`6x4_mid.sii`). Offers whose paint unit sets its own colours (special
 /// editions) come after plain ones; within each group the first file by name wins.
+/// `ots play --preview-paint`: paint the truck as the game's preview truck is, the one the
+/// stock comparison pictures show (`wts-baseline` starts the game in preview mode).
+pub(super) static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The paint job file and base colour of the game's preview truck
+/// (`def/initial_save/preview/<truck>.sui`, its `vehicle_paint_job_accessory` unit).
+fn preview(vfs: &Vfs, truck: &str) -> Option<(String, Vec3)> {
+    let text = String::from_utf8_lossy(&vfs.read(&format!("def/initial_save/preview/{}.sui", truck.replace('.', "_"))).ok()?).into_owned();
+    let unit = &text[text.find("vehicle_paint_job_accessory")?..];
+    let job = unit[unit.find("data_path:")? + 10..].split('"').nth(1)?.to_string();
+    let c = units(vfs, job.trim_start_matches('/')).iter().find(|u| u.kind == "accessory_paint_job_data").and_then(|u| u.get("base_color").and_then(triple))?;
+    Some((job, c))
+}
+
 pub(super) fn dealer(vfs: &Vfs, truck: &str, chassis_file: &str) -> Option<(String, Vec3)> {
+    if PREVIEW.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(p) = preview(vfs, truck)
+    {
+        return Some(p);
+    }
     let data = format!("/def/vehicle/truck/{truck}/data.sii");
     let chassis = format!("/def/vehicle/truck/{truck}/chassis/{chassis_file}");
     let path = |u: &Unit| u.get("data_path").map(|p| p.trim().trim_matches('"').to_string());

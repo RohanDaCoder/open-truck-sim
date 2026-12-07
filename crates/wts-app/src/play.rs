@@ -164,6 +164,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
            12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
+--preview-paint   paints the truck as the game's preview truck (the one in the stock comparison pictures), not the dealer's.
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
@@ -908,6 +909,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let menu_args = job_menu::Args::take(&mut args)?;
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
     let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
+    let loop_part = take(&mut args, "--loop-part"); // test map loop hook: FROM:LEGS, a part of the loop
     let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
@@ -915,6 +917,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
     // For tests: what F2 does, every so many seconds of a scripted run.
     let teleport_every: Option<f64> = take(&mut args, "--teleport-every").map(|s| s.parse()).transpose().context("--teleport-every")?;
+    truck_paint::PREVIEW.store(flag(&mut args, "--preview-paint"), std::sync::atomic::Ordering::Relaxed); // preview paint hook (truck_paint.rs)
     if route_follow && !script {
         bail!("--route-follow goes with --script");
     }
@@ -1128,7 +1131,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
     if let Some(file) = &route_loop {
-        (route, route_note) = testloop::plan(&graph, file, laps)?; // test map loop hook
+        (route, route_note) = testloop::plan(&graph, file, laps, loop_part.as_deref())?; // test map loop hook
     } else if route_follow {
         // The start may be any lane of the road the truck was put on: the one the route is shortest from
         // (the lane it stands on may lead away from the destination, with kilometres to the first place to turn).
@@ -1892,6 +1895,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // traffic hook 6 of 7
             skip_frame = true;
         }
+        if route_loop.is_some() && autopilot.at + 1 >= autopilot.route.len() {
+            break; // test map loop hook: the run ends on the route's last lane
+        }
         // Freight hook 6 of 7: the job's progress, arrival, parking and result; its scripted pictures; the scripted run ends when delivered.
         if let Some(j) = job.as_mut() {
             if let Some(name) = j.frame(&f.jobs, &cur, &tcur, coupled, time_s, dt) {
@@ -2018,7 +2024,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             failures.push(format!("the truck moved only {moved:.0} m"));
         }
         if route_follow {
-            if odometer < 0.5 * f64::from(autopilot.cruise) * seconds {
+            if odometer < 0.5 * f64::from(autopilot.cruise) * seconds.min(time_s) {
                 failures.push(format!("the truck drove only {odometer:.0} m: under half of the run at cruise speed"));
             }
             if waits > 0 {

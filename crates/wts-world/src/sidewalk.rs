@@ -38,6 +38,10 @@
 //! its arm until its far node meets the neighbouring arm's edge) are our own,
 //! checked against in-game screenshots of Barstow.
 //!
+//! An edge definition with no `look` takes the model look named like the road side's template look
+//! (checked 2026-12-06 against the game on a `sh` shoulder beside `asp_gr_drk`: the shoulder is
+//! dark asphalt, not the model's first look).
+//!
 //! Approximated: edge and variant overrides per road segment are ignored;
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
@@ -183,8 +187,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
                 continue;
             };
             let variant = if length >= 10.0 { u.get("variant_15").or(u.get("variant_5")) } else { u.get("variant_5").or(u.get("variant_15")) };
-            let look = u.get("look").map_or(0, token);
+            // An edge with no look of its own takes the look named like the road side's surface:
+            // edge models such as the shoulder carry one look per road template look (`asphalt`,
+            // `asp_gr_drk`, ...), and the game shows the shoulder in the road's own asphalt.
             let i = usize::from(side == Side::Left);
+            let surface = if i == 1 && r.left_template_look.0 != 0 { r.left_template_look.0 } else { r.right_template_look.0 };
+            let look = u.get("look").map_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 }, token);
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
             bend_template(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, &mut built);
             count += 1;
@@ -524,7 +532,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats = crate::terrain::keyed(&mats, &quads.colors);
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
-            outline_ground(&line, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
+            outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.outline_strips += 1;
@@ -625,7 +633,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
+            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
@@ -676,7 +684,7 @@ mod tests {
         let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
         let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
         let mut out = Built::new(crate::build::MeshClass::Sidewalk, DVec3::ZERO);
-        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0 }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
+        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0, from: None }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
         let b = &out.batches["m"];
         assert_eq!(b.idx.len(), 12);
         // Inner vertices 1 m right of the arc, outer ones all on the moved point.
