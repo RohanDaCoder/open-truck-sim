@@ -445,3 +445,17 @@ Hook needed (one owner of `crates/wts-render` and the shaders, so not done here)
    Distance is the nearest point of the draw's bounding sphere, as `dist` already is; a hi-poly tree whose sphere reaches past `hi_distance` stays until its nearest point passes it.
 World side once the hook exists (about 40 lines in `build.rs`/`vegetation.rs`, `BUILDER_VERSION` bump): plants are grouped by `Placement::hi_distance` (a handful of values); per value one hi-poly mesh with window `[0, hi_distance)` and one sprite mesh
 (`sprite_pmd`, only for models that have one) with window `[hi_distance, inf)`. Plants forced low by a kind-2 sphere go to the sprite mesh with `[0, inf)`; kind-3 plants to the hi mesh with `[0, inf)`. Reference point is the camera, as chosen.
+
+### Row 14 section 8: hi-poly at build time, flag bits, distribution maps (2026-12-07, BUILDER_VERSION 61)
+
+This replaces the "camera reference" paragraph and the "renderer hook needed" section above: no renderer change is needed.
+- Hi or sprite is decided once at build time. Reference = the 3D midpoint of the column-0 edge vertices of row r and r+1 (one point for the whole row, any column); a plant is hi when
+  its 3D squared distance to it is below `high_poly_distance^2` (the stored byte, metres as it stands; `U8Tenths.0`, not `to_f64`), else the sprite (a model without a sprite stays hi).
+  Kind 2 forces the sprite and kind 3 the hi model. No `hi_distance` on `Placement` any more.
+- Flags: item bit 13 turns the rule off for the item (terrain items; roads read 0 here); cell word `0x40000000` turns it off for that cell, `0x60000000` forces it back on, `0x20000000` still skips.
+  Bits 29 and 6 of the item flags are collider booleans, not hi-poly bits. Detail vegetation (grass) skips cells with bit 28 set; this module places no grass, so nothing to do yet.
+- Side index: left 0, right 1 (`WTS_VEG_SIDES` removed): right seeds 222111 / 222444. Not yet checked against one stock plant.
+- Distribution map (`.dmd`): 44-byte header, u16 W at 12 and H at 14, W*H bytes; `u = x / tex_gen.x`, `v = z / tex_gen.y` in world metres (a component under 0.001 becomes 1.0), nearest texel, 32-bit unsigned wrap.
+  Byte 0 drops the point before any draw; else model `min((byte+1)>>5, count-1)` from the set's models listed once each (occurrence weights unused), then scale and rotation draws.
+  The Barstow sets (76, ut_8) have no map, so only Oregon and Washington grounds change. Unit tests cover the row-midpoint split, the three flag cases and the map read.
+- Open: whether stock also fades or switches by camera distance inside the hi batches (RE: not recovered).
