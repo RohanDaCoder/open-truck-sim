@@ -78,6 +78,15 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         return c;
     } else if (kind == FX_GLASS) {
         c.rgb = glass_base(M);
+    } else if (kind == FX_PAINT && (M.k.y & ENV_FLIP) != 0u) {
+        // Flip-flake paint (behaviour spec of the stock game): the paint colour facing the eye leans to
+        // the flip colour at grazing angles, by flip_strength s. The flake highlight layer is off: the
+        // engine's per-object `flake_light` is (0, 1, 0, 0) unless set, which leaves the clear coat.
+        vec4 flip = unpackUnorm4x8(M.k.w);
+        vec3 nn = normalize(i_nrm);
+        if (dot(nn, i_rel) > 0.0) nn = -nn;
+        float cf = clamp(dot(nn, -normalize(i_rel)), 0.0, 1.0), g = 1.0 - cf, s = flip.a;
+        c.rgb = base.rgb * ((cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb);
     }
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
@@ -94,7 +103,8 @@ void main() {
     Material M = mats[mat];
     i_rel = i_cam - view_eye();
     if ((M.m.y & MAT_MIRROR) != 0u) {
-        o_color = vec4(mirror_color(M.k.y & 1u, i_uv, i_cam), 1.0);
+        // Behaviour spec of the stock game: the glass adds 2 x vertex colour x the mirror's picture.
+        o_color = vec4(mirror_color(M.k.y & 1u, i_uv, i_cam) * (extras ? 2.0 * i_col.rgb : vec3(1.0)), 1.0);
         return;
     }
     float base_a;
@@ -146,8 +156,9 @@ void main() {
     float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
-    float sh = d > 0.0 ? sun_shadow(i_cam, n, soft) : 0.0;
-    if (graze < 1.0 && d > 0.0) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
+    // The vehicle cube's faces have no shadows (behaviour spec of the stock game: sun, ambient and fog only).
+    float sh = d <= 0.0 ? 0.0 : is_cube_view() ? 1.0 : sun_shadow(i_cam, n, soft);
+    if (graze < 1.0 && d > 0.0 && !is_cube_view()) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
     sh = mix(1.0, sh, F.weather2.y);
     float wet, wet_puddle;
     float spec_exp = M.spec.a;
@@ -167,8 +178,12 @@ void main() {
     vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
     vec3 shine = spec_c * specular;
     if (wet > 0.001) shine += wet_sheen(n, V, wet, wet_puddle);
-    headlights(n, V, c, spec_c, spec_exp, body, shine);
-    vec3 lamp_ground = map_lights(n, V, c, spec_c, spec_exp, dist, body, shine);
+    // Nor lamps: headlights and street lamps leave the cube's faces out.
+    vec3 lamp_ground = vec3(0.0);
+    if (!is_cube_view()) {
+        headlights(n, V, c, spec_c, spec_exp, body, shine);
+        lamp_ground = map_lights(n, V, c, spec_c, spec_exp, dist, body, shine);
+    }
     night_glow(M, c, base_a, body);
 #ifdef WTS_OLD
     if ((M.m.y & MAT_LIGHT) != 0u) {
@@ -181,7 +196,7 @@ void main() {
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
     // specular colour, the base alpha and a Fresnel term. The stock cube map is not read yet;
     // env_radiance (common.glsl) is the sky this renderer draws over a flat ground.
-    vec3 dbg_env = vec3(0.0);
+    vec3 dbg_env = vec3(0.0), dbg_look = vec3(0.0);
     uint ek = M.k.y;
     if ((ek & ENV_ON) != 0u) {
         vec3 ef = vec3(ek & 255u, (ek >> 8u) & 255u, (ek >> 16u) & 255u) * (2.0 / 255.0);
@@ -192,18 +207,20 @@ void main() {
             : clamp((1.0 - nv) * fr.y + fr.x, 0.0, 1.0);
         vec3 w = (ek & ENV_WEIGHT) != 0u ? vc2 : vec3(1.0);
         vec3 rd = reflect(-V, n);
-        vec3 env = (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
+        // The live cube (src/cube.rs) once every face holds a picture: HDR, not clipped (behaviour spec of
+        // the stock game: the cube is float scene radiance). Not inside the cube's own faces, which it is
+        // being drawn from. Blurred maps (ENV_SOFT) keep the stand-in: stock keeps their own static cubes.
+        bool cube = (ek & (ENV_VEHICLE | ENV_SOFT)) == ENV_VEHICLE && F.cube_info.z != 0u && !is_cube_view();
+        vec3 env = cube ? cube_env(rd, dist) : (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
         // At night the road under the truck is lit by street lamps, and the stock cube map shows it.
         // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
-        if ((ek & ENV_VEHICLE) != 0u) env += vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
-        // The stock vehicle cube is a low-range capture: each channel stops at 1 in scene units. By day
-        // the sky is about 6 there (exposure 0.15), so paint and chrome mirror a white sky at a sixth of
-        // its true strength; lit ground and every night scene stay below 1 and are kept. Measured on the
-        // Peterbilt hood from the seat (docs/slice-defects.md, cab pairs): stock adds about 0.05 to 0.08
-        // over the paint where ours added 0.3 to 0.7. Glass keeps the full sky (fitted on its own).
-        if ((ek & ENV_VEHICLE) != 0u && M.k.x != FX_GLASS) env = min(env, vec3(1.0));
-        shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
+        if ((ek & ENV_VEHICLE) != 0u && !cube) env +=vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
+        // Truck paint (behaviour spec of the stock game): cube x 2 x vertex colour x Schlick Fresnel x base
+        // alpha; no env_factor and no specular colour.
+        if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a;
+        else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
+        dbg_look = cube ? tonemap(env) : vec3(0.5, 0.0, 0.5);
     }
     if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
     vec3 col = tonemap(apply_fog(body + shine, i_rel));
@@ -242,5 +259,10 @@ void main() {
     }
     // 16 = environment reflection terms: red the Fresnel factor, green the mirrored ray height, blue n.v.
     if (F.flags.y == 16u) col = dbg_env;
+    // 20 = what the reflection looks up, purple where the live cube is not read.
+    if (F.flags.y == 20u) col = dbg_look;
+    // 18 = base alpha; 19 = the live vehicle cube along the view ray (as a sky box: checks its faces).
+    if (F.flags.y == 18u) col = vec3(base_a);
+    if (F.flags.y == 19u && F.cube_info.z != 0u && !is_cube_view()) col = tonemap(texture(samplerCube(env_cube, samp), normalize(i_rel)).rgb);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
