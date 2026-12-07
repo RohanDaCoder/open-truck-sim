@@ -74,6 +74,8 @@ pub enum Act {
     CollideView,
     /// Couple or drop the trailer.
     Hitch,
+    /// The trailer's lift axles (stock key U).
+    LiftAxle,
     Lights,
     /// A signal light key, for `truck_lights::key`: 0 left signal, 1 right signal, 2 hazards, 3 high beam.
     Signal(u8),
@@ -108,6 +110,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
     Some(match code {
         // Stock defaults.
         KeyCode::KeyT => Act::Hitch,
+        KeyCode::KeyU => Act::LiftAxle,
         KeyCode::KeyL => Act::Lights,
         KeyCode::BracketLeft => Act::Signal(0),
         KeyCode::BracketRight => Act::Signal(1),

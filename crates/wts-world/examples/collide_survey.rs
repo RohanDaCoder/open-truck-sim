@@ -199,7 +199,7 @@ fn main() -> Result<()> {
         let c = wts_world::collide::build(&p, &vfs, &store);
         let s = &c.stats;
         println!(
-            "  obstacles built in {:.0} ms (the sector package took {:.0} ms, cached {}): {:.2} MiB, {} triangles stored; placed real {} ({} triangles), visible {} ({}), bent {} ({}); left out on purpose {}, nothing to collide with {}",
+            "  obstacles built in {:.0} ms (the sector package took {:.0} ms, cached {}): {:.2} MiB, {} triangles stored; placed real {} ({} triangles), visible {} ({}), bent {} ({}), coll {} ({}); left out on purpose {}, nothing to collide with {}",
             s.ms,
             p.info.ms,
             p.info.cached,
@@ -211,6 +211,8 @@ fn main() -> Result<()> {
             s.triangles[1],
             s.placed[2],
             s.triangles[2],
+            s.placed[3],
+            s.triangles[3],
             s.skipped,
             s.empty
         );

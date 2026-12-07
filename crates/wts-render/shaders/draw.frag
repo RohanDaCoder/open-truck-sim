@@ -38,6 +38,14 @@ layout(location = 0) out vec4 o_color;
 // eut2/dif_spec_over_dif_opac/__init__.py, eut2/dif_spec_oclu/__init__.py and
 // eut2/std_node_groups/vcolor_input_ng.py; `amod` has no public graph and follows
 // our behaviour spec of the stock frame (layer by mask times vertex alpha).
+// Truck paint mask alpha: scales the highlight and the reflection (docs/materials.md, spec paint-and-lift-axle 1.2).
+float g_paint_a = 1.0;
+// A paint mask colour packed by `pack_paint` (gpu_types.rs): 10 bits a channel, square root coded.
+vec3 unpack_paint(uint w) {
+    vec3 q = vec3(w & 1023u, (w >> 10u) & 1023u, (w >> 20u) & 1023u) * (1.0 / 1023.0);
+    return q * q;
+}
+
 vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float env_strength) {
     vec4 base = tex_or_white(M.m.x, i_uv);
     vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
@@ -91,14 +99,29 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         if (dot(nn, i_rel) > 0.0) nn = -nn;
         float cf = clamp(dot(nn, -normalize(i_rel)), 0.0, 1.0), g = 1.0 - cf, s = flip.a;
         c.rgb = base.rgb * ((cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb);
+    } else if (kind == FX_PAINT && (M.m.y & MAT_PAINTMASK) != 0u && M.m.z != 0xFFFFFFFFu) {
+        // Paint mask sheet (spec paint-and-lift-axle 1.2, 1.3), on UV set 1 (i_uv12.xy), or 2 (i_uv12.zw) with MAT_ALTUV. Colormask: blue, then
+        // green, then red blend from the base (tint, the colours are premultiplied by the diffuse). Airbrush: the
+        // mask rgb is the colour, its alpha the weight.
+        vec4 pm = tex(M.m.z, extras ? ((M.m.y & MAT_ALTUV) != 0u ? i_uv12.zw : i_uv12.xy) : i_uv);
+        vec3 p = M.tint.rgb;
+        if ((M.m.y & MAT_AIRBRUSH) != 0u) {
+            p += pm.a * (pm.rgb - p);
+        } else {
+            p += pm.b * (unpack_paint(M.k.w) - p);
+            p += pm.g * (unpack_paint(M.n.w) - p);
+            p += pm.r * (unpack_paint(M.n.z) - p);
+            g_paint_a = pm.a;
+        }
+        c.rgb = base.rgb * p;
     }
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
-    if (kind != FX_UNLIT && !(kind == FX_DIF && PASS == 2u && (M.m.y & MAT_DECAL) != 0u)) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
+    if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
-    if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a : base.a * clamp(2.0 * va, 0.0, 1.0);
+    if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a * (extras ? i_col.a : 1.0) : base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
 }
 
@@ -245,7 +268,7 @@ void main() {
     vec3 specular = is_cube_view() ? vec3(0.0) : F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), spec_exp) * min(10.0 * max(d, 0.0), 1.0) * sh;
     // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
     // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
-    if (M.k.x == FX_PAINT) spec_c *= vc2;
+    if (M.k.x == FX_PAINT) spec_c *= vc2 * g_paint_a;
     vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
     vec3 shine = spec_c * specular;
     if (wet > 0.001) shine += wet_sheen(n, V, wet, wet_puddle);
@@ -295,7 +318,7 @@ void main() {
         // (specs vehicle-reflection-numbers.md 5, effects/ssao.md 2.4). The occlusion is the SSAO result's blue
         // channel; occl is 1 in sun without cloud shadow. Without SSAO the constant 0.761 measured at b12 stands in.
         float paint_gain = cube ? (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0) * (static_cube ? uintBitsToFloat(F.cube_info.w) : (g_ao_on ? 1.0 : uintBitsToFloat(F.cube_info.w))) : 1.0;
-        if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a;
+        if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a * g_paint_a;
         // Every `add.env` reflection is dimmed by the reflection occlusion in the stock compose (spec effects/add_env.md 2, flag 4).
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength * (cube && static_cube ? uintBitsToFloat(F.cube_info.w) : 1.0) * (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0);
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);

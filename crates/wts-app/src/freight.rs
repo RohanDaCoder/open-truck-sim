@@ -35,6 +35,26 @@ use crate::{Common, take};
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
 const STUCK_S: f64 = 15.0;
+/// Off a pick-up place, standing this long with the throttle open is standing against something: the run
+/// backs off `BACK_OFF_M` and plans its way out again from there, at most `BACK_OFFS` times, seconds.
+const PUSH_S: f64 = 3.0;
+const BACK_OFF_M: f64 = 4.0;
+const BACK_OFFS: u8 = 3;
+/// Ways out planned for the truck and trailer together (`rig_way`) per pick-up, at most.
+const RIG_PLANS: u8 = 3;
+
+#[path = "rig_way.rs"]
+mod rig_way;
+
+/// The scripted run's way out planned with the trailer (`rig_way::plan`).
+enum RigWay {
+    None,
+    /// Wanted at the next frame the grid is ready.
+    Want,
+    Planning(std::thread::JoinHandle<Result<Vec<[f64; 2]>, String>>),
+    /// The rear axles' places, and the one reached.
+    Follow(Vec<[f64; 2]>, usize),
+}
 /// Top speed of the scripted run on the road, m/s (30 mph: streets). `OTS_JOB_MPH` in the environment sets another, so an offer over about 4 km fits a 10-minute run.
 const SCRIPT_CRUISE: f32 = 13.4;
 /// A truck this far from its route for [`OFF_ROUTE_S`] seconds gets a new one.
@@ -322,10 +342,26 @@ pub(super) struct Job {
     stuck_s: f64,
     shots: u8,
     map_asked_s: Option<f64>,
+    /// The way out planned with the trailer, and how many were asked for.
+    rig_way: RigWay,
+    rig_plans: u8,
+    /// Seconds stood with the throttle open, back-offs made, and a back-off to plan again after.
+    pushing_s: f64,
+    backoffs: u8,
+    replan_after_back: bool,
+    /// At the delivery place: its grid for ways planned with the trailer, the yard driver's recoveries since the last
+    /// plan, the plans asked for, and seconds to the next range press into drive.
+    back_grid: Option<wts_freight::yard::YardGrid>,
+    recovers: u8,
+    back_plans: u8,
+    shift_wait: f64,
+    shift_presses: u8,
 }
 /// The scripted run's way off a pick-up place: the square of obstacles looked at (half its side) and its cell, metres.
 const LEAVE_GRID_M: f64 = 50.0;
 const LEAVE_CELL_M: f64 = 0.5;
+/// The way-out grid holds this far ahead of the truck, metres.
+const LEAVE_AHEAD_M: f64 = 35.0;
 /// The way to the first lane is open when nothing stands within this of the line to it, metres.
 const LEAVE_CLEAR_M: f64 = 2.0;
 /// The same with less room, when no point has that much.
@@ -338,6 +374,14 @@ const LEAVE_NOSE_M: f64 = 3.0;
 const LEAVE_STAGES_M: [f64; 6] = [8.0, 12.0, 16.0, 20.0, 25.0, 30.0];
 /// The truck turns up the axis this far from the point (about its turning radius).
 const LEAVE_TURN_M: f64 = 6.0;
+/// Over the route's first this many metres the truck takes the lane's turns wide by the trailer's off-tracking.
+const WIDE_M: f64 = 40.0;
+/// The point it steers for, this far along the line.
+const WIDE_AHEAD_M: f64 = 6.0;
+/// At most this far out from the line.
+const WIDE_MAX_M: f64 = 2.5;
+/// Its speed there, m/s.
+const WIDE_SPEED: f32 = 4.0;
 
 /// Cosine of the largest hitch angle a turn round holds full lock to (55 degrees).
 const HITCH_COS: f64 = 0.57;
@@ -589,6 +633,111 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
     None
 }
 
+/// What the way out planned with the trailer has the driver do this frame.
+enum RigStep {
+    /// Stand while it is planned.
+    Stand,
+    Drive(Controls),
+    /// At its end, on the lane's axis: the driver goes on as from any pose there.
+    Done,
+    /// None wanted or found: the driver's own ways.
+    Off,
+}
+
+/// Where a way planned with the trailer ends: true for a rig pose (position, heading, tail) there.
+type RigGoal = Box<dyn Fn(&rig_way::Room, rig_way::Pose) -> bool + Send>;
+
+/// Off a pick-up: in line on the axis of the lane starting at `a` along `d`, 2 to 40 m before its start, the
+/// way on to `a` clear; the search heads for the axis 10 m before the start.
+fn lane_goal(a: [f64; 2], (dx, dz): (f64, f64)) -> (RigGoal, [f64; 2]) {
+    let beside = move |q: [f64; 2]| ((q[0] - a[0]) * -dz + (q[1] - a[1]) * dx).abs();
+    let goal = move |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
+        let along = (p[0] - a[0]) * dx + (p[1] - a[1]) * dz;
+        (-40.0..=-2.0).contains(&along) && beside(p) < 1.0 && beside(t) < 1.5 && h[0] * dx + h[1] * dz > 0.95 && room.line(p, a, TURN_CLEAR_M)
+    };
+    (Box::new(goal), [a[0] - dx * 10.0, a[1] - dz * 10.0])
+}
+
+/// At a delivery place `n` facing out along `ax`: in line on its axis heading out, the tail 8 to 60 m out, and the
+/// straight reverse from the tail to 2 m out clear for the trailer (the yard driver backs it from there); the
+/// search heads for the axis 30 m out.
+fn place_goal(n: [f64; 2], ax: [f64; 2]) -> (RigGoal, [f64; 2]) {
+    let beside = move |q: [f64; 2]| ((q[0] - n[0]) * -ax[1] + (q[1] - n[1]) * ax[0]).abs();
+    let goal = move |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
+        let out = (t[0] - n[0]) * ax[0] + (t[1] - n[1]) * ax[1];
+        (8.0..=60.0).contains(&out) && beside(p) < 0.7 && beside(t) < 0.7 && h[0] * ax[0] + h[1] * ax[1] > 0.97 && room.line(t, [n[0] + ax[0] * 2.0, n[1] + ax[1] * 2.0], TRAILER_CLEAR_M)
+    };
+    (Box::new(goal), [n[0] + ax[0] * 30.0, n[1] + ax[1] * 30.0])
+}
+
+/// A way planned with the trailer: asks for it on a thread when wanted (from the rig `at` to where `goal` holds),
+/// then follows it: pure pursuit by the rear axles of the point 4 m on along the planned axles' path, at walking
+/// pace.
+#[allow(clippy::too_many_arguments)]
+fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGrid, rig: RigShape, at: Pose, goal: &dyn Fn() -> (RigGoal, [f64; 2]), pursue: &dyn Fn([f64; 2], f32) -> Controls) -> RigStep {
+    const LOOK_M: f64 = 4.0;
+    let (me, f, tail) = at;
+    let axle = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
+    match std::mem::replace(way, RigWay::None) {
+        RigWay::None => RigStep::Off,
+        RigWay::Want => {
+            let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
+            let r = rig_way::Rig { rear: rig.rear, front: rig.front, wb: rig.wb, max_steer: rig.max_steer, pivot: (len - TRAILER_OVERHANG_M).max(len * 0.6), truck_clear: TURN_CLEAR_M, trailer_clear: TRAILER_CLEAR_M, hitch_cos: HITCH_COS };
+            let g = g.clone();
+            let (goal, toward) = goal();
+            let started = Instant::now();
+            *way = RigWay::Planning(std::thread::spawn(move || {
+                let way = rig_way::plan(&g, r, at, toward, &*goal);
+                println!("job: the way with the trailer searched in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+                way
+            }));
+            RigStep::Stand
+        }
+        RigWay::Planning(h) if !lockstep && !h.is_finished() => {
+            *way = RigWay::Planning(h);
+            RigStep::Stand
+        }
+        RigWay::Planning(h) => match h.join() {
+            Ok(Ok(pts)) => {
+                println!("job: a way out with the trailer, {:.0} m forwards, ends at {:.1}, {:.1}", (pts.len().max(1) - 1) as f64 * 2.0, pts[pts.len() - 1][0], pts[pts.len() - 1][1]);
+                *way = RigWay::Follow(pts, 0);
+                RigStep::Stand
+            }
+            Ok(Err(e)) => {
+                println!("job: no way out with the trailer either: {e}");
+                RigStep::Off
+            }
+            Err(_) => RigStep::Off,
+        },
+        RigWay::Follow(pts, at) => {
+            let dist = |p: [f64; 2]| (p[0] - axle[0]).hypot(p[1] - axle[1]);
+            let near = (at..(at + 6).min(pts.len())).min_by(|&i, &j| dist(pts[i]).total_cmp(&dist(pts[j]))).unwrap_or(at);
+            if dist(pts[near]) > 3.0 {
+                println!("job: off the way out with the trailer by {:.1} m at {:.1}, {:.1}", dist(pts[near]), me[0], me[1]);
+                return RigStep::Off;
+            }
+            let last = pts.len() - 1;
+            if near == last {
+                println!("job: at the end of the way out with the trailer, {:.1}, {:.1}", me[0], me[1]);
+                return RigStep::Done;
+            }
+            let target = pts[near..].iter().copied().find(|&p| dist(p) >= LOOK_M).unwrap_or_else(|| {
+                let (p, q) = (pts[last - 1], pts[last]);
+                let l = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
+                [q[0] + (q[0] - p[0]) / l * LOOK_M, q[1] + (q[1] - p[1]) / l * LOOK_M]
+            });
+            let (tx, tz) = (target[0] - axle[0], target[1] - axle[1]);
+            // Right of the heading (x, z) is (-z, x).
+            let (x, z) = (tx * -f[1] + tz * f[0], tx * f[0] + tz * f[1]);
+            let angle = if z <= 0.5 { rig.max_steer.copysign(x) } else { (rig.wb * 2.0 * x / (x * x + z * z).max(1.0)).atan() };
+            let mut c = pursue(target, 2.0);
+            c.steer = (angle / rig.max_steer).clamp(-1.0, 1.0) as f32;
+            *way = RigWay::Follow(pts, near);
+            RigStep::Drive(c)
+        }
+    }
+}
+
 /// Where a turn round ends ([`turn_round_clear`]): the heading there, and whether it turned on past the first
 /// pose facing the lane's start (the driver then turns to that heading, not to the first pose).
 type TurnEnd = ([f64; 2], bool);
@@ -655,6 +804,9 @@ impl Job {
         if let Ok(mut c) = super::trailer_model::CARGO.lock() {
             *c = Some((o.cargo.clone(), o.units));
         }
+        if let Ok(mut c) = super::trailer_model::COMPANY.lock() {
+            *c = Some(source.company.clone());
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");
@@ -672,6 +824,8 @@ impl Job {
             dest.company,
             aim.map_or("none".into(), |s| format!("{:.1}, {:.1}, {:.1} facing {:.2}, {:.2}", s.position[0], s.position[1], s.position[2], s.heading[0], s.heading[1]))
         );
+        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until it is delivered.
+        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
         let mut job = Job {
             graph: graph.clone(),
             city: a.city,
@@ -733,6 +887,16 @@ impl Job {
             stuck_s: 0.0,
             shots: 0,
             map_asked_s: None,
+            rig_way: RigWay::None,
+            rig_plans: 0,
+            pushing_s: 0.0,
+            backoffs: 0,
+            replan_after_back: false,
+            back_grid: None,
+            recovers: 0,
+            back_plans: 0,
+            shift_wait: 0.0,
+            shift_presses: 0,
         };
         job.search(jobs, Some(o.from), start.0);
         Ok(job)
@@ -849,6 +1013,12 @@ impl Job {
 
     /// The scripted run's controls for this frame.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
+        let c = self.drive_leg(graph, s, ap);
+        self.pushing_s = if c.is_some_and(|c| c.throttle > 0.05) && s.speed.abs() < 0.2 { self.pushing_s + self.dt } else { 0.0 };
+        c
+    }
+
+    fn drive_leg(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         if let Some(path) = self.new_path.take() {
             (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, std::env::var("OTS_JOB_MPH").ok().and_then(|v| v.parse::<f32>().ok()).map_or(SCRIPT_CRUISE, |mph| mph * 0.447));
         }
@@ -896,7 +1066,17 @@ impl Job {
                 // the lane's axis well before its start, the furthest one the obstacles leave a straight way
                 // to, and comes up the axis from there with the trailer behind it.
                 if self.leave_grid.is_none() {
-                    self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
+                    // The grid holds the truck and the lane's start with the staging points before it: Barstow's
+                    // co_general warehouse (45:34) has its lane start 80 m from the truck past a pole, which a grid
+                    // round the truck alone left out, so the plan took the way there for open.
+                    // It holds the ground ahead of the truck too: Eddy's bay (34:1) has the only room to turn
+                    // round 25 to 45 m ahead of the truck, with the lane's start 49 m behind it.
+                    let f = forward_xz(s.orientation);
+                    let ahead = [s.position[0] + f[0] * LEAVE_AHEAD_M, s.position[2] + f[1] * LEAVE_AHEAD_M];
+                    let (lo, hi) = ([a[0].min(s.position[0]).min(ahead[0]), a[1].min(s.position[2]).min(ahead[1])], [a[0].max(s.position[0]).max(ahead[0]), a[1].max(s.position[2]).max(ahead[1])]);
+                    let half = ((hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.5 + LEAVE_STAGES_M[LEAVE_STAGES_M.len() - 1] + 2.0).max(LEAVE_GRID_M);
+                    let center = [(lo[0] + hi[0]) * 0.5, s.position[1], (lo[1] + hi[1]) * 0.5];
+                    self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(center, half, LEAVE_CELL_M));
                 }
                 // The drive ground's steps join the grid before the truck moves (`give_ground`).
                 let lockstep = self.lockstep;
@@ -998,6 +1178,19 @@ impl Job {
                             self.leave_back = Some(LeaveBack { from: me, f, back, presses: 0, wait: 0.0, backed: false });
                         }
                         self.leave_turn = Some(plan.map(|(_, d, right, sw, end)| (me, f, d, right, sw, end.1.then_some(end.0))));
+                        if behind && plan.is_none() {
+                            if self.rig_plans < RIG_PLANS {
+                                (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
+                            }
+                        }
+                    }
+                    // Standing against something with the throttle open: straight back a few metres, then the way
+                    // out is planned again from where the rig stands.
+                    if self.pushing_s > PUSH_S && self.backoffs < BACK_OFFS && self.leave_back.is_none() {
+                        self.backoffs += 1;
+                        println!("job: the rig stands against something at {:.1}, {:.1} on its way out; backing {BACK_OFF_M:.0} m to plan again ({} of {BACK_OFFS})", me[0], me[1], self.backoffs);
+                        self.leave_back = Some(LeaveBack { from: me, f, back: BACK_OFF_M, presses: 0, wait: 0.0, backed: false });
+                        (self.replan_after_back, self.rig_way, self.pushing_s) = (true, RigWay::None, 0.0);
                     }
                     // The straight reverse first: into reverse at a standstill (two presses, as the yard
                     // driver does), back at walking pace with the wheels straight, stop, into drive again;
@@ -1014,6 +1207,10 @@ impl Job {
                             self.leave_back = None;
                             if let Some(Some(t)) = self.leave_turn.as_mut() {
                                 t.0 = me;
+                            }
+                            if self.replan_after_back {
+                                (self.leave_turn, self.leave_stage, self.replan_after_back) = (None, None, false);
+                                return Some(stand);
                             }
                         } else if in_range {
                             let want = 1.2_f64.min(0.4 + (b.back - gone) * 0.5);
@@ -1040,6 +1237,12 @@ impl Job {
                             }
                             return Some(c);
                         }
+                    }
+                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), &|| lane_goal([a[0], a[1]], (dx, dz)), &pursue) {
+                        RigStep::Stand => return Some(stand),
+                        RigStep::Drive(c) => return Some(c),
+                        RigStep::Done => (self.leave_turn, self.leave_stage) = (Some(None), None),
+                        RigStep::Off => {}
                     }
                     if let Some(Some((_, f0, d, right, sw, on))) = self.leave_turn
                         && sw > 0.0
@@ -1102,9 +1305,18 @@ impl Job {
                             (false, Some(p)) => format!("not open; first to {:.1}, {:.1} on the lane's axis, {:.0} m before its start", p[0], p[1], (p[0] - a[0]).hypot(p[1] - a[1])),
                             (false, None) => "not open, and no point on the lane's axis before it is either".to_string(),
                         });
+                        println!("job: the lane starts at {:.1}, {:.1} along {:.2}, {:.2}; the truck is at {:.1}, {:.1} facing {:.2}, {:.2}, its trailer's tail at {:.1}, {:.1}", a[0], a[1], dx, dz, me[0], me[1], f[0], f[1], self.tail[0], self.tail[1]);
+                        if !open && stage.is_none() {
+                            if self.rig_plans < RIG_PLANS {
+                                (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
+                            }
+                        }
                         self.leave_stage = Some(stage);
                         if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                             println!("{}", g.text([a[0], a[1]], 36.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0]), ("Stage", stage.unwrap_or(me))]));
+                            if std::env::var_os("OTS_JOB_DEBUG_WIDE").is_some() {
+                                println!("{}", g.text([(a[0] + me[0]) * 0.5, (a[1] + me[1]) * 0.5], 48.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0])]));
+                            }
                         }
                     }
                     if let Some(Some(p)) = self.leave_stage {
@@ -1121,6 +1333,40 @@ impl Job {
                 if left < TURN_IN_M && self.tracker.off < 20.0 {
                     self.leg = Leg::End;
                     println!("job: the lane follower hands over {left:.1} m before the route's end, {:.1} mph", f64::from(s.speed) * super::MPH);
+                }
+                // Out of the pick-up the first lanes can turn hard round a gate post (Elegrid's 38:2: the
+                // trailer's side met the 1.2 m post at the power network yard's gate as the lane turned on to
+                // the road). Over the route's first `WIDE_M` the truck takes the turn wide by the trailer's
+                // off-tracking, as a driver does.
+                if self.tracker.along < WIDE_M {
+                    let me = [s.position[0], s.position[2]];
+                    let lt = ((me[0] - self.tail[0]).hypot(me[1] - self.tail[1]) - TRAILER_OVERHANG_M).max(0.0);
+                    let at = self.tracker.along + WIDE_AHEAD_M;
+                    if let (Some(p0), Some(p1), Some(p2)) = (line.at(at - 5.0), line.at(at), line.at(at + 5.0)) {
+                        // The circle through three points 5 m apart.
+                        let (ax, az, bx, bz) = (p1[0] - p0[0], p1[1] - p0[1], p2[0] - p1[0], p2[1] - p1[1]);
+                        let cross = ax * bz - az * bx;
+                        let chord = (p2[0] - p0[0]).hypot(p2[1] - p0[1]);
+                        let r = if cross.abs() < 1e-6 { f64::INFINITY } else { ax.hypot(az) * bx.hypot(bz) * chord / (2.0 * cross.abs()) };
+                        let off = if r <= lt { lt } else { r - (r * r - lt * lt).sqrt() }.min(WIDE_MAX_M);
+                        if off > 0.3
+                            && let Some(Some(g)) = self.leave_grid.as_ref()
+                        {
+                            // Outwards: away from the side the line bends to.
+                            let (tx, tz) = ((p2[0] - p0[0]) / chord.max(1e-6), (p2[1] - p0[1]) / chord.max(1e-6));
+                            let side = if cross > 0.0 { -1.0 } else { 1.0 };
+                            let out = |p: [f64; 2], m: f64| [p[0] - tz * m * side, p[1] + tx * m * side];
+                            // Only where the trailer's axles, `off` inside the line, would meet something (the
+                            // grid of the way out), and only as far out as the truck's way stays clear: at
+                            // American Lines (1:1) a full swing put the truck's side on a bollard outside the turn.
+                            let behind = line.at((self.tracker.along - 2.0).max(0.0)).unwrap_or(me);
+                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M) {
+                                if let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
+                                    return Some(pursue(target, WIDE_SPEED));
+                                }
+                            }
+                        }
+                    }
                 }
                 Some(ap.drive(graph, s, false))
             }
@@ -1161,6 +1407,7 @@ impl Job {
                                     println!("{}", g.text([spot.position[0], spot.position[2]], 40.0, &[("Truck", [s.position[0], s.position[2]]), ("tail", self.tail), ("Place", [spot.position[0], spot.position[2]]), ("axis", [spot.position[0] + ax[0] * 10.0, spot.position[2] + ax[1] * 10.0])]));
                                 }
                             }
+                            self.back_grid = grid.clone();
                             self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
                         }
@@ -1171,15 +1418,56 @@ impl Job {
                 line.at(self.tracker.along + 8.0).map(|t| pursue(t, 2.5))
             }
             Leg::Back => {
+                let spot = self.aim?;
+                let (n, ax) = ([spot.position[0], spot.position[2]], spot.axis());
+                let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
+                let params = BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) };
+                // A way planned with the trailer to the place's axis (below): into drive at a standstill, follow it,
+                // and the yard driver backs from where it ends.
+                if !matches!(self.rig_way, RigWay::None)
+                    && let Some(g) = self.back_grid.as_ref()
+                {
+                    let following = matches!(self.rig_way, RigWay::Follow(..));
+                    if following && s.gear <= 0 && self.shift_presses < 2 {
+                        let mut c = stand;
+                        if s.speed.abs() < 0.3 {
+                            self.shift_wait -= self.dt;
+                            if self.shift_wait <= 0.0 {
+                                (c.gear_up, self.shift_wait, self.shift_presses) = (true, 0.6, self.shift_presses + 1);
+                            }
+                        }
+                        return Some(c);
+                    }
+                    let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer) };
+                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), &|| place_goal(n, ax), &pursue) {
+                        RigStep::Stand => return Some(stand),
+                        RigStep::Drive(c) => return Some(c),
+                        RigStep::Done | RigStep::Off if following => {
+                            println!("job: the yard driver backs from {:.1}, {:.1}", me[0], me[1]);
+                            self.backing = Some(YardDriver::new(n, ax, me, params, Some(g.clone())));
+                        }
+                        RigStep::Done | RigStep::Off => {}
+                    }
+                }
                 let b = self.backing.as_mut()?;
-                let c = b.step(&BackInput { truck: [s.position[0], s.position[2]], heading: forward_xz(s.orientation), speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
+                let c = b.step(&BackInput { truck: me, heading: f, speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
                 if let Some(l) = b.log.take() {
                     println!("job: {l}");
+                    if l.contains("-> Recover") {
+                        self.recovers += 1;
+                    }
                     if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
                         if let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
                     }
+                }
+                // The yard driver goes round the same recovery (American Lines, 9:1: blocked 48.8 m out every
+                // time), or stands against something: a way with the trailer from where the rig stands.
+                if (self.recovers >= 2 || self.pushing_s > PUSH_S) && self.back_plans < RIG_PLANS && self.back_grid.is_some() && !b.done() {
+                    (self.back_plans, self.recovers, self.pushing_s, self.rig_way, self.shift_presses) = (self.back_plans + 1, 0, 0.0, RigWay::Want, if s.gear < 0 { 0 } else { 2 });
+                    println!("job: the yard driver does not get the trailer in from {:.1}, {:.1}; a way with the trailer to the place's axis ({} of {RIG_PLANS})", me[0], me[1], self.back_plans);
+                    return Some(stand);
                 }
                 if b.done() {
                     self.leg = Leg::Stop;
@@ -1308,6 +1596,7 @@ impl Job {
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     crate::ui::status::earned(self.pay); // status hook (ui/status.rs): the advisor's money row
                     shown::set(None, [0.0; 2]);
+                    shown::set_job(None); // the job card goes with the delivery
                     self.line = None;
                     self.delivered_s = Some(time_s);
                 }

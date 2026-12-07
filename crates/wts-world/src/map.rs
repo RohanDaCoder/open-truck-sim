@@ -164,3 +164,30 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, sectors: &[&SectorName]) -> Resul
     }
     Ok(out)
 }
+
+/// The cities of the loaded sectors: (x, z, state). The state is the `country:` of the city's `def/city/<name>.sui`
+/// (`california`); stock reads the nearest city's state to pick variant units (`world-content-2.md` 13.1).
+pub fn city_states(vfs: &Vfs, loaded: &Loaded) -> Vec<([f64; 2], String)> {
+    let mut state_of: HashMap<String, String> = HashMap::new();
+    let mut out = Vec::new();
+    for item in &loaded.items {
+        let ItemData::City(c) = &item.data else { continue };
+        let Some(node) = loaded.node(c.node_uid) else { continue };
+        let name = c.city.to_string();
+        let state = state_of
+            .entry(name.clone())
+            .or_insert_with(|| {
+                let text = vfs.read(&format!("def/city/{name}.sui")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                text.lines().find_map(|l| l.trim().strip_prefix("country:").map(|v| v.trim().trim_matches('"').to_string())).unwrap_or_default()
+            })
+            .clone();
+        let np = node_position(node);
+        out.push(([np[0], np[2]], state));
+    }
+    out
+}
+
+/// The state of the city nearest to `(x, z)` in `cities` (empty without cities).
+pub fn nearest_state(cities: &[([f64; 2], String)], x: f64, z: f64) -> &str {
+    cities.iter().min_by(|a, b| (a.0[0] - x).hypot(a.0[1] - z).total_cmp(&(b.0[0] - x).hypot(b.0[1] - z))).map_or("", |c| c.1.as_str())
+}

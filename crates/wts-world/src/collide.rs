@@ -9,6 +9,10 @@
 //! - `Real`: the model ships a `.pmc` (`wts_formats::collision`). Its boxes,
 //!   cylinders, spheres and convex pieces are turned into triangles. The
 //!   variant is the one whose visible parts match what the sector draws.
+//! - `Coll`: the model's `.pmg` has parts named `coll*` (5,035 of 6,151 prefab
+//!   models). Their triangles, never drawn, are the item's trimesh as
+//!   authored, placed like the picture (`wts_formats::model::collision_mesh`;
+//!   spec item-collision-and-curves section 9). A model can have this and `Real`.
 //! - `Visible`: the model ships no `.pmc`. No public source says how the game
 //!   keeps a truck out of such a model (most buildings, barriers, parked cars
 //!   and prefabs are in this state), so the walls of the visible model stand
@@ -42,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 9;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -73,6 +77,8 @@ pub enum Kind {
     Visible = 1,
     /// Walls of a mesh bent along a curve.
     Bent = 2,
+    /// The model's `coll` part, as authored (prefabs, buildings, map models).
+    Coll = 3,
 }
 
 /// A node of a shape's tree. `count > 0`: a leaf holding triangles
@@ -109,8 +115,8 @@ pub struct Placed {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
     /// Placed copies and their triangles (a shared shape counted per copy), by [`Kind`].
-    pub placed: [u32; 3],
-    pub triangles: [u64; 3],
+    pub placed: [u32; 4],
+    pub triangles: [u64; 4],
     /// Model instances left out on purpose (plants, decals, far scenery).
     pub skipped: u32,
     /// Model instances with nothing to collide with (no walls found, model not in the store).
@@ -199,7 +205,8 @@ impl SectorCollide {
         let kind = match p.kind {
             0 => Kind::Real,
             1 => Kind::Visible,
-            _ => Kind::Bent,
+            2 => Kind::Bent,
+            _ => Kind::Coll,
         };
         let mut stack = [0u32; 64];
         let mut top = 1;
@@ -655,6 +662,45 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
             None
         });
         let view = decoder.as_mut().and_then(|dec| store.mesh(path, dec)).and_then(MeshView::new);
+        // The model's `coll` parts shown in the drawn variant: one trimesh per variant, placed like
+        // the picture (spec item-collision-and-curves section 9). A model can have them and a `.pmc` both.
+        let pmg = format!("{}.pmg", path.trim_end_matches(".pmd"));
+        let bytes = vfs.read(&pmg).ok();
+        let mut coll = false;
+        if let Some(bytes) = &bytes {
+            let mut by_variant: BTreeMap<usize, Option<u32>> = BTreeMap::new();
+            instances(&mut |inst, subs| {
+                let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
+                let shape = *by_variant.entry(drawn).or_insert_with(|| {
+                    let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
+                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
+                        eprintln!("collide: {pmg}: {e:#}");
+                        Default::default()
+                    });
+                    // A `coll` part holds the drive surface as well as the walls (spec section 9.2). Our wheels
+                    // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
+                    // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
+                    // Barstow's supermarket (34:1).
+                    // PROVISIONAL, waiting on RE (coordinator 2026-12-07): our own rule, not a stock one. Whether
+                    // stock wheel contact uses the coll parts' floors (raised docks, ramps) is asked of reverse
+                    // engineering; replace this filter with the stock rule once it is known.
+                    ct.retain(|t| {
+                        let [a, b, c] = t.map(|i| Vec3::from(cp[i as usize]));
+                        let n = (b - a).cross(c - a);
+                        n.y.abs() <= 0.7 * n.length()
+                    });
+                    (!ct.is_empty()).then(|| {
+                        steps.push(Step::Shape(Made::of(cp.into_iter().map(Vec3::from).collect(), ct)));
+                        shapes += 1;
+                        shapes - 1
+                    })
+                });
+                if let Some(shape) = shape {
+                    coll = true;
+                    steps.push(Step::Place { shape, kind: Kind::Coll, inst, quiet: false });
+                }
+            });
+        }
         match (&pmc, &view) {
             (Some(c), _) => {
                 let mut real: BTreeMap<usize, u32> = BTreeMap::new();
@@ -672,7 +718,8 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                     steps.push(Step::Place { shape, kind: Kind::Real, inst, quiet: false });
                 });
             }
-            // No `.pmc`: the game gives the model no shape (docs: specs item-collision-and-curves 1.1, 1.2). Drive-through.
+            // No `.pmc` and no `coll` part: drive-through (specs item-collision-and-curves 1.1, 9).
+            _ if coll => {}
             (None, Some(_)) => instances(&mut |_, _| steps.push(Step::Empty)),
             (None, None) => instances(&mut |_, _| steps.push(Step::Empty)),
         }

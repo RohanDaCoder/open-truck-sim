@@ -121,6 +121,9 @@ pub struct Piece {
     /// Second and third UV sets; empty when the piece has fewer sets.
     pub uv1: Vec<[f32; 2]>,
     pub uv2: Vec<[f32; 2]>,
+    /// The set vertex slot 6 (the `tsnmapuv` normal map) names in `uv_mask`, when it is set 2 or later; else empty
+    /// (set 1 is `uv1`).
+    pub uv_nmap: Vec<[f32; 2]>,
     /// Which UV set each texture of the material reads: four bits per texture, texture 0
     /// lowest (ConverterPIX `pmg_0x15.h`, `m_texcoord_mask`). Not applied by the cooker yet
     /// (docs/parity-defects.md, rows 12 and 15).
@@ -167,6 +170,42 @@ pub struct Model {
 fn is_collision_part(name: u64) -> bool {
     let n = crate::token_text(name);
     n == "coll" || n.starts_with("coll_")
+}
+
+/// The game's collision mesh of a `.pmg`: every piece of every part whose name begins `coll`
+/// (`coll`, `coll_*`, `collpart1`, `collp*`), positions and triangles as authored, in the
+/// model's frame (`A:/dev/wts-re/specs/item-collision-and-curves.md` section 9). Empty when the
+/// model has no such part. Pieces are joined; triangles index the joined positions. `keep` picks
+/// parts by index: a model with variants can carry one `coll` part per variant (a gate shut and
+/// swung either way, `tx_gate_metal_05`), and only the drawn variant's parts stand.
+pub fn collision_mesh(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>)> {
+    ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
+    let (piece_count, part_count) = (u32_at(pmg, 4)? as usize, u32_at(pmg, 8)? as usize);
+    let (part_off, piece_off) = (u32_at(pmg, 0x4c)? as usize, u32_at(pmg, 0x54)? as usize);
+    let (mut points, mut tris) = (Vec::new(), Vec::new());
+    for i in 0..part_count {
+        let p = part_off + i * PMG_PART;
+        if !keep(i) || !crate::token_text(u64_at(pmg, p)?).starts_with("coll") {
+            continue;
+        }
+        let (n, first) = (u32_at(pmg, p + 8)? as usize, u32_at(pmg, p + 12)? as usize);
+        for k in first..(first + n).min(piece_count) {
+            let q = piece_off + k * PMG_PIECE;
+            let (index_count, vertex_count) = (u32_at(pmg, q)? as usize, u32_at(pmg, q + 4)? as usize);
+            let (stride, sp, index_at) = (u32_at(pmg, q + 0x3c)? as usize, i32_at(pmg, q + 0x40)?, u32_at(pmg, q + 0x60)? as usize);
+            if sp < 0 || vertex_count == 0 {
+                continue;
+            }
+            let base = points.len() as u32;
+            for v in 0..vertex_count {
+                points.push(f32x3(pmg, sp as usize + v * stride)?);
+            }
+            ensure!(index_at + 2 * index_count <= pmg.len(), "piece {k} indices out of range");
+            let ix: Vec<u32> = pmg[index_at..index_at + 2 * index_count].chunks_exact(2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))).collect();
+            tris.extend(ix.chunks_exact(3).filter(|t| t.iter().all(|&i| (i as usize) < vertex_count)).map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+        }
+    }
+    Ok((points, tris))
 }
 
 const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
@@ -297,6 +336,10 @@ impl Model {
                     piece
                         .uv2
                         .push([f32_at(pmg, at + 16)?, f32_at(pmg, at + 20)?]);
+                }
+                let n = (piece.uv_mask >> 24 & 0xF) as usize;
+                if n >= 2 && n < uv_count as usize && at + 8 * n + 8 <= pmg.len() {
+                    piece.uv_nmap.push([f32_at(pmg, at + 8 * n)?, f32_at(pmg, at + 8 * n + 4)?]);
                 }
                 if streams[3] >= 0 {
                     let c = streams[3] as usize + v * stride;

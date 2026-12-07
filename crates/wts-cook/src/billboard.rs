@@ -146,6 +146,7 @@ pub fn expand(p: &mut Piece) -> usize {
                     copy(&mut p.uvs);
                     copy(&mut p.uv1);
                     copy(&mut p.uv2);
+                    copy(&mut p.uv_nmap);
                     for v in [&mut p.colors, &mut p.bone_index, &mut p.bone_weight] {
                         if v.len() >= n {
                             v.push(v[i as usize]);
@@ -238,6 +239,7 @@ mod tests {
             colors: vec![[1, 2, 3, 4]; n],
             uv1,
             uv2: Vec::new(),
+            uv_nmap: Vec::new(),
             bone_index: Vec::new(),
             bone_weight: Vec::new(),
             indices: vec![0, 1, 2, 3, 4, 5, 4, 6, 5],

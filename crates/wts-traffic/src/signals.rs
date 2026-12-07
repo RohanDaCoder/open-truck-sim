@@ -203,9 +203,9 @@ fn floats(text: &str) -> Vec<f32> {
 fn profile_program(defs: &WorldDefs, profile: &str, id: u32) -> Option<Program> {
     let intervals = inherited_list(defs, profile, "interval");
     let cycles = inherited_list(defs, profile, "cycle");
-    let i = intervals.get(id as usize).or(if intervals.len() == 1 { intervals.first() } else { None })?;
+    let i = intervals.get(id as usize).or(intervals.last())?;
     let v = floats(i);
-    let offset = cycles.get(id as usize).and_then(|c| c.trim().parse().ok()).unwrap_or(0.0);
+    let offset = cycles.get(id as usize).or(cycles.last()).and_then(|c| c.trim().parse().ok()).unwrap_or(0.0);
     (v.len() == 4).then(|| Program { intervals: [v[0], v[1], v[2], v[3]], offset })
 }
 
@@ -213,7 +213,7 @@ fn profile_program(defs: &WorldDefs, profile: &str, id: u32) -> Option<Program> 
 /// head). Barriers, railroad crossings and the rest are not run here.
 fn is_traffic_light(defs: &WorldDefs, profile: &str, id: u32) -> bool {
     let types = inherited_list(defs, profile, "type");
-    types.get(id as usize).is_none_or(|t| t.trim().starts_with("traffic_light"))
+    types.get(id as usize).or(types.last()).is_none_or(|t| t.trim().starts_with("traffic_light"))
 }
 
 /// Timing stored in the descriptor's own signal records: 84 bytes each, the
@@ -314,6 +314,7 @@ impl SignalSet {
         let index = MapIndex::open(vfs, map_name);
         let sectors = index.sectors_in([center[0] - radius, center[1] - radius, center[0] + radius, center[1] + radius]);
         let loaded = map::load(vfs, jobs, map_name, &sectors)?;
+        let cities = map::city_states(vfs, &loaded);
         let mut set = SignalSet { center, radius, ..Default::default() };
         let mut heads: HashMap<String, Vec<LocalLens>> = HashMap::new();
         let mut descs: HashMap<String, Option<(wts_formats::ppd::Descriptor, Vec<Program>)>> = HashMap::new();
@@ -341,15 +342,19 @@ impl SignalSet {
             let rot = dquat(node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
             let at = DVec3::from(np) - rot * Vec3::from(origin.position).as_dvec3();
             let own = p.semaphore_profile.to_string();
+            // The variant is the state of the nearest city (spec `world-content-2.md` 13.1); cities come from the loaded sectors only.
+            let state_here = map::nearest_state(&cities, np[0], np[2]).to_string();
             for (slot, s) in desc.semaphores.iter().enumerate().take(127) {
-                let profile = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                let base = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                let resolved = defs.semaphore_variant(base, &state_here);
+                let profile = resolved.as_str();
                 if !is_traffic_light(defs, profile, s.id) {
                     continue;
                 }
                 let Some(program) = profile_program(defs, profile, s.id).or_else(|| own_programs.get(slot).copied()) else { continue };
                 let position = at + rot * Vec3::from(s.position).as_dvec3();
                 let head_rot = rot * dquat(s.rotation);
-                let model = defs.semaphore_pmd(profile, s.id).unwrap_or("").to_string();
+                let model = defs.semaphore_pmd(profile, s.id, &state_here).unwrap_or("").to_string();
                 let first_lens = set.lenses.len() as u32;
                 // A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
                 if !model.is_empty() && !model.contains("no_lamp") {

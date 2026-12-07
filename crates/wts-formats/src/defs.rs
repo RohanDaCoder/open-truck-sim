@@ -105,7 +105,7 @@ impl WorldDefs {
     /// A profile that lists no models uses the one it inherits from. (A profile
     /// that overrides only some slots of its parent is not merged yet: the sii
     /// reader drops array indices.)
-    pub fn semaphore_pmd(&self, profile: &str, id: u32) -> Option<&str> {
+    pub fn semaphore_pmd(&self, profile: &str, id: u32, state: &str) -> Option<&str> {
         let mut unit = self.semaphore_profiles.get(profile)?;
         for _ in 0..8 {
             if unit.all("model").next().is_some() {
@@ -116,8 +116,20 @@ impl WorldDefs {
                 .semaphore_profiles
                 .get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
         }
-        let name = unit.all("model").nth(id as usize)?;
-        self.semaphore_models.get(name)?.get("model_desc")
+        // The index is clamped to the last entry (spec `world-content-2.md` 13.2).
+        let name = unit.all("model").nth(id as usize).or_else(|| unit.all("model").last())?;
+        // The model unit is variant-keyed the same way: `<model>.<state>` first (`.california` heads are the `_ca` models).
+        let name = name.trim();
+        let variant = format!("{name}.{state}");
+        let unit = if state.is_empty() { None } else { self.semaphore_models.get(&variant) };
+        unit.or_else(|| self.semaphore_models.get(name))?.get("model_desc")
+    }
+
+    /// `<token>.<state>` when that profile unit exists, else the plain token (spec `world-content-2.md` 13.1; the fallback
+    /// order is inferred from the game's error text). `state` is the country of the nearest city.
+    pub fn semaphore_variant(&self, token: &str, state: &str) -> String {
+        let v = format!("{token}.{state}");
+        if !state.is_empty() && self.semaphore_profiles.contains_key(&v) { v } else { token.to_string() }
     }
 
     /// Colour variant `index` of a model token: (part name pattern, sRGB colour) pairs. A

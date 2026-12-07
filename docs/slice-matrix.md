@@ -82,6 +82,28 @@ two parked cars, so the rig straightens on a line 40 degrees off the axis and cu
 short-lot back-in, `docs/jobs.md`, "Job 3, seeds 1 to 6"). It also delivers at 40, 50, 60 and 65 mph, but not at
 45, where the route's hand-over clips an object before the turn.
 
+Prefab collision from `coll` parts (2026-12-07, `docs/jobs.md`, "Collision from coll parts"): 13 of the 20 rows
+deliver (45:34, 1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 38:2, 25:3, 3:2, 3:5 and 3:3). Seven stall where the scripted driver used
+to pass through buildings, walls and posts that now stand:
+
+| Rows | Where it stands | Leg | What it meets |
+|---|---|---|---|
+| 34:1, 34:3, 35:3 | -96748.7, 24.5, 11857.8 (supermarket depot) | Leave | the trailer waits in a 10 m bay between 1.5 m barriers; the first lane starts 49 m behind it past a kerb line, and no turn round is found |
+| 10:2, 9:1 | -95871, 26.9, 13104 (Bitumen pick-up) | Leave | no turn round; the lane lies behind the buildings, through gaps of 3 to 4 m |
+| 3:4, 3:6 | -102026.5, 7.9, 17620 (`re_train`) | Back | `us_rail_bumper_end` and a cabin |
+
+The way out planned with the trailer (2026-12-07, `docs/jobs.md`): 16 of the 20 rows deliver. All Leave stalls
+are gone: 10:2, 34:1 and 34:3 deliver. Four rows stop in their Back leg:
+
+| Rows | Where it stops | What happens |
+|---|---|---|
+| 9:1 | American Lines, the trailer 1.9 m beside the place's axis, 54.6 m along it | the yard driver loops Reverse, Recover (blocked 48.8 m out), Align at the same spot |
+| 35:3 | Page & Price Paper, Oxnard, 35.9 m beside the axis | Back leg |
+| 3:4, 3:6 | -102026.5, 7.9, 17620 (`re_train`) | `us_rail_bumper_end` and a cabin, as before |
+
+With the same search at the delivery place (2026-12-07): 17 of 20 deliver; 35:3 delivers. Left: 9:1 (rig at
+-96499.7, 11846.4, American Lines) and 3:4, 3:6 (rig at -102027.3, 17616.0, Rail Export), no forward way to the axis.
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,

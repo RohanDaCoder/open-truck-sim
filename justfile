@@ -36,13 +36,11 @@ drive-check flags="":
 # Push main to the public GitHub repo through the cleaned `public` branch (owner 2026-12-05).
 # Local main keeps its own history; `public` is main with the private strings in .git/info/pii-strip
 # (a sed script, never committed) removed from every justfile version. The rewrite is deterministic,
-# so each run extends the last push and needs no force. Never `git push origin main` directly.
+# so each run extends the last push and needs no force (crates/wts-publish-filter: same hashes as git filter-branch, about 1 s instead of 17 min). Never `git push origin main` directly.
 publish:
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
     test -s .git/info/pii-patterns && test -s .git/info/pii-strip || { echo "missing .git/info/pii-patterns or pii-strip"; exit 1; }
-    git branch -f public main
-    P="$(pwd)/.git/info"; FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --index-filter 'b=$(git rev-parse -q --verify :justfile || true); if [ -n "$b" ] && git cat-file -p $b | grep -qEf "'"$P"'/pii-patterns"; then nb=$(git cat-file -p $b | sed -f "'"$P"'/pii-strip" | git hash-object -w --stdin); git update-index --cacheinfo 100644,$nb,justfile; fi' public > /dev/null
-    git update-ref -d refs/original/refs/heads/public || true
+    P="$(pwd)/.git/info"; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-publish-filter -- main refs/heads/public "$P/pii-patterns" "$P/pii-strip"
     test -z "$(git diff --stat main public)" || { echo "public tree differs from main"; exit 1; }
     if git log public -p --format='%an %ae %cn %ce %B' | grep -qEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     test "$(git log public --format='%an %cn' | sort -u)" = "finalpantasy finalpantasy"
@@ -70,6 +68,7 @@ land-self msg:
     M=A:/dev/world-truck-sim
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/${b//\//-}}"
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
     GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets

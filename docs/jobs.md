@@ -694,3 +694,62 @@ Trailer" background, template `3210000`).
 ### Yard drive, third pass (2026-12-07)
 
 With load points on and the trailer ahead of the load node, the scripted run drives the whole way: road, yard way, a straightening pull-ahead along the trailer's axis (until under 5 degrees and 0.5 m off, or 16 m), backing, coupling at 0.14 m. No placement is used (`NOT DRIVEN` no longer prints on job 9, seed 1). The run then fails in the Leave leg, which is the yards worker's: "the way out lies behind the truck; no clear turn round found, straight at it" and the truck drives off the yard edge (y 26.9 to 24.8, up.y 0.09) at -95869, 13111.
+
+### Collision from coll parts (2026-12-07)
+
+Prefab, building, road, curve and model items collide with their models' `coll` parts (`coll`, `coll_*`,
+`collpart1`, `collp*`), placed with the visual's transform (spec item-collision-and-curves.md section 9).
+`wts_formats::model::collision_mesh` reads the parts; `collide.rs` places them as kind `Coll` (3), cache
+version 9. Two rules come from our data:
+
+- A model with variants can carry one `coll` part per variant. `tx_gate_metal_05` has one for the shut gate
+  and for each way it swings. Only the drawn variant's parts are used; joining them all shut Coastline
+  Mining's gate (3:1, 10:1).
+- A `coll` part holds the drive surface as well as the walls. Our wheels stand on the drawn ground, so
+  triangles facing up or down more than 45 degrees stay out of the trimesh, and the planner grids skip them too.
+
+Bitumen's 7.4 m building: a truck driving west along z 13112 from x -95838 stops at x -95852.0 (the game:
+-95852.4); driving north from (-95885, 13100) it stops at z 13120.4 at the 3.5 m building. The truck's lowest
+point stays at the ground (`OTS_SIM_DRIVE`, `freight_yard.rs`).
+
+Cost at Barstow (`collide_test`, release): contact tick mean 0.016 ms (main 0.017), p99 0.03 ms (0.04), no heap
+allocation. Sector -24 3 holds 23,634 obstacle triangles (7,776 before) in 1.29 MiB, built cold in 53 ms
+(40 ms) on a worker; 443 placements within 250 m (215).
+
+The way-out grid covers the truck and the lane's start with its staging points: at SellGoods (45:34) the
+lane starts 80 m from the truck past a pole, outside the 50 m grid round the truck, so the plan took the way
+there for open. The matrix with `coll` parts is in `docs/slice-matrix.md`.
+
+Out of a pick-up, over the route's first 40 m, the truck takes a lane's turn wide when the trailer's axles
+would meet something inside it. The axles run inside the line by the off-tracking, R - sqrt(R^2 - L^2), with R
+the line's radius and L the truck-to-tail length less 3 m. The truck moves out by that much, at most 2.5 m, and
+by less (three quarters, then half) where its own way would be blocked. Elegrid's 38:2 passes the 1.2 m post at
+the power network yard's gate this way. A swing on every turn put the truck's side on a bollard outside the
+turn at American Lines (1:1).
+
+### The way out planned with the trailer (2026-12-07)
+
+Where the driver's own turn round finds nothing (Bitumen's lot at 9:1 and 10:2, Eddy's bay at 34:1, 34:3 and
+35:3), `rig_way.rs` searches a way forwards for the truck and trailer together: hybrid A* over the rear axles'
+place, the truck's heading and the hitch angle (1 m, 32 headings, 8 hitch angles to 55 degrees), arcs of 2 m at
+five steering angles, the trailer pulled along about its tandem as `pursuit_path` does. The truck's centre line
+keeps 1.0 m and the trailer's 1.3 m from any blocked cell of the way-out grid (a distance field built once);
+ground within 1.5 m of where the trailer waits does not count. The way ends in line on the lane's axis, 2 to 40 m
+before its start, with the line on to the start clear. The driver follows it by pure pursuit of the rear axles,
+4 m ahead, at 2 m/s, then goes on as from any pose on the axis. Searches take 30 to 310 ms on a worker thread;
+Bitumen's ways are 96 to 138 m long, Eddy's 196 m.
+
+The way-out grid now also holds 35 m ahead of the truck: Eddy's only room to turn round is 25 to 45 m ahead of
+the truck, with the lane's start 49 m behind it.
+
+A rig that stands 3 s with the throttle open on its way out backs 4 m straight and plans its way out again from
+there, at most 3 times; the 15 s give-up stays.
+
+At a delivery place the same search runs when the yard driver goes round its Recover twice or stands 3 s with
+the throttle open (at most 3 times). Its goal is the rig in line on the place's axis heading out, the tail 8 to
+60 m out, with the trailer's straight reverse to 2 m out clear. The rig goes into drive at a standstill (two range
+presses), follows the way, and a new yard driver backs from where it ends. The search lets the rig move off what
+its truck stands against and open out a hitch folded past 55 degrees, but not fold it further. Oxnard's Page &
+Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the rig folded 116 degrees off the
+axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
+search.
