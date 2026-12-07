@@ -532,7 +532,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats = crate::terrain::keyed(&mats, &quads.colors);
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
-            outline_ground(&line, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
+            outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.outline_strips += 1;
@@ -633,7 +633,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef }, quads, first_node, &mats, &mut built);
+            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 out.builds.push(built);
                 out.corner_strips += 1;
@@ -684,7 +684,7 @@ mod tests {
         let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
         let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
         let mut out = Built::new(crate::build::MeshClass::Sidewalk, DVec3::ZERO);
-        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0 }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
+        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0, from: None }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
         let b = &out.batches["m"];
         assert_eq!(b.idx.len(), 12);
         // Inner vertices 1 m right of the arc, outer ones all on the moved point.
