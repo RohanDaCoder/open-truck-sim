@@ -608,6 +608,11 @@ pub struct Wipers {
 impl Wipers {
     pub const HELP: &'static str = "Wipers: V cycle modes (off / intermittent / slow / fast)\n";
 
+    /// Sweep phase for the sound: 0 parked, 0.5 at the outer edge, 1 back (the same value then reads 0 again).
+    pub fn sweep_phase(&self) -> f32 {
+        self.state.phase()
+    }
+
     /// Loads W900 exterior `wipers.pmd`/`wipers_anim.pma`, interior `glass_panes[]`,
     /// `wiper_duration_and_delay[]`, and `interior_glass_config_rain.sii`.
     pub(super) fn load(
