@@ -85,7 +85,7 @@ struct Vehicle {
 enum Hook {
     Model { model: String, looks: Vec<String> },
     Parked { allowed: Vec<String>, conditions: Vec<String> },
-    /// A parked trailer: the trailers it may be (none: any semi trailer), whether the locator is the
+    /// A parked trailer: the `allowed_trailer[]` lines (a unit name `traffic.trailer.x`, or a type word and tags; none: any trailer), whether the locator is the
     /// trailer's rear end (else its middle), and the chance it stands there by day.
     Trailer { allowed: Vec<String>, rear_align: bool, day: f32 },
     /// A scene (`/map/scenes/prefab/*.sbd`) set down at the hookup: the cutscene tags it names.
@@ -265,7 +265,7 @@ impl Registry {
                     },
                     "parked_vehicle" => Hook::Parked { allowed: u.all("allowed_vehicle").map(|s| s.trim().trim_matches('"').to_string()).collect(), conditions: u.all("condition_data").map(|s| s.trim().trim_matches('"').to_string()).collect() },
                     "parked_trailer" => Hook::Trailer {
-                        allowed: u.all("allowed_trailer").map(|s| s.trim().trim_matches('"').to_string()).filter(|s| s.starts_with("traffic.")).collect(),
+                        allowed: u.all("allowed_trailer").map(|s| s.trim().trim_matches('"').to_string()).collect(),
                         rear_align: u.get("rear_align").is_some_and(|v| v.trim() == "true"),
                         day: u.get("probability_day").and_then(|v| v.trim().parse().ok()).unwrap_or(1.0),
                     },
@@ -580,11 +580,10 @@ impl Placer<'_> {
                     return self.count("parked trailer: chance not met by day");
                 }
                 let all = self.reg.vehicles(self.vfs, TRAILERS);
-                let fit: Vec<&Vehicle> = all.iter().filter(|v| allowed.is_empty() || v.tags.last().is_some_and(|n| allowed.iter().any(|a| a == n))).collect();
-                // A line that names no trailer this file knows (`truck context`): any semi trailer.
-                let fit: Vec<&Vehicle> = if fit.is_empty() { all.iter().filter(|v| v.tags.iter().any(|t| t.starts_with("file:traffic_storage_trailer_semi"))).collect() } else { fit };
+                let area = zone_tags(&self.zones, position.x, position.z);
+                let fit: Vec<&Vehicle> = all.iter().filter(|v| trailer_allowed(allowed, v) && spawn_area_holds(&v.spawn_area, &area)).collect();
                 if fit.is_empty() {
-                    return self.count("parked trailer: no trailer definitions");
+                    return self.count("parked trailer: no trailer fits the area");
                 }
                 // A trailer on a skeleton (car transporter ramps) draws as loose parts without its pose.
                 let rigid: Vec<&Vehicle> = fit.iter().copied().filter(|v| self.reg.model(self.vfs, &v.chassis).bones <= 1).collect();
@@ -804,4 +803,31 @@ fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether a trailer fits the `allowed_trailer[]` lines of a hookup (`world-content-2.md` 7.2). A line is a unit name
+/// (`traffic.trailer.x`) or a type word followed by tags (`truck context`, `truck_semi basic`; a `!` tag must be absent).
+/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
+/// custom slot]. OPEN: what the type word selects (`truck`, `truck_semi`): it is not used.
+fn trailer_allowed(lines: &[String], v: &Vehicle) -> bool {
+    let has = |t: &str| v.tags.iter().any(|x| x == t);
+    if lines.is_empty() {
+        return !has("context");
+    }
+    lines.iter().any(|line| {
+        if line.starts_with("traffic.") {
+            return v.tags.last().is_some_and(|n| n == line);
+        }
+        let tags: Vec<&str> = line.split_whitespace().skip(1).collect();
+        (tags.contains(&"context") || !has("context")) && tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
+    })
+}
+
+/// A trailer's `spawn_condition` units of type `area` against the local area tags (`world-content-2.md` 7.2): every
+/// unit must hold; a list starting with `!` holds when none of the rest is a tag, any other list when one of them is.
+fn spawn_area_holds(conditions: &[Vec<String>], area: &[String]) -> bool {
+    conditions.iter().all(|c| match c.split_first() {
+        Some((first, rest)) if first == "!" => !rest.iter().any(|t| area.contains(t)),
+        _ => c.iter().any(|t| area.contains(t)),
+    })
 }
