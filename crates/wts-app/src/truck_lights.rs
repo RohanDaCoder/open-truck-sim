@@ -27,6 +27,8 @@ struct State {
     high_beam: bool,
     /// Horn sources held down (keyboard, gamepad).
     horn: [bool; 2],
+    /// The air horn key (N) is down.
+    air_horn: bool,
     /// The wheel went past [`ARM`] toward the signalled side.
     armed: bool,
     /// Seconds into the flash.
@@ -40,9 +42,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     hazard: false,
     high_beam: false,
     horn: [false; 2],
+    air_horn: false,
     armed: false,
     phase: 0.0,
-    last: Frame { signal: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false },
+    last: Frame { signal: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false },
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -62,6 +65,8 @@ pub struct Frame {
     /// The high beam is on (only with the lights on).
     pub high_beam: bool,
     pub horn: bool,
+    /// The air horn key is down (stock: N; H is the plain horn).
+    pub air_horn: bool,
 }
 
 /// A signal light key by number: 0 left signal, 1 right signal, 2 hazards, 3 high beam.
@@ -100,6 +105,11 @@ pub fn high_beam() {
 }
 
 /// The horn key or button went down or up. `source`: 0 keyboard, 1 gamepad.
+/// The air horn key (N) went down or up.
+pub fn air_horn(down: bool) {
+    state().air_horn = down;
+}
+
 pub fn horn(source: usize, down: bool) {
     state().horn[source.min(1)] = down;
 }
@@ -149,6 +159,7 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
         hazard: s.hazard,
         high_beam: s.high_beam && lights && low_beam() > 0.0,
         horn: s.horn[0] || s.horn[1],
+        air_horn: s.air_horn,
     };
     s.last = f;
     f
