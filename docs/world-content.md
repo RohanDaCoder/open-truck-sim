@@ -72,10 +72,60 @@ texture named by those files are absent from the archives. The durable fix is to
 3. Walkers: an area and a count of people; pick points inside, walk between them.
 4. Cars and trucks: `wts-traffic` already spawns and drives them in `ots play --traffic`; parity
    stills would need a seeded spawn at the picture's hour.
-5. Parked trailers: `parked_trailer` units name trailer definitions (`def/vehicle/trailer*`); the
-   trailer builder in `wts-app` would have to move to a place `wts-world` can call.
-6. Cutscene props: find where `wy_rail_con` is defined (not under `/def` or `/unit`; possibly in the
-   map's own folder), then place its models.
+5. Standing people in their idle clip: they are placed now, in the bind pose (see below).
+
+## Scenes, standing people and parked trailers (second pass, 2026-12-06)
+
+### Scenes (yard props: silos, pipes, pallets, drums, cable reels)
+
+- A `cutscene_instance` hookup unit names its scene file by its own unit name:
+  `cutscene.instance.wy.railroad.construction` is `/map/scenes/prefab/wy_railroad_construction.sbd`.
+  The `cutscene_names[]` value in the unit (`wy_rail_con`) appears in no scene file and is not used.
+  This was read off the two listings (unit names and file names). In a streamed drive from the yard
+  3 hookups found their file and 6 did not (not traced: likely garage scenes kept in another folder).
+- Scene file layout, decoded from the files themselves with the sector item reader:
+  16-byte map header, 52 bytes of bounds (3 integers, 10 floats), node count, item count, the items
+  in sector item form, the nodes (56 bytes each), 12 closing bytes. `read_scenes` in
+  `crates/wts-world/src/content.rs` rebuilds the bytes in sector order and parses them.
+- Every scene has one `CameraPoint`; its node is the scene origin. Each `Model` item is placed at its
+  offset from that node, turned by the hookup's rotation. `Compound` items are flattened.
+- 111 of the 170 scene files parse. The rest are an older map version (896) or hold item kinds the
+  reader does not know. Scenes can also hold `Hookup`, `Mover` and `Sign` items; only `Model` items
+  are placed.
+- Checked at `yard`: 71 models placed, and the silos, pipes, pallets, cable reels, cabin and loader
+  attachments sit where the stock picture has them.
+
+### Standing people
+
+- A `Mover` item with one node and speed 0 names a `mover_model_group` unit (`mover.work_idle`). The
+  group lists `desc_tags[]`; every `mover_desc` unit whose `group_tags[]` hold all of them fits. One
+  body and one of its `variants[]` are picked from the item's position.
+- They are drawn in the model's bind pose: arms held out from the body. Stock plays the idle clip
+  named by the group's `anim_tags[]` through `mover_anim` units. That needs a skinned draw for world
+  models, which belongs to the renderer.
+- Flags (`flagus*` movers) have no unit of that name in `def/world/mover*.sii` and are left out.
+- `WTS_NO_STANDING_MOVERS=1` leaves people out.
+
+### Parked trailers
+
+- `parked_trailer` hookups are read (`allowed_trailer[]`, `rear_align`, `probability_day`) and matched
+  to `traffic_trailer` units in `def/vehicle/traffic_storage_trailer*.sii`. A trailer backs up to the
+  hookup with its rear at the locator when `rear_align` is set, else centred.
+- They are off unless `WTS_PARKED_TRAILERS=1`, for two reasons:
+  1. The cook spreads thin triangles of any model with a second texture set into leaf cards
+     (`crates/wts-cook/src/billboard.rs:41`, `expand`), so trailers and the yard forklift draw with
+     shards and their cooked boxes are tens of meters too big. The fix is to expand only pieces whose
+     material effect contains `leaves` (the test `wts-formats/src/material.rs` already uses), at the
+     two callers in `cache.rs` and `blob.rs`, and raise `billboard::REV`.
+  2. Trailer chassis models are not in the cooked store; `def/vehicle/trailer` has to join
+     `MAP_ROOTS` in `crates/wts-cook/src/all.rs`.
+- The trailer's own length comes from its model file (`Registry::ends`), not the cooked box.
+- Not built: landing gear down, company paint (`company_look`).
+
+### Seen and not mine
+
+- The two cement silos at `yard` draw black. Their body material is
+  `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv`, which the renderer does not shade.
 
 ## Results
 
