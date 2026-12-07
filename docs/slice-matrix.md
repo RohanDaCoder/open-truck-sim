@@ -71,9 +71,9 @@ yard, in a strip about 2.5 m long at -98062.3..-98064.2, 9818.4..9819.1 (`OTS_SI
 the yard grid does not see it. A ground defect, for the ground worker.
 
 Pick-ups at load points (spec "Load points 2026-12-07") are in behind `OTS_LOAD_POINTS=1`, off by default, so the
-rows and their numbers above are unchanged (with it off all 14 deliver since the road roll landed). With it on, 11 of 14
-deliver after the third round, the same in every run since the job test waits for its workers (lockstep): Elegrid 38:2 starts
-with its trailer inside a building, a question for RE, and 34:1 and 35:3 meet a post in Eddy's bay (`docs/jobs.md`,
+rows and their numbers above are unchanged (with it off all 14 deliver since the road roll landed). With it on, 13 of 14
+deliver after the fourth round, the same in every run since the job test waits for its workers (lockstep): only Elegrid 38:2
+fails, its trailer starting inside a building, a question for RE (`docs/jobs.md`,
 "Pick-ups at load points").
 
 ## Routes end at the yard's gate (2026-12-07)

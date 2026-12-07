@@ -388,7 +388,7 @@ grade per cell marked Bitumen's kerbs and broke 10:2. That puts Eddy's posts, it
 north of it into the grid (about 1,600 cells).
 
 At a load point the way from the turn round on to the lane is the path the driver steers, not a straight
-line (`pursuit_clear`: the pursuit circle stepped every half metre, the truck's body and the trailer rod
+line (`pursuit_path`: the pursuit circle stepped every half metre, the truck's body and the trailer rod
 checked against the grid). Bitumen's 10:2 showed why: after the turn the truck swung wide towards its old
 heading and ran its cab into two 0.7 m bollards near -95868.6, 13116, about 4 m beside the straight line
 the old check drew. The touch log at the stop (`OTS_SIM_TOUCH`) put them 4.8 to 6.7 m ahead of the truck,
@@ -415,6 +415,23 @@ log alone, twice in one process and beside three busy rows. It now fails every t
 turn round in Eddy's bay (30 m ahead, then right), and as the truck nears its staging point and turns on
 to the lane at full lock, the trailer's right side meets a 5.2 m post near -96750, 11917. With lockstep,
 11 of 14 deliver with the switch on and all 14 with it off.
+
+The check now follows the driver through the staging point and on to the lane (`leave_way`, strict). The
+pursuit aims at the stage until the truck is within 6 m of it, then at the moving lane target, until the
+rig stands in line on the axis (truck and tail within 1 m of it, heading within 14 degrees). From there a
+straight line to the start must be clear. The trailer turns about its axles, 3 m short of its tail
+(`TRAILER_OVERHANG_M`), not about the tail, which cut every corner like a 15 m wheelbase. It keeps half
+its width, 1.3 m, from any blocked cell, measured to the cell's square (`blocked_within`); the grid's own
+test checks whole squares of cells, which reach 2.5 m on a diagonal. Bitumen's 10:2 finds no strict way:
+every staging point swings the trailer within 1.3 m of a 0.64 m bollard at about -95877, 13126. The
+driver and the turn-round plan then take the previous check: the stage leg alone, the trailer pulled from
+its tail, a 1.5 m square of cells (`TRAILER_LOOSE_M`), and a straight line on from the stage. That picks
+the 20 m staging point, and the trailer clears the bollard. With the true-distance test in that fallback
+it took the 16 m one and the trailer met the bollard.
+
+Rows with the switch on (2026-12-07, fourth round, lockstep): 13 of 14 deliver. 34:1, 34:3 and 35:3 turn
+round in Eddy's bay with a forward turn (25 or 30 m ahead, then right), so no row needs a reversing move
+now. Elegrid 38:2 waits on the question below. With the switch off all 14 deliver.
 
 Rows with the switch on (2026-12-07, second round, after `fa7839e`; job numbers change with the switch,
 because the pick-up changes each route's length and offers are sorted by it): 10 of 14 deliver: 45:34,
