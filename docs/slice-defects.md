@@ -208,3 +208,35 @@ Striped black rectangles hang in the air on the horizon (`b08` upper right near 
 
 All 54 slice poses redrawn: **mean dE 13.06 at fov 55, 15.14 at fov 48.517** (worse). The other camera numbers (back 9.0, up 5.03, yaw 2.0, pitch 21.0) were fitted together with fov 55, so they need refitting at the measured fov before the score can improve. After the change: `a13` STOP sign still about 70 px (of 960) further left in ours than in stock, `a10` planter bushes still lower and larger in ours (about 50 px). Looks like yaw and pitch differ per pose, not a single fov error.
 The obstacle pull-in cannot be reused offline: `chase_cam::clear_length` reads the game loop's obstacle set (`collide_view::obstacles`), which is empty (`None`) in `ots parity`, so parity would need its own obstacle loading. Not done.
+
+## Rows 9 and 7, rechecked 2026-12-07 (build of main `5d9efd1`, `ots parity --ids` and `ots pick`)
+
+**Row 9, green polygons (b43, b33).** Two different surfaces, neither a building file.
+- `b43`, the green wedges beside the rail crossing (ours 450,255 and 990,285 at 1920x1080): `ots pick` puts the
+  nearest surface on recipe meshes 372 and 374 (bent road-template pieces), submesh 1,
+  `/automat/c4/c494ee4633235d33.mat`, effect `eut2.dif.spec.weight.weight.dif.spec.weight.rfx`, base and over texture both
+  `/material/road_template/ter_trans_placeholder.tobj`, vertex colour 0.50 0.50 0.50 with alpha 0.00. The surface is the
+  ground stand-in texture drawn as itself. Near this pixel the items are the roads `rl_tmpl1` (two pieces,
+  `5390ce751f2400a7`, `5390ce7547a400ab`) and `us_0` (look `reddirtroad1`, variant `no_lanes`), plus the terrain items.
+  The builder that should swap the placeholder for the verge ground is `crates/wts-world/src/build.rs`
+  (`StandIn`, `bend_template`, `bend_template_recipe`, `is_stand_in`); it did not do it for these pieces. Which of the three
+  roads leaves the piece unswapped is not pinned (the roads list `mats share_21`, grid `0x9`, so `inner_ground` should give a
+  ground; the second `ter_trans_placeholder` on the over layer, not the base, may be what the check misses). Not tested:
+  the placeholder's colour was not read (`probe cat` and `probe extract` do not open `.tobj`).
+- `b43` worst-differing draw (not green, same tiles): generated ground mesh 1301 submesh 15, `/automat/78/78bc7e76008f874e.mat`,
+  `eut2.dif.spec.weight.tsnmapcalc.tg0.rfx` (diff 3893, 8 tiles). Behind the wedge at ours 1215,185 sits a
+  `decal.over` layer (mesh 953 submesh 13, `decalset_02_difopa`), the same effect family as rows 3, 10, 12.
+- `b33`, the pale green strip on the ditch edge: generated ground meshes 641 submesh 5 and 971 submesh 2,
+  `/umatlib/legacy/terrain/wyoming/wy_sagebrushes_dry_sparse_height.mat`, effect `eut2.dif.spec.weight.tg0.heightmap.rfx`,
+  base `wy_sagebrushes_dry_sparse.tobj`, heightmap texture `wy_sagebrushes_green_sparse_height.tobj` (the name says
+  green). Worst draw in the pose is another heightmap ground (mesh 641 submesh 2, `grassland_clay_soil_grass_semidry_01_debris_01_w_tg0_height.mat`).
+  Suspect: our heightmap effect lets the heightmap texture's colour through. Not checked against the stock rule.
+  Pick at the strip's other pixels hit bushes (`coyote_brush_dry`), so the strip's own pixels need a tighter pick.
+- Ground built in `crates/wts-world/src/terrain.rs`.
+
+**Row 7, Coastline sign.** Rechecked at `b36` and `b38`: the sign face reads "COASTLINE MINING" in ours and stock at 1280 px
+and the grime layer (`eut2.unlit.vcol.tex.awhite.decal.mult`) is still hidden by the interim `Mat::class` rule, not yet
+multiplied (spec `effect-mult-alpha.md` section 1: target = dst x mix(1, colour, alpha)). The plain gray board standing beside the sign
+at `b38` (ours 830,95 of 1280) is in stock too, same place and size, so it is not a defect and not a `.mult` layer.
+Verdict: the "gray board" is the sign face before the fix; what is left is the missing grime tint, which waits for the
+renderer worker's `.mult` blend. Row 7 can be marked fixed except for that tint.
