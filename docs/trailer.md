@@ -124,8 +124,10 @@ None of the trailer's behavior has a stock comparison. The stock telemetry runs 
 | Collision and rolling of an uncoupled trailer | it is a frozen pose, no body in the physics |
 | Landing gear animation, up and down sounds | skinned model and `.pma` not read |
 | Air and electric lines, license plate, lit lamps | not drawn |
-| Sliding axle position, lift axles, steered axles | axle group stays at the model's position |
+| Sliding axle position, steered axles | axle group stays at the model's position |
 | Cargo models | drawn for a job: the `custom` loading method uses the game's own offset and rotation from the body's `cargo` locator (`cargo_custom_load_data`); the `area` method lays units end to end on `cargo_areas[]` (our layout). Lashing chains and straps are not drawn. Not compared with a stock picture: the runner's map preview has no trailer |
-| Other bodies and paint jobs | not read |
+| Other bodies | not read |
+| Paint jobs | a job trailer wears its pick-up company's livery (`trailer_look` in `def/company/<id>.sui`, `def/vehicle/trailer/<family>/company_paint_job/<look>.sii`, airbrush mask on UV set 1); a look the family has no file for keeps the flat chassis paint (spec: the empty `default.sii`, its base colour unknown). The company is the pick-up one (inferred). `OTS_TRAILER_LOOK=<look>` forces one. Picture: `sellgoods` on the 53 ft box |
+| Lift axles | key U raises or lowers the `liftable_axle[]` axles at 0.2 a second; auto-lower above 21,000 kg or above 16,000 kg and 20 km/h; spring and damper off above 0.9. Raised height `residual_travel` (0.12 m) is a placeholder; only the wheels move (the axle group model is one piece); the load does not move to the other axles. `OTS_TRAILER_DEF=scs.box.single_53_3.dryvan` builds a 3-axle box, `OTS_LIFT_AXLE=raise` presses the key at the start |
 | Coupling by backing under a parked trailer in the scripted test | the script couples in place |
 | Saving the parked trailer between runs | not kept |

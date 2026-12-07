@@ -719,3 +719,10 @@ allocation. Sector -24 3 holds 23,634 obstacle triangles (7,776 before) in 1.29 
 The way-out grid covers the truck and the lane's start with its staging points: at SellGoods (45:34) the
 lane starts 80 m from the truck past a pole, outside the 50 m grid round the truck, so the plan took the way
 there for open. The matrix with `coll` parts is in `docs/slice-matrix.md`.
+
+Out of a pick-up, over the route's first 40 m, the truck takes a lane's turn wide when the trailer's axles
+would meet something inside it. The axles run inside the line by the off-tracking, R - sqrt(R^2 - L^2), with R
+the line's radius and L the truck-to-tail length less 3 m. The truck moves out by that much, at most 2.5 m, and
+by less (three quarters, then half) where its own way would be blocked. Elegrid's 38:2 passes the 1.2 m post at
+the power network yard's gate this way. A swing on every turn put the truck's side on a bollard outside the
+turn at American Lines (1:1).
