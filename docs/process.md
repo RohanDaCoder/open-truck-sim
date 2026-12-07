@@ -696,3 +696,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 2026-12-08: just publish used git filter-branch (17 min for 2,060 commits); replaced by crates/wts-publish-filter (1 s, identical hashes).
 - 2026-12-07 (yards): a throwaway main worktree built into the same CARGO_TARGET_DIR as the branch, so cargo kept a stale wts-formats and the branch failed with "cannot find collision_mesh"; give every worktree its own target dir.
 - 2026-12-07 (yards): joining every `coll` part of a model ignored its variants and shut a gate that the game draws open (Coastline Mining); read a model's parts through the drawn variant.
+- 2026-12-07: `ots parity` with a game launch inside `spira-tool heavy --gpu` timed out at 590 s because the inner game job waited in the queue behind the outer one. Fix: run `ots parity` with `--queue` and no outer wrapper (it starts its own game job), in the background.

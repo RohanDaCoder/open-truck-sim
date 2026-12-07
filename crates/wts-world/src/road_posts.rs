@@ -5,11 +5,11 @@
 //! side struct). A post is set down every `distance` meters along the item. An entry with an empty token, or no spacing,
 //! means none.
 //!
-//! The lateral frame is the railings' frame (`build.rs` `bend_railing`): `road_offset` of the look plus the entry's
-//! offset, out from the center line, to the right on the right side and to the left on the left side.
+//! The lateral frame (spec 14): `offset` is counted from the road edge (the outer edge of the surface, shoulder included,
+//! `vegetation::road_half`), positive away from the road, on each side.
 //!
-//! OPEN (spec 9, `Not decoded`): where the first post of an item stands along it, whether `offset` is counted from the
-//! center line (placeholder: center line, as railings do) or from the road edge, and the post's yaw (placeholder: along the road). Replace them when RE answers.
+//! OPEN (spec 14, `not decoded`): where the first post of an item stands along it and the post's yaw (placeholders: at the
+//! start, along the road). Replace them when RE answers.
 
 use glam::{DQuat, Vec3};
 use wts_formats::defs::WorldDefs;
@@ -28,7 +28,8 @@ const FIRST_POST: f64 = 0.0;
 const MAX_POSTS: usize = 4000;
 
 /// Posts of every Road item of `map` whose posts fall inside `area`; how many were placed is `wants.len()` growth.
-pub(crate) fn collect(defs: &WorldDefs, map: &Loaded, area: &Region, wants: &mut Vec<ModelWant>) -> usize {
+pub(crate) fn collect(vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, wants: &mut Vec<ModelWant>) -> usize {
+    let mut templates: std::collections::HashMap<String, Option<wts_formats::model::Model>> = std::collections::HashMap::new();
     let before = wants.len();
     for item in &map.items {
         let ItemData::Road(r) = &item.data else { continue };
@@ -37,8 +38,13 @@ pub(crate) fn collect(defs: &WorldDefs, map: &Loaded, area: &Region, wants: &mut
         if !area.near_curve(node_position(a), node_position(b)) && !area.holds_curve(node_position(a), node_position(b)) {
             continue;
         }
-        let road_offset = defs.road_looks.get(&r.road_look.to_string()).and_then(|l| l.get("road_offset")).and_then(|o| o.trim().parse::<f64>().ok()).unwrap_or(0.0);
-        for (sign, side) in [(1.0, &d.right), (-1.0, &d.left)] {
+        // Road edge on each side (right, left): the outer edge of the surface, shoulder included (spec 14).
+        let half = crate::vegetation::road_half(defs, r, &mut |path, variant, offset| {
+            let t = templates.entry(path.to_string()).or_insert_with(|| wts_formats::model::Model::load(vfs, path).ok()).as_ref()?;
+            Some(crate::build::template_reach(t, variant, offset))
+        })
+        .unwrap_or([crate::vegetation::ROAD_HALF_WIDTH; 2]);
+        for (sign, side, edge) in [(1.0, &d.right, half[0]), (-1.0, &d.left, half[1])] {
             for m in &side.models {
                 let spacing = m.distance.to_f64();
                 if m.model.0 == 0 || spacing < 1.0 {
@@ -47,7 +53,7 @@ pub(crate) fn collect(defs: &WorldDefs, map: &Loaded, area: &Region, wants: &mut
                 let Some(unit) = defs.signs.get(&m.model.to_string()) else { continue };
                 let Some(pmd) = unit.get("model_desc") else { continue };
                 let look = unit.get("look_name").map_or(0, wts_formats::token);
-                lay(a, b, f64::from(r.length), spacing, sign * (road_offset + m.offset.to_f64()), pmd, look, area, wants);
+                lay(a, b, f64::from(r.length), spacing, sign * (edge + m.offset.to_f64()), pmd, look, area, wants);
             }
         }
     }
