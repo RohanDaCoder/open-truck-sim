@@ -125,6 +125,7 @@ None of the trailer's behavior has a stock comparison. The stock telemetry runs 
 | Landing gear animation, up and down sounds | skinned model and `.pma` not read |
 | Air and electric lines, license plate, lit lamps | not drawn |
 | Sliding axle position, lift axles, steered axles | axle group stays at the model's position |
-| Cargo models, other bodies and paint jobs | not read; a job's flatbed or drop deck drives empty-looking |
+| Cargo models | drawn for a job: the `custom` loading method uses the game's own offset and rotation from the body's `cargo` locator (`cargo_custom_load_data`); the `area` method lays units end to end on `cargo_areas[]` (our layout). Lashing chains and straps are not drawn. Not compared with a stock picture: the runner's map preview has no trailer |
+| Other bodies and paint jobs | not read |
 | Coupling by backing under a parked trailer in the scripted test | the script couples in place |
 | Saving the parked trailer between runs | not kept |
