@@ -206,3 +206,8 @@ streak top left, dark trees.
   area's rule (`def/data_context.sii`); `Hookup` item flag areas still add their tag. The roll stays a stable hash of the
   hook position (stock's seed is untraced). At `b40` the car park now fills (6 cars and 4 light trucks in the lot; stock
   shows 7 cars, different mix by chance). Not checked: residential streets (home zone lines) against stock.
+- Correction 2026-12-07: the first zone commit (4c0722b) did nothing: the `data_context` units name rules as
+  `traffic_rule.industry` while a Traffic Area item stores `industry`, so no tag matched. Fixed (the prefix is stripped).
+  Now the six `traffic.parked.car.common` hooks in the b40 lot all fill (1 light truck, 5 cars; 90% line). Stock re-rolls
+  the draw per load (three launches filled the same five slots with different vehicles); we keep a stable hash of the
+  hook position, because a built sector is cached and would freeze one roll anyway.
