@@ -580,6 +580,13 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         }
     }
     let _ = single_curves;
+    // Road-side models (delineator posts): `road_posts.rs`.
+    if std::env::var_os("WTS_NO_ROAD_POSTS").is_none() {
+        let posts = crate::road_posts::collect(defs, map, &area, &mut out.wants);
+        if posts > 0 {
+            *out.counts.entry("RoadPost").or_default() += posts;
+        }
+    }
     // Buildings: models need their size, so cook them (the cache serves the world pass again).
     let bld_models: Vec<Vec<(String, u64)>> = buildings
         .iter()
