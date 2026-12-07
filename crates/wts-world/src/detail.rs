@@ -73,7 +73,7 @@ struct Def {
 
 /// Detail vegetation definitions by ground texture path.
 pub struct DetailDefs {
-    density: f64,
+    by_texture: HashMap<String, Def>,
     max_distance: f64,
 }
 
