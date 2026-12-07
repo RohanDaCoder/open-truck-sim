@@ -15,8 +15,8 @@
 //! stored stock picture are left out. The stock folders are only read: the pairs are copied to
 //! `--work/<set>` and our pictures, side-by-sides and score files are written there.
 //!
-//! The first call queues itself as one GPU job (`spira-tool heavy --gpu`, 290 s); inside the job
-//! it runs `ots parity` once per set. The score is the mean colour difference of the frame
+//! The first call queues itself as one GPU job (`spira-tool heavy --gpu`, 580 s at most, about 3 minutes on a quiet GPU); inside the job
+//! it runs `ots parity` once per set, side by side. The score is the mean colour difference of the frame
 //! (CIE dE, "dE all" in the table `ots parity` prints); lower is closer to stock.
 
 use std::collections::BTreeMap;
@@ -88,7 +88,7 @@ fn main() -> Result<()> {
     if !flag(&mut args, "--inner") {
         // Outside the queue: run this same command as one GPU job.
         let me = std::env::current_exe()?;
-        let status = Command::new("spira-tool").args(["heavy", "--gpu", "-n", "parity-score-run", "-t", "290", "--"]).arg(me).arg("--inner").args(&args).status().context("spira-tool")?;
+        let status = Command::new("spira-tool").args(["heavy", "--gpu", "-n", "parity-score-run", "-t", "580", "--"]).arg(me).arg("--inner").args(&args).status().context("spira-tool")?;
         std::process::exit(status.code().unwrap_or(1));
     }
     let ots = PathBuf::from(take(&mut args, "--ots").context("--ots PATH (the release ots)")?);
@@ -104,6 +104,8 @@ fn main() -> Result<()> {
 
     let mut rows: Vec<(String, f64)> = Vec::new();
     let mut means: Vec<(String, f64)> = Vec::new();
+    // Both sets render side by side inside the one job.
+    let mut running = Vec::new();
     for set in SETS {
         let (from, to) = (stock.join(set), work.join(set));
         let ids = stored(&from)?;
@@ -120,7 +122,11 @@ fn main() -> Result<()> {
             }
         }
         let log = std::fs::File::create(to.join("ots.txt"))?;
-        let status = Command::new(&ots).arg("parity").arg("--spots").arg(from.join("spots.json")).arg("--out").arg(&to).args(["--ours-only", "--only", &ids.join(",")]).stdout(log.try_clone()?).stderr(log).status().with_context(|| format!("run {}", ots.display()))?;
+        let child = Command::new(&ots).arg("parity").arg("--spots").arg(from.join("spots.json")).arg("--out").arg(&to).args(["--ours-only", "--only", &ids.join(",")]).stdout(log.try_clone()?).stderr(log).spawn().with_context(|| format!("run {}", ots.display()))?;
+        running.push((set, ids, to, child));
+    }
+    for (set, ids, to, mut child) in running {
+        let status = child.wait()?;
         let text = std::fs::read_to_string(to.join("ots.txt"))?;
         let mut sum = 0.0;
         let mut n = 0;
