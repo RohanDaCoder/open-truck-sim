@@ -55,7 +55,7 @@ pub const HELP: [&str; 4] = [
     "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer",
     "L lights    P wipers    1 cab    2 behind    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
     "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
-    "F1 this help    F3 frame time    F6 save    F10 picture    Esc quit",
+    "F1 this help    F3 frame time    F6 save    F10 picture    Esc pause menu (resume, job list, quit)",
 ];
 
 /// What a key or a gamepad button asks for, outside the driving axes.
@@ -82,13 +82,19 @@ pub enum Act {
     /// A key of the HUD (`hud.rs` takes M, F5, PageUp, PageDown, F1, F3).
     Hud(KeyCode),
     ParkingBrake,
+    /// Open the job list (from the pause menu).
+    JobList,
+    /// The pause menu, from the gamepad.
+    Menu,
+    /// Take the pause menu's row, from the gamepad.
+    Activate,
 }
 
 /// The action of a key press. Stock keys first, then ours where stock has nothing to match.
 pub fn act(code: KeyCode) -> Option<Act> {
     Some(match code {
         // Stock defaults.
-        KeyCode::Escape => Act::Quit,
+
         KeyCode::KeyT => Act::Hitch,
         KeyCode::KeyL => Act::Lights,
         KeyCode::KeyP => Act::Wipers,
@@ -107,6 +113,91 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::Slash => Act::Day(KeyCode::KeyY),
         _ => return None,
     })
+}
+
+// ---- pause menu (Esc) -----------------------------------------------------------
+
+const MENU: [&str; 3] = ["Resume", "Job list", "Quit"];
+
+/// A key press. Esc opens the pause menu (stock: Esc is the menu); while it is up the keys are
+/// the menu's: Up/Down or W/S move, Enter or Space takes the row, Esc resumes. Otherwise the
+/// key's [`act`].
+pub fn key(code: KeyCode) -> Option<Act> {
+    let mut s = state();
+    if !s.paused {
+        if code == KeyCode::Escape {
+            set_paused(&mut s, true);
+            return None;
+        }
+        drop(s);
+        return act(code);
+    }
+    match code {
+        KeyCode::Escape => set_paused(&mut s, false),
+        KeyCode::ArrowUp | KeyCode::KeyW => s.menu_row = (s.menu_row + MENU.len() - 1) % MENU.len(),
+        KeyCode::ArrowDown | KeyCode::KeyS => s.menu_row = (s.menu_row + 1) % MENU.len(),
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => return take_row(&mut s),
+        KeyCode::F10 | KeyCode::F12 => return Some(Act::Shot),
+        _ => {}
+    }
+    None
+}
+
+fn take_row(s: &mut State) -> Option<Act> {
+    let row = s.menu_row;
+    set_paused(s, false);
+    match row {
+        1 => Some(Act::JobList),
+        2 => Some(Act::Quit),
+        _ => None,
+    }
+}
+
+fn set_paused(s: &mut State, on: bool) {
+    if on == s.paused {
+        return;
+    }
+    s.paused = on;
+    s.menu_row = 0;
+    match (on, s.paused_since.take()) {
+        (true, _) => s.paused_since = Some(std::time::Instant::now()),
+        (false, Some(t)) => s.paused_s += t.elapsed().as_secs_f64(),
+        (false, None) => {}
+    }
+    println!("controls: {}", if on { "paused" } else { "resumed" });
+}
+
+/// The pause menu is up: the frame loop stops the clock (and with it the simulation).
+pub fn paused() -> bool {
+    state().paused
+}
+
+/// Draws the pause menu into the dashboard's overlay (after `Hud::frame`). Faces: 1 medium, 2 big.
+pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
+    let (paused, row) = {
+        let s = state();
+        (s.paused, s.menu_row)
+    };
+    let (w, h) = (window.0 as f32, window.1 as f32);
+    if !paused || w < 1.0 || h < 1.0 {
+        return;
+    }
+    let px = |v: f32| (v * h / 900.0).round();
+    let (medium, big) = (o.line_height(1), o.line_height(2));
+    let row_h = medium + px(14.0);
+    let (pw, ph) = (px(320.0), big + px(36.0) + row_h * MENU.len() as f32 + px(30.0));
+    let (x, y) = (((w - pw) * 0.5).round(), ((h - ph) * 0.5).round());
+    o.rect(0.0, 0.0, w, h, [0, 0, 0, 160]);
+    o.rect(x, y, pw, ph, [8, 10, 14, 235]);
+    o.rect(x, y, pw, px(5.0), [240, 170, 40, 255]);
+    o.text(2, x + px(20.0), y + px(16.0), [240, 242, 245, 255], "Paused");
+    for (i, name) in MENU.iter().enumerate() {
+        let ry = y + big + px(36.0) + row_h * i as f32;
+        if i == row {
+            o.rect(x + px(12.0), ry, pw - px(24.0), row_h - px(2.0), [240, 170, 40, 255]);
+        }
+        o.text(1, x + px(22.0), ry + px(6.0), if i == row { [8, 10, 14, 255] } else { [240, 242, 245, 255] }, name);
+    }
 }
 
 // ---- looking around in the cab ------------------------------------------------
@@ -131,7 +222,7 @@ struct Button {
 }
 
 /// The gamepad buttons with press-length rules, in the order of [`PAD_BUTTONS`].
-const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 7] = [
+const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 8] = [
     // (gilrs name, short press, long press): stock XInput layout.
     ("DPadUp", Some(Act::ViewNext), Some(Act::View(1))),
     ("DPadDown", Some(Act::Wipers), Some(Act::ParkingBrake)),
@@ -139,7 +230,8 @@ const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 7] = [
     ("West", Some(Act::Lights), None),
     ("North", Some(Act::Hud(KeyCode::F5)), None),
     ("Select", Some(Act::Hud(KeyCode::KeyM)), None),
-    ("Start", Some(Act::Quit), None),
+    ("Start", Some(Act::Menu), None),
+    ("South", Some(Act::Activate), None),
 ];
 
 struct State {
@@ -156,6 +248,13 @@ struct State {
     script: Vec<(f64, KeyCode, bool)>,
     script_next: usize,
     watch: [bool; 8],
+    paused: bool,
+    menu_row: usize,
+    paused_since: Option<std::time::Instant>,
+    /// Seconds spent paused so far: the scripted keys keep their own time through a pause.
+    paused_s: f64,
+    /// The pause state the check last printed.
+    pause_seen: bool,
 }
 
 const LB: usize = PAD_BUTTONS.len();
@@ -174,6 +273,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     script: Vec::new(),
     script_next: 0,
     watch: [false; 8],
+    paused: false,
+    menu_row: 0,
+    paused_since: None,
+    paused_s: 0.0,
+    pause_seen: false,
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -274,6 +378,33 @@ pub fn pad_frame(dt: f32) -> [Option<Act>; PAD_BUTTONS.len()] {
             s.pitch = (s.pitch + dead(y) * STICK_DEG_S * f64::from(dt)).clamp(PITCH_LIMIT.0, PITCH_LIMIT.1);
         }
     }
+    // The pause menu takes the gamepad while it is up: Start opens and closes it, the d-pad moves, A takes the row.
+    for a in out.iter_mut() {
+        *a = match *a {
+            Some(Act::Menu) => {
+                let on = !s.paused;
+                set_paused(s, on);
+                None
+            }
+            Some(Act::Activate) => {
+                if s.paused {
+                    take_row(s)
+                } else {
+                    None
+                }
+            }
+            Some(Act::ViewNext) if s.paused => {
+                s.menu_row = (s.menu_row + MENU.len() - 1) % MENU.len();
+                None
+            }
+            Some(Act::Wipers) if s.paused => {
+                s.menu_row = (s.menu_row + 1) % MENU.len();
+                None
+            }
+            Some(_) if s.paused => None,
+            a => a,
+        };
+    }
     out
 }
 
@@ -287,8 +418,9 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 35] = [
+const KEYS: [(&str, KeyCode); 36] = [
     ("Escape", KeyCode::Escape),
+    ("Enter", KeyCode::Enter),
     ("KeyW", KeyCode::KeyW),
     ("KeyS", KeyCode::KeyS),
     ("KeyA", KeyCode::KeyA),
@@ -354,12 +486,14 @@ pub fn script_start() {
 pub fn script_due(time_s: f64) -> Option<(KeyCode, bool)> {
     let mut s = state();
     let (at, key, pressed) = *s.script.get(s.script_next)?;
+    // The script keeps time through a pause, when the run's clock stands.
+    let time_s = time_s + s.paused_s + s.paused_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
     if at > time_s {
         return None;
     }
     s.script_next += 1;
     if pressed {
-        println!("controls check: {time_s:6.2} s key {key:?} -> {}", act(key).map_or("driving input".to_string(), |a| format!("{a:?}")));
+        println!("controls check: {time_s:6.2} s key {key:?} -> {}", if key == KeyCode::Escape || s.paused { "pause menu".to_string() } else { act(key).map_or("driving input".to_string(), |a| format!("{a:?}")) });
     }
     Some((key, pressed))
 }
@@ -370,6 +504,10 @@ pub fn observe(time_s: f64, c: &Controls, gear: i32, state_now: [bool; 3]) {
     let mut s = state();
     if s.script.is_empty() {
         return;
+    }
+    if s.paused != s.pause_seen {
+        s.pause_seen = s.paused;
+        println!("controls check: run clock {time_s:.3} s, {}", if s.paused { "paused" } else { "resumed" });
     }
     const NAMES: [&str; 8] = ["throttle", "brake", "steer left", "steer right", "parking brake", "lights", "cab camera", "trailer coupled"];
     let now = [c.throttle > 0.5, c.brake > 0.5, c.steer < -0.5, c.steer > 0.5, c.parking_brake, state_now[0], state_now[1], state_now[2]];
@@ -407,7 +545,7 @@ mod tests {
     fn pad_presses_keys_and_look() {
         // Short press of d-pad down: wipers, on release.
         feed(&[("DPadDown", 1.0)]);
-        assert_eq!(pad_frame(0.1), [None; 7]);
+        assert_eq!(pad_frame(0.1), [None; PAD_BUTTONS.len()]);
         feed(&[("DPadDown", 0.0)]);
         assert_eq!(pad_frame(0.1)[1], Some(Act::Wipers));
         // Long press: parking brake once, nothing on release.
@@ -422,7 +560,7 @@ mod tests {
         // A button with no long press still acts when held long, on release.
         feed(&[("West", 1.0)]);
         for _ in 0..8 {
-            assert_eq!(pad_frame(0.1), [None; 7]);
+            assert_eq!(pad_frame(0.1), [None; PAD_BUTTONS.len()]);
         }
         feed(&[("West", 0.0)]);
         assert_eq!(pad_frame(0.1)[3], Some(Act::Lights));
