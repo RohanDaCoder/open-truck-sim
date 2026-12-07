@@ -106,6 +106,8 @@ mod yard_way; // the scripted job menu run's way through a yard
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
+#[path = "parity_truck.rs"]
+pub(crate) mod parity_truck; // `ots parity` hook (parity_truck.rs): the preview truck in the parity pictures
 #[path = "cpu_ui.rs"]
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
@@ -1771,6 +1773,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
+        f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);

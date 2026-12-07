@@ -572,9 +572,9 @@ impl Assets {
             .enumerate()
             .map(|(i, (rec, key))| {
                 // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
-                let layers = [shared(n + i), shared(2 * n + i)];
+                let layers = [shared(n + i), shared(2 * n + i), None];
                 let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
-                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
+                let shading = SharedShading { kind, layers, nmap_uv: 0, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()

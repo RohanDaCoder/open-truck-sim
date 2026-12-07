@@ -106,7 +106,7 @@ Known limits of the set:
 - The game's chase camera settles a little differently on curves and slopes. `interchange`
   (-24,-28 px), `desert_i15` (0,-24), `main_street` (-4,-20) and `farmland` (-40,8) are the
   spots with a shift. The edge numbers are taken after the shift; the boxes are not moved.
-- The truck is masked, so truck rendering is outside this set.
+- The truck is masked by default; `ots parity` draws the preview truck anyway (`--no-truck` turns it off), so unmasking the truck box scores it.
 - One picture per spot at standstill. Flicker, pop-in and anything that moves are not covered.
 
 ## Scores, first run (2026-12-05)
