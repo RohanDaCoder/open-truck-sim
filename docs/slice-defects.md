@@ -33,6 +33,13 @@ were wrong for the pictures; they were read off the wrong textures.
 - Cab pairs at ten poses: `ots parity --also cam1` saves the stock seat view as
   `<id>.also1.game.png`. Ours is `ots play --stand POSE --cam seat --preview-truck --still`,
   one process per pose.
+  The stock seat view carries the game's HUD: leave the box right 0.62 to 1.0, down 0.1 to 0.65 of the
+  still out of any reading or score (blank it in both pictures). Always pass `--preview-truck`: without it
+  ours is the dealer's truck, not stock's.
+- Truck in chase pairs (2026-12-07): `ots parity` now draws the preview truck (`parity_truck.rs`, the build
+  `ots play --preview-truck` makes: no trailer, wheels at the design load) at the pose in `<id>.game.json`;
+  `--no-truck` leaves it out. The truck box of the file mask is kept by default, so scores stay on the
+  pixels they were on; unmask it (`bench/parity-spots.json` `mask[0]`) to score the truck.
 - Reading: Sonnet subagents fill one checklist per pair; twelve pairs and three cab pairs
   were checked by the author, and the counts below use the corrected letters.
 
@@ -240,3 +247,15 @@ multiplied (spec `effect-mult-alpha.md` section 1: target = dst x mix(1, colour,
 at `b38` (ours 830,95 of 1280) is in stock too, same place and size, so it is not a defect and not a `.mult` layer.
 Verdict: the "gray board" is the sign face before the fix; what is left is the missing grime tint, which waits for the
 renderer worker's `.mult` blend. Row 7 can be marked fixed except for that tint.
+
+## Truck in the parity pictures, rescore 2026-12-07
+
+All 54 poses, fov 48.517, preview truck drawn at the game's reported placement point (no trailer).
+Mean dE: **15.19** with the file mask as it was (truck box masked, so the score is on the same pixels as the
+run without a truck: 15.14); **17.15** with the truck box unmasked. Looking at b43: ours is the right truck (red
+Peterbilt 389 cab) but stands about 3 m farther from the camera than stock's: the stock cab back is 170 px wide
+at 1280 px (about 5.6 m from the camera, from a 2.5 m cab width and the 77.4 degree horizontal fov), ours at
+the reported point 9 m behind is 110 px. So either the stock camera is nearer than 9 m behind the placement point
+(the spec's own two measurements, 12.3 m and 21.2 m, show the chase distance is not fixed) or the placement
+point is not the model origin. The unmasked score therefore mostly measures that, and waits for the harness's exact
+stock cameras. Files: `crates/wts-app/src/parity_truck.rs`; score tables in `A:/dev/wts-parity/slice/ta` (masked) and `tb` (unmasked).

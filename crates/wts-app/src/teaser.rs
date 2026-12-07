@@ -148,6 +148,12 @@ impl Teaser {
             }
             None => world.clone(),
         };
+        self.read_preset(&vfs)?;
+        Ok(vfs)
+    }
+
+    /// The preset's accessories into `truck` and `parts` (`ots parity` reads the preview truck the same way).
+    pub(super) fn read_preset(&mut self, vfs: &Vfs) -> Result<()> {
         if let Some(file) = &self.preset {
             // Every accessory of the preset, in its order; the paint unit may carry its own colour.
             for u in units(&vfs, file.trim_start_matches('/')) {
@@ -170,7 +176,7 @@ impl Teaser {
             }
             println!("teaser: preset {file}: {} accessories, paint {:?}", self.truck.first.len(), self.truck.paint);
         }
-        Ok(vfs)
+        Ok(())
     }
 
     /// The preset's chassis, engine or transmission file stem.
