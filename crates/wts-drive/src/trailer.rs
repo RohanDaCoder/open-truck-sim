@@ -347,7 +347,7 @@ impl Trailer {
     /// `Some(false)` lower). A move takes 5 s (0.2 a second). The automatic rule only lowers: above 21,000 kg, or above
     /// 16,000 kg faster than 20 km/h, a raised axle goes down and a raise is refused (returned `true`). Above 0.9 raised an
     /// axle's spring and damper give no force. The raised height is the axle's `residual_travel` (spec 8.6).
-    /// Load moving to the other axles is not done: spec 8.6 gives the routine for the truck's axles only (the first axle never lifted), not the trailer's. Not called unless a lift axle exists, so a trailer without one is unchanged.
+    /// PLACEHOLDER (trailer axle load, open question in run/lanes/re-questions.md): load moving to the other axles is not done: spec 8.6 gives the routine for the truck's axles only (the first axle never lifted), not the trailer's. Not called unless a lift axle exists, so a trailer without one is unchanged.
     pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
         let heavy = self.mass > 21000.0 || (self.mass > 16000.0 && speed > 20.0 / 3.6);
         let mut refused = false;
