@@ -1417,6 +1417,28 @@ cap `g * s_new / s_old` stays at 1.5 at any slip size, a steady state the backwa
 (`|z| <= max(|s_new|, |s_old|) / sigma`, three passes) makes the W900 rears cycle at 0.18 s but leaves the Volvo tractor wheels rolling, and 0 to 60 goes to 21.9 s:
 not kept. The solve against the chassis velocity of the previous step (spec 8.3, the 0.018 s offset) is the untried candidate. Load transfer: ours
 puts the steer axle from 26 to 39 kN per wheel (+50 %) and takes 35 to 24 kN off a drive wheel; stock gains 29 % on the steer axle and loses 9 to 12 kN on drive 2.
+
+Fifth pass (`tire-slip` fifth update): the trailer's weight is the chassis `trailer_mass` (5,600 kg for the bottom dump), not the definition's
+`chassis_mass` plus `body_mass` (8,451 kg). `data.rs` read the second; it now reads the chassis field first and falls back to the definition only
+when the chassis has none, for every trailer. Velocity order checks out already (contact velocity from the body's current velocity at each
+sub-step start). Truck y_cg 0.45 m and trailer y_cg 0.98 m (cargo offset 0.6 k, H 1.0, stability 0.5) already match the spec.
+Rolling at 8.9 m/s ours loads tractor axles 50 / 66 / 66 kN (stock rolling 50.4 / 68.8 / 72.6) and trailer axles 42 each (stock 42.4 / 40.9 / 37.8), 308 kN in all
+(stock 311.6). Cold bench after the change: Volvo 20 mph 4.65 m, 0.900 s (before 4.74, 0.917; stock 4.92, 1.050); 60 mph 119.4 ft (was 121.5); W900 0 to 60 21.81 s,
+60 to 0 108.9 ft (both unchanged); Volvo deceleration 0.3 to 0.6 s 11.7 (was 12.4); trailer dive period at 60 mph 0.50 to 0.65 s (was 0.6 to 0.8; stock 0.25 to 0.32);
+the Volvo tractor wheels still do not dive. By 1 m/s the steer axle carries 76 kN (+52 %, stock +29 %) and drive axle 2 carries 44 (-22 kN, stock -9 to -12), in a harder stop than stock's.
+
+Per-sub-step log of a Volvo drive wheel (20 mph stop, `OTS_TIREDBG` print, not kept) against the fourth pass. Ours: `kz` climbs 0.6 to 1.5 over 0.4 s with
+entry slip s0 +0.02 falling to about 0 and exit slip s1 -0.03 to -0.01, so |s1| / |s0| rises from 1.1 (kz 0.6 to 1.0, cap `g |s1|/|s0|` about 1.0) to 3 (kz 1.4, cap 2.7)
+and the cap never binds; f = Tb / (r N) goes 1.4 to 2.0 and the gate stays open to the end of the stop. Stock holds kz 0.86 to 0.95 below 0.1 m/s and breaks away
+at 0.25 to 0.9 m/s with kz 1.1 to 1.34, f 1.5 to 2.4, z fixed at its cap while slip grows 1.4 to 1.9 times a sub-step. First quantity that diverges: the entry slip s0 of ours
+shrinks toward 0 (the chassis slows 0.055 m/s a sub-step against a steady exit slip of -0.03) while stock's ratio stays near the cap's 1.0 to 1.4; whether stock's s0 does
+the same needs rows we do not have. Question to RE: for one stock tractor drive wheel on road in the 20 mph stop, the 40 sub-steps from kz first over 0.9 to the gate close:
+entry slip s0 and exit slip s1 (same fresh velocity, old and new wheel speed), the contact-velocity slot at entry and exit, z before and after, q, N, Tb, wheel speed before and after.
+Is s1/s0 near 1 to 1.4 while kz climbs from 0.9 to 1.3, or does s0 go to 0 as in ours?
+Suspension fields (spec fifth update A6) against ours, all read right: residual travel 0.1 / 0.088 / 0.088, damping scaling front 1.0, rear 0.5, trailer 0.5, free length
+travel / (1 - work) with work 0.5 (0.2, 0.176), the trailer's 0.12 m travel. Spring F0 differs, not the fields: ours 26.5 / 30.8 / 30.8 kN a wheel (kerb plus a pin load of 8,697 kg = 85 kN) against
+the spec's 29.0 / 33.2 / 33.2 (measured, with 92 kN on the kingpin and the fuel); the pin comes from the trailer lever rule (trailer axle group mean against the kingpin, z_cg 0),
+the 7 kN gap being the 43 % against our 40 % share. Cabin springs are not simulated (`Tuning::cabin_suspension_stiffness` is inert), and the spec ties part of the steer gain to the cabin joint.
 4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 
