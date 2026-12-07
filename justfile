@@ -38,6 +38,7 @@ drive-check flags="":
 # (a sed script, never committed) removed from every justfile version. The rewrite is deterministic,
 # so each run extends the last push and needs no force (crates/wts-publish-filter: same hashes as git filter-branch, about 1 s instead of 17 min). Never `git push origin main` directly.
 publish:
+    test ! -f run/land.lock || { echo "run/land.lock is a file, not the lock directory: remove it"; exit 1; }
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
     test -s .git/info/pii-patterns && test -s .git/info/pii-strip || { echo "missing .git/info/pii-patterns or pii-strip"; exit 1; }
     P="$(pwd)/.git/info"; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-publish-filter -- main refs/heads/public "$P/pii-patterns" "$P/pii-strip"
@@ -84,7 +85,7 @@ land-self msg:
     echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
     echo "$simout" | grep -q "job 3 seed 1: Ok(Delivered)" || { echo "job simulation did not deliver (job 3 seed 1, no window): fix it or tell the coordinator"; exit 1; }
-    until mkdir "$M/run/land.lock" 2>/dev/null; do sleep 10; done
+    until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
         echo "main moved while you checked: merging it under the lock and re-running cargo check only"
