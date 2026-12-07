@@ -113,6 +113,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let prev_stage = Stage::Driving;
 
     let mut touch_at = [f64::MAX; 2];
+    // `OTS_SIM_AP=seconds` prints the autopilot's lines for three seconds from then (a truck that stops with no contacts).
+    let ap_from: Option<f64> = std::env::var("OTS_SIM_AP").ok().and_then(|v| v.parse().ok());
     for step in 0..steps {
         let t = step as f64 * dt;
         let pos = truck.position();
@@ -127,7 +129,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
             }
         };
         let c_step = job.drive(&graph, &last, &mut ap).unwrap_or_default();
-        if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) {
+        if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) || (ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0) {
             println!("    [ap] t={t:.2} edge={} at={} off={:.2} steer={:+.2} throttle={:.2} brake={:.2} pos=({:.1},{:.1})", ap.edge, ap.at, ap.off, c_step.steer, c_step.throttle, c_step.brake, last.position[0], last.position[2]);
         }
         if job.take_hitch() && coupled {
@@ -168,6 +170,27 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
                 for r in rows.iter().take(60) {
                     println!("{}", r.1);
                 }
+            }
+        }
+        if ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0 {
+            println!("    [stuck] truck y {:.2} vel {:?} wheel_load {:?} susp {:?} rpm {:.0} | trailer articulation {:?} flags {} pivot_gap {:.2} load {:?}", cur.position[1], cur.velocity, &cur.wheel_load[..cur.wheel_count as usize], &cur.suspension[..cur.wheel_count as usize], cur.rpm, last_tcur.articulation, last_tcur.flags, last_tcur.pivot_gap, &last_tcur.wheel_load[..last_tcur.wheel_count as usize]);
+        }
+        if ap_from.is_some_and(|f| t > f + 0.4 && t < f + 0.5) {
+            // Ground height above the truck's own, on a 1 m grid in the truck's frame (right across, forward along).
+            let rot = glam::Quat::from_array(cur.orientation);
+            let (fw, rt) = (rot * glam::Vec3::new(0.0, 0.0, -1.0), rot * glam::Vec3::new(1.0, 0.0, 0.0));
+            println!("    [grid] truck at ({:.1}, {:.1}) forward ({:.2}, {:.2}) right ({:.2}, {:.2})", cur.position[0], cur.position[2], fw.x, fw.z, rt.x, rt.z);
+            for dz in (-12..=6).rev() {
+                let mut row = String::new();
+                for dx in -5..=5 {
+                    let l = rot * glam::Vec3::new(dx as f32, 0.0, -(dz as f32));
+                    let from = [cur.position[0] + f64::from(l.x), cur.position[1] + 3.0, cur.position[2] + f64::from(l.z)];
+                    match view.cast(from, [0.0, -1.0, 0.0], 8.0) {
+                        Some(h) => row.push_str(&format!("{:+5.2} ", 3.0 - h.distance)),
+                        None => row.push_str("  --  "),
+                    }
+                }
+                println!("    [grid] fwd {dz:+3}: {row}");
             }
         }
         last = cur;
@@ -411,6 +434,9 @@ fn what_mesh_env() {
                 (blo, bhi) = (blo.min(p), bhi.max(p));
                 if (p.x - v[0]).hypot(p.z - v[2]) < v[3] {
                     n += 1;
+                    if std::env::var_os("OTS_SIM_VERTS").is_some_and(|w| w.to_string_lossy() == format!("{i}:{}", d.submesh)) {
+                        println!("    vertex ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
+                    }
                     (lo, hi) = (lo.min(p.y), hi.max(p.y));
                 }
             }
