@@ -244,6 +244,8 @@ pub struct TrailerSpec {
     pub cog_cargo_mass: (f32, f32),
     /// `cog_cargo_offset_min`, `cog_cargo_offset_max`, metres.
     pub cog_cargo_offset: ([f32; 3], [f32; 3]),
+    /// `weight_distribution` (0 truck, 1 semitrailer, 2 trailer, 3 spreader, 4 perimeter); the chassis default is 1 (spec paint-and-lift-axle 8.7).
+    pub weight_distribution: u8,
     /// `joint_yaw_limit`, `joint_pitch_limit`, `joint_roll_limit`, degrees,
     /// when the chassis sets one inside 0..90.
     pub joint_limits: [Option<f32>; 3],
@@ -841,6 +843,13 @@ impl TrailerSpec {
             cog_height: if cog < 0.0 { 1.0 } else { cog },
             cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(20_000.0)),
             cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
+            weight_distribution: match chassis.get("weight_distribution").map_or("semitrailer", str::trim).trim_matches('"') {
+                "truck" => 0,
+                "trailer" => 2,
+                "spreader" => 3,
+                "perimeter" => 4,
+                _ => 1,
+            },
             joint_limits: [limit("joint_yaw_limit"), limit("joint_pitch_limit"), limit("joint_roll_limit")],
             suspension_class: suspension_class(&chassis),
             wheel_parts,
