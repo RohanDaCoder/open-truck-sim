@@ -27,6 +27,7 @@ use wts_render::present::Presenter;
 use wts_render::{Camera, Options, Renderer};
 
 use super::menu_main::{self, MainAction, MainMenu};
+use super::menu_profile::{self, Wizard};
 use super::screen::{Fit, Locale, Templates};
 use super::Assets;
 use crate::{Common, take};
@@ -46,6 +47,7 @@ struct Input {
     down: bool,
     clicked: bool,
     keys: Vec<KeyCode>,
+    text: String,
     quit: bool,
     resized: bool,
 }
@@ -53,6 +55,12 @@ struct Input {
 pub struct FrontEnd {
     assets: Assets,
     main: MainMenu,
+    /// The new-career steps while they are up.
+    wizard: Wizard,
+    in_wizard: bool,
+    /// What the finished wizard chose.
+    pub career: Option<menu_profile::NewCareer>,
+    fresh: bool,
     selected: Option<i32>,
     pressed: Option<i32>,
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
@@ -61,41 +69,84 @@ pub struct FrontEnd {
 }
 
 impl FrontEnd {
-    pub fn new(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> Result<FrontEnd> {
+    pub fn new(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, fresh: bool) -> Result<FrontEnd> {
         let mut assets = Assets::new(vfs)?;
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, true)?;
-        Ok(FrontEnd { assets, main, selected: None, pressed: None, outcome: None, log: Vec::new() })
+        let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, fresh)?;
+        let wizard = Wizard::new(vfs, &mut assets, o, r)?;
+        Ok(FrontEnd { assets, main, wizard, in_wizard: false, career: None, fresh, selected: None, pressed: None, outcome: None, log: Vec::new() })
     }
 
     fn take(&mut self, id: i32) {
+        if self.in_wizard {
+            match self.wizard.act(id) {
+                menu_profile::Event::Cancel => self.in_wizard = false,
+                menu_profile::Event::Done => self.finish(),
+                menu_profile::Event::None => {}
+            }
+            self.selected = None;
+            return;
+        }
         match MainMenu::act(id) {
+            // A profile that has not driven yet goes through the new-career steps first.
+            Some(MainAction::Drive) if self.fresh => self.in_wizard = true,
             Some(MainAction::Drive) => self.outcome = Some(Outcome::Drive),
             Some(MainAction::Quit) => self.outcome = Some(Outcome::Quit),
-            Some(MainAction::Careers) => self.log.push("career selection: not built yet".into()),
+            Some(MainAction::Careers) => self.in_wizard = true,
             Some(MainAction::Load) => self.log.push("load game: not built yet".into()),
             Some(MainAction::Options) => self.log.push("options: not built yet".into()),
             Some(MainAction::Unbuilt(name)) => self.log.push(format!("{name}: not built yet")),
             None => {}
         }
+        self.selected = None;
+    }
+
+    fn current(&self) -> &super::screen::Screen {
+        if self.in_wizard { self.wizard.screen() } else { &self.main.screen }
+    }
+
+    fn finish(&mut self) {
+        let career = self.wizard.choices.clone();
+        self.log.push(career.save());
+        self.career = Some(career);
+        self.in_wizard = false;
+        self.fresh = false;
+        self.outcome = Some(Outcome::Drive);
     }
 
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, window: (f32, f32), input: &mut Input) {
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
-        let screen = &self.main.screen;
+        let screen = if self.in_wizard { self.wizard.screen() } else { &self.main.screen };
         let hover = screen.hit(at);
         if hover.is_some() {
             self.selected = hover;
         }
         let order = screen.focus_order();
-        for k in input.keys.drain(..) {
+        if self.in_wizard && !input.text.is_empty() {
+            let t = std::mem::take(&mut input.text);
+            self.wizard.type_text(&t);
+        }
+        input.text.clear();
+        for k in std::mem::take(&mut input.keys) {
             let at = self.selected.and_then(|s| order.iter().position(|&i| i == s));
             match k {
                 KeyCode::ArrowDown | KeyCode::Tab => self.selected = order.get(at.map_or(0, |i| (i + 1) % order.len())).copied(),
                 KeyCode::ArrowUp => self.selected = order.get(at.map_or(0, |i| (i + order.len() - 1) % order.len())).copied(),
+                KeyCode::ArrowLeft if self.in_wizard => self.wizard.arrow(-1),
+                KeyCode::ArrowRight if self.in_wizard => self.wizard.arrow(1),
+                KeyCode::Backspace if self.in_wizard => self.wizard.backspace(),
+                KeyCode::Escape if self.in_wizard => self.take(9001),
+                KeyCode::Enter | KeyCode::NumpadEnter if self.in_wizard => {
+                    match self.wizard.enter() {
+                        menu_profile::Event::Cancel => self.in_wizard = false,
+                        menu_profile::Event::Done => self.finish(),
+                        menu_profile::Event::None => {}
+                    }
+                    self.selected = None;
+                }
                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                     if let Some(s) = self.selected {
                         self.take(s);
@@ -112,7 +163,8 @@ impl FrontEnd {
         }
         o.begin(window.0, window.1);
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
-        self.main.screen.draw(o, &self.assets, fit, self.selected, self.pressed);
+        let screen = if self.in_wizard { self.wizard.screen() } else { &self.main.screen };
+        screen.draw(o, &self.assets, fit, self.selected, self.pressed);
     }
 }
 
@@ -152,6 +204,9 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(k) = event.physical_key {
                     self.input.keys.push(k);
                 }
+                if let Some(t) = &event.text {
+                    self.input.text.push_str(t.as_str());
+                }
             }
             _ => {}
         }
@@ -177,7 +232,7 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
-    let mut fe = FrontEnd::new(&vfs, &mut o, &mut r)?;
+    let mut fe = FrontEnd::new(&vfs, &mut o, &mut r, !args.iter().any(|a| a == "--continue"))?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
         // The in-game pause menu over black, row `row` highlighted (ui/menu_pause.rs): a picture without the world.
@@ -198,8 +253,26 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let fit = Fit::new(window);
         for step in script.unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
             let (verb, id) = step.split_once(':').unwrap_or((step, "0"));
+            match verb {
+                "type" => {
+                    input.text = id.to_string();
+                    fe.frame(&mut o, window, &mut input);
+                    continue;
+                }
+                "key" => {
+                    input.keys.push(match id {
+                        "Enter" => KeyCode::Enter,
+                        "Left" => KeyCode::ArrowLeft,
+                        "Right" => KeyCode::ArrowRight,
+                        _ => KeyCode::Escape,
+                    });
+                    fe.frame(&mut o, window, &mut input);
+                    continue;
+                }
+                _ => {}
+            }
             let id: i32 = id.parse().context("--do ID")?;
-            if let Some(e) = fe.main.screen.items.iter().find(|i| i.id == id) {
+            if let Some(e) = fe.current().items.iter().find(|i| i.id == id) {
                 let rect = fit.rect(e.coords);
                 input.cursor = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
             }

@@ -100,16 +100,44 @@ pub struct Templates {
 }
 
 impl Templates {
+    /// Button looks of `/ui/template/button*.sii`. Read as raw text: a look's markup may continue on the next
+    /// line inside its quotes, which the unit parser cuts off at the line end.
     pub fn load(vfs: &Vfs) -> Templates {
-        let mut buttons = HashMap::new();
+        let mut buttons: HashMap<String, ButtonLook> = HashMap::new();
         for path in ["/ui/template/button.sii", "/ui/template/button.ats.sii"] {
-            for u in wts_formats::defs::units(vfs, path) {
-                let (class, name) = header(&u);
-                if class != "ui::button_template" {
+            let Ok(bytes) = vfs.read(path) else { continue };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let mut lines = text.lines();
+            let mut current: Option<String> = None;
+            while let Some(line) = lines.next() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("ui::button_template") {
+                    current = rest.trim_start_matches([' ', ':']).split_whitespace().next().map(str::to_string);
+                    if let Some(n) = &current {
+                        buttons.entry(n.clone()).or_default();
+                    }
                     continue;
                 }
-                let g = |k: &str| u.get(k).unwrap_or("").trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
-                buttons.insert(name, ButtonLook { n: g("n_pml"), s: g("s_pml"), s2: g("s2_pml"), p: g("p_pml"), d: g("d_pml") });
+                let Some(name) = &current else { continue };
+                let Some((key, value)) = t.split_once(':') else { continue };
+                if !matches!(key.trim(), "n_pml" | "s_pml" | "s2_pml" | "p_pml" | "d_pml") {
+                    continue;
+                }
+                let mut v = value.trim().strip_prefix('"').unwrap_or(value.trim()).to_string();
+                while !v.ends_with('"') {
+                    let Some(next) = lines.next() else { break };
+                    v.push('\n');
+                    v.push_str(next.trim_end());
+                }
+                v.truncate(v.trim_end_matches('"').len());
+                let b = buttons.entry(name.clone()).or_default();
+                match key.trim() {
+                    "n_pml" => b.n = v,
+                    "s_pml" => b.s = v,
+                    "s2_pml" => b.s2 = v,
+                    "p_pml" => b.p = v,
+                    _ => b.d = v,
+                }
             }
         }
         Templates { buttons }
@@ -193,6 +221,9 @@ impl Screen {
                 "ui::text_common" => {
                     let Some(t) = assets.template(template).map(str::to_string) else { continue };
                     let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+                    if e.unit.get("value").is_some_and(|v| v.contains("busy.mat")) {
+                        continue; // the loading spinner of an online wait: nothing is loading here
+                    }
                     let args = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
                     Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(&t)), args }
                 }
@@ -227,6 +258,31 @@ impl Screen {
         let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
         self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Button { looks, values: [locale.expand(value), String::new()] } });
         self.items.sort_by_key(|i| i.layer);
+    }
+
+    /// Adds a text the script does not have, drawn with the text template `template`; `args` are its `|` values.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
+        let Some(t) = assets.template(template).map(str::to_string) else { return };
+        let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+        let markup = assets.compile(vfs, o, r, &locale.expand(&t));
+        let args = args.iter().map(|a| locale.expand(a)).collect();
+        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Text { markup, args } });
+        self.items.sort_by_key(|i| i.layer);
+    }
+
+    /// Hides every item whose top edge is at or below `top` (design units, y up) except the ids in `keep`.
+    pub fn hide_below(&mut self, top: f32, keep: &[i32]) {
+        for i in self.items.iter_mut().filter(|i| i.coords[2] <= top && !keep.contains(&i.id)) {
+            i.visible = false;
+        }
+    }
+
+    /// Hides the items with these ids.
+    pub fn hide_ids(&mut self, ids: &[i32]) {
+        for i in self.items.iter_mut().filter(|i| i.id != 0 && ids.contains(&i.id)) {
+            i.visible = false;
+        }
     }
 
     pub fn item_mut(&mut self, id: i32) -> Option<&mut Item> {
