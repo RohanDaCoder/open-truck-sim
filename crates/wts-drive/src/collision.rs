@@ -42,6 +42,15 @@ pub const REACH: f64 = 500.0;
 /// Models with one of these in their path are ground.
 pub const GROUND_MODEL_WORDS: [&str; 5] = ["/prefab", "bridge", "overpass", "tunnel", "/road"];
 
+/// Whether a placed model is ground: its path has one of [`GROUND_MODEL_WORDS`] and it is not a
+/// decal. A decal is a flat stain laid at one height over ground that slopes away under it:
+/// `/model/props/road/dirt_decal_big_01.pmd` (45 m by 29 m) lies on a parking lot at Barstow
+/// (-96227.8, 24.2, 12139.4) and reaches 23 m out over the street, which is 2.1 m lower. As ground
+/// it was a ledge across the lane that threw a truck at 53 mph 11 m into the air.
+pub fn is_ground_model(path: &str) -> bool {
+    GROUND_MODEL_WORDS.iter().any(|w| path.contains(w)) && !path.contains("decal")
+}
+
 /// Triangles whose normal is further than this from vertical are not ground
 /// (cosine; 0.35 is about 70 degrees).
 pub const MAX_SLOPE_COS: f32 = 0.35;
@@ -261,7 +270,7 @@ impl SectorCollision {
     fn build_with(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>, whole: bool) -> SectorCollision {
         wts_trace::span!("collision_build");
         let started = Instant::now();
-        let ground_model: Vec<bool> = pkg.models.iter().map(|m| GROUND_MODEL_WORDS.iter().any(|w| m.contains(w))).collect();
+        let ground_model: Vec<bool> = pkg.models.iter().map(|m| is_ground_model(m)).collect();
         // Draws sorted by mesh so each model is decoded once.
         let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true)).collect();
         draws.sort_by_key(|d| (d.mesh, d.submesh, d.instance));
