@@ -117,6 +117,7 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
                 "right" => key(1),
                 "hazard" => key(2),
                 "high" => key(3),
+                "parking" => PARKING_ONLY.store(true, std::sync::atomic::Ordering::Relaxed),
                 _ => {}
             }
         }
