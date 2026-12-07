@@ -1,7 +1,12 @@
 //! Is the trailer parked in an unloading place, and the state of a delivery.
 //!
-//! The place is a map node: a position and a direction. How close the game
-//! wants the trailer is not in a public source, so the tolerance here is ours.
+//! The place is a map node: a position and a direction. The limits are the
+//! ones measured in a live ATS 1.62 delivery (clean-room spec
+//! `trailer-parking.md` section 4, 12-07): 1.0 m to the side was accepted and
+//! 1.5 m refused, 2.5 degrees accepted and 5 refused; the spec's rule takes
+//! the middles, 1.25 m and 3.5 degrees. Along the place, 1.5 m deeper than the
+//! accepted pose still passed and 1.5 m out failed, which the tail window
+//! below (1.5 m past the node to 3.0 m short of it) already gives.
 //! What the map itself shows (top views of the docks at Barstow, `docs/jobs.md`):
 //! the node of a dock stands within 2 m of the building wall, and the way it
 //! faces points away from the wall, out over the lot. So the node is where the
@@ -27,7 +32,7 @@ pub struct Tolerance {
     pub speed: f32,
 }
 
-pub const TOLERANCE: Tolerance = Tolerance { side_m: 1.5, along_m: 3.0, past_m: 1.5, yaw_deg: 15.0, speed: 0.3 };
+pub const TOLERANCE: Tolerance = Tolerance { side_m: 1.25, along_m: 3.0, past_m: 1.5, yaw_deg: 3.5, speed: 0.3 };
 
 /// The yard counts as reached this close to its unloading place, metres.
 pub const ARRIVE_M: f64 = 80.0;
@@ -105,13 +110,24 @@ mod tests {
         assert!((f.side - 1.0).abs() < 1e-5 && (f.along - 2.0).abs() < 1e-5 && (f.yaw_deg - 45.0).abs() < 1e-3);
         assert!(!f.inside(&TOLERANCE));
         // Backed in: nose north, tail on the node.
-        assert!(Fit::of(&s, [100.5, 199.0], [0.1, -1.0]).inside(&TOLERANCE));
+        assert!(Fit::of(&s, [100.5, 199.0], [0.05, -1.0]).inside(&TOLERANCE));
         // Pulled in nose first (nose south, into the dock) does not count, nor does lying across the place.
         assert!(!Fit::of(&s, [100.0, 199.0], [0.0, 1.0]).inside(&TOLERANCE));
         assert!(!Fit::of(&s, [100.0, 199.0], [1.0, 0.0]).inside(&TOLERANCE));
         // The tail through the wall, or far short of it.
         assert!(!Fit::of(&s, [100.0, 202.0], [0.0, -1.0]).inside(&TOLERANCE));
         assert!(!Fit::of(&s, [100.0, 190.0], [0.0, -1.0]).inside(&TOLERANCE));
+    }
+
+    #[test]
+    fn stock_brackets_hold() {
+        // Section 4 of the parking spec: each change from an accepted pose, and the game's answer.
+        let s = north_spot();
+        let at = |side: f64, deg: f64| Fit::of(&s, [100.0 + side, 199.0], [deg.to_radians().sin(), -deg.to_radians().cos()]).inside(&TOLERANCE);
+        assert!(at(0.0, 0.0));
+        assert!(at(1.0, 0.0) && !at(1.5, 0.0));
+        assert!(at(-1.0, 0.0) && !at(-1.5, 0.0));
+        assert!(at(0.0, 2.5) && !at(0.0, 5.0) && !at(0.0, 10.0));
     }
 
     #[test]
