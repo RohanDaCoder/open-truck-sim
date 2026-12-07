@@ -42,6 +42,49 @@ pub struct Meter {
     last: std::time::Instant,
     /// Jump to each frame's level (stills).
     pub snap: bool,
+    /// The stock metering of the exposure spec (`Spec`): last target scale and adapted scale.
+    spec_target: f32,
+    spec_adapted: Option<f32>,
+}
+
+/// Stock metering from the exposure behaviour spec (exposure.md section 3, runtime-measured.md
+/// section 3): a 32-bin histogram one stop per bin, bin `i` standing for 65504 * 2^(i + 0.5 - 32);
+/// the darkest and brightest 2% of the samples by count dropped; target stops
+/// S = log2(1 / mean), held inside the measured limits 2^-11 and 2^3 (Barstow; Bakersfield read
+/// 2^4); the adapted scale approaches the target with a time constant of about 23 s (measured,
+/// brightening direction only; taken for both). The tone curve is fed adapted * SPEC_SCALE.
+pub mod spec {
+    /// Lowest and highest target in stops (measured clamp pair 0.000488, 7.996 at Barstow).
+    pub const LO: f32 = -11.0;
+    pub const HI: f32 = 3.0;
+    /// Measured approach time constant, seconds.
+    pub const TAU: f32 = 23.0;
+    /// The tone-map constant `tonemap_params[0].x` of the day capture: E = adapted * 0.2645.
+    pub const SCALE: f32 = 0.2645;
+
+    /// Target exposure scale (2^S) for a set of scene-linear luminances.
+    pub fn target(lums: impl Iterator<Item = f32>) -> f32 {
+        let mut bins = [0u32; 32];
+        let top = 65504f32.log2();
+        let mut total = 0u32;
+        for l in lums {
+            let i = (l.max(1e-30).log2() - top + 32.0).floor().clamp(0.0, 31.0) as usize;
+            bins[i] += 1;
+            total += 1;
+        }
+        let (lower, upper) = (0.02 * total as f32, 0.98 * total as f32);
+        let (mut below, mut sum, mut kept) = (0.0f32, 0.0f32, 0.0f32);
+        for (i, &c) in bins.iter().enumerate() {
+            let (a, b) = (below, below + c as f32);
+            below = b;
+            let part = (b.min(upper) - a.max(lower)).max(0.0);
+            sum += part * 65504.0 * (i as f32 + 0.5 - 32.0).exp2();
+            kept += part;
+        }
+        let l = sum / kept.max(1.0);
+        let l2 = 65504.0 * ((31.99 + (l / 65504.0).clamp((-32f32).exp2(), 1.0).log2()).max(0.0) - 32.0).exp2();
+        (1.0 / l2.max(1e-4)).log2().clamp(LO, HI).exp2()
+    }
 }
 
 impl Meter {
@@ -59,7 +102,7 @@ impl Meter {
             })
             .collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false }
+        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false, spec_target: 1.0, spec_adapted: None }
     }
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
@@ -77,6 +120,20 @@ impl Meter {
         self.ln_seen = seen;
         let dt = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = std::time::Instant::now();
+        let mapped = self.buf.mapped();
+        let to_lin = &self.to_lin;
+        self.spec_target = spec::target((0..n).map(|i| {
+            let px = &mapped[i * 4..i * 4 + 3];
+            let shown = 0.2126 * to_lin[px[0] as usize] + 0.7152 * to_lin[px[1] as usize] + 0.0722 * to_lin[px[2] as usize];
+            untone(shown) / exposure.max(1e-6)
+        }));
+        self.spec_adapted = Some(match self.spec_adapted {
+            Some(a) if !self.snap => {
+                let w = (-dt / spec::TAU).exp();
+                (self.spec_target.ln() + w * (a.ln() - self.spec_target.ln())).exp()
+            }
+            _ => self.spec_target,
+        });
         self.ln_level = Some(match self.ln_level {
             Some(l) if !self.snap => {
                 let speed = if seen > l { speeds[0] } else { speeds[1] };
@@ -89,6 +146,11 @@ impl Meter {
     /// The scene-linear level of the last frame (geometric mean of the grid's luminance).
     pub fn seen(&self) -> f32 {
         self.ln_seen.exp()
+    }
+
+    /// Stock metering (module `spec`): last target scale, and the exposure it gives (adapted * SCALE).
+    pub fn spec(&self) -> (f32, Option<f32>) {
+        (self.spec_target, self.spec_adapted.map(|a| a * spec::SCALE))
     }
 
     /// The exposure for the next frame inside `lo`..`hi`; `None` before the first reading.

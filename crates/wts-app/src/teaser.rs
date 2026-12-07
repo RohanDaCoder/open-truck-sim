@@ -321,6 +321,14 @@ impl Teaser {
         let path = self.out.join(if self.cams.len() == 1 { format!("{}.png", self.name) } else { format!("{}-{:02}.png", self.name, self.cam) });
         write_png(&path, w, h, &f.renderer.read_rgba()?)?;
         println!("teaser: saved {} ({w}x{h}, supersample {})", path.display(), self.ss.max(1));
+        let ((level, exposure), (target, spec_e)) = (f.renderer.metered(), f.renderer.metered_spec());
+        println!("teaser: meter level {level:.3}, exposure {exposure:.4}; stock metering target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
+        if let Some(s) = f.renderer.cube_stats() {
+            let faces = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
+            for (n, [all, top, bottom]) in faces.iter().zip(s) {
+                println!("teaser: cube {n} mean luminance {all:.3} (top half {top:.3}, bottom half {bottom:.3})");
+            }
+        }
         self.cam += 1;
         self.quiet_since = None;
         self.cam_since = time_s;

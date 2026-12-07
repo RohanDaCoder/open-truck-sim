@@ -2437,6 +2437,11 @@ impl Renderer {
         (self.meter.seen(), self.exposure_used)
     }
 
+    /// Stock metering (meter.rs `spec`): target scale and the exposure it would give.
+    pub fn metered_spec(&self) -> (f32, Option<f32>) {
+        self.meter.spec()
+    }
+
     fn grade(&self) -> daylight::Grade {
         match &self.daylight {
             Some(d) => d.grade,
@@ -2449,6 +2454,11 @@ impl Renderer {
     fn exposure_now(&self) -> f32 {
         if let Some(e) = exposure_override() {
             return e;
+        }
+        if meter_spec() {
+            if let (_, Some(e)) = self.meter.spec() {
+                return e;
+            }
         }
         let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
         let g = self.grade();
@@ -2914,6 +2924,12 @@ fn saturation_override() -> Option<f32> {
 fn saturation_from_file() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
+}
+
+/// `WTS_METER=spec`: the stock metering of the exposure spec (meter.rs `spec`) instead of our fit.
+fn meter_spec() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_METER").is_ok_and(|v| v.trim() == "spec"))
 }
 
 fn meter_on() -> bool {

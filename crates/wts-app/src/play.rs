@@ -89,6 +89,8 @@ mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals be
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
 mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
+#[path = "frame_trace.rs"]
+mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "trailer_model.rs"]
@@ -1504,6 +1506,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- the frame loop
     let capacity = 1 << 21;
     let mut frame_ms: Vec<f32> = Vec::with_capacity(capacity);
+    let mut frame_trace = frame_trace::open(); // frame trace hook
     let mut title = String::with_capacity(160);
     let (mut acc_us, mut issued) = (0i64, 0u64);
     let mut dt = 1.0 / 60.0f64;
@@ -1846,6 +1849,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
+        let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
@@ -1928,6 +1932,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             frame_ms.push((took * 1e3) as f32);
         }
         crate::spikes::frame(n, time_s, (took * 1e3) as f32, !skip_frame); // longest-frame hook (spikes.rs)
+        if let Some(tr) = frame_trace.as_mut() {
+            let (w, h) = presenter.extent();
+            tr.frame(&cur, &cam, if h > 0 { w as f32 / h as f32 } else { 16.0 / 9.0 }, f.renderer.metered().1, (took * 1e3) as f32); // frame trace hook
+        }
         skip_frame = false;
         n += 1;
         dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
