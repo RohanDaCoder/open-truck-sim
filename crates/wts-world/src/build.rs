@@ -849,9 +849,11 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let sign = if side == Side::Right { 1.0 } else { -1.0 };
     let a0 = dpos(a);
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
+    let mut edge_up: Vec<DVec3> = Vec::with_capacity(along + 1);
     for r in 0..=along {
         let t = r as f64 / along as f64;
-        let (p, right, up, _f) = frame(a, b, t);
+        let (p, right, up, f) = frame(a, b, t);
+        edge_up.push(right.cross(f).try_normalize().unwrap_or(DVec3::Y));
         for (c, &(d, h)) in cross.iter().enumerate() {
             let h = match sec.from {
                 Some((p0, c0)) => terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
@@ -876,6 +878,39 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             pts.push(w);
         }
     }
+    // Per-vertex normals (spec terrain-edges 2): central differences over this item's own grid, one-sided at the
+    // edges; the first column is averaged 50/50 with the road edge's normal; stored normals win.
+    let w1 = across + 1;
+    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
+    for r in 0..=along {
+        for c in 0..=across {
+            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
+            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
+            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
+            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
+            let n = dr.cross(dc);
+            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
+                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
+            } else {
+                n.normalize()
+            };
+            if v.y < 0.0 {
+                v = -v;
+            }
+            if c == 0 && own_edge {
+                v = (v + edge_up[r]) * 0.5;
+            }
+            nrm.push(v);
+        }
+    }
+    if moved {
+        for o in &quads.normals {
+            let (r, c) = (usize::from(o.x), usize::from(o.y));
+            if r <= along && c <= across {
+                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
+            }
+        }
+    }
     // Material of each cell: majority of its corners on the stored grid.
     let cells: Vec<usize> = terrain::grid_cells(quads);
     let cell_mat = |r: usize, c: usize| -> usize {
@@ -892,10 +927,8 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            // Face normal from the cell diagonals, kept pointing up.
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * w1 + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
