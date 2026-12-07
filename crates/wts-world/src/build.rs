@@ -1225,6 +1225,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             .cloned()
             .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
             .collect();
+        let cities = if prefabs.iter().any(|q| q.5 & (1 << 19) != 0) { crate::map::city_states(vfs, map) } else { Vec::new() };
         for (p, node, pmd, ppd, look, flags, uid) in &prefabs {
             let Some(Some(desc)) = descs.get(ppd) else {
                 missing.insert(format!("ppd {ppd}"));
@@ -1261,8 +1262,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             // The map item's profile wins; without one, each slot names its own.
             if flags & (1 << 19) != 0 {
                 let own = p.semaphore_profile.to_string();
+                let state_here = crate::map::nearest_state(&cities, dpos(node).x, dpos(node).z).to_string();
                 for s in &desc.semaphores {
-                    let profile = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                    let base = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                    let resolved = defs.semaphore_variant(base, &state_here);
+                    let profile = resolved.as_str();
                     let Some(sem) = defs.semaphore_pmd(profile, s.id) else { continue };
                     wants.push(ModelWant {
                         pmd: sem.to_string(),

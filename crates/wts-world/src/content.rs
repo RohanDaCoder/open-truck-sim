@@ -225,6 +225,8 @@ struct Registry {
     /// Local-area tags by traffic rule (`def/data_context.sii`: `target_data[]` -> `tags[]`).
     context: HashMap<String, Vec<String>>,
     movers: HashMap<String, String>,
+    /// Storage file of each trailer type word (`trailer_type_files`).
+    trailer_files: HashMap<String, String>,
     /// Standing people: groups, bodies and clips (`wts_cook::posed`).
     people: wts_cook::posed::People,
     types: Mutex<HashMap<String, Arc<Vec<Vehicle>>>>,
@@ -319,7 +321,20 @@ impl Registry {
                 }
             }
         }
-        Self { hooks, conds, context, movers, people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+        Self { hooks, conds, context, movers, trailer_files: Self::trailer_type_files(vfs), people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+    }
+
+    /// The storage file (`traffic_storage_trailer_semi.sii`) of each trailer type word (`truck_semi`), from the `storage_path`
+    /// of `traffic.trailer_type.<word>` in `def/vehicle/traffic_trailer_type.sii` (`world-content-2.md` 16c). A path that
+    /// names no single file (a folder or pattern) is left out.
+    fn trailer_type_files(vfs: &Vfs) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for u in units(vfs, "def/vehicle/traffic_trailer_type.sii") {
+            let Some(path) = u.get("storage_path").map(clean) else { continue };
+            let Some(file) = path.rsplit('/').next().filter(|f| f.ends_with(".sii") && !f.contains('*')) else { continue };
+            out.insert(u.short_name().to_string(), file.to_string());
+        }
+        out
     }
 
     /// Every vehicle of one type (`car`, `truck_light`): all `def/vehicle/traffic_storage_<type>*.sii`.
@@ -455,19 +470,21 @@ impl Registry {
         out
     }
 
-    fn holds(&self, cond: &str, area: &[String], chance: f32) -> bool {
+    fn holds(&self, cond: &str, area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
         match self.conds.get(cond) {
             Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
-            Some(Cond::Not(inner)) => !self.holds(inner, area, chance),
+            Some(Cond::Not(inner)) => !self.holds(inner, area, roll),
             Some(Cond::Area(names)) => names.iter().any(|n| area.iter().any(|a| a == n)),
-            Some(Cond::Prob(p)) => chance * 100.0 < *p,
+            Some(Cond::Prob(p)) => roll(cond) * 100.0 < *p,
             None => false,
         }
     }
 
     /// Whether a parked vehicle with these condition lines stands there (a line is terms joined by `&`).
-    fn shown(&self, conditions: &[String], area: &[String], chance: f32) -> bool {
-        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, chance)))
+    /// Each probability unit rolls on its own (`roll` takes the unit name), so a slot with two matching lines fills with
+    /// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
+    fn shown(&self, conditions: &[String], area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
+        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, roll)))
     }
 }
 
@@ -546,7 +563,7 @@ impl Placer<'_> {
             }
             Some(Hook::Parked { allowed, conditions }) => {
                 let tags = zone_tags(&self.zones, position.x, position.z);
-                if !self.reg.shown(conditions, &tags, chance(p, 2)) {
+                if !self.reg.shown(conditions, &tags, &|unit| chance(p, 100 + xxhash_rust::xxh3::xxh3_64(unit.as_bytes()) % 1000)) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
                 if allowed.is_empty() {
@@ -581,7 +598,7 @@ impl Placer<'_> {
                 }
                 let all = self.reg.vehicles(self.vfs, TRAILERS);
                 let area = zone_tags(&self.zones, position.x, position.z);
-                let fit: Vec<&Vehicle> = all.iter().filter(|v| trailer_allowed(allowed, v) && spawn_area_holds(&v.spawn_area, &area)).collect();
+                let fit: Vec<&Vehicle> = all.iter().filter(|v| trailer_allowed(allowed, v, &self.reg.trailer_files) && spawn_area_holds(&v.spawn_area, &area)).collect();
                 if fit.is_empty() {
                     return self.count("parked trailer: no trailer fits the area");
                 }
@@ -808,8 +825,15 @@ fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
 /// Whether a trailer fits the `allowed_trailer[]` lines of a hookup (`world-content-2.md` 7.2). A line is a unit name
 /// (`traffic.trailer.x`) or a type word followed by tags (`truck context`, `truck_semi basic`; a `!` tag must be absent).
 /// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
-/// custom slot]. OPEN: what the type word selects (`truck`, `truck_semi`): it is not used.
-fn trailer_allowed(lines: &[String], v: &Vehicle) -> bool {
+/// custom slot]. The type word selects the trailers of its `storage_path` file (`type_files`, 16c); `truck`, the group of
+/// all remaining truck trailers, takes the trailers of no other listed type file (`semi`, `long`) [spec 16c].
+fn trailer_allowed(lines: &[String], v: &Vehicle, type_files: &HashMap<String, String>) -> bool {
+    let in_file = |f: &str| v.tags.iter().any(|t| t.strip_prefix("file:") == Some(f));
+    let word_fits = |w: &str| match type_files.get(w) {
+        Some(f) => in_file(f),
+        None if w == "truck" => !["truck_semi", "truck_long"].iter().any(|o| type_files.get(*o).is_some_and(|f| in_file(f))),
+        None => true,
+    };
     let has = |t: &str| v.tags.iter().any(|x| x == t);
     if lines.is_empty() {
         return !has("context");
@@ -819,7 +843,7 @@ fn trailer_allowed(lines: &[String], v: &Vehicle) -> bool {
             return v.tags.last().is_some_and(|n| n == line);
         }
         let tags: Vec<&str> = line.split_whitespace().skip(1).collect();
-        (tags.contains(&"context") || !has("context")) && tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
+        line.split_whitespace().next().is_none_or(word_fits) && (tags.contains(&"context") || !has("context")) && tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
     })
 }
 
