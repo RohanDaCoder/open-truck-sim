@@ -656,3 +656,17 @@ Census, same fresh stills, hmt to hmu: mean dE 8.5 to 8.5, edges extra 5 to 4 %.
 ### HUD mirror: measured numbers applied (row 13, 2026-12-07)
 
 Applied from `specs/hud-mirrors.md` 4 and 6: the HUD view is the cab main-mirror camera (30 x 56.37 degrees, near 0.1 m, far 80 m, 256 x 512 target; lower glass 90 x 90), so the cab glass views changed with it (`mirrors.rs`: was 56 x 71 and 86 x 91). The box shows v 0.15 to 0.85 of the target at full width; frame RGB 78, 97, 128 (measured stock pixel), 3 px at 720p. The FOV, far, tint and group placeholders are gone. Still open: the tonemap on the target, the FOV formula per truck, the key (F4; stock F2 is the city list). Picture: `run/starter-walk/hud-mirror-interior-measured.jpg`. Defect against the stock shot: the spots differ (stock stands at a yard with the trailer's wheel at the picture's left edge; ours on the road with the truck's side out of the picture), so the content was not compared like for like; box and frame position match.
+
+### HUD items that differ from the stock picture, with the RE question each needs (2026-12-07)
+
+Stock `stock-interior-uncoupled-0ft-w57x.jpg` against our `hud-mirror-interior-measured.jpg` (1280 x 720). No spec covers these (hud-mirrors.md and dash-backlight.md are done); positions are of the stock picture.
+
+| # | Position | Stock | Ours | RE question |
+|---|---|---|---|---|
+| 14 | x 5-305, y 32-115 | Card "Start the ignition / Use <key name> to start the ignition" (title row, grey body, amber icon) | none | Which tutorial and state notices exist, their trigger conditions, texts, card layout (sizes, colours, fade) and where they stack |
+| 15 | x 520-760, y 32-88 | Centre card "Ignition off. Press E to turn the ignition on." with an amber underline bar | none (our notices are a plain panel) | Same as 14: centre notice layout, how the bar runs (timer or fixed), how long it stays |
+| 16 | x 1045-1270, y 435-505 | Job card above the map: cargo icon and name, weight, pay in amber, destination flag and city, time left | none (money and one bar only) | Which fields the job card shows and from which job values; the formats (lb, $ grouping, h min); when it shows and hides |
+| 17 | x 1045-1270, y 465-490 | Row with $ balance and a "/ 7d" earnings figure, then three percent bars (each with its own icon) | balance and one bar | What the 7-day figure counts, and the three bars' meanings and sources (fatigue, damage, cargo?) |
+| 18 | x 1060-1270, y 690-705 | Strip under the map: flag, "Fri 3:01 pm PDT: 5 h 21 min: 260 mi" (arrival time, time left, distance) | none | Formula for arrival time and time left (speed used, rest stops) and when the strip shows |
+| 19 | x 1115-1215, y 515-530 | Clock reads "Fri 9:40 am PDT" with a time-zone name | "Mon 1:01 pm", no zone | How the zone name is chosen (map position or city), and the day-name source |
+| 20 | x 10-130, y 600-705 | Speedometer arc scaled 0-30 at standstill, gear row below with arrows | 0-20 scale | How the dial's full scale is picked (speed limit, truck, units) |
