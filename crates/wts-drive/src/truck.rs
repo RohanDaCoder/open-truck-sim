@@ -391,7 +391,7 @@ pub struct Truck {
     /// A kickdown waiting for its search: 1 made on the move, 2 made while pulling away from rest.
     kick_pending: u8,
     /// The brake pedal of the last two ticks, newest first: the brakes get the oldest.
-    brake_line: [f32; 2],
+    brake_line: f32,
     brake_now: f32,
     prev_speed: f32,
     accel: f32,
@@ -695,7 +695,7 @@ impl Truck {
             ctl_hold: 0.0,
             kick_armed: false,
             kick_pending: 0,
-            brake_line: [0.0; 2],
+            brake_line: 0.0,
             brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
@@ -1281,10 +1281,10 @@ impl Truck {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
         }
-        // Stock's brakes answer two ticks after the pedal: in `brake_full` its speed first bends on
-        // the third frame after the bridge sets the brake, ours did on the first.
-        self.brake_now = self.brake_line[1];
-        self.brake_line = [input.brake, self.brake_line[0]];
+        // Stock has no brake line (spec brakes-shifts-coupling F3): only the one-frame hand-over, the
+        // pedal read at the start of a step and its torque in the next step's sub-steps.
+        self.brake_now = self.brake_line;
+        self.brake_line = input.brake;
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);

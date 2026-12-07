@@ -1271,6 +1271,30 @@ is two numbers (4.85 m, 1.07 s) fitted with a first-order lag, not a measured cu
 a torque of 6 times the load), so the spec does not explain a flat 0.86 g here. Open question for the next
 stock capture: the per-frame speed of the loaded stop and the cargo mass, not just distance and time.
 
+### 2026-12-07, brake line removed (branch `claude/ots-brakeline`)
+
+Spec: wts-re `brakes-shifts-coupling.md`, "Follow-up 2026-12-07" (F3: stock has no brake-line delay, only the
+one-frame hand-over). `Truck::tick` had a two-tick brake line; it is now one tick (the pedal logged in frame N
+moves the speed in frame N+1). The 0.32 s tire relaxation and the brake torque are unchanged.
+
+Two clocks, same `drive_scripts` commands as above (W900 `--scripts brake_full`; Volvo with the trailer at
+16,721 kg cargo, `--scripts brake_20,brake_16`). "From 1 m/s2" starts at the frame before the first one whose
+deceleration passes 1 m/s2 (spec item 4); `wts-baseline` now reports it as "stopping distance/time from 1 m/s2".
+
+| Measure | Stock | Before (2 ticks) | After (1 tick) |
+|---|---|---|---|
+| W900 60 to 0, from the pedal: distance, time | 107.9 ft, 2.43 s | 108.7 ft, 2.38 s | 106.2 ft, 2.34 s |
+| W900 60 to 0, from 1 m/s2: distance, time | 103.5 ft, 2.38 s | 105.8 ft, 2.35 s | 104.7 ft, 2.32 s |
+| Volvo from 19.82 mph, from the pedal | 15.9 ft, 1.07 s | 15.5 ft, 0.92 s | 15.0 ft, 0.90 s |
+| Volvo from 19.82 mph, from 1 m/s2 | not re-measured | 14.6 ft, 0.89 s | 14.5 ft, 0.89 s |
+| Volvo from 15.70 mph, from the pedal | 11.4 ft, 0.95 s | 10.6 ft, 0.77 s | 10.2 ft, 0.74 s |
+| Volvo from 15.70 mph, from 1 m/s2 | not re-measured | 9.4 ft, 0.72 s | 9.4 ft, 0.70 s |
+
+The stock Volvo stop (15.9 ft, 1.07 s) still needs re-measuring from the 1 m/s2 clock (the hook harness is doing
+it); until then the Volvo rows compare ours on either clock with stock on an unknown clock. W900 from the pedal:
+ours is now 1.6 % under stock's 107.9 ft (was 0.7 % over); the stop starts one frame earlier, worth about 1.4 ft
+at 60 mph.
+
 ## Run it again
 
 ```text
