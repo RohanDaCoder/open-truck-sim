@@ -125,93 +125,178 @@ fn car_allowed(v: &Vehicle, area: &[String]) -> bool {
         })
 }
 
+/// Which rule makes a consist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// `s_train_dp`: the rule's own chain (`depot 5-8` or `depot_short 2-3`).
+    Depot,
+    /// `s_train_crg`: one of the locomotive's `trailer_chains[]`.
+    Cargo,
+}
+
+/// One group of a chain: a trailer type (`train_cargo`) or a unit name, and how many cars.
+struct Group<'a> {
+    name: &'a str,
+    lo: usize,
+    hi: usize,
+}
+
+fn parse_chain(chain: &str) -> Vec<Group<'_>> {
+    chain
+        .split('|')
+        .filter_map(|g| {
+            let mut w = g.split_whitespace();
+            let name = w.next()?;
+            let n = w.next_back().unwrap_or("1");
+            let (lo, hi): (usize, usize) = match n.split_once('-') {
+                Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+                None => (n.parse().ok()?, n.parse().ok()?),
+            };
+            Some(Group { name, lo, hi: hi.max(lo) })
+        })
+        .collect()
+}
+
 impl Placer<'_> {
-    /// Stands one depot consist, its locomotive's front at `s` meters along lane `i`, on the track behind.
-    fn stand_consist(&mut self, lanes: &[RailLane], i: usize, s: f64, area: &[String], key: [f64; 3]) {
+    /// The cars of a chain, front to back: for each group one design drawn at random from those that pass
+    /// their area conditions, then a count in the group's range of that design.
+    fn chain_cars<'v>(&self, chain: &str, pool: &'v [Vehicle], cargo_pool: &'v [Vehicle], area: &[String], key: [f64; 3], salt: u64) -> Option<Vec<&'v Vehicle>> {
+        let mut out = Vec::new();
+        for (gi, g) in parse_chain(chain).iter().enumerate() {
+            let fit: Vec<&Vehicle> = if g.name == "train_cargo" {
+                cargo_pool.iter().filter(|v| !v.tags.last().is_some_and(|n| n.starts_with("train_car.cargo.rack")) && car_allowed(v, area)).collect()
+            } else {
+                pool.iter().chain(cargo_pool).filter(|v| v.tags.last().is_some_and(|n| n == g.name) && car_allowed(v, area)).collect()
+            };
+            if fit.is_empty() {
+                return None;
+            }
+            let s = salt + 100 * gi as u64;
+            let v = fit[(chance(key, s) * fit.len() as f32) as usize % fit.len()];
+            let n = g.lo + ((chance(key, s + 1) * (g.hi - g.lo + 1) as f32) as usize).min(g.hi - g.lo);
+            for _ in 0..n {
+                out.push(v);
+            }
+        }
+        Some(out)
+    }
+
+    /// Stands one consist, its locomotive's front at `s` meters along lane `i`, on the track behind.
+    fn stand_consist(&mut self, lanes: &[RailLane], i: usize, s: f64, area: &[String], key: [f64; 3], rule: Rule) {
         let loco_all = self.reg.vehicles(self.vfs, "train");
         let locos: Vec<&Vehicle> = loco_all.iter().filter(|v| v.tags.iter().any(|t| t == "cargo")).collect();
         let car_all = self.reg.vehicles(self.vfs, "trailer_train");
-        // `depot 5-8` and `depot_short 2-3` of `s_train_dp`: the group that has a car allowed here.
-        let groups: Vec<(&str, usize, usize)> = [("depot", 5, 8), ("depot_short", 2, 3)].into_iter().filter(|(tag, ..)| car_all.iter().any(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))).collect();
-        if locos.is_empty() || groups.is_empty() {
-            return self.count("train: no locomotive or no car allowed here");
+        let cargo_all = self.reg.vehicles(self.vfs, "trailer_train_cargo");
+        if locos.is_empty() {
+            return self.count("train: no locomotive");
         }
-        let (tag, lo, hi) = groups[(chance(key, 11) * groups.len() as f32) as usize % groups.len()];
-        let n = lo + ((chance(key, 12) * (hi - lo + 1) as f32) as usize).min(hi - lo);
-        let cars: Vec<&Vehicle> = car_all.iter().filter(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area)).collect();
         let loco = locos[(chance(key, 13) * locos.len() as f32) as usize % locos.len()];
-        // Units front to back: the locomotive, then each car with its `slave_trailer`.
         let mut units: Vec<&Vehicle> = vec![loco];
-        for k in 0..n {
-            let car = cars[(chance(key, 20 + k as u64) * cars.len() as f32) as usize % cars.len()];
-            units.push(car);
-            if let Some(slave) = car.slave.as_deref().and_then(|name| car_all.iter().find(|v| v.tags.last().is_some_and(|t| t == name))) {
-                units.push(slave);
+        match rule {
+            Rule::Depot => {
+                // `depot 5-8` and `depot_short 2-3`: the group that has a car allowed here.
+                let groups: Vec<(&str, usize, usize)> = [("depot", 5, 8), ("depot_short", 2, 3)].into_iter().filter(|(tag, ..)| car_all.iter().any(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))).collect();
+                if groups.is_empty() {
+                    return self.count("train: no depot car allowed here");
+                }
+                let (tag, lo, hi) = groups[(chance(key, 11) * groups.len() as f32) as usize % groups.len()];
+                let n = lo + ((chance(key, 12) * (hi - lo + 1) as f32) as usize).min(hi - lo);
+                let cars: Vec<&Vehicle> = car_all.iter().filter(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area)).collect();
+                // One car design for the whole group.
+                let car = cars[(chance(key, 20) * cars.len() as f32) as usize % cars.len()];
+                for _ in 0..n {
+                    units.push(car);
+                    if let Some(slave) = car.slave.as_deref().and_then(|name| car_all.iter().find(|v| v.tags.last().is_some_and(|t| t == name))) {
+                        units.push(slave);
+                    }
+                }
+            }
+            Rule::Cargo => {
+                // One of the locomotive's chains, uniformly; the next ones if it cannot be built.
+                let n = loco.chains.len();
+                if n == 0 {
+                    return self.count("train: locomotive has no chain");
+                }
+                let first = (chance(key, 14) * n as f32) as usize % n;
+                let Some(cars) = (0..n).find_map(|k| self.chain_cars(&loco.chains[(first + k) % n], &car_all, &cargo_all, area, key, 200 + 1000 * k as u64)) else {
+                    return self.count("train: no chain could be built");
+                };
+                units.extend(cars);
             }
         }
-        let mut lengths = Vec::new();
-        for v in &units {
+        // Coupler positions (z along the model): the locomotive's tow hook, each car's front and rear hook.
+        let mut hooks = Vec::new();
+        for (k, v) in units.iter().enumerate() {
             if (self.sizes)(&v.chassis).is_none() {
                 return self.count("train: model not in the cooked store, left out");
             }
+            let m = self.reg.model(self.vfs, &v.chassis);
             let Some(e) = self.reg.ends(self.vfs, &v.chassis) else { return self.count("train: model does not read") };
-            lengths.push(e);
+            // Where the data has none (`couplers` empty) the body ends stand in, with the guessed gap.
+            let (f, r) = if k == 0 { (e.0, m.couplers[2].unwrap_or(e.1)) } else { (m.couplers[0].unwrap_or(e.0 - COUPLER_GAP_M as f32 / 2.0), m.couplers[1].unwrap_or(e.1 + COUPLER_GAP_M as f32 / 2.0)) };
+            hooks.push((f, r));
         }
-        let total: f64 = lengths.iter().map(|(f, r)| f64::from(r - f) + COUPLER_GAP_M).sum();
+        // Centers along the track measured back from the head: the locomotive's center is half its body
+        // behind its front; each next center is the previous rear hook plus this car's front hook.
+        let loco_len = f64::from(hooks[0].1 - hooks[0].0);
+        let mut centers = vec![loco_len / 2.0];
+        for k in 1..units.len() {
+            let prev = centers[k - 1] + f64::from(hooks[k - 1].1);
+            centers.push(prev + f64::from(-hooks[k].0));
+        }
+        let total = centers.last().copied().unwrap_or(0.0) + f64::from(hooks.last().map_or(0.0, |h| h.1));
         let track = track_to(lanes, i, s, total);
         if track.length() < total * 0.5 {
             return self.count("train: not enough track behind the head");
         }
         if std::env::var_os("WTS_TRAIN_DEBUG").is_some() {
-            eprintln!("train: lane {i} {} at s {s:.1} head {:?} consist {} track {:.0} m of {total:.0} m", lanes[i].lane_type, lanes[i].at(s).0, units.iter().map(|v| v.tags.last().cloned().unwrap_or_default()).collect::<Vec<_>>().join(" + "), track.length());
+            eprintln!("train track from {:?} to {:?}", track.pts[0], track.pts.last());
+            eprintln!("train: lane {i} {} at s {s:.1} head {:?} {} cars {} track {:.0} m of {total:.0} m: {}", lanes[i].lane_type, lanes[i].at(s).0, match rule { Rule::Depot => "depot", Rule::Cargo => "cargo" }, units.len() - 1, track.length(), units.iter().map(|v| v.tags.last().cloned().unwrap_or_default()).collect::<Vec<_>>().join(" + "));
         }
-        let mut back = 0.0;
-        for (v, (front, rear)) in units.iter().zip(&lengths) {
-            let len = f64::from(rear - front);
-            // The unit's body spans [back, back + len] behind the head; its model origin is at 0 in z.
-            let (head, tail) = (track.back_from_end(back), track.back_from_end(back + len));
-            back += len + COUPLER_GAP_M;
+        for (k, v) in units.iter().enumerate() {
+            let (f, r) = hooks[k];
+            let (head, tail) = (track.back_from_end(centers[k] + f64::from(f)), track.back_from_end(centers[k] + f64::from(r)));
             let dir = (head - tail).normalize_or_zero();
             if dir == DVec3::ZERO {
                 continue;
             }
+            let center = (head + tail) * 0.5;
             let zax = (-dir).as_vec3();
             let xax = Vec3::Y.cross(zax).normalize_or_zero();
             let yax = zax.cross(xax);
             let rot = Mat3::from_cols(xax, yax, zax);
-            // The model's front is at `front` (negative z), so the origin sits `-front` behind the head end.
-            let origin = head + dir * f64::from(*front);
             let m = self.reg.model(self.vfs, &v.chassis);
-            self.vehicle(v, &m, origin, rot, Vec::new());
+            self.vehicle(v, &m, center, rot, Vec::new());
         }
         self.count("train placed");
     }
 
     /// Trains of one sector: the forced one (`WTS_FORCE_TRAIN`), and depot trains in company areas.
     pub(super) fn trains(&mut self, map: &Loaded, holds: &dyn Fn([f64; 3]) -> bool) {
-        let forced: Option<(f64, f64)> = std::env::var("WTS_FORCE_TRAIN").ok().and_then(|v| {
-            let mut it = v.split(',').filter_map(|p| p.trim().parse::<f64>().ok());
-            Some((it.next()?, it.next()?))
+        // `x,z` or `x,z,depot`: the default is a cargo consist from the locomotive's chains.
+        let forced: Option<(f64, f64, Rule)> = std::env::var("WTS_FORCE_TRAIN").ok().and_then(|v| {
+            let mut it = v.split(',');
+            let (x, z) = (it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?);
+            Some((x, z, if it.next().is_some_and(|r| r.trim() == "depot") { Rule::Depot } else { Rule::Cargo }))
         });
-        let wants_all = std::env::var_os("WTS_NO_TRAINS").is_none();
-        if !wants_all || (forced.is_none() && self.zones.iter().all(|z| !z.tags.iter().any(|t| t == "company"))) {
+        if std::env::var_os("WTS_NO_TRAINS").is_some() || (forced.is_none() && self.zones.iter().all(|z| !z.tags.iter().any(|t| t == "company"))) {
             return;
         }
         let lanes: Vec<RailLane> = rail_lanes(self.defs, map).into_iter().filter(|l| l.kind == Kind::Cargo).collect();
         if lanes.is_empty() {
             return;
         }
-        if let Some((x, z)) = forced
+        if let Some((x, z, rule)) = forced
             && let Some((i, s, d)) = nearest(&lanes, x, z)
             && d < 30.0
         {
             let at = lanes[i].at(s).0;
             if holds(at.to_array()) {
                 let area = super::zone_tags(&self.zones, at.x, at.z);
-                self.stand_consist(&lanes, i, s, &area, at.to_array());
+                self.stand_consist(&lanes, i, s, &area, at.to_array(), rule);
             }
         }
-        // One consist per company area at most, rolled once at the area's first node.
+        // One depot consist per company area at most, rolled once at the area's center.
         let areas: Vec<usize> = (0..self.zones.len()).filter(|k| self.zones[*k].tags.iter().any(|t| t == "company")).collect();
         for k in areas {
             let (poly, range) = (self.zones[k].poly.clone(), self.zones[k].range);
@@ -219,14 +304,15 @@ impl Placer<'_> {
             if !holds(center) || chance(center, 30) >= DEPOT_FREQUENCY {
                 continue;
             }
-            let inside: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.points.first().is_some_and(|p| !super::zone_tags(std::slice::from_ref(&super::Zone { poly: poly.clone(), range, tags: vec!["x".into()] }), p.x, p.z).is_empty())).map(|(i, _)| i).collect();
+            let one = [super::Zone { poly, range, tags: vec!["x".into()] }];
+            let inside: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.points.first().is_some_and(|p| !super::zone_tags(&one, p.x, p.z).is_empty())).map(|(i, _)| i).collect();
             if inside.is_empty() {
                 continue;
             }
             let i = inside[(chance(center, 31) * inside.len() as f32) as usize % inside.len()];
             let s = lanes[i].length * f64::from(0.5 + 0.5 * chance(center, 32));
             let area = super::zone_tags(&self.zones, center[0], center[2]);
-            self.stand_consist(&lanes, i, s, &area, center);
+            self.stand_consist(&lanes, i, s, &area, center, Rule::Depot);
         }
     }
 }

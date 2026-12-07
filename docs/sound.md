@@ -49,11 +49,70 @@ What the game thread gives the sound each frame (`play.rs`, sound hook 4): rpm, 
 brake, parking brake, cab or outside. It does not give: engine on or off, engine brake, turbo, air pressure, surface,
 indicators, horn, wipers, rain, reverse, coupling. Indicators and horn come from keys the sound session reads itself.
 
-## Step 2: stock recording (not started)
+## Step 2: stock recording and comparison (worker sound3, 2026-12-07)
 
-`rw-runner` has no audio capture. It starts the game muted three ways (`s_init_master_mute`, master volume 0, and the
-Windows mute for the process), by owner rule of 2026-12-04, so there is nothing to record. Until that is settled the
-only stock reference is what `docs/sound-levels.md` used: the bank events rendered by our own reader.
+How it was recorded: Roadwright's `rw-capture` branch (process loopback to a silent virtual output, speakers stay at 0)
+merged with `ots-control` in a private branch (`sound3-capture`, `A:/dev/roadwright`, not landed), a fresh home under
+`run/`, ATS 1.62 at the owner's autosave (a Western Star 49X with a flatbed of tires in a Nevada yard, NOT the W900 that
+`ots` plays), whole-run capture (`RW_CAPTURE_AUDIO`), controls by name through `rw-run game press/hold`, press times in
+unix ms, capture start in `<wav>.start`. Ours: `ots play --job 9 --hidden --mute --vsync --sound-wav` with `OTS_KEYS` on the
+same timeline. Compared with `wav_events` (levels, onset, dominant Hz, four bands), `wav_timeline`, `bank_levels`
+(`crates/wts-audio/examples/`).
+
+What the captures gave and did not give:
+
+- Engine idle in the cab (cam 1), stock and ours agree on loudness and disagree on spectrum (table below).
+- Engine off and starter: stock plays a 3 s run-down and a 4.5 s start in the cab; ours matches the length (see table).
+- Horn, air horn, wipers, indicators, parking brake, couple: NOT captured. With the engine running they are hidden under
+  the idle (rms rise 0 to 0.3 dB in the windows), and with the engine off the SDK `horn` and `airhorn` presses and the
+  window keys `h` and `n` gave only a 100 ms click (peak -2.4 dBFS), not a horn. In one run the capture stopped
+  delivering frames after the `n` key (nothing recorded for the last 65 s). So those rows are bank-data levels only.
+- Clock: the capture runs about 1.5 s ahead of the press log (the engine stop edge, assumed instant). Stock onsets are
+  good to about 0.3 s after that shift; the table gives onsets from the engine edges only.
+
+| Sound | Stock (capture, cab) | Ours before | Ours now | Bank data (event render) |
+|---|---|---|---|---|
+| Engine idle, cab: rms dBFS | -25.4 | -25.6 | -25.6 (unchanged) | n/a |
+| Engine idle, cab: peak dBFS | -13.3 | -22.3 | unchanged | |
+| Engine idle, cab: dominant Hz | 122 (64 also present) | 64 | unchanged | |
+| Engine idle, cab: bands <120 / 120-500 / 500-2k / >2k Hz, dB | -30 / -32 / -36 / -36 | -26 / -39 / -50 / -60 | unchanged | `--sound events`: -36 / -45 / -49 / -52 |
+| Engine stop: level falls to silence | about 3 s (-29 to -97 dB) | about 3.5 s | same | |
+| Engine start, cab: rms over the first 4 s, peak | -39 dB, -27 dB | -- | start sample peak -22.1 dBFS now (computed: bank -10.1 outside, x0.25) | -10.1 dBFS outside |
+| Horn, outside / cab peak dBFS | not captured | -17.0 cab, outside about -11 | -5.3 / -17.3 | -5.3 |
+| Air horn, outside / cab peak | not captured | -14.7 cab | -0.7 / -12.8 | -0.2 |
+| Turn signal tick, cab peak | not captured | -15.1 | -11.9 | -12.0 |
+| Parking brake, cab peak | not captured | -12.1 | -9.0 | -9.0 |
+| Trailer couple, cab peak | not captured | -22.2 | -19.1 | -6.9 outside, -18.9 cab |
+| Horn onset | not captured | 10 ms | 10 ms | event starts at 0 ms |
+
+"Ours before" is the 12-06 build (every one-shot normalized to 0.5 peak times a guessed factor).
+
+### Levels from the bank data (what changed)
+
+Each one-shot is now normalized to the peak the game's own event renders to (`bank_levels`: the event's volume and sample
+choice, our mixer), and outside-bus sounds are 0.25 in the cab (`interior_sound_volume`, which the idle-in-cab match above
+supports: stock -25.4 against ours -25.6 with that factor). Cabin-bus events (`interior/...`: wipers, turn signal,
+parking brake) stay at 1.0 in the cab. Constants and their sources: `peak` in `truck_synth.rs`. Checked: scripted run,
+ours reads within 0.5 dB of the bank render for horn, air horn, tick, parking brake and couple (`wav_events`).
+
+Assumptions the data does not settle: which bus each event is on (outside versus cabin, guessed from the path:
+`interior/` is cabin), and the distance roll-off (events carry min..max distances, e.g. hook_attach 4..100 m; ours plays
+them at the source level with no distance). The wipers, tick and parking brake outside-the-cab factors (0.08, 0.05,
+0.3) are still ours.
+
+### RE questions (need a stock rule that the data does not give)
+
+1. What gates the stock horn and air horn (engine on, air pressure, ignition)? The SDK `horn` press played no horn with the engine off.
+2. Which bus does each event route to (`IBSB` input bus GUIDs are read but not mapped to bus names), and how does the game apply `cabin_out` to outside events in the cab?
+3. 3D: where are the sources (hook, horn, exhaust, wipers) relative to the listener, and which roll-off curve applies between min and max distance?
+4. `air_gear` and `air_gear_2` render silent in our reader: which parameter or timeline rule plays them (gear change type, range shift)?
+5. Air brake: how does stock choose between `air_brake`, `_2`, `_3` and set the level (pedal travel, air pressure)?
+6. Reverse beeper: the `reverse` event renders 0.4 s audible and -20 dBFS; what is the cadence and level the game sets (it loops the sample)?
+7. Engine layers: stock idle in the cab has 20 to 24 dB more content above 500 Hz than our synth, and `--sound events` is 9 dB quiet overall. Which layers (exhaust, turbo, interior rattle, ambience) fill that, and with which parameters at idle?
+8. Stalk clicks (`stick_blinker`, `stick_wipers`) and the lights switch: which actions trigger them?
+
+Runner notes (Roadwright, not landed): process-loopback capture delivers no frames while the game is silent, so a long
+silence shortens the file; use the press log and the engine edges to line it up.
 
 ## Added on 2026-12-06
 

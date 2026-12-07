@@ -42,6 +42,9 @@ pub struct Shading {
     pub kind: u32,
     /// Second and third layer (which slots depends on the kind, see [`effect_kind`]).
     pub layers: [Option<Arc<CookedTexture>>; 2],
+    /// The normal map (`tsnmap` family, `texture_nmap`) and its UV set (0, or 1 for `tsnmapuv`).
+    pub nmap: Option<Arc<CookedTexture>>,
+    pub nmap_uv: u32,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -107,6 +110,9 @@ pub struct MaterialInfo {
     pub kind: u32,
     /// The second and third texture layer (`.tobj` paths) of the kind.
     pub layers: [Option<String>; 2],
+    /// The normal map (`.tobj` path) of a `tsnmap`-family effect, and its UV set. `WTS_NMAP=0`: none.
+    pub nmap: Option<String>,
+    pub nmap_uv: u32,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -117,7 +123,7 @@ pub struct MaterialInfo {
 impl MaterialInfo {
     /// What a material that will not load becomes.
     pub fn hidden() -> Self {
-        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], nmap: None, nmap_uv: 0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 
     /// The kind to draw with once the layers were loaded: a layered effect
@@ -132,6 +138,12 @@ impl MaterialInfo {
         let needs_layer = !effect_slots(kind)[0].is_empty();
         if needs_layer && !second_layer_loaded && kind != FX_LEAVES { FX_DIF } else { kind }
     }
+}
+
+/// `WTS_NMAP=0` turns normal maps off (truck and world).
+pub fn nmap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_NMAP").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The texture slots of a kind's second and third layer.
@@ -227,6 +239,9 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,
         kind,
         layers: slots.map(|s| if s.is_empty() { None } else { m.texture(s).map(str::to_string) }),
+        // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md); `tsnmapuv` reads UV set 1.
+        nmap: if nmap_on() && ["tsnmap", "tsnmapuv", "tsnmapcalc"].iter().any(|f| m.effect.split('.').any(|p| p == *f)) { m.texture("texture_nmap").map(str::to_string) } else { None },
+        nmap_uv: u32::from(m.effect.split('.').any(|p| p == "tsnmapuv")),
         add_ambient: one("add_ambient", 0.0),
         specular,
         shininess: if kind == FX_MSDF { range } else { one("shininess", 1.0) },
@@ -245,12 +260,13 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
         let texture = i.texture.as_deref().and_then(|t| cache.texture(vfs, t));
         let layers = [0, 1].map(|l| i.layers[l].as_deref().and_then(|t| cache.texture(vfs, t)));
         let kind = i.settled_kind(layers[0].is_some());
+        let nmap = i.nmap.as_deref().and_then(|t| cache.texture(vfs, t));
         if std::env::var_os("WTS_MATDUMP").is_some() {
             let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
             eprintln!("mat {p} | tint {:?} | tex {:?} {t}", i.tint, i.texture);
             eprintln!("    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}", layers.iter().map(Option::is_some).collect::<Vec<_>>(), i.add_ambient, i.specular, i.shininess);
         }
-        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
+        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, nmap, nmap_uv: i.nmap_uv, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
     })
 }
 
@@ -331,12 +347,13 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             f.missing_textures += 1;
         }
         let s = &m.shading;
+        let nmap = s.nmap.as_ref().map(&mut id).unwrap_or(NO_TEXTURE);
         f.materials.push(Material {
             m: [tex.unwrap_or(NO_TEXTURE), m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
-            n: [NO_TEXTURE, 0, 0, 0],
+            n: [nmap, if nmap == NO_TEXTURE { 0 } else { s.nmap_uv }, 0, 0],
         });
     }
     // Meshes, one after another.
