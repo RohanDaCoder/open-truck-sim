@@ -87,9 +87,9 @@ impl Hook {
     }
 }
 
-/// The stock fuel run of the behavior spec `rules.md` 1.9, repeated in our drive on level ground:
-/// same truck, trailer, load and pedal script (idle to 5.4 s as its table has it, 45 s full, then half),
-/// no steering. It prints both sides; it asserts nothing while our drive and stock's differ.
+/// The stock fuel run of the behavior spec `rules.md` 1.9 (run 2), repeated in our drive on level ground:
+/// same truck, trailer, load and pedal script (5 s idle, then full throttle), no steering.
+/// It prints both sides and asserts nothing.
 /// Needs the install: `cargo test --release -p wts-app stock_fuel_run -- --ignored --nocapture`.
 #[cfg(test)]
 mod stock_fuel {
@@ -128,27 +128,29 @@ mod stock_fuel {
         let mut fuel = Fuel::new(defs, 1.0);
         let dt = 1.0 / TICK_HZ as f32;
         let (full, start) = (908.5, state.position[0]);
+        // Seconds after full throttle, as the spec's run 2 counts them.
+        let tick = |t: f32| ((5.0 + t) * TICK_HZ as f32).round() as u32;
         let mut marks = Vec::new();
-        for step in 0..80 * TICK_HZ {
-            let t = step as f32 * dt;
-            let throttle = if t < 5.4 { 0.0 } else if t < 50.4 { 1.0 } else { 0.5 };
-            let c = wts_input::Controls { throttle, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
+        let mut gear = 0;
+        for step in 0..(45 * TICK_HZ) as u32 {
+            let t = step as f32 * dt - 5.0;
+            let c = wts_input::Controls { throttle: if t < 0.0 { 0.0 } else { 1.0 }, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
             state = truck.tick(c, &view);
-            let input = RulesInput { dt, time_scale: time_scale(state.speed, false, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: truck.gross_engine_torque(), engine_running: truck.engine_running(), ..Default::default() };
+            let torque = truck.gross_engine_torque();
+            let input = RulesInput { dt, time_scale: time_scale(state.speed, false, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
             fuel.step(&input, &mut Vec::new());
-            if step % (5 * TICK_HZ) == 0 {
-                println!("t {t:5.1}  gear {:2}  rpm {:5.0}  torque {:5.0}  {:5.1} mph  {:6.1} m  {:.3} l", state.gear, state.rpm, input.gross_torque_nm, state.speed * 2.23694, state.position[0] - start, full - fuel.liters());
+            if state.gear != gear {
+                println!("t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l", state.gear, state.speed, state.rpm, full - fuel.liters());
+                gear = state.gear;
             }
-            for at in [5.4f32, 5.7, 37.4] {
-                if step as u32 == (at * TICK_HZ as f32).round() as u32 {
-                    marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start));
-                }
+            if step == tick(0.0) || step == tick(0.7) || step == tick(32.4) {
+                marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start, state.speed));
             }
         }
-        let (a, b) = (marks[1], marks[2]);
+        let (idle, a, b) = (marks[0], marks[1], marks[2]);
         let liters = b.0 - a.0;
-        println!("idle 0 to 5.4 s: {:.4} l (stock 0.010)", marks[0].0);
-        println!("5.7 to 37.4 s: {liters:.3} l (stock 4.075, {:+.1} %), {:.3} game km (stock 3.876), {:.1} model m (stock 204)", (liters / 4.075 - 1.0) * 100.0, b.1 - a.1, b.2 - a.2);
+        println!("idle, 5 s: {:.4} l (stock about 0.010)", idle.0);
+        println!("0.7 to 32.4 s: {liters:.3} l (stock 5.912, {:+.1} %), {:.1} model m (stock 373.7), {:.2} m/s at 32.4 s (stock 19.25), {:.3} game km (stock 6.07)", (liters / 5.912 - 1.0) * 100.0, b.2 - a.2, b.3, b.1 - a.1);
         Ok(())
     }
 }
