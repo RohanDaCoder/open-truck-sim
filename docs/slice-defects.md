@@ -461,3 +461,23 @@ This replaces the "camera reference" paragraph and the "renderer hook needed" se
   Byte 0 drops the point before any draw; else model `min((byte+1)>>5, count-1)` from the set's models listed once each (occurrence weights unused), then scale and rotation draws.
   The Barstow sets (76, ut_8) have no map, so only Oregon and Washington grounds change. Unit tests cover the row-midpoint split, the three flag cases and the map read.
 - Open: whether stock also fades or switches by camera distance inside the hi batches (RE: not recovered).
+
+## Census on the sky-pinned stills hm-1207s (2026-12-07, main `8052ee1`)
+
+Stock: `<id>.hms.png` (13:00, weather 0, sky entry 0 read back; `hms-sky.json`). Ours: `ots parity --spots hm.spots.json`, default camera, `WTS_REFLECTION_QUALITY=1`, sky 0, the file mask only (no sky band masked now). Run dirs `A:/dev/wts-parity/slice/hmz` (54 chase) and `cabz.out` (10 cab, ours from `cab3s`).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207 stills (random sky), sky band masked | 13.5 | 4 | 6 | +8.5 |
+| **hm-1207s (sky pinned), nothing extra masked** | **9.6** | 3 | 5 | +2.7 |
+| cab pairs, 10 poses | 12.3 | 8 | 8 | |
+
+The weather rows are gone: the old top five (b25 34.3, b38, b34, b18, b30) now sit at 8.8 to 12 like the rest. The mean fell by 3.9 and dL from +8.5 to +2.7, so most of the old brightness gap was the stills' sky.
+
+New top of the list (dE, dL, stops, edges extra): `b12` 21.3 +18.2 +1.18 11%; `b05` 15.1 +12.5 +0.80 10%; then `b28` 12.3, `b31` 12.0, `b16` 11.8 (all about +3 to +5 dL, nothing alone). Cab: `b20` 17.9 (+12.8, +1.16 stops), `b43` 15.9 (+11.6, +0.99), `b12` 15.3; the other seven 9.3 to 12.3 at +0.0 to +0.37 stops.
+- `b12` chase: stock's sand and road are visibly darker and bluer than ours at the same sky (ours pale tan, stock dusky), the strongest brightness gap left; the same pose is bright in the cab view. Looks like ground/light under this sun position at b12, b05, b20 and b43 (all four are +0.8 to +1.2 stops, the rest +0.1 to +0.3). Owner: renderer (light/exposure at those poses) or ground colour; not isolated here.
+- `b05` chase: a pale diagonal stripe across the right shoulder in ours (not in stock) next to the lane; in line with row 18.
+- Pale blue-lilac chassis between the truck wheels at every chase pose (row 19), still.
+- b05: stock has a row of trees on the far left horizon that ours lacks (row 14 area, positions are the placeholder lattice).
+
+Row 16 (hedges) closed: the stock reading is `medium`, `hedge_buxus1`, about 1.7 m (1.66 to 1.96 m); ours places `medium` parts, 1.56 to 1.71 m high, so the part choice matches and the hedge height is within the measurement.
