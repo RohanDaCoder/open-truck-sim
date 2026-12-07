@@ -400,9 +400,14 @@ pub fn bend_f32(c: &GpuCurve, k: u32, v: [f32; 3], n: [f32; 3]) -> (Vec3, Vec3) 
     let fwd = dv.try_normalize().unwrap_or(Vec3::NEG_Z);
     let mut up = right.cross(fwd).try_normalize().unwrap_or(Vec3::Y);
     let mut right = right;
+    // Roads and templates keep their heights on the unrolled up (spec road-node-roll 3.3); curve items use the rolled one.
+    let up0 = up;
     if c.roll != [0.0; 2] {
-        let (s, co) = (c.roll[0] + (c.roll[1] - c.roll[0]) * t).sin_cos();
-        (right, up) = (right * co - up * s, up * co + right * s);
+        let (s, co) = (c.roll[0] + (c.roll[1] - c.roll[0]) * (t * t * (3.0 - 2.0 * t))).sin_cos();
+        (right, up) = (right * co + up * s, up * co - right * s);
+    }
+    if c.kind != KIND_CURVE {
+        up = up0;
     }
     (p + right * x + up * y, right * nx + up * n[1] - fwd * nz)
 }

@@ -546,10 +546,12 @@ void bend_vertex(uint mesh, uint e, vec3 v, vec3 n, out vec3 pos, out vec3 nrm) 
     float ul = length(up);
     up = ul > 1e-12 ? up / ul : vec3(0.0, 1.0, 0.0);
     if (B.c1.x != 0.0 || B.c2.x != 0.0) {
-        float rl = mix(B.c1.x, B.c2.x, t);
+        // Roll eased by 3t^2 - 2t^3, positive = right side up (spec road-node-roll 3.2). Roads and templates
+        // keep their heights on the unrolled up; curve items use the rolled one.
+        float rl = mix(B.c1.x, B.c2.x, t * t * (3.0 - 2.0 * t));
         float sr = sin(rl), cr = cos(rl);
-        vec3 r2 = right * cr - up * sr;
-        up = up * cr + right * sr;
+        vec3 r2 = right * cr + up * sr;
+        if (A.c0.w == 0.0) up = up * cr - right * sr;
         right = r2;
     }
     pos = p + right * x + up * y;
