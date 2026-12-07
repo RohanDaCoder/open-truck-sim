@@ -272,7 +272,9 @@ impl SectorCollision {
         let started = Instant::now();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| is_ground_model(m)).collect();
         // Draws sorted by mesh so each model is decoded once.
-        let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true)).collect();
+        // Decor (bridge bottoms, tunnel tubes and panorama walls without a collision file) is no ground either.
+        let decor = |mesh: u32| pkg.generated_index(mesh).is_some_and(|i| pkg.mesh_classes.get(i) == Some(&wts_world::MeshClass::Decor));
+        let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true) && !decor(d.mesh)).collect();
         draws.sort_by_key(|d| (d.mesh, d.submesh, d.instance));
         // One group per mesh.
         let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
