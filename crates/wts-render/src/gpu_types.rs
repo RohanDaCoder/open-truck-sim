@@ -140,6 +140,8 @@ pub struct Frame {
     pub sky_amb: [f32; 4],
     /// Lamp states of the moving object, 0 to 1: parking lights, low beam, brake, reverse.
     pub lamps: [f32; 4],
+    /// Signal lamps of the moving object, 0 to 1: left arrow lit, right arrow lit, high beam.
+    pub signals: [f32; 4],
     /// object draw distance, vegetation draw distance, smallest radius drawn (px), vegetation LOD scale
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
@@ -261,7 +263,7 @@ mod tests {
         assert_eq!(size_of::<Material>(), 64);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32);
     }
 
     #[test]

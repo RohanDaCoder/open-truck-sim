@@ -1734,6 +1734,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);

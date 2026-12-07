@@ -72,6 +72,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
     vec4 lamps;         // the moving object's lamps, 0..1: x parking lights, y low beam, z brake, w reverse
+    vec4 signals;       // the moving object's signal lamps, 0..1: x left arrow lit, y right arrow lit, z high beam
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants
