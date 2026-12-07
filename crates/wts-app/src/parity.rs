@@ -45,7 +45,7 @@ use crate::{Common, World, take};
 /// The region names of the table, in order.
 const REGIONS: [&str; 5] = ["sky", "road", "terrain", "vegetation", "buildings"];
 /// Colour blocks are this many pixels square; edge cells this many.
-const BLOCK: u32 = 8;
+pub(crate) const BLOCK: u32 = 8;
 const CELL: u32 = 4;
 /// An edge is matched by one within this many cells.
 const NEAR: i32 = 2;
@@ -94,9 +94,10 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool) -> Result<Vec<u8>> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
+    let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
     let climate = wts_render::daylight::Climate::load(&world.vfs, "default");
     let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
@@ -138,7 +139,9 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     }
     let (level, exposure) = r.metered();
     println!("  meter: level {level:.3}, exposure {exposure:.4}");
-    r.read_rgba()
+    let rgba = r.read_rgba()?;
+    let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
+    Ok((rgba, ids))
 }
 
 // ---------------------------------------------------------------- scores
@@ -415,6 +418,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let score_only = flag(&mut args, "--score-only");
     let ours_only = flag(&mut args, "--ours-only") || score_only;
     let rain = take(&mut args, "--weather").as_deref() == Some("rain");
+    let want_ids = flag(&mut args, "--ids");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
@@ -452,6 +456,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             eprintln!("wts-baseline shots: {status}; scoring the spots that have a picture");
         }
     }
+    let ids_doc = take(&mut args, "--ids-doc");
     ensure!(args.is_empty(), "unknown arguments {args:?}");
 
     let world = if score_only { None } else { Some(World::open(c)?) };
@@ -465,11 +470,13 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         let kind = spot["kind"].as_str().unwrap_or("").to_string();
         let path = |ext: &str| out.join(format!("{id}.{ext}"));
         let one = || -> Result<Score> {
+            let mut id_pic = None;
             let pose: Value = serde_json::from_str(&std::fs::read_to_string(path("game.json")).with_context(|| format!("{} (run without --ours-only first)", path("game.json").display()))?)?;
             let cam = camera(&file, spot, &pose)?;
             if let Some(world) = &world {
                 let t = Instant::now();
-                let rgba = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain)?;
+                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids)?;
+                id_pic = ids;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
             }
@@ -480,6 +487,9 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let regions: Vec<(String, Vec<Box4>)> = REGIONS.iter().map(|r| Ok((r.to_string(), boxes(&spot["regions"][r])?))).collect::<Result<_>>()?;
             let s = score(&game, &ours, &mask, &regions)?;
             side(&game, &ours, &mask, &path("side.png"))?;
+            if let (Some(ids), Some(world)) = (&id_pic, &world) {
+                crate::parity_ids::attribute(&id, &game, &ours, &mask, ids, &world.vfs, &out)?;
+            }
             std::fs::write(path("score.json"), serde_json::to_string_pretty(&score_json(&id, &cam, &s))?)?;
             Ok(s)
         };
@@ -521,6 +531,10 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         std::fs::write(out.join("scores.tsv"), &tsv)?;
     }
     print!("{md}");
+    if want_ids {
+        let doc = ids_doc.unwrap_or_else(|| "docs/parity-attribution.md".into());
+        crate::parity_ids::write_doc(Path::new(&doc), &out)?;
+    }
     if rows.iter().any(|r| r.2.is_none()) {
         bail!("some spots have no score");
     }

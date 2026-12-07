@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn glslc() -> PathBuf {
-    if let Some(p) = std::env::var_os("GLSLC") {
-        return p.into();
+    // A GLSLC naming a missing file (the dev-PC default in .cargo/config.toml, on another PC) falls through.
+    if let Some(p) = std::env::var_os("GLSLC").map(PathBuf::from).filter(|p| p.is_file()) {
+        return p;
     }
     if let Some(sdk) = std::env::var_os("VULKAN_SDK") {
         let exe = if cfg!(windows) { "glslc.exe" } else { "glslc" };
