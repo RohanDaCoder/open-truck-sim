@@ -163,9 +163,13 @@ Before calling any render or screenshot good:
   wrong-yard routing in `wts-freight/src/offers.rs`). The coordinator publishes once every two or three landed batches.
 - Workers land their own branch (owner 2026-12-06: five times the pace; landings used to wait for the coordinator).
   When your task is done: merge main, then run `just land-self "<one line: what this adds>"` from your worktree.
-  It refuses unless main is merged, `cargo check` is clean and the drive check prints PLAY PASS with nothing
-  missing; it lands on main under a lock and refreshes the owner's desktop build. If it says main moved, merge
-  main and run it again. Then write the done note and message the coordinator with the main hash, and start your
+  Gate since 2026-12-06 (owner: land five times more often): main merged, `cargo check` clean, and the no-window job
+  simulation delivers job 45 seed 34 (seconds, no GPU). It lands on main under a lock, merges main itself if main
+  moved, and refreshes the owner's desktop build. The window drive check no longer gates a landing: the first
+  lander after 30 minutes runs it on main as part of `just land-self` (`run/main-watch.log`). If it prints MAIN
+  WATCH FAILED, your landing stays; message the coordinator at once, who finds the landing that broke it and
+  reverts or fixes it. Run `just drive-check` yourself before landing only when your change touches drawing,
+  streaming or the frame loop. Then write the done note and message the coordinator with the main hash, and start your
   next task from main. Land small and often: every working step that passes the gate may land, not only the end
   of a task. A conflict you cannot resolve in your own files goes to the coordinator, who says whose version stays.
   The coordinator reads what landed (pictures, the diff of shared files), reverts a landing that makes a slice

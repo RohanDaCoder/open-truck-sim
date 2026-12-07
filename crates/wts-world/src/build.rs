@@ -573,8 +573,8 @@ pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
     layer_streams(vfs, mat) != 0
 }
 
-/// What a material reads besides UV set 0: 0 nothing, 1 the vertex colour and UV set 1
-/// (every layered effect), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
+/// What a material reads besides UV set 0 and the vertex colour: 0 nothing, 1 UV set 1
+/// (every layered effect, and `billboard`), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
 /// renderer's `draw.frag` reads set 2 nowhere else).
 pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u8>>> = std::sync::OnceLock::new();
@@ -586,7 +586,8 @@ pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
     let v = wts_formats::material::Material::load(vfs, path).map_or(0, |m| {
         let e = m.effect.as_str();
         let layered = !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k));
-        u8::from(layered) + u8::from(layered && e.contains(".iamod."))
+        // `eut2.billboard` quads have no width in the file; the shader widens them from UV set 1.
+        u8::from(layered || e.contains(".billboard")) + u8::from(layered && e.contains(".iamod."))
     });
     memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
     v
