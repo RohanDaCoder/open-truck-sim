@@ -595,3 +595,7 @@ where along the area it starts were not compared with the game.
 Rear plate: the chassis locator whose hookup is `license.plate_rear` gets the truck's plate quad with
 a picture of the state's `trailer` plate type (`plates::texture_kind`; California: "California Perm
 Trailer" background, template `3210000`).
+
+### Yard drive, third pass (2026-12-07)
+
+With load points on and the trailer ahead of the load node, the scripted run drives the whole way: road, yard way, a straightening pull-ahead along the trailer's axis (until under 5 degrees and 0.5 m off, or 16 m), backing, coupling at 0.14 m. No placement is used (`NOT DRIVEN` no longer prints on job 9, seed 1). The run then fails in the Leave leg, which is the yards worker's: "the way out lies behind the truck; no clear turn round found, straight at it" and the truck drives off the yard edge (y 26.9 to 24.8, up.y 0.09) at -95869, 13111.
