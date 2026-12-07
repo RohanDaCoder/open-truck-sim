@@ -82,6 +82,9 @@ pub struct Backing {
     right_turn: Option<bool>,
     /// The line the rig straightens on before backing: metres to the right of the axis.
     lane: f64,
+    /// A gap the rig backs through beside the axis: (metres to the right, how far out the nearest
+    /// thing beside the axis stands).
+    gate: Option<(f64, f64)>,
     since: f64,
     travelled: f64,
     stalled_s: f64,
@@ -124,7 +127,7 @@ fn wrap(a: f64) -> f64 {
 impl Backing {
     /// `origin` is the node, `axis` the way it faces (out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], p: Params) -> Backing {
-        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, pull_ups: 0, log: None }
+        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, gate: None, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, pull_ups: 0, log: None }
     }
 
     fn v_axis(&self) -> [f64; 2] {
@@ -158,6 +161,19 @@ impl Backing {
     /// Straighten the rig on a line `v` metres to the right of the axis (the axis itself is not free far enough out).
     pub fn set_lane(&mut self, v: f64) {
         self.lane = v;
+    }
+
+    /// Back on a line `v` metres to the right of the axis until the truck is past the nearest thing
+    /// beside the axis, `u_near` metres out, then onto the axis: the axis passes too close to
+    /// something for the truck, the line beside it does not.
+    pub fn set_gate(&mut self, v: f64, u_near: f64) {
+        self.gate = Some((v, u_near));
+    }
+
+    /// The line the tail is backed onto with the truck `u_truck` out: the gate's line until the truck
+    /// is 5 m past the nearest thing, then over 8 m onto the axis.
+    fn v_ref(&self, u_truck: f64) -> f64 {
+        self.gate.map_or(0.0, |(v, u_near)| v * ((u_truck - (u_near - 13.0)) / 8.0).clamp(0.0, 1.0))
     }
 
     pub fn set_turn(&mut self, right: bool) {
@@ -276,7 +292,8 @@ impl Backing {
                 // Along the axis, drifting towards it.
                 let (u_truck, v_truck) = self.uv(i.truck);
                 let aim_u = u_truck + 12.0;
-                let aim_v = self.lane + (v_truck - self.lane) * 0.2;
+                let lane = if self.lane == 0.0 { self.v_ref(u_truck) } else { self.lane };
+                let aim_v = lane + (v_truck - lane) * 0.2;
                 let v = self.v_axis();
                 let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
                 let steer = self.pursue(i, target);
@@ -323,7 +340,8 @@ impl Backing {
                     return self.step(i);
                 }
                 let look = (u_tail * 0.6 + 4.0).clamp(6.0, 22.0);
-                let psi_want = v_tail.atan2(look).clamp(-PSI_MAX, PSI_MAX);
+                let v_ref = self.v_ref(self.uv(i.truck).0);
+                let psi_want = (v_tail - v_ref).atan2(look).clamp(-PSI_MAX, PSI_MAX);
                 let phi_want = (-2.0 * (psi_want - nose)).clamp(-PHI_MAX, PHI_MAX);
                 let delta = (1.6 * (phi - phi_want)).clamp(-self.p.max_steer, self.p.max_steer);
                 let target = if u_tail < 6.0 { BACK_SLOW } else { BACK_FAST };
