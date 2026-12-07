@@ -350,6 +350,8 @@ pub struct Truck {
     /// Pulling away from rest: set when the gearbox leaves neutral at a standstill, cleared when
     /// the clutch has closed.
     launching: bool,
+    /// Seconds the pull-away has sat with the engine under 0.8 x idle and the truck not moving forward.
+    bogged: f32,
     /// Clutch output-side speed and its filtered copy (3.7).
     w_c: f32,
     w_cf: f32,
@@ -657,6 +659,7 @@ impl Truck {
             limiter_cut: false,
             stalled: false,
             launching: false,
+            bogged: 0.0,
             w_c: 0.0,
             w_cf: 0.0,
             drive_torque: 0.0,
@@ -831,6 +834,7 @@ impl Truck {
         self.wait = 0.0;
         self.shifting = false;
         self.launching = false;
+        self.bogged = 0.0;
         self.clutch = if self.gear == 0 { 1.0 } else { 0.0 };
         self.stalled = s.stalled;
         self.engine_omega = if s.stalled {
@@ -988,13 +992,14 @@ impl Truck {
     }
 
     /// The gear the automatic pulls away in from rest (see `Tuning::start_accel`).
-    fn start_gear(&self) -> i32 {
+    /// Uphill the grade's pull comes off what each gear gives (ours).
+    fn start_gear(&self, sin_grade: f32) -> i32 {
         let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
         let mass = self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass);
         let per_ratio = self.c.t_max * self.c.final_drive / radius / mass;
         let mut gear = 1;
         for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
-            if ratio * per_ratio >= self.tuning.start_accel {
+            if ratio * per_ratio - G * sin_grade.max(0.0) >= self.tuning.start_accel {
                 gear = i as i32 + 1;
             }
         }
@@ -1010,6 +1015,12 @@ impl Truck {
     }
 
     fn begin_shift(&mut self, target: i32) {
+        // The launch hold belongs to the pull-away from neutral (ours). Kept through a gear-to-gear
+        // change it deadlocks: the throttle is cut until the clutch has closed, and the clutch does
+        // not close while the engine is under the hold.
+        if self.gear != 0 && target != 0 {
+            self.launching = false;
+        }
         self.shifting = target != 0 && self.gear != 0;
         self.target_gear = target;
         self.phase = Phase::Opening;
@@ -1086,7 +1097,7 @@ impl Truck {
                 let g = if want < 0 {
                     -1
                 } else if slow || speed < 0.0 {
-                    self.start_gear()
+                    self.start_gear(sin_grade)
                 } else {
                     self.gear = 1;
                     let g = self.search(1, n_max, 0.3, f, grade, speed);
@@ -1094,7 +1105,9 @@ impl Truck {
                     g
                 };
                 self.begin_shift(g);
-                self.launching = slow;
+                // Rolling back on a slope is still a pull-away.
+                self.launching = slow || speed < 0.0;
+                self.bogged = 0.0;
             }
             return;
         }
@@ -1104,6 +1117,20 @@ impl Truck {
         // from the tick the pedal goes down, where this rule alone drops ours to neutral for a
         // moment as the closing clutch pulls the engine under 0.8 x idle.
         let pulling_away = self.clutch > 0.0 && input.throttle > self.tuning.start_throttle && input.brake <= 0.0;
+        // A gear the engine cannot pull (ours): the automatic clutch can settle with the engine at
+        // or under idle, where it gives too little to speed the truck up, and no rule above or
+        // below ever picks another gear (Roma and Paris starts, 11 % up: 4th at 410 rpm for the
+        // whole run). After a second of full pedal, idle rpm and no gain in speed: one gear lower.
+        if self.gear > 1 && input.throttle > 0.5 && input.brake <= 0.0 && rpm < e.rpm_idle + 100.0 && self.accel < 0.2 {
+            self.bogged += DT;
+            if self.bogged > 1.0 {
+                self.bogged = 0.0;
+                self.begin_shift(self.gear - 1);
+                return;
+            }
+        } else {
+            self.bogged = 0.0;
+        }
         if rpm < 0.8 * e.rpm_idle && !pulling_away {
             self.begin_shift(0);
             return;
@@ -1138,6 +1165,17 @@ impl Truck {
             // The mass pulled is the truck's and the trailer's (ours: the spec gives the test no formula).
             if force > (self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
                 target = self.search(n, n_max, 0.3, f, grade, speed);
+                // On a climb (ours): the search of 4.7 leaves out the speed lost in the shift under
+                // 1.5 m/s, so in the lowest gears on a steep hill it picks a gear the truck is too
+                // slow for when the clutch closes, and the box hunts 1-2-1 at walking pace. Take the
+                // highest gear up to the search's choice that is still over its downshift speed
+                // after the loss, or keep the gear.
+                if target > n && sin_grade > 0.03 {
+                    let after = speed + (-G * sin_grade - 0.04905) * self.spec.gearbox.shift_time;
+                    let left = (after / speed.max(0.1)).clamp(0.0, 1.0);
+                    let fits = |t: i32| rpm * self.ratio(t) / self.ratio(n) * left >= self.window(t, f, grade.1).0;
+                    target = (n + 1..=target).rev().find(|t| fits(*t)).unwrap_or(n);
+                }
             }
         } else if rpm < down && n >= 2 && !self.launching && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
             // Not while pulling away: the clutch holds the engine under the window on purpose.
@@ -1628,6 +1666,7 @@ mod tests {
         let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
         CollisionView::of(&[col])
     }
+
 
     #[test]
     fn resume_keeps_speed_gear_and_engine_state() {

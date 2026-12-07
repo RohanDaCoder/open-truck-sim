@@ -75,6 +75,9 @@ pub struct TruckSoundState {
     pub surface: Surface,
     /// The listener sits in the cab (the game's `cabin_out` is the opposite).
     pub in_cab: bool,
+    /// A trailer hangs on the fifth wheel. A change between two updates is the
+    /// couple or uncouple event.
+    pub trailer_coupled: bool,
 }
 
 impl Default for TruckSoundState {
@@ -97,6 +100,7 @@ impl Default for TruckSoundState {
             horn: false,
             surface: Surface::Asphalt,
             in_cab: false,
+            trailer_coupled: false,
         }
     }
 }

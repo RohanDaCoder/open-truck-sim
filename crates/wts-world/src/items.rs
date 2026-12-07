@@ -114,6 +114,8 @@ struct CurveDef {
     start: Vec<Vec<u64>>,
     /// End parts per variation.
     end: Vec<Vec<u64>>,
+    /// The model ships a `.pmc` collision file.
+    has_pmc: bool,
 }
 
 impl CurveDef {
@@ -259,7 +261,12 @@ fn bend_curve(
     // part reaches 15.7 m down, the rest 1.7 m). ATS has `ca_train_bridge_1_bottom` (a slab 0.75 m deep) and
     // `ks_topeka_arcade_bridge_bottom_curve` (21.3 m of arches on piers), which stays an obstacle.
     let shallow = || model.pieces.iter().flat_map(|p| &p.positions).all(|p| p[1] > -3.0);
-    let decor = model.path.contains("/bridge/") && model.path.contains("_bottom") && (model.path.contains("generic_bridge_bottom") || shallow());
+    // Tunnel tubes that ship no collision file: the game has no shape to stop a truck with, and maps lay them
+    // with their legs inside driving lanes. Berlin to Dresden at 9649, -9136: `hw2_round_oneway_tunnel_it_blkw`
+    // scaled 1.28 over four 4.5 m lanes, legs 0.9 m into the outer ones. Of the 85 models in ETS2's
+    // `/model2/tunnel` three ship a `.pmc` (2026-12-06); those keep their obstacle.
+    let open_tunnel = model.path.contains("/tunnel/") && !def.has_pmc;
+    let decor = open_tunnel || model.path.contains("/bridge/") && model.path.contains("_bottom") && (model.path.contains("generic_bridge_bottom") || shallow());
     let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32, decor);
     let class = if decor { crate::build::MeshClass::Decor } else { crate::build::MeshClass::Item };
     let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
@@ -280,6 +287,14 @@ fn bend_curve(
         let after = heights.get(i).copied().unwrap_or(before);
         f64::from(before) + f64::from(after - before) * (x - i as f64)
     };
+    // The model's `+Z` runs along the curve from the first node to the last, so its `+X` lies to the
+    // left of travel. The bend lays `-Z` forward and `+X` right, so the copies are bent on the curve
+    // run backward: copy `k` from the start is copy `copies - 1 - k` there. Read from the map data, not
+    // from a public text: at Barstow (-96180, 12113) a one-sided sidewalk (`us_sidewalk_driveway_curve`,
+    // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
+    // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
+    // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
+    let back = CurveRec { p0: curve.p1, p1: curve.p0, m0: curve.m1.map(|v| -v), m1: curve.m0.map(|v| -v) };
     let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
     let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
     let mut k = 0usize;
@@ -298,14 +313,14 @@ fn bend_curve(
                     start_off[1] += (y0 - slope * t0) as f32;
                     end_off[1] += (y0 + slope * (1.0 - t0)) as f32;
                 }
-                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off, end_off, cover, curve, ..Default::default() })
+                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off: end_off, end_off: start_off, cover, curve: back, ..Default::default() })
             });
             for (i, piece) in model.pieces.iter().enumerate() {
                 let name = model.part_names[piece.part];
                 // `None`: every shown part that the group did not pick.
                 if part.map_or(show.contains(&name) && (!apart || !chosen.contains(&name)), |p| p == name) {
                     let Some(mat) = mats.get(piece.material) else { continue };
-                    out.bent.add(mat, params, &pieces[i], at as u32);
+                    out.bent.add(mat, params, &pieces[i], (copies - 1 - at.min(copies - 1)) as u32);
                 }
             }
         };
@@ -646,11 +661,13 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let loaded: Vec<Option<CurveDef>> = jobs.map(&curve_tokens, 1, &|t| {
         let u = defs.curve_models.get(t)?;
         let model = Model::load(vfs, u.get("model_desc")?).ok()?;
+        let has_pmc = vfs.contains(&format!("{}.pmc", model.path.trim_start_matches('/').trim_end_matches(".pmd")));
         Some(CurveDef {
             model,
             variations: entries(u, "variation").map(parse_variation).collect(),
             start: entries(u, "start_part").map(parse_parts).collect(),
             end: entries(u, "end_part").map(parse_parts).collect(),
+            has_pmc,
         })
     });
     // Cook every piece of the curve models on the jobs; the bends below then only look them up.
@@ -678,7 +695,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 continue;
             }
             if debug {
-                eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale);
+                eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {} flags {:#x} stretch {} first {} last {} centre {} start_off {:?} end_off {:?} h0 {} heights {:?} end {:.1} {:.1} {:.1}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale, s.flags, s.stretch_coef, s.first_part, s.last_part, s.center_part_variation, s.start_offset, s.end_offset, s.initial_height_offset, s.height_offsets, dpos(c.d).x, dpos(c.d).y, dpos(c.d).z);
             }
             bend_curve(c.a, c.d, curve, len, def, s.look.0, s, memo, &mut cells);
             any = true;

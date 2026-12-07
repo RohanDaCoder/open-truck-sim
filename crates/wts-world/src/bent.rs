@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
+use wts_cook::mesh::{EXTRAS_INDEXED, MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
 use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 use wts_formats::map::Node;
 use wts_formats::map::kdop::{node_forward, node_position};
@@ -178,6 +178,20 @@ pub struct SourcePiece {
 }
 
 impl SourcePiece {
+    /// What the extras hold: 0 nothing (or no extras), 1 a colour, 2 also a UV set 1 of
+    /// its own, 3 also a UV set 2 that differs from set 1.
+    pub fn ext_rank(&self) -> u8 {
+        let mut rank = u8::from(!self.ext.is_empty());
+        for (x, uv) in self.ext.iter().zip(&self.uv) {
+            if x.uv2 != x.uv1 {
+                return 3;
+            }
+            if x.uv1 != *uv {
+                rank = 2;
+            }
+        }
+        rank
+    }
     /// Cooks one model piece (LODs and meshlets from `wts_cook::cook_mesh`).
     pub fn cook(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Self {
         Self::cook_ex(positions, normals, uvs, indices, PieceExtra::default())
@@ -230,7 +244,7 @@ impl SourcePiece {
 /// uses the same memo. Entries are weak: a piece is freed when the last
 /// package that draws it goes.
 #[derive(Default)]
-pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>, Mutex<HashMap<usize, (Weak<SourcePiece>, Weak<SourcePiece>)>>);
+pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>, Mutex<HashMap<(usize, bool), (Weak<SourcePiece>, Weak<SourcePiece>)>>);
 
 impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
@@ -247,16 +261,29 @@ impl PieceMemo {
 
     /// `piece` without its vertex colour and UV sets 1 and 2 (itself when it has none).
     pub(crate) fn plain_of(&self, piece: &Arc<SourcePiece>) -> Arc<SourcePiece> {
-        if piece.ext.is_empty() {
+        self.less_of(piece, true)
+    }
+
+    /// `piece` with UV set 2 dropped (it then equals set 1), for a material that does not
+    /// read it. The piece itself when that changes nothing.
+    pub(crate) fn trimmed_of(&self, piece: &Arc<SourcePiece>) -> Arc<SourcePiece> {
+        self.less_of(piece, false)
+    }
+
+    fn less_of(&self, piece: &Arc<SourcePiece>, all: bool) -> Arc<SourcePiece> {
+        if piece.ext.is_empty() || (!all && piece.ext.iter().all(|x| x.uv2 == x.uv1)) {
             return piece.clone();
         }
         // Keyed by address; the weak source tells a live entry from an address used again.
         let mut map = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        let key = Arc::as_ptr(piece) as usize;
+        let key = (Arc::as_ptr(piece) as usize, all);
         if let Some(p) = map.get(&key).filter(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, piece))).and_then(|(_, plain)| plain.upgrade()) {
             return p;
         }
-        let plain = Arc::new(SourcePiece { ext: Vec::new(), ..(**piece).clone() });
+        // Kept even when what is left changes nothing: a mesh with extras draws its second
+        // layer (at colour 0.5 and UV set 0), a mesh without draws the base alone.
+        let ext = if all { Vec::new() } else { piece.ext.iter().map(|x| VertexExtra { uv2: x.uv1, ..*x }).collect::<Vec<_>>() };
+        let plain = Arc::new(SourcePiece { ext, ..(**piece).clone() });
         map.retain(|_, (src, plain)| src.strong_count() > 0 && plain.strong_count() > 0);
         map.insert(key, (Arc::downgrade(piece), Arc::downgrade(&plain)));
         plain
@@ -318,7 +345,7 @@ impl BentBuilder {
     /// keeps the rest. The renderer takes those streams for every vertex of a
     /// mesh or for none, so one layered wall would make a whole cell of fences
     /// pay 24 bytes a vertex. None when the recipe has no such stream at all.
-    pub(crate) fn split_plain(&mut self, layered: &dyn Fn(&str) -> bool, memo: &PieceMemo) -> Option<BentBuilder> {
+    pub(crate) fn split_plain(&mut self, layered: &dyn Fn(&str) -> u8, memo: &PieceMemo) -> Option<BentBuilder> {
         if self.pieces.iter().all(|p| p.ext.is_empty()) {
             return None;
         }
@@ -330,8 +357,10 @@ impl BentBuilder {
             let keep = layered(&mat);
             for s in segs {
                 let p = &pieces[s.piece as usize];
-                if keep {
+                if keep == 2 {
                     self.add(&mat, s.params, p, s.k);
+                } else if keep == 1 {
+                    self.add(&mat, s.params, &memo.trimmed_of(p), s.k);
                 } else {
                     plain.add(&mat, s.params, &memo.plain_of(p), s.k);
                 }
@@ -440,8 +469,16 @@ impl BentMesh {
         out.meshlets.clear();
         out.submeshes.clear();
         out.extras.clear();
-        // The renderer takes extras for every vertex of a mesh or for none.
+        // The renderer takes extras for every vertex of a mesh or for none. Each submesh
+        // packs them in the smallest form that holds what its pieces have: 1 colour only,
+        // 2 colour and UV set 1, 3 all.
         let extras = self.segments.iter().any(|s| !pieces[s.piece as usize].ext.is_empty());
+        out.extras_subs.clear();
+        // Per submesh: where each piece's shared extras start (in words), in first-use order.
+        let mut shared: HashMap<u32, u32> = HashMap::new();
+        let mut order: Vec<u32> = Vec::new();
+        let mut words: Vec<u32> = Vec::new();
+        let mut ranks: Vec<u8> = if extras { vec![u8::MAX; pieces.len()] } else { Vec::new() };
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
@@ -452,6 +489,46 @@ impl BentMesh {
             first += count as usize;
             let vertex_base = out.vertices.len();
             bases.clear();
+            let mut rank = 1u8;
+            for s in segs.iter().filter(|_| extras) {
+                let r = &mut ranks[s.piece as usize];
+                if *r == u8::MAX {
+                    *r = pieces[s.piece as usize].ext_rank();
+                }
+                rank = rank.max(*r);
+            }
+            // A piece used more than once keeps one copy of its extras behind an index word
+            // per vertex, when that is smaller.
+            let w = wts_cook::mesh::extras_words(u32::from(rank));
+            let (mut total, mut unique) = (0u32, 0u32);
+            shared.clear();
+            order.clear();
+            for s in segs.iter().filter(|_| extras) {
+                let n = pieces[s.piece as usize].uv.len() as u32;
+                total += n;
+                shared.entry(s.piece).or_insert_with(|| {
+                    order.push(s.piece);
+                    unique += n * w;
+                    unique - n * w
+                });
+            }
+            let table = total.div_ceil(6) * 6;
+            let indexed = table + unique < total * w;
+            if extras {
+                out.extras_subs.push([u32::from(rank) | if indexed { EXTRAS_INDEXED } else { 0 }, out.extras.len() as u32]);
+            }
+            let put = |words: &mut Vec<u32>, piece: &SourcePiece| {
+                for i in 0..piece.uv.len() {
+                    let x = piece.ext.get(i).copied().unwrap_or(VertexExtra { color: [128; 4], uv1: piece.uv[i], uv2: piece.uv[i], spare: 0 });
+                    words.push(u32::from_le_bytes(x.color));
+                    if rank >= 2 {
+                        words.extend([x.uv1[0].to_bits(), x.uv1[1].to_bits()]);
+                    }
+                    if rank == 3 {
+                        words.extend([x.uv2[0].to_bits(), x.uv2[1].to_bits(), 0]);
+                    }
+                }
+            };
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
                 bases.push((out.vertices.len() - vertex_base) as u32);
@@ -459,11 +536,24 @@ impl BentMesh {
                     let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
                     Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
                 }));
-                if extras && piece.ext.is_empty() {
-                    out.extras.extend(piece.uv.iter().map(|uv| VertexExtra { color: [128; 4], uv1: *uv, uv2: *uv, spare: 0 }));
+                if indexed {
+                    let at = table + shared[&s.piece];
+                    words.extend((0..piece.uv.len() as u32).map(|i| at + i * w));
                 } else if extras {
-                    out.extras.extend_from_slice(&piece.ext);
+                    put(&mut words, piece);
                 }
+            }
+            if indexed {
+                words.resize(table as usize, 0);
+                for p in &order {
+                    put(&mut words, &pieces[*p as usize]);
+                }
+            }
+            if !words.is_empty() {
+                // Each submesh starts on a new 24-byte row.
+                words.resize(words.len().div_ceil(6) * 6, 0);
+                out.extras.extend_from_slice(bytemuck::cast_slice(&words));
+                words.clear();
             }
             let verts = &out.vertices[vertex_base..];
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -599,17 +689,51 @@ mod tests {
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |p| pieces.iter().position(|q| Arc::ptr_eq(p, q)).unwrap() as u32);
         let mut out = CookedMesh::default();
         mesh.expand(&pieces, &mut out);
-        assert_eq!((out.vertices.len(), out.extras.len()), (12, 12));
+        // UV set 2 equals set 1 here, so the packed form 2 holds it: 3 words a vertex.
+        assert_eq!((out.vertices.len(), out.extras.len(), &out.extras_subs[..]), (12, 6, &[[2u32, 0]][..]));
+        let w: &[u32] = bytemuck::cast_slice(&out.extras);
         for i in 0..6 {
-            assert_eq!((out.extras[i].color, out.extras[i].uv1, out.extras[i].uv2), ([128; 4], uv[i], uv[i]));
-            assert_eq!((out.extras[6 + i].color, out.extras[6 + i].uv1, out.extras[6 + i].uv2), (colors[i], uv1[i], uv1[i]));
+            assert_eq!((w[3 * i].to_le_bytes(), [f32::from_bits(w[3 * i + 1]), f32::from_bits(w[3 * i + 2])]), ([128; 4], uv[i]));
+            assert_eq!((w[18 + 3 * i].to_le_bytes(), [f32::from_bits(w[18 + 3 * i + 1]), f32::from_bits(w[18 + 3 * i + 2])]), (colors[i], uv1[i]));
         }
+        // A colour alone takes one word a vertex; a third UV set keeps the full rows.
+        let only = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &[], uv2: &[] }));
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &only, 0);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        mesh.expand(&[only], &mut out);
+        assert_eq!((out.extras.len(), &out.extras_subs[..]), (1, &[[1u32, 0]][..]));
+        assert_eq!(bytemuck::cast_slice::<_, u32>(&out.extras)[5].to_le_bytes(), colors[5]);
+        let full = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &uv1, uv2: &uv }));
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &full, 0);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        mesh.expand(&[full.clone()], &mut out);
+        assert_eq!((out.extras.len(), &out.extras_subs[..], out.extras[2].uv2), (6, &[[3u32, 0]][..], uv[2]));
+        // Two copies of it share one set of extras: 12 index words (2 rows), then 6 rows.
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &full, 0);
+        b.add("/m/a.mat", id, &full, 1);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        mesh.expand(&[full.clone()], &mut out);
+        assert_eq!((out.vertices.len(), out.extras.len(), &out.extras_subs[..]), (12, 8, &[[3 | EXTRAS_INDEXED, 0]][..]));
+        let w: &[u32] = bytemuck::cast_slice(&out.extras);
+        assert_eq!((w[0], w[5], w[6], w[11]), (12, 42, 12, 42));
+        assert_eq!((out.extras[2 + 5].color, out.extras[2 + 5].uv1, out.extras[2 + 5].uv2), (colors[5], uv1[5], uv[5]));
+        // A material that does not read UV set 2 gets the piece without it.
+        let memo = PieceMemo::default();
+        let cut = memo.trimmed_of(&full);
+        assert_eq!((full.ext_rank(), cut.ext_rank(), cut.ext[2].uv2), (3, 2, uv1[2]));
+        assert!(Arc::ptr_eq(&cut, &memo.trimmed_of(&full)) && Arc::ptr_eq(&tinted, &memo.trimmed_of(&tinted)));
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &plain, 0);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
         mesh.expand(&[plain], &mut out);
-        assert_eq!((out.vertices.len(), out.extras.len()), (6, 0));
+        assert_eq!((out.vertices.len(), out.extras.len(), out.extras_subs.len()), (6, 0, 0));
     }
 
     #[test]

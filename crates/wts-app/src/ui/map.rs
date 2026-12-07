@@ -279,7 +279,8 @@ impl MapData {
                 }
             }
         }
-        super::route::draw(o, &view, 2.5 * u); // freight hook (ui/route.rs): the job's route
+        // Stock colors the road band itself: the route covers the lane it follows, a little over so no gray shows beside it.
+        super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(2.5 * u), 2.5 * u); // freight hook (ui/route.rs): the job's route
         if let Some(img) = arrow {
             let size = 41.0 * u;
             turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size], 0.0);
@@ -395,7 +396,7 @@ impl WorldMap {
                 o.lines(first, count, &view);
             }
         }
-        super::route::draw(o, &view, 3.0 * u); // freight hook (ui/route.rs): the job's route
+        super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(3.0 * u), 3.0 * u); // freight hook (ui/route.rs): the job's route
         let to_px = |x: f64, z: f64| [origin[0] +((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
         if let Some(font) = font {
             let px = font.scale * u * 1.05;

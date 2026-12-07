@@ -76,7 +76,7 @@ widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::o
   stock hides that row and the map reaches the panel's bottom; ours does the same, and the zoom key
   moves down with it. There is no route in free play, so the row stays blank as in stock. The
   scripted `--route-follow` route is not passed to the overlay yet. A cargo job (`--job N`,
-  `docs/jobs.md`) does show the row (time, distance left, company) and a red route line on both maps.
+  `docs/jobs.md`) does show the row (time, distance left, company) and the route on both maps as a band over the lane in stock's orange-yellow (255 188 32, measured on a stock frame).
 - Mini-map: flat fill in the game's `road_color` (the color of a road not driven yet: there is no
   profile), no outline, widths by `road_size_factor`, truck in the middle, heading up.
 - Tachometer, bottom left: rpm needle, a mark and a number every 500 rpm from 0 (the numbers 5, 10,
@@ -92,8 +92,8 @@ widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::o
   truck's arrow; drag to move, wheel or PageUp / PageDown to zoom.
 - Roads are one static GPU line set from the lane graph (2,002,996 segments, 45.8 MiB), with a
   range per sector, so a frame costs no CPU per road.
-- Key help (F1), top left, four lines: every key of `ots play`, the new ones included (H, L, T / G /
-  Y, F2, F4). A notice moves under the help when the two would touch.
+- Key help (F1), top left, four lines: every key of `ots play` (the list is in `controls.rs`; off until F1
+  is pressed). A notice moves under the help when the two would touch.
 - `--no-hud` draws no overlay at all, for clean pictures (`OTS_HUD=0` does the same).
   `OTS_HUD=map:EAST,SOUTH,SCALE` opens the world map moved that many metres from the truck at SCALE
   metres per design unit; `OTS_HUD=all` also lights the parking brake lamp. Both are for pictures.
@@ -417,3 +417,18 @@ Faults seen:
    not amber. The 2:1 link-preview map was made by widening the 16:9 picture instead.
 3. The title bar and taskbar icons were not looked at on screen; the icon read back from
    `ots.exe` shows the pin.
+
+## Driving display against stock, pass of 2026-12-06 (route band)
+
+Stock and ours at 1920x1080, Barstow spot and the start of job 9: `A:/dev/wts-parity/hud1/route2.jpg` (stock left).
+Changed: the job route is a band over the lane it follows in stock's color (was a thin red line); a gap between the
+flag and the time in the job row. Still different from stock, by position in the route advisor:
+- Above the panel: stock has a money row and a percent bar; ours has neither (no economy behind them).
+- Top right inside the panel: stock has the rest indicator (bed, bar, parking minutes); ours has none (no fatigue).
+- Map: stock's view is tilted (roads narrow towards the top); ours is top-down. The tilt needs a projective
+  `LineView` in `wts-render/src/overlay.rs` and `overlay_lines.vert` (a row for w in the transform).
+- Map: stock fills junctions as wide bands from the prefabs' map points; ours draws each lane curve, so a yard
+  shows thin separate lines and the route band is one lane wide where stock's is the whole road.
+- Map: no road shields or icons (I-15, camera) in ours.
+- Clock: the weekday differs only because the stock frames were taken after a time jump.
+Same in both: panel place and size, speed box, speed limit sign, player arrow, zoom key, dial place and size.

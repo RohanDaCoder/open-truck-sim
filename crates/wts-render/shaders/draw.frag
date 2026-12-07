@@ -53,7 +53,8 @@ const float LEAF_LIFT = 4.0;
 
 // Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
 const float GLOW_LUM = 0.6;
-const float GLOW_LIGHT = 0.6;
+const float GLOW_LIGHT = 1.0;
+const float LIGHT_COVER = 16.0;
 // Dashboard backlight: display brightness of a full-white backlit texel, before the tone curve (fitted).
 const float GLOW_CAB = 1.0;
 // The same per unit of the material's `luminance_night` (fitted: the W900's gauges carry 10).
@@ -184,7 +185,10 @@ void main() {
         // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
         // Drawn at night only here; the wiki has `light.tex` on by day too. Unlit, so it
         // leaves before the lighting (by day the culling pass does not emit these draws at all).
-        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0) * F.sun.w;
+        // LIGHT_COVER is fitted: the lit panes of the Los Angeles houses are dim texels (about 0.07
+        // linear), and with their plain luminance as cover they kept a fourteenth of that over the
+        // dark wall. The stock panes show the texture at its own brightness, as adding it would.
+        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) * LIGHT_COVER, 0.0, 1.0) * F.sun.w;
         if (a < 0.02) discard;
         o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
         return;
@@ -404,14 +408,17 @@ void main() {
         float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
         vec3 refl = tonemap(shine);
         float own = tint_a;
-        if ((M.k.y & ENV_VEHICLE) != 0u) {
-            // Vehicle glass: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
+        {
+            // Vehicle and world glass alike: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
             // 60% through and adds nothing of its own); `tint_opacity` is how much of the pane is
             // the lit tint colour instead. BT's preview rule above paints the pane with its lit
             // tint, which turned pale-tinted windshields white. The game's own blend is not
             // public; this one is ours.
             own = clamp(tint.a * va2, 0.0, 1.0);
-            tint_a = 1.0 - dot(tint.rgb, vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
+            // The pane's vertex colour darkens it as the tint does (BT: Cd = diffuse * tint * vc2).
+            // Eight stock cab and chase pairs on the Barstow job routes (docs/parity-set.md, "Cab view")
+            // put the windshield at about 0.75 of the road's light; the file values give 0.7 to 0.93.
+            tint_a = 1.0 - dot(tint.rgb * min(vc2, vec3(1.0)), vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
         }
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
         col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));

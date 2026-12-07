@@ -184,11 +184,12 @@ struct MatRec {
     add_ambient: f32,
     specular: [f32; 3],
     shininess: f32,
+    k: [u32; 3],
 }
 
 impl MatRec {
     fn of(i: MaterialInfo) -> Self {
-        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess }
+        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k }
     }
 }
 
@@ -479,6 +480,7 @@ impl Assets {
             wts_trace::span!("decode model");
             let v = MeshView::new(blob)?;
             Some(CookedMesh {
+                extras_subs: Vec::new(),
                 vertices: v.vertices().to_vec(),
                 indices: v.indices().to_vec(),
                 meshlet_vertices: v.meshlet_vertices().to_vec(),
@@ -572,7 +574,7 @@ impl Assets {
                 // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
                 let layers = [shared(n + i), shared(2 * n + i)];
                 let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
-                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: [0; 3] };
+                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()

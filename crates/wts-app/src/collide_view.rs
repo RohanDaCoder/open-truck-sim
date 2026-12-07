@@ -1,6 +1,6 @@
 //! `ots play`'s side of truck-against-world collision: starts the obstacle
 //! streamer, gives the simulation thread its tick with obstacles, and draws
-//! the obstacle shapes near the truck as lines (key F4).
+//! the obstacle shapes near the truck as lines (key F8).
 //!
 //! `play.rs` calls in here at six places, each marked `collision hook`.
 //! `OTS_COLLIDE=0` in the environment turns collisions off;
@@ -49,7 +49,7 @@ const REACH: f32 = 80.0;
 const MOST: usize = 12_000;
 const WIDTH: f32 = 0.03;
 
-/// F4: lines on or off.
+/// F8: lines on or off.
 pub fn toggle() {
     SHOW.fetch_xor(true, Ordering::Relaxed);
 }
@@ -136,7 +136,7 @@ impl Collide {
             r.ticks_missing
         );
         if self.lines > 0 {
-            println!("collisions: the F4 view last drew {} edges", self.lines);
+            println!("collisions: the line view (F8) last drew {} edges", self.lines);
         }
     }
 }
@@ -238,6 +238,7 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
 }
 
 /// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
+#[allow(dead_code)]
 pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
     let obs = OBSTACLES.get()?.view_complete(center);
     Some(sample_yard_grid(&obs, center, half_m, step_m))

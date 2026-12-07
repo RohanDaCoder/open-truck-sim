@@ -339,6 +339,9 @@ impl Job {
         let ahead = f64::from(center_z - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + pickup.heading[0] * ahead, pickup.position[1], pickup.position[2] + pickup.heading[1] * ahead], pickup.heading);
         let cargo_kg = o.cargo_kg.min(trailer.max_cargo_kg());
+        if let Ok(mut c) = super::trailer_model::CARGO.lock() {
+            *c = Some((o.cargo.clone(), o.units));
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");
@@ -577,7 +580,7 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            let grid = crate::fly::play::collide_view::yard_grid(spot.position, 60.0, 2.0);
+                            let grid = crate::fly::play::collide_view::yard_grid_fine(spot.position, 100.0, 0.5);
                             if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                                 if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
@@ -720,6 +723,7 @@ impl Job {
                         fit.yaw_deg,
                         self.pay
                     );
+                    crate::hud::clear_notices(); // "Parked: uncouple the trailer" is stale now
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     shown::set(None, [0.0; 2]);
                     self.line = None;
@@ -804,4 +808,28 @@ impl Job {
             failures.push(format!("the job was not delivered (it ended {:?}, the scripted run in its {:?} leg)", self.stage, self.leg));
         }
     }
+}
+
+/// Points of the route of offer `n` (counted from one, as `ots jobs` prints them), one every
+/// `step` metres, each with the height of the lane under it. For `ots probe route-signs`.
+pub(crate) fn route_points(c: &Common, city: &str, seed: u64, n: usize, step: f64) -> Result<Vec<[f64; 3]>> {
+    let vfs = Vfs::open(&c.game).with_context(|| c.game.display().to_string())?;
+    let pool = Jobs::new(c.jobs);
+    let l = load(c, &vfs, &pool, None, &city_token(city), seed)?;
+    let o = l.offers.get(n.wrapping_sub(1)).with_context(|| format!("no offer {n} ({} offers)", l.offers.len()))?;
+    let route = wts_freight::route::search(&l.graph, o.from, o.to, &mut RouteScratch::default()).context("no route for the offer")?;
+    let (pts, along) = (&route.line.pts, &route.line.along);
+    let mut out = Vec::new();
+    let mut want = 0.0;
+    for i in 1..pts.len() {
+        while want <= along[i] {
+            let t = ((want - along[i - 1]) / (along[i] - along[i - 1]).max(1e-6)) as f32;
+            let (x, z) = (f64::from(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t), f64::from(pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t));
+            let y = l.graph.nearest_with([x, 0.0, z], 0.0, wts_nav::eflag::MAIN).map_or(0.0, |h| h.position[1]);
+            out.push([x, y, z]);
+            want += step;
+        }
+    }
+    pool.shutdown();
+    Ok(out)
 }
