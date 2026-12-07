@@ -89,6 +89,20 @@ pub fn notice_fmt(args: std::fmt::Arguments<'_>) {
     q.len += 1;
 }
 
+/// Set by [`clear_notices`]: the line on screen goes at the next frame.
+static CLEAR: AtomicBool = AtomicBool::new(false);
+
+/// Takes down the notice on screen and drops the waiting ones (job_menu.rs: the delivered panel
+/// replaces "Parked: uncouple the trailer"). Any thread; does not allocate.
+pub fn clear_notices() {
+    if let Ok(mut guard) = NOTICES.lock()
+        && let Some(q) = guard.as_mut()
+    {
+        q.len = 0;
+    }
+    CLEAR.store(true, Ordering::Relaxed);
+}
+
 /// Takes the oldest waiting notice into `out`; false when none waits.
 fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
     let Ok(mut guard) = NOTICES.lock() else { return (false, 0) };
@@ -153,7 +167,7 @@ pub fn key(code: KeyCode) {
 const HELP: [&str; 4] = [
     "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake",
     "R reset    H couple trailer    L lights    F2 next city    M map    F5 map zoom",
-    "T/G clock +/- 30 min    Y clock runs, stops    F4 collision view",
+    "T/G clock +/- 30 min    Y clock runs, stops    F4 collision view    J job list",
     "F1 this help    F3 frame time    F6 save    F12 picture    Esc quit",
 ];
 
@@ -412,6 +426,9 @@ impl Inner {
         }
 
         // ---- the notice line, top centre: the next one is taken here, drawn below
+        if CLEAR.swap(false, Ordering::Relaxed) {
+            self.notice_left = 0.0;
+        }
         self.notice_left -= dt;
         if self.notice_left <= 0.0 {
             if self.test {

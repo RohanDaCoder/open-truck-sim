@@ -351,6 +351,22 @@ impl SharedChunk {
         inst0
     }
 
+    /// A second copy of a chunk that is still being built (the truck's, kept so
+    /// the moving object can be put together again with another trailer).
+    /// Mesh and texture data are shared, the instances and draws are copied.
+    pub fn duplicate(&self) -> SharedChunk {
+        SharedChunk {
+            meshes: self.meshes.clone(),
+            materials: self.materials.clone(),
+            flat: Arc::new((*self.flat).clone()),
+            info: None,
+            mesh_slots: Vec::with_capacity(self.mesh_slots.capacity()),
+            mat_slots: Vec::with_capacity(self.mat_slots.capacity()),
+            bases: Vec::with_capacity(self.bases.capacity()),
+            mat_index: Vec::with_capacity(self.mat_index.capacity()),
+        }
+    }
+
     pub fn draw_count(&self) -> usize {
         self.flat.draws.len()
     }

@@ -124,6 +124,14 @@ fn now_ns() -> u64 {
     T0.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
+/// CPU cycles the calling thread has run so far, and the machine's cycle counter now: for
+/// callers that time their own steps (cycles run over cycles passed = share of the time the
+/// thread was on a core). Works whether the accounting is on or off.
+#[inline]
+pub fn cycles() -> (u64, u64) {
+    (os::thread_cycles(), os::tsc())
+}
+
 /// Whether the accounting is on.
 #[inline]
 pub fn on() -> bool {

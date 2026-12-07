@@ -17,7 +17,7 @@ use wts_stream::SectorId;
 use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Flat {
     pub vertices: Vec<u8>,
     pub indices: Vec<u32>,
