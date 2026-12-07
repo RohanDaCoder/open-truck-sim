@@ -1743,6 +1743,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let lights = f32::from(u8::from(app.lights));
         let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
         f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);

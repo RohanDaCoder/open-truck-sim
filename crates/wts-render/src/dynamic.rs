@@ -79,6 +79,13 @@ impl Renderer {
         self.lamps = [parking, low_beam, brake, reverse];
     }
 
+    /// The moving object's signal lamps, 0 to 1 each: left arrow lit, right arrow lit (already
+    /// flashing, hazard on both), high beam. Read by `eut2.lamp` materials (`shaders/fx_lamps.glsl`):
+    /// the mask's red channel on the tiles of that side, its green channel on the front tiles.
+    pub fn set_lamp_signals(&mut self, left: f32, right: f32, high_beam: f32) {
+        self.signals = [left, right, high_beam, 0.0];
+    }
+
     /// Takes the moving object out and frees its copy buffer.
     pub fn remove_dynamic(&mut self) {
         if let Some(id) = self.dynamic.chunk.take() {
