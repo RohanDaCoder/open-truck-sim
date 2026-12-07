@@ -32,6 +32,7 @@ mod compact;
 pub mod daylight;
 pub mod dynamic;
 pub mod mirrors;
+mod cube;
 pub mod movers;
 pub mod present;
 pub mod ctx;
@@ -118,7 +119,7 @@ const A_DRAW: usize = 5;
 const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
-const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
+const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 80];
 /// Vertices in one page of the vertex array: the most one storage buffer binding spans, held
 /// to whole 64 KiB (4 GiB - 64 KiB at 24 bytes each). `VERT_PAGE` in `shaders/common.glsl`
 /// is the same number.
@@ -251,6 +252,10 @@ struct Pipes {
     prepass: vk::Pipeline,
     /// opaque, cut-out, blended, cut-out after the depth pre-pass
     draw: [vk::Pipeline; 4],
+    /// The vehicle cube's faces (cube.rs): opaque, cut-out, blended and the sky, into an HDR float
+    /// target, colour left scene-linear (`HDR_OUT` in common.glsl).
+    cube_draw: [vk::Pipeline; 3],
+    cube_sky: vk::Pipeline,
 }
 
 struct Arena {
@@ -377,6 +382,8 @@ pub struct Renderer {
     lamps: [f32; 4],
     /// See `set_lamp_signals`.
     signals: [f32; 4],
+    /// See `set_dash_colors`.
+    dash: [[f32; 4]; 8],
     readback: Buf,
     /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
     meter: meter::Meter,
@@ -473,6 +480,7 @@ pub struct Renderer {
     dynamic: dynamic::Dynamic,
     movers: movers::Movers,
     mirrors: mirrors::Mirrors,
+    cube: cube::Cube,
     sky: sky::SkyState,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
@@ -592,7 +600,8 @@ impl Renderer {
         let mesh = ctx.mesh.is_some();
         let d = ctx.device.clone();
         let load = wts_trace::load::scope("pipelines (all)");
-        let pipes = Self::pipelines(&d, mesh, ctx.max_textures, ctx.update_after_bind)?;
+        // One sampled image of the stage limit goes to the vehicle cube (binding 14).
+        let pipes = Self::pipelines(&d, mesh, ctx.max_textures - 1, ctx.update_after_bind)?;
         let compact = compact::Compact::new(&mut ctx, pipes.set_layout)?;
         drop(load);
         let load = wts_trace::load::scope("render targets + buffers");
@@ -701,13 +710,13 @@ impl Renderer {
         glass_drop_buf.mapped().fill(0);
         let staging = ctx.buffer(STAGING, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "staging")?;
 
-        let tex_slots = ctx.max_textures.min(TEX_SLOTS_MAX);
+        let tex_slots = (ctx.max_textures - 1).min(TEX_SLOTS_MAX);
         let sizes = [
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 11 + VERT_PAGES - 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots + 1 },
         ];
         let pool_flags = if ctx.update_after_bind { vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND } else { vk::DescriptorPoolCreateFlags::empty() };
         let pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().flags(pool_flags).max_sets(1).pool_sizes(&sizes), None)? };
@@ -741,6 +750,7 @@ impl Renderer {
             glass_drop_buf,
             lamps: [0.0; 4],
             signals: [0.0, 0.0, 0.0, f32::from(u8::from(std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")))], // w: OTS_ENGINE=off starts the screens dark (stills)
+            dash: [[1.0, 1.0, 1.0, 0.0]; 8],
             readback,
             meter,
             exposure_used: EXPOSURE,
@@ -810,6 +820,7 @@ impl Renderer {
             dynamic: dynamic::Dynamic::default(),
             movers: movers::Movers::default(),
             mirrors: mirrors::Mirrors::default(),
+            cube: cube::Cube::default(),
             sky: sky::SkyState::default(),
             pass_timer: None,
             band: None,
@@ -984,9 +995,12 @@ impl Renderer {
         bindings.push(n(11, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, vk::ShaderStageFlags::FRAGMENT));
         bindings.push(n(12, ssbo, all));
         bindings.push(n(13, ssbo, all));
-        bindings.push(n(14, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
+        // The vehicle cube (cube.rs), written when the cube is first made.
+        bindings.push(n(14, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT));
+        bindings.push(n(15, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
         let mut flags = vec![vk::DescriptorBindingFlags::empty(); 14];
         let uab_flag = if uab { vk::DescriptorBindingFlags::UPDATE_AFTER_BIND } else { vk::DescriptorBindingFlags::empty() };
+        flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | uab_flag);
         flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT | uab_flag);
         let layout_flags = if uab { vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL } else { vk::DescriptorSetLayoutCreateFlags::empty() };
         let mut flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
@@ -1008,10 +1022,12 @@ impl Renderer {
         // Set for the flare pipeline alone: the blend adds, and nothing is pulled in depth.
         let additive = std::cell::Cell::new(false);
         let no_bias = std::cell::Cell::new(false);
+        // Set for the vehicle cube's pipelines: an HDR float target (cube.rs).
+        let hdr = std::cell::Cell::new(false);
         let graphics = |stages: &[vk::PipelineShaderStageCreateInfo<'_>], depth_write: bool, depth_test: bool, blend: bool, shadow: bool, compare: vk::CompareOp, color_write: bool| -> Result<vk::Pipeline> {
             let additive = additive.get();
             let pull_bias = blend && !additive && !no_bias.get();
-            let formats = [COLOR];
+            let formats = [if hdr.get() { cube::CUBE_FORMAT } else { COLOR }];
             let mut rendering = vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH);
             if !shadow {
                 rendering = rendering.color_attachment_formats(&formats);
@@ -1134,10 +1150,16 @@ impl Renderer {
         };
         // The four colour passes, then the cut-out depth pre-pass: the colour shader cut short
         // after its discard rule (PASS 4), colour writes off, so both passes keep the same pixels.
-        let mut passes = [vk::Pipeline::null(); 5];
-        for (pass, p) in passes.iter_mut().enumerate() {
-            let value = (pass as u32).to_le_bytes();
-            let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
+        // Then the vehicle cube's opaque, cut-out and blended passes (HDR target, `HDR_OUT` 1).
+        let mut passes = [vk::Pipeline::null(); 8];
+        for (slot, p) in passes.iter_mut().enumerate() {
+            let cube_pass = slot >= 5;
+            let pass = if cube_pass { slot - 5 } else { slot };
+            hdr.set(cube_pass);
+            let mut value = [0u8; 8];
+            value[..4].copy_from_slice(&(pass as u32).to_le_bytes());
+            value[4..].copy_from_slice(&u32::from(cube_pass).to_le_bytes());
+            let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4), vk::SpecializationMapEntry::default().constant_id(1).offset(4).size(4)];
             let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
             let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(if ab() & 16 != 0 { frag_old } else if pass == 0 { frag_early } else { frag }).name(c"main").specialization_info(&spec);
             let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
@@ -1152,13 +1174,30 @@ impl Renderer {
             let compare = if pass == 3 { vk::CompareOp::EQUAL } else { vk::CompareOp::GREATER_OR_EQUAL };
             *p = graphics(&stages, pass < 2 || pass == 4, true, pass == 2, false, compare, pass != 4)?;
         }
-        let (draw, prepass) = ([passes[0], passes[1], passes[2], passes[3]], passes[4]);
+        let one = 1u32.to_le_bytes();
+        let sky_entries = [vk::SpecializationMapEntry::default().constant_id(1).offset(0).size(4)];
+        let sky_spec = vk::SpecializationInfo::default().map_entries(&sky_entries).data(&one);
+        hdr.set(true);
+        let cube_sky = graphics(
+            &[
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(sky_v).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(sky_f).name(c"main").specialization_info(&sky_spec),
+            ],
+            false,
+            true,
+            false,
+            false,
+            vk::CompareOp::GREATER_OR_EQUAL,
+            true,
+        )?;
+        hdr.set(false);
+        let (draw, prepass, cube_draw) = ([passes[0], passes[1], passes[2], passes[3]], passes[4], [passes[5], passes[6], passes[7]]);
         unsafe {
             for m in [vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, sky, flare, rain, glass_drops, shadow, prepass, draw })
+        Ok(Pipes { layout, set_layout, sky, flare, rain, glass_drops, shadow, prepass, draw, cube_draw, cube_sky })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1282,7 +1321,7 @@ impl Renderer {
 
     fn tex_write_descriptor(&self, slot: u32, view: vk::ImageView) {
         let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(14).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
+        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(15).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
         unsafe { self.ctx.device.update_descriptor_sets(&write, &[]) };
     }
 
@@ -2147,6 +2186,12 @@ impl Renderer {
             binds.push_constants += mb.push_constants;
             binds.indirect_draws += mb.indirect_draws;
             binds.direct_draws += mb.direct_draws;
+            // The vehicle cube's faces of this frame (cube.rs), after the mirrors, which read it as it was.
+            let cb_binds = self.cube.record(&mirrors::Pass { d, mesh: self.ctx.mesh.as_ref(), cb, layout: self.pipes.layout, draw: [self.pipes.cube_draw[0], self.pipes.cube_draw[1], self.pipes.cube_draw[2], vk::Pipeline::null()], sky: self.pipes.cube_sky, cmds, counts, draw_cap, stride });
+            binds.pipelines += cb_binds.pipelines;
+            binds.push_constants += cb_binds.push_constants;
+            binds.indirect_draws += cb_binds.indirect_draws;
+            binds.direct_draws += cb_binds.direct_draws;
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 5);
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
@@ -2247,7 +2292,7 @@ impl Renderer {
             d.end_command_buffer(cb)?;
         }
         self.shadow_ready = true;
-        self.mirrors.ready |= self.mirrors.drawn != 0;
+        self.mirrors.ready |= self.mirrors.drawn & ((1 << self.mirrors.n) - 1) != 0;
         if let Some(t) = &mut self.pass_timer {
             t.binds = binds;
         }
@@ -2335,6 +2380,7 @@ impl Renderer {
             sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
             signals: self.signals,
+            dash: self.dash,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
@@ -2362,6 +2408,11 @@ impl Renderer {
             mirror_face: [[0.0; 4]; MAX_MIRRORS],
             mirror_uv: [[0.0; 4]; MAX_MIRRORS],
             mirror_rect: [[0.0; 4]; MAX_MIRRORS],
+            // Filled by `cube_frame` (cube.rs).
+            cube_vp: [[[0.0; 4]; 4]; 6],
+            cube_inv_vp: [[[0.0; 4]; 4]; 6],
+            cube_eye: [0.0; 4],
+            cube_info: [u32::MAX, 0, 0, 0],
         }
     }
 
@@ -2390,6 +2441,11 @@ impl Renderer {
         (self.meter.seen(), self.exposure_used)
     }
 
+    /// Stock metering (meter.rs `spec`): target scale and the exposure it would give.
+    pub fn metered_spec(&self) -> (f32, Option<f32>) {
+        self.meter.spec()
+    }
+
     fn grade(&self) -> daylight::Grade {
         match &self.daylight {
             Some(d) => d.grade,
@@ -2402,6 +2458,11 @@ impl Renderer {
     fn exposure_now(&self) -> f32 {
         if let Some(e) = exposure_override() {
             return e;
+        }
+        if meter_spec() {
+            if let (_, Some(e)) = self.meter.spec() {
+                return e;
+            }
         }
         let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
         let g = self.grade();
@@ -2611,6 +2672,7 @@ impl Renderer {
         self.exposure_used = self.exposure_now();
         let mut frame = self.frame_data(cam, mask);
         self.mirror_frame(cam, &mut frame);
+        self.cube_frame(cam, &mut frame);
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         wts_trace::threads::section("render: submit");
         self.submit()?;
@@ -2765,7 +2827,7 @@ impl Drop for Renderer {
             d.destroy_sampler(self.shadow_sampler, None);
             d.destroy_pipeline(self.pipes.shadow, None);
             d.destroy_pipeline(self.pipes.prepass, None);
-            for p in self.pipes.draw {
+            for p in self.pipes.draw.into_iter().chain(self.pipes.cube_draw).chain([self.pipes.cube_sky]) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_pipeline(self.pipes.sky, None);
@@ -2780,6 +2842,7 @@ impl Drop for Renderer {
         }
         self.compact.destroy(&mut self.ctx);
         self.free_mirror_sheet();
+        self.free_vehicle_cube();
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None, tag: 0 };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0, tag: 0 };
         for img in [&mut self.color, &mut self.depth, &mut self.shadow] {
@@ -2865,6 +2928,12 @@ fn saturation_override() -> Option<f32> {
 fn saturation_from_file() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
+}
+
+/// `WTS_METER=spec`: the stock metering of the exposure spec (meter.rs `spec`) instead of our fit.
+fn meter_spec() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("WTS_METER").is_ok_and(|v| v.trim() == "spec"))
 }
 
 fn meter_on() -> bool {

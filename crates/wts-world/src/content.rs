@@ -56,6 +56,8 @@ use wts_formats::map::kdop::node_position;
 use crate::build::{Instance, ModelWant, Region, basis, dquat};
 use crate::map::Loaded;
 
+mod train;
+
 /// The hour the static world is dressed for, in minutes (the parity pictures are taken at 1 pm).
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
 const DRESS_MINUTE: f32 = 13.0 * 60.0;
@@ -74,6 +76,13 @@ struct Vehicle {
     front_wheel: Option<String>,
     rear_wheels: Vec<(usize, String)>,
     colors: Vec<[u8; 3]>,
+    /// Rail: the `traffic_spawn_condition` units (`type: area`) of the definition, each its `str_param[]` list.
+    spawn_area: Vec<Vec<String>>,
+    /// Rail: the unit name of the car coupled behind this one (`slave_trailer`).
+    slave: Option<String>,
+    /// Rail: `trailer_chains[]` of a locomotive.
+    #[allow(dead_code)] // read by the moving-train step
+    chains: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -212,6 +221,8 @@ fn read_scenes(vfs: &Vfs, defs: &WorldDefs) -> HashMap<String, Arc<Vec<ScenePiec
 struct Registry {
     hooks: HashMap<String, Hook>,
     conds: HashMap<String, Cond>,
+    /// Local-area tags by traffic rule (`def/data_context.sii`: `target_data[]` -> `tags[]`).
+    context: HashMap<String, Vec<String>>,
     movers: HashMap<String, String>,
     /// Standing people: groups, bodies and clips (`wts_cook::posed`).
     people: wts_cook::posed::People,
@@ -270,6 +281,13 @@ impl Registry {
                 hooks.insert(short(&u.name).to_string(), hook);
             }
         }
+        let mut context: HashMap<String, Vec<String>> = HashMap::new();
+        for u in units(vfs, "def/data_context.sii") {
+            let tags: Vec<String> = u.all("tags").map(|t| t.trim().trim_matches('"').to_string()).collect();
+            for rule in u.all("target_data") {
+                context.entry(rule.trim().trim_matches('"').trim_start_matches("traffic_rule.").to_string()).or_default().extend(tags.iter().cloned());
+            }
+        }
         let mut conds = HashMap::new();
         for u in units(vfs, "def/condition_data.sii") {
             let c = match u.kind.as_str() {
@@ -297,7 +315,7 @@ impl Registry {
                 }
             }
         }
-        Self { hooks, conds, movers, people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+        Self { hooks, conds, context, movers, people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
     }
 
     /// Every vehicle of one type (`car`, `truck_light`): all `def/vehicle/traffic_storage_<type>*.sii`.
@@ -312,7 +330,12 @@ impl Registry {
         for f in files {
             let all = units(vfs, &format!("def/vehicle/{f}"));
             for v in all.iter().filter(|u| u.kind == "traffic_vehicle" || u.kind == "traffic_trailer") {
-                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new() };
+                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), spawn_area: Vec::new(), slave: v.get("slave_trailer").map(|s| s.trim().to_string()), chains: v.all("trailer_chains").map(|c| c.trim().trim_matches('"').to_string()).collect() };
+                for cond in v.all("spawn_condition") {
+                    if let Some(c) = all.iter().find(|u| u.kind == "traffic_spawn_condition" && u.name == cond.trim()).filter(|u| u.get("type").is_some_and(|t| t.trim() == "area")) {
+                        def.spawn_area.push(c.all("str_param").map(|s| s.trim().trim_matches('"').to_string()).collect());
+                    }
+                }
                 def.tags.push(format!("file:{f}"));
                 def.tags.push(v.name.trim().to_string());
                 for c in v.all("color") {
@@ -422,18 +445,18 @@ impl Registry {
         out
     }
 
-    fn holds(&self, cond: &str, area: Option<&str>, chance: f32) -> bool {
+    fn holds(&self, cond: &str, area: &[String], chance: f32) -> bool {
         match self.conds.get(cond) {
             Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
             Some(Cond::Not(inner)) => !self.holds(inner, area, chance),
-            Some(Cond::Area(names)) => area.is_some_and(|a| names.iter().any(|n| n == a)),
+            Some(Cond::Area(names)) => names.iter().any(|n| area.iter().any(|a| a == n)),
             Some(Cond::Prob(p)) => chance * 100.0 < *p,
             None => false,
         }
     }
 
     /// Whether a parked vehicle with these condition lines stands there (a line is terms joined by `&`).
-    fn shown(&self, conditions: &[String], area: Option<&str>, chance: f32) -> bool {
+    fn shown(&self, conditions: &[String], area: &[String], chance: f32) -> bool {
         conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, chance)))
     }
 }
@@ -470,6 +493,8 @@ struct Placer<'a> {
     defs: &'a WorldDefs,
     sizes: crate::build::Sizes<'a>,
     out: Content,
+    /// Traffic Area items: the zone of a position (see `zone_tags`).
+    zones: Vec<Zone>,
 }
 
 impl Placer<'_> {
@@ -510,7 +535,9 @@ impl Placer<'_> {
                 self.count("hookup model placed");
             }
             Some(Hook::Parked { allowed, conditions }) => {
-                if !self.reg.shown(conditions, area, chance(p, 2)) {
+                let mut tags = zone_tags(&self.zones, position.x, position.z);
+                tags.extend(area.map(String::from));
+                if !self.reg.shown(conditions, &tags, chance(p, 2)) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
                 if allowed.is_empty() {
@@ -606,7 +633,8 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
         return Content::default();
     }
     let reg = REGISTRY.get_or_init(|| Registry::load(vfs));
-    let mut pl = Placer { vfs, reg, defs, sizes, out: Content::default() };
+    let zones = traffic_zones(reg, map);
+    let mut pl = Placer { vfs, reg, defs, sizes, out: Content::default(), zones };
     for item in &map.items {
         match &item.data {
             ItemData::Hookup(h) => {
@@ -681,6 +709,7 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
             pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation), None);
         }
     }
+    pl.trains(map, &|p| region.holds(p));
     // A streamed sector draws from the cooked store, which holds what `def/world` names. Hookup models and
     // AI vehicles are named under `unit/hookup` and `def/vehicle/ai*`; until the store is cooked with those
     // roots they are left out here and said once, so they do not count as missing world models.
@@ -700,4 +729,58 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
         eprintln!("world content: {:?}", pl.out.counts);
     }
     pl.out
+}
+
+/// A Traffic Area item: its node polygon (ground plane), range and local-area tags.
+struct Zone {
+    poly: Vec<[f64; 2]>,
+    range: f64,
+    tags: Vec<String>,
+}
+
+/// The Traffic Area items of the map with the local-area tags their rule carries
+/// (`data_context`). Spec: a position's local area is the union of the tags of every
+/// area covering it (a point inside the node polygon, or within `range` of the node).
+fn traffic_zones(reg: &Registry, map: &Loaded) -> Vec<Zone> {
+    let mut out = Vec::new();
+    for item in &map.items {
+        let ItemData::TrafficArea(t) = &item.data else { continue };
+        let poly: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| map.node(*u)).map(|n| { let p = node_position(n); [p[0], p[2]] }).collect();
+        if poly.is_empty() {
+            continue;
+        }
+        let mut tags: Vec<String> = t.tags.iter().map(ToString::to_string).collect();
+        if let Some(c) = reg.context.get(&t.rule.to_string()) {
+            tags.extend(c.iter().cloned());
+        }
+        out.push(Zone { poly, range: f64::from(t.range), tags });
+    }
+    out
+}
+
+/// The local-area tags of a world position.
+fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for zone in zones {
+        let inside = if zone.range > 0.0 {
+            zone.poly.iter().any(|p| (p[0] - x).hypot(p[1] - z) <= zone.range)
+        } else if zone.poly.len() >= 3 {
+            let mut c = false;
+            let mut j = zone.poly.len() - 1;
+            for i in 0..zone.poly.len() {
+                let (a, b) = (zone.poly[i], zone.poly[j]);
+                if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+                    c = !c;
+                }
+                j = i;
+            }
+            c
+        } else {
+            false
+        };
+        if inside {
+            out.extend(zone.tags.iter().cloned());
+        }
+    }
+    out
 }

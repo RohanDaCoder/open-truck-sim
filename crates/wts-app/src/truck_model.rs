@@ -43,7 +43,7 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::gpu_types::{ENV_FLIP, ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
 use wts_render::scene::{effect_kind, material_info};
 use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
@@ -143,6 +143,9 @@ fn slot_of(path: &str, base: &str) -> String {
         None => String::new(),
     }
 }
+
+/// The interior's dash backlight slot colours (`dashboard_color[]`), read by `play.rs` each frame.
+pub(super) static DASH_COLORS: std::sync::Mutex<[[f32; 4]; 8]> = std::sync::Mutex::new([[1.0, 1.0, 1.0, 0.0]; 8]);
 
 pub(super) fn triple(text: &str) -> Option<Vec3> {
     let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
@@ -306,6 +309,16 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             && let Some(p) = u.get("dashboard_path")
         {
             super::dash::note(p, u.get("dashboard_drawable_size"));
+        }
+        if let Some((_, u)) = set.units.get("interior") {
+            // Dash backlight hook: `dashboard_color[]` fills slots 0..7, the rest white (docs/day-night.md).
+            let mut c = [[1.0f32, 1.0, 1.0, 0.0]; 8];
+            for (slot, v) in u.all("dashboard_color").take(8).enumerate() {
+                if let Some(t) = triple(v) {
+                    c[slot] = [t.x, t.y, t.z, 0.0];
+                }
+            }
+            *DASH_COLORS.lock().unwrap() = c;
         }
         if let Some((_, u)) = set.units.get("interior")
             && let Some(p) = u.get("gps_path")
@@ -531,6 +544,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         c.test_camera(&mut out.eye, &mut out.fov, &mut out.pitch_down); // cab instruments hook: OTS_CAB_TEST close-up camera
     }
 
+    if std::env::var_os("OTS_TRUCK_PARTS").is_some() {
+        for p in &parts {
+            println!("truck part: {} | {} | {} | {}", p.source, p.pmd, p.variant, p.look);
+        }
+    }
     println!(
         "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
         parts.len(),
@@ -574,6 +592,8 @@ pub(super) struct Materials {
     texture_of: Vec<Option<String>>,
     /// The second layer of each material (`oclu`, lamp mask), a `.tobj` path.
     mask_of: Vec<Option<String>>,
+    /// The normal map of each material (`tsnmap` family, `texture_nmap`), a `.tobj` path.
+    nmap_of: Vec<Option<String>>,
     effects: BTreeMap<String, u32>,
 }
 
@@ -589,13 +609,13 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
     pub(super) fn index(&mut self, vfs: &Vfs, path: &str) -> u32 {
         let (paint, backlight_always, foreign) = (self.paint, self.backlight_always, self.foreign);
-        let Materials { materials, material_at, texture_of, mask_of, effects, .. } = self;
+        let Materials { materials, material_at, texture_of, mask_of, nmap_of, effects, .. } = self;
         if let Some(i) = material_at.get(path) {
             return *i;
         }
@@ -657,16 +677,25 @@ impl Materials {
                 fresnel[0] = attr(&["fresnel"]).and_then(|v| v.first().copied()).unwrap_or(0.07);
             }
             if painted {
-                // SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`: the material's own
-                // bias only when its scale is -1, else 0.025.
-                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.025 };
+                // Truck paint takes a Fresnel bias of 0.035 (behaviour spec of the stock game, measured on the
+                // Peterbilt 389 paint, whose file says 0.2, 0.9); the material's own bias when its scale is -1
+                // (SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`).
+                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.035 };
             }
-            let t = three(&["glass_tint_color", "tint"], [1.0; 3]);
-            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], one(&["glass_tint_opacity", "tint_opacity"], 0.0)]);
+            let mut t = three(&["glass_tint_color", "tint"], [1.0; 3]);
+            let mut t_a = one(&["glass_tint_opacity", "tint_opacity"], 0.0);
+            if painted && has("flipflake") {
+                // Flip-flake: the flip colour (times diffuse) and flip_strength (defaults from the effect's input list).
+                flags |= ENV_FLIP;
+                t = (Vec3::from_array(three(&["flip_color"], [0.0, 0.0, 1.0])) * Vec3::from_array(info.tint)).to_array();
+                t_a = one(&["flip_strength"], 0.27);
+            }
+            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], t_a]);
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
-        let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let shading = SharedShading { kind, layers: [None, None, None], nmap_uv: 0, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let (nmap, nmap_uv) = (has("tsnmap") || has("tsnmapuv") || has("tsnmapcalc"), has("tsnmapuv"));
         *effects.entry(effect).or_default() += 1;
         // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
         let glows = info.flags & wts_render::gpu_types::MAT_GLOW != 0;
@@ -674,7 +703,7 @@ impl Materials {
         // By day: `luminance_output` in nits, stored over 10 (the W900's gauges and screens carry 2000).
         let lum_day = if glows { (one(&["luminance_output"], 0.0) / 10.0).clamp(0.0, 255.0) as u32 } else { 0 };
         // Bit 512 (`MAT_GLOW_ON` in common.glsl): lit with the lights off too. A screen always is.
-        let glow_on = if glows && (backlight_always || screen) { 512 } else { 0 };
+        let glow_on = if glows && screen { 512 } else if glows && backlight_always { 4096 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
         materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });
@@ -684,6 +713,12 @@ impl Materials {
             (m.flags, m.shading.k) = (wts_render::gpu_types::MAT_MIRROR, [kind, 0, 0]);
         }
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
+        // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md). `tsnmapuv` reads its own UV set; which
+        // one the piece's texture-coordinate mask names is not routed yet, so it takes UV set 1. `WTS_NMAP=0`: off.
+        nmap_of.push(if info.hidden || mirror.is_some() || !nmap || !nmap_on() { None } else { file.as_ref().and_then(|m| m.texture("texture_nmap")).map(str::to_string) });
+        if let (true, Some(m)) = (nmap_uv, materials.last_mut()) {
+            m.shading.nmap_uv = 1;
+        }
         texture_of.push(if info.hidden || mirror.is_some() { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
         materials.len() as u32 - 1
@@ -691,8 +726,8 @@ impl Materials {
 
     /// Reads every texture on the jobs and hands the materials over.
     pub(super) fn finish(self, vfs: &Vfs, jobs: &Jobs, notes: &mut Vec<String>) -> Finished {
-        let Materials { mut materials, texture_of, mask_of, effects, foreign, .. } = self;
-        let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).flatten().cloned().collect();
+        let Materials { mut materials, texture_of, mask_of, nmap_of, effects, foreign, .. } = self;
+        let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).chain(&nmap_of).flatten().cloned().collect();
         tobjs.sort();
         tobjs.dedup();
         let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| match t.strip_prefix("/play/plate/") {
@@ -714,8 +749,9 @@ impl Materials {
                 Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
             }
         }
-        for ((m, t), mask) in materials.iter_mut().zip(&texture_of).zip(&mask_of) {
+        for (((m, t), mask), nmap) in materials.iter_mut().zip(&texture_of).zip(&mask_of).zip(&nmap_of) {
             m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
+            m.shading.layers[2] = nmap.as_deref().and_then(|t| textures.get(t)).cloned();
             m.shading.layers[0] = mask.as_deref().and_then(|t| textures.get(t)).cloned();
             // An `oclu` material whose occlusion map will not load draws its base alone.
             if m.shading.layers[0].is_none() && m.shading.kind == FX_OCLU {
@@ -725,4 +761,10 @@ impl Materials {
 
         Finished { materials, textures: textures.len(), texture_bytes, effects }
     }
+}
+
+/// Env `WTS_NMAP=0`: the truck's normal maps are left out (read once).
+fn nmap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_NMAP").map_or(true, |v| v.trim() != "0"))
 }

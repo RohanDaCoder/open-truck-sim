@@ -11,6 +11,68 @@ Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 becaus
 centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
 when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
 
+## Stock parking limits (2026-12-07)
+
+The delivery check now uses the limits measured in a live stock delivery (clean-room spec `trailer-parking.md`
+section 4): the trailer's tail at most 1.25 m beside the place's axis (was 1.5) and at most 3.5 degrees off its
+direction (was 15). The depth window (1.5 m past the node to 3.0 m short of it) already matched the measured depths.
+Same build otherwise (gate routing), 55 mph, 1500 s a job.
+
+| Rows (seed:job) | End (beside, along, off) | Now |
+|---|---|---|
+| 1:1 1:2 2:2 2:12 2:26 2:27 3:25 3:34, 34:45 | 0.12 to 0.63 m, 0.68 to 0.70 m, 0.4 to 2.3 degrees | deliver |
+| 1:3 1:10 1:34 2:10 2:38 | 0.37 to 0.44 m, 0.67 to 0.70 m, 5.9 to 6.1 degrees | fail: heading only |
+| 1:9 1:26 1:27 1:37 (American Lines) | 1.6 to 7.3 m, 21 to 38 m, 98 to 164 degrees | fail, as before |
+| 1:40 2:13 1:36 3:35 3:42 1:28 3:40 1:46 (the gate table below) | nearest 5.8 m, 2.7 m, 36 degrees (re_train 3:35) | fail, as before |
+
+None of the backing failures ends inside the new limits; the closest, re_train 3:35, is 5.8 m beside and 36 degrees
+off. The five rows that no longer pass finish their backing with the tail 0.4 m off the axis and the trailer turned 6
+degrees to take it out (`backing.rs` aims the trailer at the axis until the tail stops 0.8 m short of the node). Two
+finish changes were tried and dropped: capping that turn at 1.7 degrees in the last 10 m, and fading it to none over
+the last 10 m, left 9 and 11 of the 14 rows at 3.6 to 3.9 degrees. The land gate's job 45 seed 34 still delivers.
+
+## Routes end at the yard's gate (2026-12-07)
+
+A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
+from the map items; `arrive_env` in `freight_yard.rs` prints them). Before this, `offers::arrive` ended a route on the
+lane nearest to the unloading place or to a point 34 m along its axis. In five of the nine new yards below, that lane
+was a street along the back or side fence, not the street that leads in. A route now ends on the lane at a gate, at
+the place nearest to that gate; yards without a gate the lane graph reaches keep the old rule.
+
+| Yard | Row then (seed:job) | Route ended on | Now |
+|---|---|---|---|
+| hms_con_svc Bakersfield | 2:27 | road behind the west fence, 80 m from the gate | delivers |
+| sb_whs Mojave | 1:48 (now 1:46) | road 70 m east; 14.7 km route | gate, 8.0 km route; stops in its back leg at -101501.0, 25.0, 10386.5 |
+| pns_con_whs Indio | 1:40 | street north of the lot | gate; stops at -94166.8, 10.0, 19650.4 (back leg, 61 m beside the place's axis) |
+| re_train Bakersfield | 3:35 | road west of the lot | gate; out of time with the trailer 5.8 m beside the axis, 2.7 m along, 36 degrees off |
+| lum_car_dlr Los Angeles | 3:40 | road south of the lot | gate; stops at -100251.0, 22.0, 16183.8 (back leg) |
+| gpw_rd_grg Indio | 2:13 | gate already | stops at the gate, -94060.1, 10.0, 20126.6 (end leg) |
+| pnp_wd_pln Oxnard | 1:36 | gate already | stops at -106398.5, 10.0, 13749.4 (back leg) |
+| aml_rail_str Bakersfield | 3:42 | gate already (on a lane 2 m apart) | stops 30.7 m out on the axis, 0.1 m beside it, at -105165.8, -0.1, 7658.3 |
+| pt_trk_dlr Bakersfield | 1:28 | gate already | stops at -104023.8, 0.1, 8665.1 (back leg), as before |
+
+The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offer order changes where two offers of a
+yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
+seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
+
+The bridge-pillar rows that now pass the bridge (main 00a9da4 with the gate rule) stop in Los Angeles yards, all in
+their back leg: dw_air_pln 1:12 at -104280.0, 12.0, 17420.1; aport_lax 3:4 at -104248.8, 12.0, 17244.3; re_train
+1:39 at -102045.0, 7.6, 17630.0; 42p_pck_pln 2:35 at -102999.4, 8.2, 17209.2; pns_con_sit1 3:3 and 3:28 at
+-104510.1 and -104514.2, 23.3, 15840. Row 3:47 (sg_whs to ent_whs) stops at the sg_whs kerb, a ground row.
+
+Stock pictures 25 m south of each new stop (`ots parity`, chase camera on the game's own pose; pictures in the
+worktree's `run/yards/stock/shots-gate`):
+- pt_trk_dlr: the parked cars our truck backs into stand in the same customer row in stock. Not a content defect.
+- aml_rail_str Bakersfield: concrete beams, pipes, toilets, container and timber stand as in stock.
+- gpw_rd_grg: stock parks a blue SUV in the bay where we park a yellow Mustang (parked cars are drawn
+  at random; not a defect by itself). The tire stacks at the gate are hidden by the truck in the stock picture.
+- sb_whs: we have small loblolly pines and a tamarisk where the truck stops (-101500.0, 25.0, 10416.1 and
+  -101498.6, 25.0, 10417.0); stock shows a low bush there and no pine. For the world-content worker.
+- lum_car_dlr: our camera, 5 m up at -100259.4, 16218.2, is inside a grey surface; stock at the same pose looks
+  past the gate canopy into the lot. The canopy is lower or placed differently in ours. For the world-content worker.
+- pnp_wd_pln: our hedges along the gate road are taller than stock's, and a flat blue rectangle lies left of the road
+  where stock has grass. pns_con_whs: a flat cream slab covers the gate drive where stock shows plain concrete.
+
 ## Rerun on main 3b1e715 (2026-12-07)
 
 The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 s were rerun with 1500 s).
@@ -20,6 +82,7 @@ The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 
 |---|---|---|---|---|
 | 12 | delivered | | | 1:1 1:2 1:3 1:10 1:34 2:2 2:10 2:12 2:26 2:38 3:25 3:34 |
 | 10 | -102682.8, 12.1, 16708.2 (bridge pillar toward Los Angeles) | Road | ground | 1:4 1:12 1:35 1:39 2:11 2:35 3:3 3:4 3:28 3:47 |
+| 4 | -102541.0, 8.0, 17360.9 and -102551.3, 8.9, 17353.9 (street over the water canal; seed:job 1:4 1:35, run as `4:1` and `35:1`) | road | Not an obstacle (0 contacts, throttle 1.0, 0 mph). The drive ground took every generated mesh as ground, Item meshes too: the canal's concrete bank (`/model/railing/water_canal_curve.pmd`, curve `0i004`, scale 1.5, no collision file) crests at 10.14 m across the street's 8.0 m, a 45 degree ledge the truck and its 25 t trailer climbed and stuck on. Stock draws no such ledge (parity pictures at -102541, 17361 and -102560, 17346). Item and Decor meshes are no drive ground now (`wts-drive/src/collision.rs`); they stay obstacles in `collide.rs`. All 12 delivering rows still deliver. The two rows now stop at -102344.0, 8.0, 17486.3 (re_train gate, contacts 8: guard rail and plastic barrier posts 1.4 to 1.8 m beside the lane) with the old job 11 seed 2 stop. Left: our canal rim still shows 2 m above the street (renderer, scale on height), see the picture pair A:/dev/wts-targets/ground4/jn/out/j1.side.png. | ground, yards |
 | 8 | -98993.0, 27.0, 9687.4 (Chemso curve item) | Leave | ground | 1:17 1:18 1:19 1:20 2:18 2:19 2:20 3:20 |
 | 6 | -95657.7, 26.9, 13136.7 (sg_whs kerb corner) | Leave | ground | 1:46 1:47 2:45 2:47 2:48 3:45 |
 | 4 | -104120 to -103985, about 0, 6260 to 6284 (Bakersfield road) | Road | ground | 1:13 2:4 2:28 3:27 |

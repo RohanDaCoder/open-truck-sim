@@ -148,6 +148,12 @@ impl Teaser {
             }
             None => world.clone(),
         };
+        self.read_preset(&vfs)?;
+        Ok(vfs)
+    }
+
+    /// The preset's accessories into `truck` and `parts` (`ots parity` reads the preview truck the same way).
+    pub(super) fn read_preset(&mut self, vfs: &Vfs) -> Result<()> {
         if let Some(file) = &self.preset {
             // Every accessory of the preset, in its order; the paint unit may carry its own colour.
             for u in units(&vfs, file.trim_start_matches('/')) {
@@ -170,7 +176,7 @@ impl Teaser {
             }
             println!("teaser: preset {file}: {} accessories, paint {:?}", self.truck.first.len(), self.truck.paint);
         }
-        Ok(vfs)
+        Ok(())
     }
 
     /// The preset's chassis, engine or transmission file stem.
@@ -315,6 +321,14 @@ impl Teaser {
         let path = self.out.join(if self.cams.len() == 1 { format!("{}.png", self.name) } else { format!("{}-{:02}.png", self.name, self.cam) });
         write_png(&path, w, h, &f.renderer.read_rgba()?)?;
         println!("teaser: saved {} ({w}x{h}, supersample {})", path.display(), self.ss.max(1));
+        let ((level, exposure), (target, spec_e)) = (f.renderer.metered(), f.renderer.metered_spec());
+        println!("teaser: meter level {level:.3}, exposure {exposure:.4}; stock metering target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
+        if let Some(s) = f.renderer.cube_stats() {
+            let faces = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
+            for (n, [all, top, bottom]) in faces.iter().zip(s) {
+                println!("teaser: cube {n} mean luminance {all:.3} (top half {top:.3}, bottom half {bottom:.3})");
+            }
+        }
         self.cam += 1;
         self.quiet_since = None;
         self.cam_since = time_s;

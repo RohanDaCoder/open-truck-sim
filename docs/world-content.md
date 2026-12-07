@@ -201,3 +201,55 @@ streak top left, dark trees.
   `traffic_trailer` units in `def/vehicle/ai/train_cars*.sui`, reached only through `traffic_storage_train*.sii`). So the
   map data places no railcar: stock draws them from its traffic spawner on the rail `Trajectory` items (38 near b37),
   which is not world content. Needs the RE answer on how trains are spawned before anything can be built.
+- Implemented 2026-12-07 from the RE spec (`hookup-conditions.md`): a hookup's zone is the set of tags of the Traffic
+  Area items covering its position (node polygon, or `range` around the nodes) plus the `data_context` tags of each
+  area's rule (`def/data_context.sii`); `Hookup` item flag areas still add their tag. The roll stays a stable hash of the
+  hook position (stock's seed is untraced). At `b40` the car park now fills (6 cars and 4 light trucks in the lot; stock
+  shows 7 cars, different mix by chance). Not checked: residential streets (home zone lines) against stock.
+- Correction 2026-12-07: the first zone commit (4c0722b) did nothing: the `data_context` units name rules as
+  `traffic_rule.industry` while a Traffic Area item stores `industry`, so no tag matched. Fixed (the prefix is stripped).
+  Now the six `traffic.parked.car.common` hooks in the b40 lot all fill (1 light truck, 5 cars; 90% line). Stock re-rolls
+  the draw per load (three launches filled the same five slots with different vehicles); we keep a stable hash of the
+  hook position, because a built sector is cached and would freeze one roll anyway.
+
+## Known difference: the occupancy roll
+
+Stock re-rolls which parked vehicle stands at a spot (and whether one does) every time the area loads.
+Ours rolls once from a hash of the spot's position (`chance(p, salt)` in `content.rs`) and the result is
+cached in the sector. Two loads of the same spot always agree here and may disagree in stock. Moving the
+roll out of the cached build into spawn time is a later step; until then compare counts and kinds, not
+which exact car stands where.
+
+## Trains (in steps)
+
+Stock trains are AI traffic on rail lanes (rules: `A:/dev/wts-re/specs/train-spawning.md`, not copied here).
+Step 1, lane geometry (`wts-world/src/rail.rs`, `wts_nav::build::road_lanes`): the shipped maps carry
+train lanes on `Road` items whose look lists `traffic_lane.rail.train.cargo` / `.passenger` (21404 and 1547
+lane edges in the ATS graph); prefabs carry only tram curves (`rail_tram`, 50). `ots probe rails X Z R`
+prints the train lanes near a spot; the lane layout is the navigation graph's (checked: the same lanes, ends
+and lengths as `wts-nav rails --near X,Z --r R`). At b37 the rails run from -98355,9934 west to -99176,9754
+and east of the yard.
+
+Step 2, standing depot trains (`wts-world/src/content/train.rs`, called at the end of `content::collect`):
+- Rules used (behavior spec `train-spawning.md`, game data under `def/vehicle`): locomotive = a `traffic_vehicle`
+  of `traffic_storage_train` with tag `cargo` (EMD SD40 or Atlantic Lines); cars = `traffic_trailer` units of
+  `traffic_storage_trailer_train` tagged `depot` (5 to 8) or `depot_short` (2 to 3), each only where its
+  `traffic_spawn_condition` of `type: area` holds (a list that starts `!` means none of the rest; else any of
+  them); `slave_trailer` follows its car. `s_train_dp`: frequency 0.02, one consist per company area.
+  In an area with none of the tags `plane`, `wind_turbine`, `underground` only `train_car.cargo.box.depot`
+  qualifies, so a depot consist is a locomotive and 5 to 8 box cars.
+- A consist stands head first on a rail lane, units end to end behind it along the track (lanes that lead in
+  are chained within 2.25 m); each unit's front sits where the previous unit's rear ends plus 0.5 m
+  (the gap is a guess, not read from data). Not moving: stock's stop-forever rule (`train_stop_f`) is the
+  standing state, no train drives yet.
+- Where: natural spawns only in Traffic Area items whose rule carries the `company` tag (the roll is a hash
+  of the area, see the known difference above). `WTS_FORCE_TRAIN=<x>,<z>` stands one consist on the nearest
+  train lane within 30 m of that spot whatever the area and the roll say; `WTS_TRAIN_DEBUG=1` prints the
+  lane, head and units; `WTS_NO_TRAINS=1` turns it off. Sector caches do not key on these variables: use
+  a private sector cache when forcing.
+- Seen at b37 (`A:/dev/wts-parity/worldcontent/train/`): a forced consist at -98900,9786 (Atlantic Lines
+  locomotive and eight red box cars, 150 m) stands on the west rails where stock's picture shows a longer
+  mixed line of dark flat cars and red cars (about twice as long); positions of the line along the rails differ.
+- Missing rules (asked of RE): see the list in the landing note: what defines a company area where the map has
+  no Traffic Area item (none near b37; Company items sit at -98108,9829 and -99083,9749), the length and mix
+  of the train stock shows there, `crossing_distance_min`, and how many train lanes one area holds.

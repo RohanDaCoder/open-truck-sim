@@ -38,12 +38,14 @@ pub struct Material {
     pub k: [u32; 4],
     /// specular colour; a: shininess
     pub spec: [f32; 4],
+    /// normal map texture (`NO_TEXTURE` = none), its UV set (0, 1 or 2), -, -
+    pub n: [u32; 4],
 }
 
 impl Material {
     /// A plain one-texture material (`FX_DIF`), no specular.
     pub fn plain(texture: u32, flags: u32, tint: [f32; 3]) -> Self {
-        Material { m: [texture, flags, NO_TEXTURE, NO_TEXTURE], tint: [tint[0], tint[1], tint[2], 0.0], k: [FX_DIF, 0, 0, 0], spec: [0.0, 0.0, 0.0, 1.0] }
+        Material { m: [texture, flags, NO_TEXTURE, NO_TEXTURE], tint: [tint[0], tint[1], tint[2], 0.0], k: [FX_DIF, 0, 0, 0], spec: [0.0, 0.0, 0.0, 1.0], n: [NO_TEXTURE, 0, 0, 0] }
     }
 }
 
@@ -92,6 +94,8 @@ pub const ENV_WEIGHT: u32 = 8 << 24;
 pub const ENV_VEHICLE: u32 = 16 << 24;
 /// The material names a blurred reflection map (`fuzzy`, `soft`, `brushed`): no cloud shapes, a wide horizon.
 pub const ENV_SOFT: u32 = 32 << 24;
+/// Flip-flake truck paint: `k[3]` holds the flip colour (rgb, times diffuse) and flip_strength (a), 0..1 bytes.
+pub const ENV_FLIP: u32 = 64 << 24;
 
 /// `Material::k[1..4]` of a material that reflects the environment or is glass:
 /// `[env_factor as 3 bytes of 0..2 | flags, Fresnel bias and scale as 16 bits of 0..4 each,
@@ -146,6 +150,8 @@ pub struct Frame {
     pub lamps: [f32; 4],
     /// Signal lamps of the moving object, 0 to 1: left arrow lit, right arrow lit, high beam.
     pub signals: [f32; 4],
+    /// The dash backlight's slot colours (rgb, w unused), slots 0 to 7: the interior's `dashboard_color[]`.
+    pub dash: [[f32; 4]; 8],
     /// object draw distance, vegetation draw distance, smallest radius drawn (px), vegetation LOD scale
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
@@ -227,6 +233,15 @@ pub struct Frame {
     pub weather: [f32; 4],
     /// Weather2: x time_s, y shadow_strength, z rain_tex slot (as f32), w rain_alpha.
     pub weather2: [f32; 4],
+    /// The live vehicle reflection cube (`cube.rs`): each face's view-projection relative to the main
+    /// camera (faces +X, -X, +Y, -Y, +Z, -Z: the Vulkan cube layers), and its inverse.
+    pub cube_vp: [[[f32; 4]; 4]; 6],
+    pub cube_inv_vp: [[[f32; 4]; 4]; 6],
+    /// xyz: the cube's centre relative to the main camera; w: its far plane (m)
+    pub cube_eye: [f32; 4],
+    /// x: the mirror view slot that culls for the cube (~0 = none this frame), y: bit f = face f is
+    /// drawn this frame, z: 1 once every face holds a picture, w: -
+    pub cube_info: [u32; 4],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
@@ -264,10 +279,10 @@ mod tests {
     fn sizes_match_std430() {
         assert_eq!(size_of::<DrawItem>(), 128);
         assert_eq!(size_of::<Instance>(), 80);
-        assert_eq!(size_of::<Material>(), 64);
+        assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32);
     }
 
     #[test]

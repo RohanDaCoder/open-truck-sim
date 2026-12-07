@@ -61,7 +61,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
+use crate::build::{COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
@@ -196,7 +196,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             let surface = if i == 1 && r.left_template_look.0 != 0 { r.left_template_look.0 } else { r.right_template_look.0 };
             let look = u.get("look").map_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 }, token);
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-            bend_template(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, &mut built);
+            bend_template(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, COPY_LENGTH, &mut built);
             count += 1;
         }
         (built, count, missing)
@@ -604,7 +604,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The corner model's ground stand-in pieces take this node's ground, or any painted
             // node's of the prefab (an unpainted grid lists one material that is not its ground).
             let painted = |q: &wts_formats::map::common::QuadInfo| if q.size_x > 0 && q.size_y > 0 { crate::build::inner_ground(defs, q) } else { None };
-            let swap_ground = w.data.quads.get(i).and_then(painted).or_else(|| w.data.quads.iter().find_map(painted));
+            let swap_ground = w.data.quads.get(i).and_then(painted).or_else(|| w.data.quads.iter().find_map(painted))
+                // None painted: the prefab's own stand-in pieces take a listed material the same way (standin.rs).
+                .or_else(|| w.data.quads.iter().filter(|q| !q.materials.is_empty()).find_map(|q| crate::build::inner_ground(defs, q)));
             let hide = match swap_ground.and_then(|g| crate::standin::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
                 Some((ground, hide)) => {
                     out.builds.push(ground);

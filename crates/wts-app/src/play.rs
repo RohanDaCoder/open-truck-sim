@@ -89,6 +89,8 @@ mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals be
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
 mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
+#[path = "frame_trace.rs"]
+mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "trailer_model.rs"]
@@ -104,6 +106,8 @@ mod yard_way; // the scripted job menu run's way through a yard
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
+#[path = "parity_truck.rs"]
+pub(crate) mod parity_truck; // `ots parity` hook (parity_truck.rs): the preview truck in the parity pictures
 #[path = "cpu_ui.rs"]
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
@@ -1296,6 +1300,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        stages: std::collections::HashMap::with_capacity(1024),
+        paced: false,
+        driving: false,
+        route_seen: 0,
         stream_worst: [0.0; 4],
         ring: super::detail_ring::Ring::new(),
     };
@@ -1498,6 +1506,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- the frame loop
     let capacity = 1 << 21;
     let mut frame_ms: Vec<f32> = Vec::with_capacity(capacity);
+    let mut frame_trace = frame_trace::open(); // frame trace hook
     let mut title = String::with_capacity(160);
     let (mut acc_us, mut issued) = (0i64, 0u64);
     let mut dt = 1.0 / 60.0f64;
@@ -1508,6 +1517,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut last_coupled = false;
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
+    let stream_old = std::env::var_os("OTS_STREAM_OLD").is_some(); // test switch: the streaming of before 2026-12-07 (velocity look-ahead only, chunks handed over in arrival order)
+    f.driving = true;
+    f.paced = !stream_old; // stream2 hook 2 of 2: from here on chunks go to the renderer nearest-first, a few at a time
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
     // Late sectors in run time (the time since the check before, so checks every 16th frame count
     // their whole span). Late frames within 16 s of a frame over 250 ms (a busy GPU queue holds
@@ -1761,6 +1773,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
+        f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
@@ -1837,6 +1850,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
+        let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
@@ -1848,6 +1862,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
         crate::spikes::section("play: stream");
+        if !stream_old {
+            f.follow_shown_route(); // stream2 hook 1 of 2: the streamer plans along the shown route
+        }
         f.stream(cam_pos, DVec3::new(f64::from(cur.velocity[0]), f64::from(cur.velocity[1]), f64::from(cur.velocity[2])), dt)?;
         lap(2, &mut part_sum, &mut part_max);
         crate::spikes::section("play: render");
@@ -1916,6 +1933,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             frame_ms.push((took * 1e3) as f32);
         }
         crate::spikes::frame(n, time_s, (took * 1e3) as f32, !skip_frame); // longest-frame hook (spikes.rs)
+        if let Some(tr) = frame_trace.as_mut() {
+            let (w, h) = presenter.extent();
+            tr.frame(&cur, &cam, if h > 0 { w as f32 / h as f32 } else { 16.0 / 9.0 }, f.renderer.metered().1, (took * 1e3) as f32); // frame trace hook
+        }
         skip_frame = false;
         n += 1;
         dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
@@ -2056,6 +2077,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("materials not in the store, by name: {}", names.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
         }
     }
+    println!("{}", f.head_start_line()); // stream2: how far ahead of need the sectors were drawn
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));

@@ -43,3 +43,12 @@ vec4 mult_blend(vec4 c) {
     float a = 1.0 - lo;
     return vec4((s - lo) / max(a, 0.001), a);
 }
+
+// The live vehicle cube (src/cube.rs) along the mirrored view ray `rd` of a point `d` metres from
+// the eye. Behaviour spec of the stock game: the ray's height is stretched with distance,
+// 1 + 20 x sat((d^2 - 1) / 90000) (1.2 at 30 m, 21 from 300 m), so far surfaces mirror almost
+// straight up or down; the mip level is the hardware's own pick from the screen derivatives.
+vec3 cube_env(vec3 rd, float d) {
+    rd.y *= 1.0 + 20.0 * clamp((d * d - 1.0) / 90000.0, 0.0, 1.0);
+    return texture(samplerCube(env_cube, samp), rd).rgb;
+}

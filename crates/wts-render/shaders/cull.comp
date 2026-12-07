@@ -47,7 +47,8 @@ uvec2 decide(uint i) {
     // A bent draw's sphere is measured from the 64-bit CPU bend; the vertex stage's 32-bit
     // bend lands within 0.3 mm of it. The box tests get 1 mm more; LOD and size cut do not.
     float rb = r + (bent_copies(d) != 0u ? 0.001 : 0.0);
-    // A chunk instance may be for some views only (lo.x): 1 not in mirrors, 2 in mirrors alone.
+    // A chunk instance may be for some views only (lo.x): 1 not in mirrors, 2 in mirrors alone,
+    // 3 everywhere but the vehicle cube. The cube leaves out every instance marked 1 to 3.
     uint seen = I.lo.w != 0.0 ? uint(I.lo.x) : 0u;
     bool shown = near_enough && seen != 2u && sphere_visible(c, rb);
 #ifdef WTS_MASK
@@ -68,9 +69,20 @@ uvec2 decide(uint i) {
     // Mirror views drawn this frame: their own eye, a shorter draw distance, their own LOD.
     for (uint m = 0u; m < F.mirror_n.x; ++m) {
         if (((F.mirror_n.w >> m) & 1u) == 0u || seen == 1u) continue;
+        // The vehicle cube (mirror_face.w 99, src/mirrors.rs) leaves out the seated truck's own cab.
+        if (F.mirror_face[m].w > 1.5 && seen != 0u) continue;
         float dm = max(length(c - F.mirror_eye[m].xyz) - r, 0.05);
         float ps = F.mirror_eye[m].w;
-        if (dm >= min(F.mirror_view.x, veg ? F.view.y : F.view.x) || r * ps < F.mirror_view.y * dm || !mirror_visible(m, c, rb)) continue;
+        bool cube = m == F.cube_info.x;
+        if (dm >= min(cube ? F.cube_eye.w : F.mirror_view.x, veg ? F.view.y : F.view.x) || r * ps < F.mirror_view.y * dm) continue;
+        if (cube) {
+            // The cube's slot culls for all the faces drawn this frame (src/cube.rs): seen by any of them.
+            bool any_face = false;
+            for (uint f = 0u; f < 6u; ++f) {
+                if (((F.cube_info.y >> f) & 1u) != 0u && cube_face_visible(f, c - F.cube_eye.xyz, rb)) any_face = true;
+            }
+            if (!any_face) continue;
+        } else if (!mirror_visible(m, c, rb)) continue;
         uint ml = 0u;
         for (uint l = 1u; l < lods; ++l) {
             if (d.lod_error[l] * I.hi.w / dm * ps < px) ml = l;

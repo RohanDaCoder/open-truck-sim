@@ -113,6 +113,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let prev_stage = Stage::Driving;
 
     let mut touch_at = [f64::MAX; 2];
+    // `OTS_SIM_AP=seconds` prints the autopilot's lines for three seconds from then (a truck that stops with no contacts).
+    let ap_from: Option<f64> = std::env::var("OTS_SIM_AP").ok().and_then(|v| v.parse().ok());
     for step in 0..steps {
         let t = step as f64 * dt;
         let pos = truck.position();
@@ -127,7 +129,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
             }
         };
         let c_step = job.drive(&graph, &last, &mut ap).unwrap_or_default();
-        if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) {
+        if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) || (ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0) {
             println!("    [ap] t={t:.2} edge={} at={} off={:.2} steer={:+.2} throttle={:.2} brake={:.2} pos=({:.1},{:.1})", ap.edge, ap.at, ap.off, c_step.steer, c_step.throttle, c_step.brake, last.position[0], last.position[2]);
         }
         if job.take_hitch() && coupled {
@@ -168,6 +170,27 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
                 for r in rows.iter().take(60) {
                     println!("{}", r.1);
                 }
+            }
+        }
+        if ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0 {
+            println!("    [stuck] truck y {:.2} vel {:?} wheel_load {:?} susp {:?} rpm {:.0} | trailer articulation {:?} flags {} pivot_gap {:.2} load {:?}", cur.position[1], cur.velocity, &cur.wheel_load[..cur.wheel_count as usize], &cur.suspension[..cur.wheel_count as usize], cur.rpm, last_tcur.articulation, last_tcur.flags, last_tcur.pivot_gap, &last_tcur.wheel_load[..last_tcur.wheel_count as usize]);
+        }
+        if ap_from.is_some_and(|f| t > f + 0.4 && t < f + 0.5) {
+            // Ground height above the truck's own, on a 1 m grid in the truck's frame (right across, forward along).
+            let rot = glam::Quat::from_array(cur.orientation);
+            let (fw, rt) = (rot * glam::Vec3::new(0.0, 0.0, -1.0), rot * glam::Vec3::new(1.0, 0.0, 0.0));
+            println!("    [grid] truck at ({:.1}, {:.1}) forward ({:.2}, {:.2}) right ({:.2}, {:.2})", cur.position[0], cur.position[2], fw.x, fw.z, rt.x, rt.z);
+            for dz in (-12..=6).rev() {
+                let mut row = String::new();
+                for dx in -5..=5 {
+                    let l = rot * glam::Vec3::new(dx as f32, 0.0, -(dz as f32));
+                    let from = [cur.position[0] + f64::from(l.x), cur.position[1] + 3.0, cur.position[2] + f64::from(l.z)];
+                    match view.cast(from, [0.0, -1.0, 0.0], 8.0) {
+                        Some(h) => row.push_str(&format!("{:+5.2} ", 3.0 - h.distance)),
+                        None => row.push_str("  --  "),
+                    }
+                }
+                println!("    [grid] fwd {dz:+3}: {row}");
             }
         }
         last = cur;
@@ -411,6 +434,9 @@ fn what_mesh_env() {
                 (blo, bhi) = (blo.min(p), bhi.max(p));
                 if (p.x - v[0]).hypot(p.z - v[2]) < v[3] {
                     n += 1;
+                    if std::env::var_os("OTS_SIM_VERTS").is_some_and(|w| w.to_string_lossy() == format!("{i}:{}", d.submesh)) {
+                        println!("    vertex ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
+                    }
                     (lo, hi) = (lo.min(p.y), hi.max(p.y));
                 }
             }
@@ -543,6 +569,86 @@ fn kind_map_env() -> anyhow::Result<()> {
         println!("\n=== MAP {spec}");
         for (gz, row) in grid.iter().enumerate() {
             println!("{:8.0} {}", center[2] - half + gz as f64, row.iter().collect::<String>());
+        }
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
+/// `OTS_SIM_YARDS="hms_con_svc@bakersfield,..."`: each unloading place of the yard, the lane `offers::arrive`
+/// would end a route on, and the nearest lane to points behind, at and in front of the place, with the map item
+/// (road or prefab curve) the lane belongs to; then every prefab-curve lane within 60 m of the place.
+#[test]
+#[ignore]
+fn arrive_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load(&nav_path)?;
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let lane = |e: u32| {
+        let ed = &graph.edges[e as usize];
+        format!("edge {e} item {:#x} {} flags {:#x}", graph.items[ed.item as usize].uid, if ed.curve_flags != 0 { "prefab curve" } else { "road" }, ed.flags)
+    };
+    for want in std::env::var("OTS_SIM_YARDS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        let (company, city) = want.split_once('@').unwrap_or((want, ""));
+        for site in fsites.iter().filter(|s| s.company == company && (city.is_empty() || s.city == city)) {
+            println!("\n=== {}@{} item node at {:.1}, {:.1}, {:.1}", site.company, site.city, site.position[0], site.position[1], site.position[2]);
+            // The company item's prefab and that prefab's nodes: where a road joins it is the yard's gate.
+            let index = wts_world::map::MapIndex::open(&vfs, "usa");
+            let (sx, sz) = ((site.position[0] / 4000.0).floor() as i32, (site.position[2] / 4000.0).floor() as i32);
+            let near: Vec<&wts_world::map::SectorName> = index.sectors.iter().filter(|s| (s.x - sx).abs() <= 1 && (s.z - sz).abs() <= 1).collect();
+            let loaded = wts_world::map::load(&vfs, &jobs, "usa", &near)?;
+            for item in &loaded.items {
+                let wts_formats::map::ItemData::Company(c) = &item.data else { continue };
+                let Some(cp) = loaded.node_pos(c.node_uid) else { continue };
+                if c.company.to_string() != site.company || (cp[0] - site.position[0]).hypot(cp[2] - site.position[2]) > 1.0 {
+                    continue;
+                }
+                let Some(pf) = loaded.items.iter().find(|i| i.header.uid == c.prefab_uid) else {
+                    println!("  prefab {:#x} not in the loaded sectors", c.prefab_uid);
+                    continue;
+                };
+                let wts_formats::map::ItemData::Prefab(p) = &pf.data else { continue };
+                println!("  prefab {:#x} model {} with {} nodes", c.prefab_uid, p.head.model, p.head.node_uids.len());
+                for (k, uid) in p.head.node_uids.iter().enumerate() {
+                    let Some(n) = loaded.node(*uid) else { continue };
+                    let at = wts_formats::map::kdop::node_position(n);
+                    let other = if n.forward_item_uid == c.prefab_uid { n.backward_item_uid } else { n.forward_item_uid };
+                    let hit = graph.nearest_with(at, 1.0, wts_nav::eflag::FROM_MAIN);
+                    println!(
+                        "    node {k} at {:.1}, {:.1}, {:.1}: joins item {other:#x}; nearest lane {}",
+                        at[0],
+                        at[1],
+                        at[2],
+                        hit.map_or("none".into(), |h| format!("at {:.1}, {:.1}, {:.1} m off, {}", h.position[0], h.position[2], h.distance, lane(h.edge)))
+                    );
+                }
+            }
+            if let Some((hit, i)) = offers::arrive(&graph, site) {
+                println!("  arrive: place {i:?}, lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", hit.position[0], hit.position[1], hit.position[2], hit.distance, lane(hit.edge));
+            }
+            for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| offers::is_unload(s)) {
+                println!("  place {i} kind {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.kind(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
+                for m in [-offers::APPROACH_M, 0.0, offers::APPROACH_M] {
+                    let p = [s.position[0] + s.axis()[0] * m, s.position[1], s.position[2] + s.axis()[1] * m];
+                    if let Some(h) = graph.nearest_with(p, 1.0, wts_nav::eflag::FROM_MAIN) {
+                        println!("    {m:+5.0} m on the axis: lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", h.position[0], h.position[1], h.position[2], h.distance, lane(h.edge));
+                    }
+                }
+                for e in 0..graph.edges.len() as u32 {
+                    if graph.edges[e as usize].curve_flags == 0 {
+                        continue;
+                    }
+                    let n = graph.edges[e as usize].point_count as usize;
+                    let near = (0..n).map(|k| graph.point(e, k)).map(|q| (q[0] - s.position[0]).hypot(q[2] - s.position[2])).fold(f64::INFINITY, f64::min);
+                    if near < 60.0 {
+                        let (a, b) = (graph.point(e, 0), graph.point(e, n - 1));
+                        println!("    curve within {near:4.1} m: {:.1}, {:.1} -> {:.1}, {:.1}; {}", a[0], a[2], b[0], b[2], lane(e));
+                    }
+                }
+            }
         }
     }
     jobs.shutdown();

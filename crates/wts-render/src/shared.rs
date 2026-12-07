@@ -107,7 +107,10 @@ pub struct SharedMaterial {
 pub struct SharedShading {
     /// `FX_*`, already settled with [`crate::scene::MaterialInfo::settled_kind`].
     pub kind: u32,
-    pub layers: [Option<SharedTexture>; 2],
+    /// Second and third layer, then the normal map (`tsnmap` family).
+    pub layers: [Option<SharedTexture>; 3],
+    /// UV set of the normal map: 0, or 1 and 2 for `tsnmapuv` (its own set).
+    pub nmap_uv: u32,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -117,7 +120,7 @@ pub struct SharedShading {
 
 impl Default for SharedShading {
     fn default() -> Self {
-        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None, None], nmap_uv: 0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 }
 
@@ -426,7 +429,7 @@ pub(crate) struct MatEntry {
     /// Texture slot it holds a reference to, or `NO_TEXTURE`.
     pub tex: u32,
     /// The same for the second and third layer.
-    pub layers: [u32; 2],
+    pub layers: [u32; 3],
     pub value: Material,
     pub seq: u64,
 }
@@ -695,13 +698,13 @@ impl Renderer {
             Some(t) => self.tex_acquire(t.key, &t.tex, Some(level))?,
             None => NO_TEXTURE,
         };
-        let mut layers = [NO_TEXTURE; 2];
-        for l in 0..2 {
+        let mut layers = [NO_TEXTURE; 3];
+        for l in 0..3 {
             let Some(t) = &m.shading.layers[l] else { continue };
             match self.tex_acquire(t.key, &t.tex, Some(level)) {
                 Ok(s) => layers[l] = s,
                 Err(e) => {
-                    for t in [tex, layers[0]] {
+                    for t in [tex, layers[0], layers[1]] {
                         if t != NO_TEXTURE {
                             self.tex_release(t);
                         }
@@ -714,7 +717,7 @@ impl Renderer {
         let element = match self.alloc_range_at(A_MAT, 1, reserve[A_MAT], false) {
             Ok(e) => e,
             Err(e) => {
-                for t in [tex, layers[0], layers[1]] {
+                for t in [tex, layers[0], layers[1], layers[2]] {
                     if t != NO_TEXTURE {
                         self.tex_release(t);
                     }
@@ -733,6 +736,7 @@ impl Renderer {
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
+            n: [layers[2], s.nmap_uv, 0, 0],
         };
         self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, layers, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);
@@ -752,7 +756,7 @@ impl Renderer {
             self.cancel_jobs(|j| matches!(&j.kind, JobKind::Mat { slot: s } if *s == slot));
         }
         self.arenas[A_MAT].ranges.free(e.element, 1);
-        for t in [e.tex, e.layers[0], e.layers[1]] {
+        for t in [e.tex, e.layers[0], e.layers[1], e.layers[2]] {
             if t != NO_TEXTURE {
                 self.tex_release(t);
             }
@@ -933,7 +937,7 @@ impl Renderer {
             let d = if moving == Some(slot as u32) { 0.0 } else { sector.ground_distance(cam) as f32 };
             for &m in &c.mats {
                 let entry = self.mats[m as usize].as_ref().unwrap();
-                for t in [entry.tex, entry.layers[0], entry.layers[1]] {
+                for t in [entry.tex, entry.layers[0], entry.layers[1], entry.layers[2]] {
                     if t != NO_TEXTURE {
                         let e = self.tex[t as usize].as_mut().unwrap();
                         e.dist = e.dist.min(d);
