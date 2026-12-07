@@ -1,0 +1,200 @@
+//! The truck's signal lights and horn as the driver sets them: turn signals with auto-cancel,
+//! hazard lights, high beam, horn. One state behind a lock; `controls.rs` changes it from keys
+//! and the gamepad, the frame loop steps it, and the dashboard and the sound read it.
+//!
+//! Stock keys (the install's `/def/default_input_setup.sii`): `[` left signal, `]` right signal,
+//! F hazards, K high beam, H horn (held). Stock lamp ids in the route advisor's lamp layout are
+//! in `docs/ui.md`.
+//!
+//! Not measured against stock: the flash rate (taken from the sound's blinker loop, about 85 a
+//! minute) and the two steering shares of the auto-cancel.
+
+use std::sync::Mutex;
+
+use wts_audio::truck_sound::TurnSignal;
+
+/// Seconds of one flash, on and off. The same number as the sound's blinker loop.
+const PERIOD: f32 = wts_audio::truck_synth::BLINK_SECONDS;
+/// Steering share (of full lock) past which a signal is armed to cancel.
+const ARM: f32 = 0.30;
+/// Steering share under which an armed signal cancels.
+const CANCEL: f32 = 0.08;
+
+struct State {
+    /// The signal stalk: off, left or right.
+    side: TurnSignal,
+    hazard: bool,
+    high_beam: bool,
+    /// Horn sources held down (keyboard, gamepad).
+    horn: [bool; 2],
+    /// The wheel went past [`ARM`] toward the signalled side.
+    armed: bool,
+    /// Seconds into the flash.
+    phase: f32,
+    /// What the last [`frame`] gave, for the dashboard.
+    last: Frame,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    side: TurnSignal::Off,
+    hazard: false,
+    high_beam: false,
+    horn: [false; 2],
+    armed: false,
+    phase: 0.0,
+    last: Frame { signal: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false },
+});
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One frame of the lights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// What the sound plays: the stalk's side, or hazard.
+    pub signal: TurnSignal,
+    /// The left and right arrows are lit this frame (they flash).
+    pub left: bool,
+    pub right: bool,
+    /// The hazard switch is on (its lamp flashes with the arrows).
+    pub hazard: bool,
+    /// The high beam is on (only with the lights on).
+    pub high_beam: bool,
+    pub horn: bool,
+}
+
+/// A signal light key by number: 0 left signal, 1 right signal, 2 hazards, 3 high beam.
+pub fn key(k: u8) {
+    match k {
+        0 => signal(false),
+        1 => signal(true),
+        2 => hazard(),
+        3 => high_beam(),
+        _ => {}
+    }
+}
+
+/// The left (`false`) or right (`true`) signal key: on, or off when that side is already on.
+pub fn signal(right: bool) {
+    let mut s = state();
+    let side = if right { TurnSignal::Right } else { TurnSignal::Left };
+    s.side = if s.side == side { TurnSignal::Off } else { side };
+    s.armed = false;
+    if !s.hazard {
+        s.phase = 0.0;
+    }
+}
+
+/// The hazard key.
+pub fn hazard() {
+    let mut s = state();
+    s.hazard = !s.hazard;
+    s.phase = 0.0;
+}
+
+/// The high beam key.
+pub fn high_beam() {
+    let mut s = state();
+    s.high_beam = !s.high_beam;
+}
+
+/// The horn key or button went down or up. `source`: 0 keyboard, 1 gamepad.
+pub fn horn(source: usize, down: bool) {
+    state().horn[source.min(1)] = down;
+}
+
+/// Steps the lights by `dt` seconds. `steer` is the wheel, -1 full left to 1 full right;
+/// `lights` is the light switch (the high beam needs it).
+pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
+    let mut s = state();
+    // Auto-cancel: the wheel goes toward the signalled side, then comes back to the middle.
+    let toward = match s.side {
+        TurnSignal::Left => -steer,
+        TurnSignal::Right => steer,
+        _ => 0.0,
+    };
+    if s.side != TurnSignal::Off {
+        if toward > ARM {
+            s.armed = true;
+        } else if s.armed && toward < CANCEL {
+            s.side = TurnSignal::Off;
+            s.armed = false;
+        }
+    }
+    let flashing = s.hazard || s.side != TurnSignal::Off;
+    s.phase = if flashing { (s.phase + dt) % PERIOD } else { 0.0 };
+    let lit = flashing && s.phase < PERIOD * 0.5;
+    let f = Frame {
+        signal: if s.hazard { TurnSignal::Hazard } else { s.side },
+        left: lit && (s.hazard || s.side == TurnSignal::Left),
+        right: lit && (s.hazard || s.side == TurnSignal::Right),
+        hazard: s.hazard,
+        high_beam: s.high_beam && lights,
+        horn: s.horn[0] || s.horn[1],
+    };
+    s.last = f;
+    f
+}
+
+/// The last frame's lights, for the dashboard.
+pub fn last() -> Frame {
+    state().last
+}
+
+/// A dashboard lamp of the route advisor by its stock id: lit or not; `None` for a lamp that is
+/// not one of these. 2401 left arrow, 2405 right arrow, 2404 high beam, 1080 hazard.
+pub fn lamp(id: i32) -> Option<bool> {
+    let f = last();
+    match id {
+        2401 => Some(f.left),
+        2405 => Some(f.right),
+        2404 => Some(f.high_beam),
+        1080 => Some(f.hazard && (f.left || f.right)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test: the state is one global.
+    #[test]
+    fn signals_flash_cancel_and_hazard() {
+        signal(false);
+        let f = frame(0.01, 0.0, false);
+        assert_eq!((f.signal, f.left, f.right), (TurnSignal::Left, true, false));
+        // Half a period on: the arrow is dark.
+        assert!(!frame(PERIOD * 0.5, 0.0, false).left);
+        // Turning left arms it; back to the middle cancels it.
+        assert_eq!(frame(0.01, -0.5, false).signal, TurnSignal::Left);
+        assert_eq!(frame(0.01, -0.2, false).signal, TurnSignal::Left);
+        assert_eq!(frame(0.01, 0.0, false).signal, TurnSignal::Off);
+        // A right turn does not cancel a left signal that was never turned into.
+        signal(false);
+        assert_eq!(frame(0.01, 0.5, false).signal, TurnSignal::Left);
+        assert_eq!(frame(0.01, 0.0, false).signal, TurnSignal::Left);
+        // The same key again turns it off.
+        signal(false);
+        assert_eq!(frame(0.01, 0.0, false).signal, TurnSignal::Off);
+        // Hazards flash both sides and win over the stalk for the sound.
+        signal(true);
+        hazard();
+        let f = frame(0.01, 0.0, false);
+        assert_eq!((f.signal, f.left, f.right, f.hazard), (TurnSignal::Hazard, true, true, true));
+        assert_eq!(lamp(1080), Some(true));
+        hazard();
+        signal(true);
+        // High beam needs the light switch.
+        high_beam();
+        assert!(!frame(0.01, 0.0, false).high_beam);
+        assert!(frame(0.01, 0.0, true).high_beam);
+        assert_eq!(lamp(2404), Some(true));
+        high_beam();
+        horn(1, true);
+        assert!(frame(0.01, 0.0, false).horn);
+        horn(1, false);
+        assert!(!frame(0.01, 0.0, false).horn);
+    }
+}
