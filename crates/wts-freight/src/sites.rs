@@ -69,6 +69,10 @@ pub struct Site {
     pub city: String,
     pub position: [f64; 3],
     pub spots: Vec<Spot>,
+    /// The yard's gates: the nodes of the company item's prefab where another
+    /// map item (a road or a crossing) joins it. A yard's lot is reached
+    /// through these; a street that only passes the fence is not a way in.
+    pub gates: Vec<[f64; 3]>,
 }
 
 impl Site {
@@ -79,7 +83,7 @@ impl Site {
 }
 
 fn list_path(nav_cache: &Path, map: &str) -> PathBuf {
-    nav_cache.with_extension(format!("{map}.sites2"))
+    nav_cache.with_extension(format!("{map}.sites3"))
 }
 
 /// The list kept from an earlier start, if there is one for this game version and map.
@@ -92,7 +96,11 @@ pub fn cached(nav_cache: &Path, map: &str) -> Option<Vec<Site>> {
         match p.next()? {
             "S" => {
                 let (company, city) = (p.next()?.to_string(), p.next()?.to_string());
-                out.push(Site { company, city, position: [num(&mut p)?, num(&mut p)?, num(&mut p)?], spots: Vec::new() });
+                out.push(Site { company, city, position: [num(&mut p)?, num(&mut p)?, num(&mut p)?], spots: Vec::new(), gates: Vec::new() });
+            }
+            "G" => {
+                let at = [num(&mut p)?, num(&mut p)?, num(&mut p)?];
+                out.last_mut()?.gates.push(at);
             }
             "P" => {
                 let flags = p.next()?.parse().ok()?;
@@ -111,6 +119,7 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
     let index = MapIndex::open(vfs, map_name);
     let all: Vec<&map::SectorName> = index.sectors.iter().collect();
     let loaded = map::load(vfs, jobs, map_name, &all)?;
+    let prefabs: std::collections::HashMap<u64, &ItemData> = loaded.items.iter().filter(|i| matches!(i.data, ItemData::Prefab(_))).map(|i| (i.header.uid, &i.data)).collect();
     let mut out = Vec::new();
     for item in &loaded.items {
         let ItemData::Company(c) = &item.data else { continue };
@@ -122,7 +131,16 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
             let len = f[0].hypot(f[2]).max(1e-9);
             spots.push(Spot { position: node_position(n), heading: [-f[0] / len, -f[2] / len], flags: *flags });
         }
-        out.push(Site { company: c.company.to_string(), city: c.city.to_string(), position, spots });
+        let mut gates = Vec::new();
+        if let Some(ItemData::Prefab(p)) = prefabs.get(&c.prefab_uid).copied() {
+            for n in p.head.node_uids.iter().filter_map(|u| loaded.node(*u)) {
+                let other = if n.forward_item_uid == c.prefab_uid { n.backward_item_uid } else { n.forward_item_uid };
+                if other != 0 && other != c.prefab_uid {
+                    gates.push(node_position(n));
+                }
+            }
+        }
+        out.push(Site { company: c.company.to_string(), city: c.city.to_string(), position, spots, gates });
     }
     out.sort_by(|a, b| (&a.city, &a.company).cmp(&(&b.city, &b.company)).then(a.position[0].total_cmp(&b.position[0])));
     let mut text = String::new();
@@ -130,6 +148,9 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
         text += &format!("S\t{}\t{}\t{}\t{}\t{}\n", s.company, s.city, s.position[0], s.position[1], s.position[2]);
         for p in &s.spots {
             text += &format!("P\t{}\t{}\t{}\t{}\t{}\t{}\n", p.flags, p.position[0], p.position[1], p.position[2], p.heading[0], p.heading[1]);
+        }
+        for g in &s.gates {
+            text += &format!("G\t{}\t{}\t{}\n", g[0], g[1], g[2]);
         }
     }
     let path = list_path(nav_cache, map_name);
