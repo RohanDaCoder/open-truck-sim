@@ -171,7 +171,11 @@ Keys in `ots play`:
 | P | Wipers |
 | T | Couple or uncouple the trailer |
 | J | Job list (Barstow): arrows choose, Enter takes the job |
-| L | Lights |
+| L | Light switch: parking, low beam, off |
+| K, [ ], F, H | High beam, turn signals, hazards, horn |
+| C, 0, - | Cruise control, set speed up, down |
+| B, ; and ' | Engine brake (held), retarder up, down |
+| 3 to 8 | Top, roof, window, bumper, wheel and roadside cameras |
 | . / , and / | Clock forward and back 30 minutes, run or stop the clock |
 | M, F5 | World map, map zoom |
 | F1 | Key list |
