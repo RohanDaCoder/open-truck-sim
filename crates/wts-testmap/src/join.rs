@@ -569,10 +569,13 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
     for p in &line {
         grid.entry(cell(*p)).or_default().push(*p);
     }
-    let near = |p: [f64; 2]| {
+    // Within `reach` metres of the path.
+    let within = |p: [f64; 2], reach: f64| {
         let (cx, cz) = cell(p);
-        (-1..=1).any(|dx| (-1..=1).any(|dz| grid.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < CLEAR))))
+        let c = (reach / 32.0).ceil() as i64;
+        (-c..=c).any(|dx| (-c..=c).any(|dz| grid.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < reach))))
     };
+    let near = |p: [f64; 2]| within(p, CLEAR);
     let mut gone: HashSet<u64> = HashSet::new();
     for (_, item) in &world.items {
         let scenery = matches!(
@@ -583,13 +586,19 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
             continue;
         }
         let at: Vec<[f64; 2]> = item.data.node_uids().iter().filter_map(|u| world.nodes.get(u)).map(|n| [node_pos(n)[0], node_pos(n)[2]]).collect();
+        // A terrain strip reaches as far as its wider side: one 30 m beside the way into Oakland
+        // put 3 m of ground over the joining road.
+        let reach = match &item.data {
+            ItemData::Terrain(t) => CLEAR + t.right.terrain_size.to_f64().max(t.left.terrain_size.to_f64()),
+            _ => CLEAR,
+        };
         // Its nodes, and the straight lines between them: a rail or a terrain strip runs from node to node.
-        let hit = at.iter().any(|p| near(*p))
+        let hit = at.iter().any(|p| within(*p, reach))
             || at.windows(2).any(|w| {
                 let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / 4.0).ceil().max(1.0) as usize;
                 (1..n).any(|k| {
                     let t = k as f64 / n as f64;
-                    near([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])
+                    within([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t], reach)
                 })
             });
         if hit {
@@ -608,7 +617,16 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
         if at.iter().any(|p| ends.iter().any(|e| (e[0] - p[0]).hypot(e[1] - p[1]) < 1.0)) {
             continue;
         }
-        if at.iter().any(|p| near(*p)) {
+        // Its nodes and the line between them: a rail 90 m long crosses the path between its nodes.
+        let hit = at.iter().any(|p| near(*p))
+            || at.windows(2).any(|w| {
+                let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / 4.0).ceil().max(1.0) as usize;
+                (1..n).any(|k| {
+                    let t = k as f64 / n as f64;
+                    near([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])
+                })
+            });
+        if hit {
             gone.insert(item.header.uid);
         }
     }
