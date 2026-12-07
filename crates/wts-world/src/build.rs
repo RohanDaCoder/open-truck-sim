@@ -686,6 +686,13 @@ fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
 pub(crate) struct Section<'a> {
     pub(crate) profile: Option<&'a Profile>,
     pub(crate) coef: f32,
+    /// The cross-section at the strip's first node, when the terrain before
+    /// it in the chain has another: that one's profile and coefficient. The
+    /// strip then runs from it to its own at the last node (linear), so two
+    /// strips in a row meet without a step. Source: the terrain item's
+    /// "previous profile" fields (rw-scsmap `TerrainSide`); a road takes them
+    /// from the road that ends at its first node.
+    pub(crate) from: Option<(Option<&'a Profile>, f32)>,
 }
 
 /// A terrain strip beside a curve: from `inner` metres off the centre line,
@@ -719,6 +726,10 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
         let t = r as f64 / along as f64;
         let (p, right, up, _f) = frame(a, b, t);
         for (c, &(d, h)) in cross.iter().enumerate() {
+            let h = match sec.from {
+                Some((p0, c0)) => terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
+                None => h,
+            };
             let mut w = p + right * (sign * (inner + f64::from(d))) + up * f64::from(h);
             if moved && c <= qx {
                 if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
@@ -919,8 +930,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut patches = Vec::new();
     let mut clock = StageClock::new();
     let mut stage_ms = Vec::new();
+    // Side profiles (right, left: token, coefficient) of the road that ends at each node.
+    let mut road_ends = HashMap::new();
     {
         wts_trace::zone!("world collect");
+        for item in &map.items {
+            if let ItemData::Road(r) = &item.data {
+                road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
+            }
+        }
         for item in &map.items {
             match &item.data {
                 ItemData::Model(m) => {
@@ -1221,12 +1239,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     }
                 }
             }
+            if std::env::var_os("WTS_TERRAIN_DEBUG").is_some() {
+                eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
+            }
             if let Some(d) = data {
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
+                    let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
+                    let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
+                    let from = before.map(|(_, c)| (before_profile.as_ref(), c));
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                     let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
             Some(((out, side_terrain, half[0].max(half[1])), rails))
@@ -1257,7 +1281,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let profile = terrain_profile(defs, &ts.profile.to_string());
                 let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                 let mats = terrain::keyed(&mats, &q.colors);
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, &mut out);
+                let before = (ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef)).then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
+                let from = before.as_ref().map(|p| (p.as_ref(), ts.previous_profile_coef));
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, &mut out);
             }
             out
         });
