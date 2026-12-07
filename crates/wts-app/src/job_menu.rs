@@ -247,6 +247,8 @@ struct Script {
     trace: f64,
     replans: usize,
     want_hitch: bool,
+    /// The truck stands straight on the trailer's axis, ready to back.
+    straight: bool,
     done: bool,
     failed: Option<&'static str>,
 }
@@ -414,7 +416,7 @@ impl Menu {
             prompt: TextBuf::new(),
             result: [TextBuf::new(), TextBuf::new()],
             panel: false,
-            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, done: false, failed: None }),
+            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, straight: false, done: false, failed: None }),
         })
     }
 
@@ -993,8 +995,26 @@ impl Menu {
                 _ => stand,
             });
         }
+        // The way through the yard ends near the axis but not on it. A hand driver pulls ahead along the
+        // axis until the truck is straight and then backs; the script does the same.
+        if !sc.straight {
+            let crooked = (fwd.x * f[0] as f32 + fwd.z * f[1] as f32).clamp(-1.0, 1.0).acos().to_degrees();
+            let beside = (s.position[0] - at[0]) * -f[1] + (s.position[2] - at[2]) * f[0];
+            let ok = crooked < 5.0 && beside.abs() < 0.5;
+            if sc.in_reverse || d >= 16.0 || (ok && d >= 4.0) {
+                sc.straight = true;
+            } else {
+                let v = s.speed;
+                return Some(Controls {
+                    steer: steer_to(on_axis(d + 12.0)),
+                    throttle: if v < 1.5 { 0.4 } else { 0.0 },
+                    brake: if v > 2.0 { 0.3 } else { 0.0 },
+                    ..Controls::default()
+                });
+            }
+        }
         // Backing: steered at a place on the trailer's axis a few metres behind the truck.
-        let mut c = Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
+        let mut c =Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
         // One range step at a time, with time for the box to take it.
         let pulse = |now: f64, next: &mut f64| {
             let due = now >= *next;
@@ -1092,7 +1112,7 @@ impl Menu {
             3 if t > 60.0 => return fail(sc, "the job's trailer did not load"),
             // The road and the yard to the trailer (drive()).
             4 if self.placed && sc.arrived => {
-                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false);
+                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch, sc.straight) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false, false);
                 sc.in_reverse = false; // the backing ends in drive
                 sc.start = c.time_s;
                 next(sc);
