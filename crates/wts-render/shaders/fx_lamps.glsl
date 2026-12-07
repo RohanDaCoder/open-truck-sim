@@ -127,7 +127,7 @@ void night_glow(Material M, vec4 c, float base_a, vec2 uv, inout vec3 body) {
         float eng = 1.0 - F.signals.w;
         float lit = (M.m.y & MAT_GLOW_ENG) != 0u ? eng : max(F.lamps.x, eng);
         vec3 sc = slot < 8u ? F.dash[slot].rgb * lit : slot == 14u ? vec3(1.0) : slot == 15u ? vec3(eng) : vec3(0.0);
-        if (slot == 15u) body *= 1.0 - 0.96 * F.signals.w; // the screen's picture is diffuse as well as glow
+        if (slot == 15u) body *= 1.0 - F.signals.w; // the screen's picture is diffuse as well as glow
         // By day the material's `luminance_output` (nits, stored over 10 in bits 24 and up), taking
         // sunlit white paper (about 30,000 nits) as 21 scene units. The game's own scale is not known.
         float day = float(M.m.y >> 24u) * (10.0 / 1400.0);
