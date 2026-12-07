@@ -848,7 +848,8 @@ pub(crate) fn tinted<'a>(mat: &'a str, part: u64, tints: &[(String, [u8; 3])]) -
         (Some(tail), None) => name.ends_with(tail),
         (None, Some(head)) => name.starts_with(head),
         (Some(_), Some(_)) => name.contains(p.trim_matches('*')),
-        (None, None) => name == *p,
+        // `mat:<material path>`: this material on any part (the body paint of a parked vehicle, `content.rs`).
+        (None, None) => p.strip_prefix("mat:").map_or(name == *p, |m| m == mat),
     });
     match hit {
         Some((_, [r, g, b])) if [*r, *g, *b] != [255; 3] => format!("{mat}#{r:02x}{g:02x}{b:02x}").into(),
@@ -1052,6 +1053,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wants.extend(it.wants);
         missing.extend(it.missing);
         stats.drawn = it.counts;
+        // Parked vehicles and models at hookups (see content.rs).
+        wants.extend(crate::content::collect(vfs, map, region, &wants, sizes).wants);
         it.builds
     };
     clock.mark(&mut stage_ms, "items");

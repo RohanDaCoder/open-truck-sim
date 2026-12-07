@@ -11,6 +11,7 @@ pub mod bent_gpu;
 pub mod build;
 pub mod detail;
 pub mod collide;
+pub mod content;
 pub mod items;
 pub(crate) mod legacy_road;
 pub mod loader;

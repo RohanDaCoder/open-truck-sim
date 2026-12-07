@@ -454,7 +454,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
-                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
+                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}{}", other.name(), p[0], p[1], p[2], item.header.flags, wts_world::content::describe(other)),
                 }
             }
             println!("{counts:?}");
