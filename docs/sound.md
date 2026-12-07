@@ -30,12 +30,12 @@ opt-in until its pitch check passes.
 | Rain on the cab | `noise_rain` by `rain_int` | nothing, though rain is drawn | missing |
 | Indicator tick | `interior_blinkers.bank`: `blinker_on`, `blinker_off` | real samples, on `[` and `]`. No lamps, no stalk, no self-cancel; the keys are read only by the sound | plays, sound only |
 | Indicator stalk | the truck bank's `blinker_stick_*` samples | nothing | missing |
-| Wipers | not looked up yet | nothing; the wipers are drawn (P) | missing |
+| Wipers | `interior_wipers.bank`: `interior/wipers_up`, `interior/wipers_down` (samples `wiper_up`, `wiper_down`), quieter in rain by `rain_int`; stalk click `interior/stick_wipers` | nothing; the wipers are drawn (P) | missing |
 | Horn | `horn_default.soundref` | real sample while H is held. H is also couple and uncouple | plays, key clash |
 | Air horn | `air_horn_default.soundref` | nothing | missing |
-| Reverse beeper | `reverse` (chassis) | nothing | missing |
-| Trailer couple | `hook_attach`, `trailer_cables` (chassis) | nothing | missing |
-| Trailer uncouple | `hook_detach` (chassis) | nothing | missing |
+| Reverse beeper | `effects/reverse` (`effects.bank`, sample `reverse`, looped) | real sample, looped while reverse is selected | plays (added 12-06) |
+| Trailer couple | `effects/hook_attach` (sample `clunk`), `effects/trailer_cables` (sample `trailer_cables_connecting`) | both real samples when the trailer couples | plays (added 12-06) |
+| Trailer uncouple | `effects/hook_detach` (sample `clunk_off`) | real sample when the trailer uncouples | plays (added 12-06) |
 | Lift axle | `lift_axle` | nothing; no lift axle | not on this job |
 | Cab against outside view | the `cabin_out` parameter and the `cabin` and `outside` buses; windows by `wnd_left`, `wnd_right` | cab copies of the loops with the low-pass baked in, switched by the camera; no windows | plays, coarse |
 | Lights, wiper and other switches | interior stick and switch samples in the truck bank | nothing | missing |
@@ -43,7 +43,7 @@ opt-in until its pitch check passes.
 | World ambience | `sound/world/ambients/` banks | nothing | missing |
 | Job and interface sounds | the `ui` bus | nothing | missing |
 
-Counted: 27 rows; 10 play in some form, 16 are missing, 1 does not occur on this job. The stock sources for wipers, switches, traffic and interface sounds were not looked up in the files yet.
+Counted: 27 rows; 13 play in some form, 13 are missing, 1 does not occur on this job. The stock sources for traffic and interface sounds were not looked up in the files yet.
 
 What the game thread gives the sound each frame (`play.rs`, sound hook 4): rpm, throttle, load, speed, gear, shifting,
 brake, parking brake, cab or outside. It does not give: engine on or off, engine brake, turbo, air pressure, surface,
@@ -54,3 +54,16 @@ indicators, horn, wipers, rain, reverse, coupling. Indicators and horn come from
 `rw-runner` has no audio capture. It starts the game muted three ways (`s_init_master_mute`, master volume 0, and the
 Windows mute for the process), by owner rule of 2026-12-04, so there is nothing to record. Until that is settled the
 only stock reference is what `docs/sound-levels.md` used: the bank events rendered by our own reader.
+
+## Added on 2026-12-06
+
+Reverse beeper, trailer couple (clunk and cables) and uncouple, from `effects.bank` by sample name
+(`truck_synth.rs`, `RealSamples`). The game thread now also gives the sound whether a trailer is coupled.
+
+Checked: `ots play --job 9 --script --hidden --mute --vsync --sound-wav FILE` at Barstow ended Delivered, PLAY PASS
+and SOUND PASS; the log lists all four new samples as found, 60 one-shots from real samples, none synthesized.
+
+Not checked: the run backs in and uncouples after the 130 s the WAV keeps, so the beeper and the uncouple clunk are
+not in the recording, and the one-shot count does not say which sounds played. Nobody listened. The levels are
+ours (peak 0.5 like the other one-shots, 0.35 to 0.45 of that inside the cab), not read from the events' volumes
+and distances. The job started with the trailer already coupled, so the couple sound did not occur in this run.
