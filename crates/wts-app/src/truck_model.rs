@@ -732,13 +732,17 @@ impl Materials {
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
         let mut shading = SharedShading { kind, layers: [None, None, None], nmap_uv: 0, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k, n: [0; 2] };
         // Paint mask (spec paint-and-lift-axle 1.2): the colours go in premultiplied by the diffuse; flip-flake keeps its own k.
-        let paint_mask = if painted && !info.hidden && k[0] & wts_render::gpu_types::ENV_FLIP == 0 { self.mask.clone() } else { None };
+        let flipped = k[0] & wts_render::gpu_types::ENV_FLIP != 0;
+        // Airbrush with flip-flake (spec effects/truckpaint.md 2 and 4): the mask is applied after the flip colour. A colormask with flip-flake is not in the spec table.
+        let paint_mask = if painted && !info.hidden && (!flipped || self.mask.as_ref().is_some_and(|m| m.airbrush)) { self.mask.clone() } else { None };
         let mut mask_flags = 0u32;
         if let Some(pm) = &paint_mask {
             let d = Vec3::from_array(info.tint);
             let pk = |c: Vec3| wts_render::gpu_types::pack_paint((c * d).to_array());
-            shading.n = [pk(pm.colors[0]), pk(pm.colors[1])];
-            shading.k[2] = pk(pm.colors[2]);
+            if !flipped {
+                shading.n = [pk(pm.colors[0]), pk(pm.colors[1])];
+                shading.k[2] = pk(pm.colors[2]);
+            }
             mask_flags = wts_render::gpu_types::MAT_PAINTMASK | if pm.airbrush { wts_render::gpu_types::MAT_AIRBRUSH } else { 0 } | if pm.alt_uv { wts_render::gpu_types::MAT_ALTUV } else { 0 };
         }
         let (nmap, nmap_uv) = (has("tsnmap") || has("tsnmapuv") || has("tsnmapcalc"), has("tsnmapuv"));
