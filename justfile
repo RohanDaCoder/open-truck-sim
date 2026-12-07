@@ -83,3 +83,9 @@ land-self msg:
     git -C "$M" merge --no-ff "$b" -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
     git -C "$M" log --oneline -1
     cp "$CARGO_TARGET_DIR/release/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+
+# Parity scoreboard: our pictures at the census spots and the Barstow slice poses against the stored
+# stock pictures, one line per spot, appended to docs/parity-scores.md with the main hash. One GPU job.
+parity-score note="":
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n parity-score-build -t 580 -- cargo build --release -p wts-app -p wts-parity-score --color never 2>&1 | grep -E "^error|Finished"
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}/release"; "$T/wts-parity-score.exe" --ots "$T/ots.exe" --stamp "$(date '+%Y-%m-%d %H:%M')" {{ if note == "" { "" } else { "--note '" + note + "'" } }}
