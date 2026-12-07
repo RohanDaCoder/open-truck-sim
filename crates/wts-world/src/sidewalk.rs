@@ -464,6 +464,22 @@ fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
     if w > 0.1 { w } else { 2.3 }
 }
 
+/// Row-end slide of a corner node's ground (spec terrain-edges.md section 6): the largest model x over the
+/// shown parts whose name starts with `_`, `vis` or `tran`; 0 when no part matches.
+fn corner_extension(m: &Model, variant: u64) -> f64 {
+    let v = m.variant_index(variant);
+    m.pieces
+        .iter()
+        .filter(|p| m.shows(v, p.part))
+        .filter(|p| {
+            let name = Token(m.part_names.get(p.part).copied().unwrap_or(0)).to_string();
+            name.starts_with('_') || name.starts_with("vis") || name.starts_with("tran")
+        })
+        .flat_map(|p| &p.positions)
+        .map(|p| f64::from(p[0]))
+        .fold(0.0, f64::max)
+}
+
 /// `corner0`, `corner1`, ...: a prefab definition's lists of the corner models
 /// each of its nodes may take.
 fn is_corner_list(key: &str) -> bool {
@@ -699,7 +715,20 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            let arc = arc_points(p0, f0, p1, f1, rows);
+            let mut arc = arc_points(p0, f0, p1, f1, rows);
+            // End rows slide by (0, 0, -E) in the row's frame; E is one value per corner (spec terrain-edges.md 6).
+            // The height offset H is not applied: no corner model carries the `maxx_h` locator, so a missing locator is
+            // treated as no offset (inferred, the spec's default of -1000 m is not what stock shows).
+            let e = models.get(cpmd).and_then(Option::as_ref).map_or(0.0, |m| corner_extension(m, c.variant.0));
+            if e > 0.0 && arc.len() >= 2 {
+                // Direction (spec leaves it open for the last row; no stock still shows the 2o056 patch, so this is the
+                // reading that fits the spec's purpose, "the quad overlaps into the neighbouring item"): the first row
+                // slides back out of the corner (the head-on neighbour's frame is flipped, -z of it points back along
+                // `-f0`), the last row slides on past the corner's end (its own frame, along `end_dir = -f1`).
+                let n = arc.len();
+                arc[0].0 -= f0 * e;
+                arc[n - 1].0 -= f1 * e;
+            }
             corner_ground(&arc, 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 // Counted from the arc, as a road counts from its edge: the corner model lies on the first metres.
