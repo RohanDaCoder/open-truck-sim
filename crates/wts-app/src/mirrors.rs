@@ -300,6 +300,9 @@ pub(super) struct Mirrors {
     /// `OTS_MIRROR_VIEWS=0`: the glass stays but no view is drawn (for timing the rest).
     blind: bool,
     frames: u64,
+    /// Where the vehicle reflection cube is drawn from, chassis frame: over the cab's middle at
+    /// the driver's eye, a little higher (the truck's own cab is left out of the cube).
+    cube_at: Vec3,
 }
 
 impl Mirrors {
@@ -334,7 +337,7 @@ impl Mirrors {
         let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(80.0);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
-        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0 })
+        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, eye.y + 0.4, eye.z) })
     }
 
     /// Before each frame: the views at the truck's pose, and which truck parts each view draws.
@@ -363,11 +366,15 @@ impl Mirrors {
         if let Err(e) = renderer.set_mirrors(&views[..if self.blind { 0 } else { fits.len().min(MAX_MIRRORS) }], self.range_m) {
             eprintln!("mirrors: {e:#}");
         }
+        if let Err(e) = renderer.set_vehicle_cube(Some((pos + (rot * self.cube_at).as_dvec3()).to_array())) {
+            eprintln!("vehicle cube: {e:#}");
+        }
+        // Seen 3: the camera and the mirrors, not the vehicle cube (wts-render cull.comp).
         for (i, center, basis) in outside {
             if seated {
                 renderer.set_dynamic_instance(*i, center.to_array(), basis.to_cols_array_2d());
             }
-            renderer.set_dynamic_seen(*i, if seated { 2 } else { 0 });
+            renderer.set_dynamic_seen(*i, if seated { 2 } else { 3 });
         }
         for (i, ..) in inside {
             renderer.set_dynamic_seen(*i, 1);

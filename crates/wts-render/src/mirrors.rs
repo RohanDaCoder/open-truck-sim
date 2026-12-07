@@ -40,7 +40,24 @@ pub(crate) const EXTRA_CMDS: u64 = MAX_MIRRORS as u64 * MIRROR_PASSES as u64 * M
 /// 4 mirror triangle counts, padding.
 pub(crate) const COUNTS_BYTES: u64 = 128;
 /// The picture sheet at scale 1, pixels. Env `WTS_MIRROR_SCALE` (0.25 to 4) scales both sides.
-const SHEET: (u32, u32) = (768, 512);
+/// The mirror pictures take the top [`MIRROR_PART`]; the vehicle cube's six faces (128 px each at
+/// scale 1) sit in one row under them.
+const SHEET: (u32, u32) = (768, 640);
+const MIRROR_PART: f32 = 0.8;
+/// Cube faces drawn a frame at most, in the view slots the mirrors leave free.
+const CUBE_PER_FRAME: usize = 2;
+/// Each cube face: where it looks and its up (its right is forward x up). `cube_color` in
+/// fx_base.glsl picks and reads the faces with the same table.
+const CUBE_FACES: [(Vec3, Vec3); 6] = [
+    (Vec3::X, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Y),
+    (Vec3::Y, Vec3::NEG_Z),
+    (Vec3::NEG_Y, Vec3::Z),
+    (Vec3::Z, Vec3::Y),
+    (Vec3::NEG_Z, Vec3::Y),
+];
+/// Marks a cube view in `mirror_face.w`, so no mirror glass shows it.
+const CUBE_KIND: f32 = 99.0;
 
 /// One mirror view for the coming frames.
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,8 +105,17 @@ pub(crate) struct Mirrors {
     size: (u32, u32),
     slot: u32,
     views: [MirrorView; MAX_MIRRORS],
+    /// The app's mirror views; `views[n..n + cube_n]` are this frame's cube faces.
     n: usize,
     range_m: f32,
+    /// The vehicle reflection cube: its centre, the next face to draw, the faces drawn
+    /// since it was turned on (bit per face), and this frame's face count.
+    cube: Option<[f64; 3]>,
+    cube_next: usize,
+    cube_done: u32,
+    cube_n: usize,
+    /// Env `WTS_NO_CUBE=1` turns the cube off (read once, with the sheet).
+    cube_off: bool,
     /// Bit v: view v is drawn this frame.
     pub(crate) drawn: u32,
     /// The sheet has been drawn to once (its layout is the sampled one between frames).
@@ -167,7 +193,7 @@ impl Mirrors {
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: self.size.0, height: self.size.1 } };
             d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_att).depth_attachment(&depth_att));
             let first = u64::from(BUCKETS as u32) * u64::from(p.draw_cap);
-            for v in 0..self.n {
+            for v in 0..self.n + self.cube_n {
                 if self.drawn >> v & 1 == 0 {
                     continue;
                 }
@@ -214,8 +240,29 @@ impl Renderer {
             self.create_mirror_sheet()?;
         }
         self.mirrors.views[..n].copy_from_slice(&views[..n]);
+        // The mirror pictures go in the top of the sheet, over the cube's row.
+        for v in &mut self.mirrors.views[..n] {
+            v.rect[1] *= MIRROR_PART;
+            v.rect[3] *= MIRROR_PART;
+        }
         self.mirrors.n = n;
         self.mirrors.range_m = range_m;
+        Ok(())
+    }
+
+    /// Sets where the vehicle reflection cube is drawn from (world position), or turns it off.
+    /// The stock game renders the scene around the player's truck into a cube map for its
+    /// paint, chrome and glass (`g_reflection`); this one is drawn a face or two a frame in the
+    /// mirror view slots the mirrors leave free, into the row under the mirror pictures.
+    pub fn set_vehicle_cube(&mut self, at: Option<[f64; 3]>) -> Result<()> {
+        if at.is_some() && self.mirrors.color.is_none() {
+            self.create_mirror_sheet()?;
+        }
+        let at = at.filter(|_| !self.mirrors.cube_off);
+        if at.is_none() {
+            self.mirrors.cube_done = 0;
+        }
+        self.mirrors.cube = at;
         Ok(())
     }
 
@@ -242,6 +289,7 @@ impl Renderer {
         self.mirrors.depth = Some(depth);
         self.mirrors.size = size;
         self.mirrors.ready = false;
+        self.mirrors.cube_off = std::env::var("WTS_NO_CUBE").is_ok_and(|v| v.trim() == "1");
         Ok(())
     }
 
@@ -255,7 +303,37 @@ impl Renderer {
     pub(crate) fn plan_mirrors(&mut self, cam: &Camera) {
         let m = &mut self.mirrors;
         m.drawn = 0;
-        if m.n == 0 || m.color.is_none() {
+        m.cube_n = 0;
+        if m.color.is_none() {
+            return;
+        }
+        // Cube faces in the free slots, round the six in turn, always drawn.
+        if let Some(at) = m.cube {
+            let k = (MAX_MIRRORS - m.n).min(CUBE_PER_FRAME);
+            let side = 1.0 / CUBE_FACES.len() as f32;
+            for s in 0..k {
+                let face = m.cube_next;
+                m.cube_next = (face + 1) % CUBE_FACES.len();
+                let (forward, up) = CUBE_FACES[face];
+                m.views[m.n + s] = MirrorView {
+                    position: at,
+                    forward,
+                    right: forward.cross(up),
+                    up,
+                    tan: [-1.0, 1.0, -1.0, 1.0],
+                    near: 0.1,
+                    face: at,
+                    face_radius: 0.0,
+                    driver_side: false,
+                    uv: [1.0, 1.0, 0.0, 0.0],
+                    rect: [face as f32 * side, MIRROR_PART, side, 1.0 - MIRROR_PART],
+                };
+                m.drawn |= 1 << (m.n + s);
+                m.cube_done |= 1 << face;
+            }
+            m.cube_n = k;
+        }
+        if m.n == 0 {
             return;
         }
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
@@ -275,10 +353,14 @@ impl Renderer {
     /// The mirror part of the frame's uniforms, for the views as planned.
     pub(crate) fn mirror_frame(&self, cam: &Camera, f: &mut Frame) {
         let m = &self.mirrors;
-        f.mirror_n = [m.n as u32, m.slot, MIRROR_CMDS, m.drawn];
-        f.mirror_view = [m.range_m, self.view.min_pixels, 0.0, 0.0];
+        let all = m.n + m.cube_n;
+        f.mirror_n = [all as u32, m.slot, MIRROR_CMDS, m.drawn];
+        // z: top of the cube's row on the sheet (0: no cube); w: 1 once all six faces hold a picture.
+        let cube_top = if m.cube.is_some() { (MIRROR_PART * m.size.1 as f32).round() / m.size.1.max(1) as f32 } else { 0.0 };
+        let range = if m.n == 0 || m.range_m <= 0.0 { 150.0 } else { m.range_m };
+        f.mirror_view = [range, self.view.min_pixels, cube_top, f32::from(u8::from(m.cube.is_some() && m.cube_done == 63))];
         let eye = DVec3::from_array(cam.position);
-        for v in 0..m.n {
+        for v in 0..all {
             let mv = &m.views[v];
             let e = (DVec3::from_array(mv.position) - eye).as_vec3();
             let (r, u, fw) = (mv.right, mv.up, mv.forward);
@@ -296,7 +378,7 @@ impl Renderer {
             let px = m.pixels(v);
             f.mirror_eye[v] = [e.x, e.y, e.z, px.extent.height as f32 / (t - b)];
             let c = (DVec3::from_array(mv.face) - eye).as_vec3();
-            f.mirror_face[v] = [c.x, c.y, c.z, f32::from(u8::from(mv.driver_side))];
+            f.mirror_face[v] = [c.x, c.y, c.z, if v >= m.n { CUBE_KIND } else { f32::from(u8::from(mv.driver_side)) }];
             let (w, h) = (m.size.0 as f32, m.size.1 as f32);
             let (x0, y0, pw, ph) = (px.offset.x as f32 / w, px.offset.y as f32 / h, px.extent.width as f32 / w, px.extent.height as f32 / h);
             f.mirror_uv[v] = [mv.uv[0] * pw, mv.uv[1] * ph, mv.uv[2] * pw + x0, mv.uv[3] * ph + y0];
@@ -307,7 +389,7 @@ impl Renderer {
     /// Adds this frame's mirror counts (read back with the other counts) to the sums.
     pub(crate) fn tally_mirrors(&mut self, counts: &[u32]) {
         let m = &mut self.mirrors;
-        if m.n == 0 {
+        if m.n + m.cube_n == 0 {
             return;
         }
         let first = 2 * BUCKETS as usize;
