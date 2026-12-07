@@ -1181,7 +1181,58 @@ What the tables do about it:
   `g_fuel_simulation`, `g_engine_start_auto`, `g_emergency_brake`, `g_trailer_advanced_coupling`
   (no trailer), `g_bad_weather_factor`, `g_fatigue`, `g_upshift_coef` and `g_downshift_coef`.
 - **Trailer.** Every run is the tractor alone, like `drive_test`. Trailer stability was set
-  to both ends to show it changes nothing without a trailer.
+  to both ends to show it changes nothing without a trailer. One loaded run follows.
+
+## Loaded Volvo against the stock hook measurement (2026-12-07)
+
+Stock numbers: wts-re `specs/runtime-measured.md` section 4 (ATS 1.62.2.2s, full throttle from rest on
+the level straight at 22143.0, 3.80, 484.0, traffic off, automatic). The stock profile's truck and trailer
+were read from its save: Volvo VNL, long chassis, D16 600, 18-speed with retarder, trailer
+`/def/vehicle/trailer/bottom_dump/chassis.sii` (45 ft, three axles). Its `trailer_def` is kept in the save
+as a token, so ours takes `scs.bottomdumper.single_45_3.horizontal` (8,451 kg empty, limit 32,000 kg).
+The spec says "cargo 55,494 lb" (25,172 kg). That is over the trailer's limit with this definition, so two
+readings were run: cargo 25,172 kg (55,494 lb of cargo) and cargo 16,721 kg (55,494 lb of trailer and cargo).
+
+```text
+drive_scripts --out <dir> --truck volvo.vnl --chassis long --engine d16_600 --transmission 18_speed_retarder \
+    --trailer-chassis def/vehicle/trailer/bottom_dump/chassis.sii \
+    --trailer-def def/vehicle/trailer_defs/scs.bottomdumper.single_45_3.horizontal.sii \
+    --cargo-kg 25171.6 --scripts accel,brake_20,brake_16
+```
+
+`brake_20` and `brake_16` are full throttle to 19.82 and 15.70 mph (the speeds stock was braked from), then
+brake 1 to a stop. "Before" is main before this change (pull-away by a fixed 8.7 m/s2); "after" pulls away in
+the highest gear that reaches 1500 rpm within 0.5 s at full torque (`Tuning::start_reach_s`), which keeps the
+W900's 5th and gives stock's 2nd here. Nothing else changed: the brakes and tires are as main has them.
+
+| Measure | Stock | 25,172 kg cargo, before | after | 16,721 kg cargo, before | after |
+|---|---|---|---|---|---|
+| 0 to 10 mph | 4.08 s | 5.70 | 4.65 (+14 %) | 5.36 | 4.16 (+2.0 %) |
+| 0 to 20 mph | 10.03 s | 12.68 | 12.66 (+26 %) | 10.44 | 10.40 (+3.7 %) |
+| 0 to 30 mph | 17.88 s | 21.75 | 21.70 (+21 %) | 19.09 | 19.04 (+6.5 %) |
+| Pull-away gear, time, rpm | 2, 0.22 s, 600 | 1, 0.23 s, 599 | 2, 0.23 s, 599 | 1, 0.23 s, 599 | 2, 0.23 s, 599 |
+| 1st shift (stock 2>5) | 1.98 s, 1468 | 1>4 2.03 s, 1468 | 2>5 2.22 s, 1414 | 1>4 1.92 s, 1460 | 2>5 2.08 s, 1444 |
+| 2nd (5>8) | 4.20 s, 1277 | 4>7 4.27 s, 1324 | 5>8 4.73 s, 1292 | 4>7 4.07 s, 1338 | 5>8 4.43 s, 1303 |
+| 3rd (8>10) | 6.95 s, 1216 | 7>10 7.07 s, 1246 | 8>10 7.93 s, 1233 | 7>10 6.63 s, 1257 | 8>10 7.32 s, 1241 |
+| 10>12 | 10.05 s, 1189 | 11.72 s, 1205 | 11.65 s, 1203 | 10.65 s, 1209 | 10.58 s, 1208 |
+| 12>14 | 15.05 s, 1169 | 18.08 s, 1184 | 18.03 s, 1184 | 16.03 s, 1187 | 15.97 s, 1186 |
+| 14>16 | 23.93 s, 1149 | 29.62 s, 1168 | 29.57 s, 1168 | 25.48 s, 1169 | 25.43 s, 1169 |
+| Highest rpm, first 25.9 s | 1748 | 1726 | 1670 | 1719 | 1702 |
+| Full brake from 19.82 mph: distance | 4.85 m (15.9 ft) | 17.1 ft | 17.1 ft (+7.5 %) | 15.4 ft | 15.3 ft (-3.8 %) |
+| same: time | 1.07 s | 0.97 | 0.97 (-9 %) | 0.92 | 0.90 (-16 %) |
+| Full brake from 15.70 mph: distance | 3.48 m (11.4 ft) | 12.1 ft | 12.0 ft (+5.3 %) | 10.8 ft | 10.6 ft (-7.0 %) |
+| same: time | 0.95 s | 0.83 | 0.84 (-12 %) | 0.78 | 0.77 (-19 %) |
+
+What still differs:
+- With the light reading every shift comes 5 to 6 % late, the same share at every gear: the rig is about 5 %
+  heavier or 5 % weaker than stock's. Which reading of the load is right decides most of it; the stock cargo
+  mass and trailer definition should be read from the telemetry's trailer configuration in the next capture.
+- Stock's stops fit a constant 8.5 m/s2 from 0.03 s after the pedal (distance over speed 0.547 s, time 1.07 s).
+  Ours brake late and hard: about 0.2 s before the deceleration builds, then 11 to 13 m/s2, rising as the wheels
+  slow along the spec's brake curve (1.5 at rest). Stock looks held near 0.87 g, close to the 0.9 static
+  friction, where ours is held only by brake torque. No spec explains stock's flat stop with a heavy trailer;
+  nothing was fitted.
+- The first shift comes 0.10 to 0.24 s after stock's; the cause was not looked into.
 
 ## Run it again
 

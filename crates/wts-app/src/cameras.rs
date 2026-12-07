@@ -87,9 +87,26 @@ const FRONT_OVERHANG: f32 = 0.8;
 const ROOF_LOOK_UP: f64 = 2.0;
 
 /// Distance of camera 8 ahead of a truck standing still, metres: measured in stock's picture (the truck
-/// fills 75 % of the frame height at a 57 degree field of view, which is 4.4 m from the grille). At speed it stands further ahead
+/// fills 75 % of the frame height; that read 4.4 m from the grille at the 57 degrees then taken as vertical, which is
+/// 5.87 m at the measured 44.31, the same size in the frame). At speed it stands further ahead
 /// (3 s of travel, up to 0.85 of the unit's `max_distance`): an estimate, stock's rule is not measured.
-const TV_CLOSE: f32 = 4.4;
+const TV_CLOSE: f32 = 4.4 / FOV_4X3;
+
+/// The units' `camera_fov` is the horizontal angle of a 4:3 picture: the vertical angle has 0.75 of its tangent.
+/// Every camera of the running stock game follows this (wts-re `specs/runtime-measured.md` section 1, 1280x720):
+/// 70 gives 55.413, 65 gives 51.077, 57 gives 44.314, 62 (chase) gives 48.517, 68 (Volvo seat) gives 53.668.
+const FOV_4X3: f32 = 0.75;
+
+/// Vertical field of view, degrees, of a camera unit's `camera_fov`.
+pub fn vertical_fov(camera_fov: f32) -> f32 {
+    2.0 * ((camera_fov.to_radians() * 0.5).tan() * FOV_4X3).atan().to_degrees()
+}
+
+/// Near plane of the camera in use, metres: 0.2 for all of them and 3.0 from above (camera 3), as the stock
+/// projection matrices have it (runtime-measured.md section 1).
+pub fn near() -> f32 {
+    if state().selected == 3 { 3.0 } else { 0.2 }
+}
 
 /// Camera 8 stands on the truck's line (stock's picture is square on to the grille) and 0.9 m above the unit's road uplift
 /// (its horizon sits 26 % down the frame, about 8 degrees of look-down at that distance): fitted, 2026-12-06.
@@ -199,16 +216,19 @@ pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, rear: f32, front_axle: f32, speed:
             // 176 px apart where ours were 131 px at 13.2 m, so stock stands near 9.8 m, the unit's least height.
             // First to last axle times the factor gives that for a bare truck (the full length gave 13.2 m).
             // Its centre is 1.9 m behind the front bumper.
-            let height = ((rear - 1.0 - front_axle) * r.top_factor).clamp(r.top_height.0, r.top_height.1);
-            (at(Vec3::new(0.0, 0.0, front_axle - FRONT_OVERHANG + 1.9)) + DVec3::Y * f64::from(height), yaw, 89.9, r.top_fov)
+            // That fit took the file's 70 degrees as vertical. At the measured 55.413 the lane lines are as far apart
+            // at 1 / 0.75 of the height, so the fitted height is divided by 0.75 (13.1 m at Barstow, near the 13.2 m
+            // the full length gave).
+            let height = ((rear - 1.0 - front_axle) * r.top_factor / FOV_4X3).clamp(r.top_height.0, r.top_height.1);
+            (at(Vec3::new(0.0, 0.0, front_axle - FRONT_OVERHANG + 1.9)) + DVec3::Y * f64::from(height), yaw, 89.9, vertical_fov(r.top_fov))
         }
         // Looks 2 degrees above the truck's heading: stock's horizon sits 5 % of the frame lower than ours at the same height
         // (Barstow picture, 2026-12-06).
-        4 => (at(Vec3::new(0.0, eye.y + 1.3, eye.z)), yaw, down - ROOF_LOOK_UP, r.roof_fov),
-        5 => (at(eye + r.window_from_eye), yaw - f64::from(r.window_look.0), down.mul_add(-1.0, -f64::from(r.window_look.1)), r.window_fov),
+        4 => (at(Vec3::new(0.0, eye.y + 1.3, eye.z)), yaw, down - ROOF_LOOK_UP, vertical_fov(r.roof_fov)),
+        5 => (at(eye + r.window_from_eye), yaw - f64::from(r.window_look.0), down.mul_add(-1.0, -f64::from(r.window_look.1)), vertical_fov(r.window_fov)),
         // The file's offset from the origin can lie inside a long hood: then it goes ahead of the front axle.
-        6 => (at(Vec3::new(r.bumper.x, r.bumper.y, r.bumper.z.min(front_axle - BUMPER_AHEAD))), yaw, down, r.bumper_fov),
-        7 => (at(r.wheel), yaw, down, r.wheel_fov),
+        6 => (at(Vec3::new(r.bumper.x, r.bumper.y, r.bumper.z.min(front_axle - BUMPER_AHEAD))), yaw, down, vertical_fov(r.bumper_fov)),
+        7 => (at(r.wheel), yaw, down, vertical_fov(r.wheel_fov)),
         8 => {
             let reach = f64::from(r.tv_reach);
             // Metres from the origin to the bumper: stock's 4.4 m is measured from the grille.
@@ -226,7 +246,7 @@ pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, rear: f32, front_axle: f32, speed:
             let to = pos + DVec3::Y * 1.5 - stand;
             let flat = (to.x * to.x + to.z * to.z).sqrt();
             // The zoom: the truck keeps the size it has at [`TV_CLOSE`] metres.
-            let fov = (2.0 * ((f64::from(r.tv_fov).to_radians() / 2.0).tan() * f64::from(TV_CLOSE) / (flat - front_ahead).max(f64::from(TV_CLOSE))).atan()).to_degrees().max(8.0);
+            let fov = (2.0 * ((f64::from(vertical_fov(r.tv_fov)).to_radians() / 2.0).tan() * f64::from(TV_CLOSE) / (flat - front_ahead).max(f64::from(TV_CLOSE))).atan()).to_degrees().max(8.0);
             (stand, to.x.atan2(-to.z).to_degrees(), (-to.y).atan2(flat).to_degrees(), fov as f32)
         }
         _ => return None,
@@ -251,14 +271,24 @@ mod tests {
         select(3);
         let (p, yaw, down, fov) = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap();
         assert!((p[2] - 200.1).abs() < 1e-4);
-        assert_eq!((p[0], yaw, fov), (100.0, 0.0, 70.0));
-        assert!((p[1] - 20.4).abs() < 1e-4);
+        assert_eq!((p[0], yaw), (100.0, 0.0));
+        assert!((fov - 55.413).abs() < 1e-3, "{fov}");
+        assert!((near() - 3.0).abs() < 1e-6);
+        // 8 m axle to end at 1.3, over 0.75: 13.87 m.
+        assert!((p[1] - 23.8667).abs() < 1e-3, "{}", p[1]);
         assert!(down > 89.0);
-        // With a trailer it climbs: 31.2 m, axle to end at 1.3.
-        assert!((pose(pos, rot, eye, 24.0, -1.0, 0.0, true).unwrap().0[1] - 41.2).abs() < 1e-4);
+        // With a trailer it climbs to the unit's highest, 35 m.
+        assert!((pose(pos, rot, eye, 24.0, -1.0, 0.0, true).unwrap().0[1] - 45.0).abs() < 1e-4);
+        // Every measured stock camera: the unit's angle as the horizontal of a 4:3 picture.
+        for (file, measured) in [(70.0, 55.413), (65.0, 51.077), (57.0, 44.314), (62.0, 48.517), (68.0, 53.668)] {
+            assert!((vertical_fov(file) - measured).abs() < 2e-3, "{file}: {}", vertical_fov(file));
+        }
         // Bumper: the basic file's offset ahead of the origin, looking ahead.
         select(6);
-        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap(), ([100.0, 11.5, 196.5], 0.0, 0.0, 65.0));
+        let (p, yaw, down, fov) = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap();
+        assert_eq!((p, yaw, down), ([100.0, 11.5, 196.5], 0.0, 0.0));
+        assert!((fov - 51.077).abs() < 1e-3, "{fov}");
+        assert!((near() - 0.2).abs() < 1e-6);
         // A front axle far ahead pushes it out: the front overhang plus 0.15 m ahead of an axle at -3.3.
         assert!((pose(pos, rot, eye, 8.0, -3.3, 0.0, true).unwrap().0[2] - 195.75).abs() < 1e-4);
         // Window: left of the eye, looking back and 20 degrees down.

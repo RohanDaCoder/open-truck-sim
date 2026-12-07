@@ -119,7 +119,7 @@ const A_DRAW: usize = 5;
 const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
-const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
+const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 80];
 /// Vertices in one page of the vertex array: the most one storage buffer binding spans, held
 /// to whole 64 KiB (4 GiB - 64 KiB at 24 bytes each). `VERT_PAGE` in `shaders/common.glsl`
 /// is the same number.
@@ -382,6 +382,8 @@ pub struct Renderer {
     lamps: [f32; 4],
     /// See `set_lamp_signals`.
     signals: [f32; 4],
+    /// See `set_dash_colors`.
+    dash: [[f32; 4]; 8],
     readback: Buf,
     /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
     meter: meter::Meter,
@@ -748,6 +750,7 @@ impl Renderer {
             glass_drop_buf,
             lamps: [0.0; 4],
             signals: [0.0, 0.0, 0.0, f32::from(u8::from(std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")))], // w: OTS_ENGINE=off starts the screens dark (stills)
+            dash: [[1.0, 1.0, 1.0, 0.0]; 8],
             readback,
             meter,
             exposure_used: EXPOSURE,
@@ -2377,6 +2380,7 @@ impl Renderer {
             sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
             signals: self.signals,
+            dash: self.dash,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),
