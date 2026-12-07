@@ -274,6 +274,43 @@ fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec
         .collect()
 }
 
+/// Smoothed vertex normals of a node's ground grid (spec terrain-edges 2 and its section 3 answer): central
+/// differences over the node's own grid, one-sided at the edges, the previous vertex's normal (or up) where a
+/// difference is degenerate, then the stored `normals` of the item over the listed vertices. Stock gives the
+/// first column a per-row border normal when the node has a corner model; its source is not known, so the first
+/// column stays one-sided here.
+fn grid_normals(pts: &[DVec3], along: usize, across: usize, quads: &QuadInfo, stored: bool) -> Vec<DVec3> {
+    let w1 = across + 1;
+    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
+    for r in 0..=along {
+        for c in 0..=across {
+            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
+            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
+            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
+            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
+            let n = dr.cross(dc);
+            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
+                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
+            } else {
+                n.normalize()
+            };
+            if v.y < 0.0 {
+                v = -v;
+            }
+            nrm.push(v);
+        }
+    }
+    if stored {
+        for o in &quads.normals {
+            let (r, c) = (usize::from(o.x), usize::from(o.y));
+            if r <= along && c <= across {
+                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
+            }
+        }
+    }
+    nrm
+}
+
 /// The ground right of a corner: a grid whose rows follow `arc` and whose
 /// columns run `width .. width + size` to the right of it, flat. Vertices the
 /// author moved (`quads.offsets`, world axes relative to the item's first node,
@@ -318,6 +355,7 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
     // One value per vertex on some grids, one per cell on others (Barstow `2o01a`: 6x6 with 36
     // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
     // drew its first material: yellow dirt where the map paints sand with scrub.
+    let nrm = grid_normals(&pts, along, across, quads, along == qy);
     let cells = if along == qy { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
         for c in 0..across {
@@ -325,9 +363,8 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
@@ -392,6 +429,7 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
             pts.push(w);
         }
     }
+    let nrm = grid_normals(&pts, along, across, quads, stored);
     // One value per vertex on painted grids, one per cell otherwise.
     let cells: Vec<usize> = if stored { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
@@ -400,9 +438,8 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));

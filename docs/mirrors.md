@@ -39,6 +39,10 @@ chase camera. Code: `crates/wts-app/src/mirrors.rs` (finds the glass, sets the v
 
 Nothing is allocated per frame; the sheet and buckets are made once.
 
+The round lower glasses (`close_s_` and `far_s_mirror_reflection.tobj`, slots 1 and 3 of specs/mirror-cameras.md) have no
+camera of their own yet: they show their side's main view through their own texture coordinates (a wider view is
+what slot 1 and 3 should have: FOV extension 20 degrees, locators `cam_ds` and `cam_ps`). Before this they drew black.
+
 ## Cost
 
 Scripted drive, `ots play --spot barstow --script --hidden --mute`, 1920 x 1080, GPU shared with other sessions,
