@@ -295,7 +295,7 @@ void main() {
         float paint_gain = cube ? (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0) * (static_cube ? uintBitsToFloat(F.cube_info.w) : (g_ao_on ? 1.0 : uintBitsToFloat(F.cube_info.w))) : 1.0;
         if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a;
         // Every `add.env` reflection is dimmed by the reflection occlusion in the stock compose (spec effects/add_env.md 2, flag 4).
-        else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength * (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0);
+        else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength * (cube && static_cube ? uintBitsToFloat(F.cube_info.w) : 1.0) * (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0);
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
         dbg_n = n * 0.5 + 0.5;
         dbg_rd = rd * 0.5 + 0.5;
