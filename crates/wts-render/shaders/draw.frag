@@ -220,5 +220,12 @@ void main() {
     // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
     if (F.flags.y == 13u) col = tonemap(body);
     if (F.flags.y == 14u) col = tonemap(shine);
+    // 16 = ids (`ots parity --ids`): red and green the material index, blue the effect kind. A blended
+    // surface counts from half alpha up, so decals and panes get their own id.
+    if (F.flags.y == 16u) {
+        if (PASS == 2u && alpha < 0.5) discard;
+        alpha = 1.0;
+        col = id_bytes(uvec3(mat & 255u, (mat >> 8u) & 255u, M.k.x & 255u));
+    }
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
