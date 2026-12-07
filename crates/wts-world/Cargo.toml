@@ -12,6 +12,7 @@ glam = { workspace = true }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }
 wts-jobs = { workspace = true }
+wts-nav = { path = "../wts-nav" }
 wts-stream = { workspace = true }
 wts-trace = { workspace = true }
 xxhash-rust = { workspace = true }
