@@ -702,6 +702,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
                     offset: c.offset,
                     start_off: c.start_off,
                     end_off: c.end_off,
+                    roll: c.roll,
                 });
             }
         }
