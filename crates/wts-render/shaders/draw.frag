@@ -81,7 +81,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     }
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
-    c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
+    // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
+    if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
@@ -122,6 +123,10 @@ void main() {
         return;
     }
 #endif
+    if (PASS == 2u && (M.m.y & MAT_MULT) != 0u) {
+        o_color = mult_blend(c);
+        return;
+    }
     if ((M.m.y & MAT_WATER) != 0u) c = WATER_COLOR;
     vec3 n = normalize(i_nrm);
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because

@@ -76,6 +76,8 @@ pub const FX_LAMP: u32 = 11;
 pub const FX_SIGN: u32 = 12;
 /// `ui.font.msdf.rfx` on a sign board: text out of a multi-channel distance field, `spec.a` holds the field's range in texels.
 pub const FX_MSDF: u32 = 13;
+/// `unlit.tex` (docs/materials.md 4.26): the texture times the diffuse colour, no vertex colour.
+pub const FX_UNLIT: u32 = 14;
 
 /// Bits 24.. of `Material::k[1]`: the material reflects the environment.
 pub const ENV_ON: u32 = 1 << 24;
@@ -116,6 +118,8 @@ pub const MAT_LIGHT: u32 = 32;
 pub const MAT_LAMP: u32 = 64;
 /// A `decal` effect: lies in the plane under it, so its vertices are pulled toward the eye in the vertex stage (common.glsl `view_clip_mat`, docs/road-paint.md).
 pub const MAT_DECAL: u32 = 1024;
+/// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
+pub const MAT_MULT: u32 = 2048;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
