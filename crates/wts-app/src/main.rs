@@ -54,6 +54,7 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod hud_mirror; // the stock HUD mirror (row 13)
 mod flares;
 mod maplights;
 mod parity;
