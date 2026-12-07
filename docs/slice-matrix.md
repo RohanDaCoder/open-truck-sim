@@ -35,6 +35,19 @@ The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offe
 yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
 seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
 
+Stock pictures 25 m south of each new stop (`ots parity`, chase camera on the game's own pose; pictures in the
+worktree's `run/yards/stock/shots-gate`):
+- pt_trk_dlr: the parked cars our truck backs into stand in the same customer row in stock. Not a content defect.
+- aml_rail_str Bakersfield: concrete beams, pipes, toilets, container and timber stand as in stock.
+- gpw_rd_grg: stock parks a blue SUV in the bay where we park a yellow Mustang (parked cars are drawn
+  at random; not a defect by itself). The tire stacks at the gate are hidden by the truck in the stock picture.
+- sb_whs: we have small loblolly pines and a tamarisk where the truck stops (-101500.0, 25.0, 10416.1 and
+  -101498.6, 25.0, 10417.0); stock shows a low bush there and no pine. For the world-content worker.
+- lum_car_dlr: our camera, 5 m up at -100259.4, 16218.2, is inside a grey surface; stock at the same pose looks
+  past the gate canopy into the lot. The canopy is lower or placed differently in ours. For the world-content worker.
+- pnp_wd_pln: our hedges along the gate road are taller than stock's, and a flat blue rectangle lies left of the road
+  where stock has grass. pns_con_whs: a flat cream slab covers the gate drive where stock shows plain concrete.
+
 ## Rerun on main 3b1e715 (2026-12-07)
 
 The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 s were rerun with 1500 s).
