@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default, Clone)]
@@ -45,6 +45,8 @@ pub struct Shading {
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
+    /// Second to fourth word of the material.s `k` (`pack_env`): glass carries its reflection and tint here.
+    pub k: [u32; 3],
 }
 
 /// The formula an effect name stands for and the texture slots of its second
@@ -59,6 +61,9 @@ pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
         FX_MSDF
     } else if e.starts_with("ui.") || e == "ui" {
         FX_SIGN
+    } else if e.split('.').any(|p| p == "glass") {
+        // World glass (shop panes, the pane over a price totem.s digits): docs/materials.md 4.18.
+        FX_GLASS
     } else if e.contains(".tg1") {
         FX_DIF
     } else if e.contains(".amod.") {
@@ -102,12 +107,14 @@ pub struct MaterialInfo {
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
+    /// See [`Shading::k`].
+    pub k: [u32; 3],
 }
 
 impl MaterialInfo {
     /// What a material that will not load becomes.
     pub fn hidden() -> Self {
-        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0 }
+        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 
     /// The kind to draw with once the layers were loaded: a layered effect
@@ -189,6 +196,20 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     };
     let range = m.attribute("aux").or_else(|| m.attribute("aux[0]")).and_then(|v| v.get(2).copied()).filter(|p| *p > 0.0).map_or(5.5, |p| 2.0 * p);
     let specular = if kind == FX_MSDF || kind == FX_SIGN { [0.0; 3] } else { specular };
+    // Glass: the tint and its opacity for the blend (as `truck_model.rs` packs vehicle glass; SCS Blender
+    // Tools eut2/glass/__init__.py). Its reflection is left off: the material names its own reflection
+    // cube (`texture_reflection`), which is not read yet, and the sky stood in too bright (a price
+    // totem.s black boxes went gray; stock shows them black).
+    // It has a highlight though its name carries no `spec` part.
+    let three = |k: &str, d: [f32; 3]| m.attribute(k).filter(|v| v.len() >= 3).map_or(d, |v| [v[0], v[1], v[2]]);
+    let (k, specular) = if kind == FX_GLASS {
+        let tint = three("glass_tint_color", three("tint", [1.0; 3]));
+        let opacity = m.attribute("glass_tint_opacity").or_else(|| m.attribute("tint_opacity")).and_then(|v| v.first().copied()).unwrap_or(0.0);
+        let fresnel = m.attribute("fresnel").filter(|v| v.len() >= 2).map_or([0.07, 0.9], |v| [v[0], v[1]]);
+        (crate::gpu_types::pack_env([0.0; 3], 0, fresnel, [tint[0], tint[1], tint[2], opacity]), three("specular", [0.0; 3]))
+    } else {
+        ([0; 3], specular)
+    };
     MaterialInfo {
         flags: class | veg | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
@@ -199,6 +220,7 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         add_ambient: one("add_ambient", 0.0),
         specular,
         shininess: if kind == FX_MSDF { range } else { one("shininess", 1.0) },
+        k,
     }
 }
 
@@ -218,7 +240,7 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
             eprintln!("mat {p} | tint {:?} | tex {:?} {t}", i.tint, i.texture);
             eprintln!("    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}", layers.iter().map(Option::is_some).collect::<Vec<_>>(), i.add_ambient, i.specular, i.shininess);
         }
-        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess } }
+        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
     })
 }
 
@@ -280,7 +302,7 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         f.materials.push(Material {
             m: [tex.unwrap_or(NO_TEXTURE), m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
-            k: [s.kind, 0, 0, 0],
+            k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
         });
     }
