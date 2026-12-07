@@ -695,3 +695,11 @@ Defect: the finances row shows "$0" and no "/ 7d" string when the total is zero 
 Built in `hud_notice.rs` (hook: 2 lines in `hud.rs`, `hud_notice::job` from the advisor). Left tutorial card "Start the ignition" (376 x 180, title strip, amber icon, body, 2 px bar on the seam), centre card "Engine off. / Press E to start the engine." with the amber 4 px line. Trigger: engine off (card shows while it is off); the hint also needs a job and shows once, lingers 5 s after the engine starts. `OTS_NOTICE_TEST=1` forces the engine-off state for pictures; `OTS_HINTS=0` and `OTS_NOTICES=0` are the two cvars.
 Placeholders: fade 0.25 s in and 0.5 s out; bar fills over the 5 s linger (direction open); no priority queue (one kind); the key letter is our engine key, not looked up; texts written in English here, not read from the locale files; the hint icon is an amber square with "i" (real icon is a texture); colours of the two fills estimated; both cards show together as in the stock shot although the spec says a persistent notice blocks hints; the ignition and engine families, damage hint and other hints are not built (we have no separate ignition).
 Defect: not compared pixel by pixel with the stock shot; the body text and title sizes use our two faces, not the stock title font.
+
+### Starter job walk-through, third visit (2026-12-07, main `fb175fe` with the yards collision `bf8cb18`)
+
+Run: `ots play --spot barstow --menu-script 9 --seed 1 --seconds 540 --size 1280x720 --hidden --mute` (pictures and log in `A:/dev/world-truck-sim/run/walk2/`). Stages 5 to 7 still not reached.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | 3-4, yard drive then backing, 105 to 235 s | -95871.9, 26.9, 13121.3 (about 20 m east of the trailer at -95892.5, 13115.0, 1.1 m beside its axis at the stop in front) | No fall-through now. The scripted drive pulls forward past the trailer's place to z 13100, backs with steer +0.72, throttle 0.40, and stops at 0 mph from 160 s on, in reverse, 20 m from the trailer; it holds full lock and throttle for 75 s and never couples (the run's FAILs: not coupled, 27.4 m from the lane, stood still 37.8 s). Something stops the reverse (a yard collision wall, or the script's backing path crossing it); not told apart | yard collision (`bf8cb18`) or the job-menu script's backing |
