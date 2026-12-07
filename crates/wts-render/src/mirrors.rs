@@ -95,6 +95,8 @@ pub(crate) struct Mirrors {
     pub(crate) drawn: u32,
     /// The sheet has been drawn to once (its layout is the sampled one between frames).
     pub(crate) ready: bool,
+    /// Bit v: view v is drawn every frame ([`Renderer::force_mirror_views`]).
+    force: u32,
     stats: MirrorStats,
 }
 
@@ -220,6 +222,18 @@ impl Renderer {
         Ok(())
     }
 
+    /// The picture sheet as a sampled view and its size in pixels (None before the first view is set).
+    /// Its layout is the read-only one between frames.
+    pub fn mirror_sheet(&self) -> Option<(vk::ImageView, [u32; 2])> {
+        self.mirrors.color.as_ref().map(|c| (c.view, [self.mirrors.size.0, self.mirrors.size.1]))
+    }
+
+    /// Views drawn every frame whether or not their glass is in the camera's frustum (bit v = view v):
+    /// a HUD picture of a mirror needs its view while the glass is out of sight.
+    pub fn force_mirror_views(&mut self, mask: u32) {
+        self.mirrors.force = mask;
+    }
+
     /// What the mirror views drew, summed since they were first set.
     pub fn mirror_stats(&self) -> MirrorStats {
         MirrorStats { capacity: MIRROR_CMDS, sheet: self.mirrors.size, ..self.mirrors.stats }
@@ -268,7 +282,7 @@ impl Renderer {
         for v in 0..m.n {
             let c = (DVec3::from_array(m.views[v].face) - eye).as_vec3();
             // The first time every view is drawn, so the whole sheet holds a picture.
-            if !m.ready || planes.iter().all(|p| p.truncate().dot(c) + p.w >= -m.views[v].face_radius) {
+            if !m.ready || m.force >> v & 1 != 0 || planes.iter().all(|p| p.truncate().dot(c) + p.w >= -m.views[v].face_radius) {
                 m.drawn |= 1 << v;
             }
         }
