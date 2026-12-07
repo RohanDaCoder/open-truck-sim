@@ -1830,3 +1830,55 @@ fn link_by_position(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, 
         }
     }
 }
+
+/// One lane of a road, as the graph lays it out.
+pub struct RoadLane {
+    /// Name of the lane type (`traffic_lane.rail.train.cargo`, `traffic_lane.road...`).
+    pub lane_type: String,
+    /// Lane number counted from the road's center line, 0 innermost.
+    pub index: usize,
+    /// Runs from the road's second node to its first.
+    pub reverse: bool,
+    /// Centerline in the lane's own travel direction, world meters.
+    pub points: Vec<[f64; 3]>,
+}
+
+/// The lanes of one road item between two nodes, from its look definition (`def/world/road_look*.sii`
+/// unit). Same layout and sampling as the graph's road lanes; `ots probe` and the world content
+/// (rail lanes for trains) use it without building the whole graph.
+pub fn road_lanes(look: &wts_formats::sii::Unit, left_hand: bool, a: ([f64; 3], [f32; 4]), b: ([f64; 3], [f32; 4])) -> Vec<RoadLane> {
+    let left: Vec<&str> = look.all("lanes_left").collect();
+    let right: Vec<&str> = look.all("lanes_right").collect();
+    let num = |key: &str| look.get(key).and_then(|v| v.trim().parse::<f64>().ok());
+    let shifts = |key: &str| look.all(key).map(|v| v.trim().trim_start_matches('(').split(',').next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0)).collect::<Vec<f64>>();
+    let two_way = !left.is_empty() && !right.is_empty();
+    let offset = num("road_offset").unwrap_or(0.0);
+    let (shift_left, shift_right) = (shifts("lane_offsets_left"), shifts("lane_offsets_right"));
+    let mirror = if left_hand { -1.0 } else { 1.0 };
+    let chord = sub(b.0, a.0);
+    let len = norm(chord);
+    if len < 0.05 {
+        return Vec::new();
+    }
+    let (d0, d1) = (qrot(q64(a.1), FORWARD), qrot(q64(b.1), FORWARD));
+    let (m0, m1) = (mul(d0, len), mul(d1, len));
+    let n = segment_count(d0, d1, chord, 6.0, 16);
+    let mut out = Vec::new();
+    for (side, lanes, sh) in [(1.0, &right, &shift_right), (-1.0, &left, &shift_left)] {
+        for (i, lane_type) in lanes.iter().enumerate() {
+            let lat = mirror * lane_offset(side, i, lanes.len(), two_way, offset, if APPLY_LANE_SHIFTS { sh.get(i).copied().unwrap_or(0.0) } else { 0.0 });
+            let mut points: Vec<P3> = (0..=n)
+                .map(|k| {
+                    let (c, tan) = hermite(a.0, m0, b.0, m1, k as f64 / n as f64);
+                    add(c, mul(right_of(tan), lat))
+                })
+                .collect();
+            let reverse = side < 0.0;
+            if reverse {
+                points.reverse();
+            }
+            out.push(RoadLane { lane_type: (*lane_type).to_string(), index: i, reverse, points });
+        }
+    }
+    out
+}
