@@ -84,6 +84,7 @@ mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors 
 #[path = "truck_paint.rs"]
 mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
 mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_job.rs)
+mod lift_axle; // trailer lift axles, key U (lift_axle.rs)
 #[path = "traffic.rs"]
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]
@@ -435,6 +436,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             }
             let t = Instant::now();
             crate::brakes::apply(truck); // engine brake and retarder keys (brakes.rs)
+            lift_axle::apply(truck); // trailer lift axles (lift_axle.rs)
             let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
             let rs = truck.resume_state();
@@ -563,6 +565,7 @@ impl App {
             Act::CruiseStep(up) => crate::cruise::step(up),
             Act::Retarder(up) => crate::brakes::retarder(up),
             Act::Engine => crate::brakes::engine_key(),
+            Act::LiftAxle => lift_axle::key(),
             Act::Mute => crate::controls::request_mute(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }

@@ -465,7 +465,7 @@ impl TrailerDraw {
             self.spin[i] = (self.spin[i] + state.wheel_speed[i] * dt).rem_euclid(std::f32::consts::TAU);
             let roll = Mat3::from_rotation_x(-self.spin[i]);
             // Uncoupled, the trailer has no physics: its wheels stay where the model puts them.
-            let lift = if coupled { (state.suspension[i] - w.rest).clamp(-0.25, 0.25) } else { 0.0 };
+            let lift = if coupled { (state.suspension[i] - w.rest).clamp(-0.25, 0.25) + super::lift_axle::raised(i / 2) * super::lift_axle::RAISE } else { 0.0 };
             let center = pos + rot * (w.center + Vec3::Y * lift);
             for (instance, basis) in &w.parts {
                 r.set_dynamic_instance(*instance, center.to_array(), (turn * roll * *basis).to_cols_array_2d());

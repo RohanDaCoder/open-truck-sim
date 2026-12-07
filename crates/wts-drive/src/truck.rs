@@ -760,6 +760,19 @@ impl Truck {
         self.trailer.as_ref().map_or(0.0, |t| t.pin_load_kg)
     }
 
+    /// The coupled trailer's lift axles, once a step: the player's request (`Some(true)` raise, `Some(false)` lower).
+    /// Returns how far each axle is raised and whether the raise was refused (trailer too heavy). `None` with no trailer or none
+    /// with a liftable axle. (Spec paint-and-lift-axle 6.)
+    pub fn trailer_lift(&mut self, request: Option<bool>, dt: f32) -> Option<([f32; MAX_WHEELS / 2], bool)> {
+        let speed = self.linvel.length();
+        let t = self.trailer.as_mut()?;
+        if !t.spec.axles.iter().any(|a| a.liftable) {
+            return None;
+        }
+        let refused = t.lift_step(request, speed, dt);
+        Some((t.lift(), refused))
+    }
+
     /// Lowest and highest suspension compression of trailer wheel `i`, metres.
     pub fn trailer_suspension_limits(&self, i: usize) -> Option<(f32, f32)> {
         self.trailer.as_ref().map(|t| t.suspension_limits(i))
@@ -1627,9 +1640,9 @@ mod tests {
             chassis: "6x4".into(),
             mass_kg: 9250.0,
             axles: vec![
-                AxleSpec { z: -2.6, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.3, dual: false, powered: false, steered: true, kerb_load_kg: 4500.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
-                AxleSpec { z: 1.4, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
-                AxleSpec { z: 2.7, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+                AxleSpec { z: -2.6, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.3, dual: false, powered: false, steered: true, kerb_load_kg: 4500.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+                AxleSpec { z: 1.4, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
+                AxleSpec { z: 2.7, y: 0.51, half_track: 1.0, radius: 0.51, width: 0.55, dual: true, powered: true, steered: false, kerb_load_kg: 2375.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: true },
             ],
             engine: EngineSpec {
                 name: "test".into(),

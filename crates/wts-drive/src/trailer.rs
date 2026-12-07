@@ -142,6 +142,11 @@ pub(crate) struct Trailer {
     pub angvel: Vec3,
     wheels: [Wheel; MAX_WHEELS],
     wheel_count: usize,
+    /// Lift axles (spec paint-and-lift-axle 6): the fraction raised, 0 down to 1, of each axle; the state the player asked for;
+    /// and each wheel's mount height, spring and damper as built.
+    lift: [f32; MAX_WHEELS / 2],
+    lift_goal: [bool; MAX_WHEELS / 2],
+    lift_base: [[f32; 3]; MAX_WHEELS],
     body_points: [Vec3; 8],
     ground: [Option<(Vec3, Vec3)>; 8],
     /// Coupling point, trailer model frame.
@@ -276,6 +281,9 @@ impl Trailer {
             rot,
             linvel,
             angvel: Vec3::ZERO,
+            lift_base: std::array::from_fn(|i| [wheels[i].mount.y, wheels[i].spring, wheels[i].damper]),
+            lift: [0.0; MAX_WHEELS / 2],
+            lift_goal: [false; MAX_WHEELS / 2],
             wheels,
             wheel_count: n,
             body_points,
@@ -310,6 +318,53 @@ impl Trailer {
         }
         self.linvel += acc.force * (H / self.mass);
         self.angvel += self.rot * ((self.rot.inverse() * acc.torque) * self.inv_inertia) * H;
+    }
+
+    /// Lift axles, once a step (spec paint-and-lift-axle 6): `request` is the player's key (`Some(true)` raise,
+    /// `Some(false)` lower). A move takes 5 s (0.2 a second). The automatic rule only lowers: above 21,000 kg, or above
+    /// 16,000 kg faster than 20 km/h, a raised axle goes down and a raise is refused (returned `true`). Above 0.9 raised an
+    /// axle's spring and damper give no force. The raised height is the axle's `residual_travel`: a placeholder, not measured.
+    /// Load moving to the other axles is not done. Not called unless a lift axle exists, so a trailer without one is unchanged.
+    pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
+        let heavy = self.mass > 21000.0 || (self.mass > 16000.0 && speed > 20.0 / 3.6);
+        let mut refused = false;
+        if let Some(raise) = request {
+            if raise && heavy {
+                refused = true;
+            } else {
+                for (k, a) in self.spec.axles.iter().enumerate().take(MAX_WHEELS / 2) {
+                    if a.liftable {
+                        self.lift_goal[k] = raise;
+                    }
+                }
+            }
+        }
+        for k in 0..self.spec.axles.len().min(MAX_WHEELS / 2) {
+            if !self.spec.axles[k].liftable {
+                continue;
+            }
+            if heavy {
+                self.lift_goal[k] = false;
+            }
+            let goal = if self.lift_goal[k] { 1.0 } else { 0.0 };
+            self.lift[k] += (goal - self.lift[k]).clamp(-0.2 * dt, 0.2 * dt);
+            let up = self.spec.axles[k].residual_travel * self.lift[k];
+            let live = if self.lift[k] > 0.9 { 0.0 } else { 1.0 };
+            for w in [2 * k, 2 * k + 1] {
+                if w < self.wheel_count {
+                    let b = self.lift_base[w];
+                    self.wheels[w].mount.y = b[0] + up;
+                    self.wheels[w].spring = b[1] * live;
+                    self.wheels[w].damper = b[2] * live;
+                }
+            }
+        }
+        refused
+    }
+
+    /// How far each axle is raised, 0 to 1.
+    pub fn lift(&self) -> [f32; MAX_WHEELS / 2] {
+        self.lift
     }
 
     pub fn body(&self) -> Body {
