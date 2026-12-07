@@ -1398,7 +1398,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         })
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
-    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()); // freight hook 8 of 8: the trailer the job's cargo is on
+    let save_trailer = save_hook.loaded.as_ref().and_then(|s| crate::save::trailer_assets(&vfs, s)); // save hook: a stock save's trailer
+    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()) // freight hook 8 of 8: the trailer the job's cargo is on
+        .or(save_trailer.as_ref().map(|a| wts_drive::TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None }));
     let (mut trailer, mut hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref()).or_else(|e| match job_trailer {
         Some(_) => {
             println!("job: the job's trailer did not load ({e:#}); the dry van stands in");

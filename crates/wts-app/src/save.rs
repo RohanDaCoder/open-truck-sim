@@ -114,6 +114,10 @@ pub struct TrailerSave {
     pub coupled: bool,
     pub position: [f64; 3],
     pub orientation: [f32; 4],
+    /// A stock save's trailer definition name (`scs.bottomdumper.single_45_3.horizontal`);
+    /// `None` takes the stock dry van.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -284,6 +288,7 @@ pub fn snapshot(
             coupled,
             position: ts.position,
             orientation: ts.orientation,
+            definition: None,
         }),
         clock: ClockSave { hours, rate: clock_rate },
         headlights,
@@ -340,7 +345,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             parking_brake: false,
             odometer_m: 0.0,
         },
-        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot) }),
+        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
         clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
         headlights: false,
         view: "interior".into(),
@@ -508,4 +513,17 @@ mod tests {
         let out = heading_from_orientation(q);
         assert!((out[0] - ux).abs() < 1e-5 && (out[1] - uz).abs() < 1e-5);
     }
+}
+
+/// The files of a stock save's trailer ([`TrailerSave::definition`]), found the
+/// way wts-freight finds a job's trailer; `None` without a definition or when
+/// the install lacks one of its files (the stock dry van stands in).
+pub fn trailer_assets(vfs: &wts_formats::vfs::Vfs, s: &SaveState) -> Option<wts_freight::assets::TrailerAssets> {
+    let name = s.trailer.as_ref()?.definition.as_deref()?;
+    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == name).collect();
+    let found = wts_freight::assets::resolve_all(vfs, &defs).into_iter().next().flatten();
+    if found.is_none() {
+        println!("save: trailer {name} not found in this install; the stock dry van stands in");
+    }
+    found
 }
