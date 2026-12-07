@@ -354,7 +354,7 @@ impl SignalSet {
                 let Some(program) = profile_program(defs, profile, s.id).or_else(|| own_programs.get(slot).copied()) else { continue };
                 let position = at + rot * Vec3::from(s.position).as_dvec3();
                 let head_rot = rot * dquat(s.rotation);
-                let model = defs.semaphore_pmd(profile, s.id).unwrap_or("").to_string();
+                let model = defs.semaphore_pmd(profile, s.id, &state_here).unwrap_or("").to_string();
                 let first_lens = set.lenses.len() as u32;
                 // A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
                 if !model.is_empty() && !model.contains("no_lamp") {

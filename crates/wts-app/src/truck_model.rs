@@ -257,6 +257,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let mut parts: Vec<Part> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut paint = Vec3::ONE;
+    let mut paint_mask = None;
     let mut head = None;
     for slot in &set.order {
         let (source, u) = &set.units[slot];
@@ -284,8 +285,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                 if let Some(c) = u.get("base_color").and_then(triple) {
                     paint = c;
                 }
-                if u.get("paint_job_mask").is_some() {
-                    notes.push(format!("{source}: paint_job_mask not applied"));
+                paint_mask = super::paint_job::PaintMask::read(u);
+                if let Some(m) = &paint_mask {
+                    notes.push(format!("{source}: paint mask {}", m.tag()));
                 }
             }
             ("accessory_wheel_data" | "accessory_rim_data", s) if s.starts_with("f_") || s.starts_with("r_") => add("model", String::new(), look, Place::Wheels(s.starts_with("f_")), When::Always),
@@ -357,7 +359,16 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let t_models = t0.elapsed().as_secs_f64();
 
     // ---- materials: the world's reading of the file, plus the paint colour
+    // Env `OTS_PAINT_JOB=<paint job file>`: dresses the truck in that paint job (a mask check without a save that has one).
+    if let Ok(file) = std::env::var("OTS_PAINT_JOB") {
+        if let Some(u) = units(vfs, file.trim().trim_start_matches('/')).into_iter().find(|u| u.kind == "accessory_paint_job_data") {
+            paint = u.get("base_color").and_then(triple).unwrap_or(Vec3::ONE);
+            paint_mask = super::paint_job::PaintMask::read(&u);
+            notes.push(format!("{file}: paint job from OTS_PAINT_JOB, base {paint:?}, mask {:?}", paint_mask.as_ref().map(|m| m.tag())));
+        }
+    }
     let mut mats = Materials::new(paint);
+    mats.mask = paint_mask;
     mats.foreign = extra.foreign;
     mats.backlight_always = set.units.get("interior").is_some_and(|(_, u)| backlight_always(u));
     let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
@@ -583,6 +594,8 @@ pub(super) fn backlight_always(interior: &Unit) -> bool {
 /// reading of each file plus what paint, glass, reflections and lamps need.
 pub(super) struct Materials {
     paint: Vec3,
+    /// The paint job's mask sheet, when it has one (paint_job.rs).
+    pub(super) mask: Option<super::paint_job::PaintMask>,
     /// The cab's glowing materials are lit with the lights off too ([`backlight_always`]).
     pub(super) backlight_always: bool,
     /// The files come from another game than the world (teaser.rs): texture keys must not meet the world's.
@@ -609,7 +622,7 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, mask: None, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
@@ -684,7 +697,7 @@ impl Materials {
             }
             let mut t = three(&["glass_tint_color", "tint"], [1.0; 3]);
             let mut t_a = one(&["glass_tint_opacity", "tint_opacity"], 0.0);
-            if painted && has("flipflake") {
+            if painted && has("flipflake") && self.mask.as_ref().is_none_or(|m| m.flipflake) {
                 // Flip-flake: the flip colour (times diffuse) and flip_strength (defaults from the effect's input list).
                 flags |= ENV_FLIP;
                 t = (Vec3::from_array(three(&["flip_color"], [0.0, 0.0, 1.0])) * Vec3::from_array(info.tint)).to_array();
@@ -694,7 +707,17 @@ impl Materials {
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
-        let shading = SharedShading { kind, layers: [None, None, None], nmap_uv: 0, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let mut shading = SharedShading { kind, layers: [None, None, None], nmap_uv: 0, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k, n: [0; 2] };
+        // Paint mask (spec paint-and-lift-axle 1.2): the colours go in premultiplied by the diffuse; flip-flake keeps its own k.
+        let paint_mask = if painted && !info.hidden && k[0] & wts_render::gpu_types::ENV_FLIP == 0 { self.mask.clone() } else { None };
+        let mut mask_flags = 0u32;
+        if let Some(pm) = &paint_mask {
+            let d = Vec3::from_array(info.tint);
+            let pk = |c: Vec3| wts_render::gpu_types::pack_paint((c * d).to_array());
+            shading.n = [pk(pm.colors[0]), pk(pm.colors[1])];
+            shading.k[2] = pk(pm.colors[2]);
+            mask_flags = wts_render::gpu_types::MAT_PAINTMASK | if pm.airbrush { wts_render::gpu_types::MAT_AIRBRUSH } else { 0 } | if pm.alt_uv { wts_render::gpu_types::MAT_ALTUV } else { 0 };
+        }
         let (nmap, nmap_uv) = (has("tsnmap") || has("tsnmapuv") || has("tsnmapcalc"), has("tsnmapuv"));
         *effects.entry(effect).or_default() += 1;
         // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
@@ -705,14 +728,14 @@ impl Materials {
         // Bit 512 (`MAT_GLOW_ON` in common.glsl): lit with the lights off too. A screen always is.
         let glow_on = if glows && screen { 512 } else if glows && backlight_always { 4096 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
-        let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
-        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });
+        let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}{}", paint_mask.as_ref().map_or(String::new(), |m| m.tag())));
+        materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | mask_flags | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });
         // Mirrors hook (mirrors.rs): mirror glass shows the mirror view, not its placeholder texture.
         let mirror = super::mirrors::kind_of(info.texture.as_deref()).filter(|_| !info.hidden && super::mirrors::enabled());
         if let (Some(kind), Some(m)) = (mirror, materials.last_mut()) {
             (m.flags, m.shading.k) = (wts_render::gpu_types::MAT_MIRROR, [kind, 0, 0]);
         }
-        mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
+        mask_of.push(if let Some(pm) = &paint_mask { Some(pm.sheet.trim_start_matches('/').to_string()) } else if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
         // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md). `tsnmapuv` reads its own UV set; which
         // one the piece's texture-coordinate mask names is not routed yet, so it takes UV set 1. `WTS_NMAP=0`: off.
         nmap_of.push(if info.hidden || mirror.is_some() || !nmap || !nmap_on() { None } else { file.as_ref().and_then(|m| m.texture("texture_nmap")).map(str::to_string) });
