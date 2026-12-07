@@ -514,6 +514,12 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let d = stop.map(|s| s.0);
             m.push(metric("stopping distance", "ft", 1, d.map(|d| d * FT)));
             m.push(metric("stopping time", "s", 2, stop.map(|s| s.1)));
+            // The same stop with the clock started at the frame before the first one whose deceleration
+            // passes 1 m/s2 (not at the pedal), spec brakes-shifts-coupling follow-up item 4.
+            let origin = act.windows(2).find(|w| (w[0].speed - w[1].speed) / (w[1].t - w[0].t).max(1e-9) > 1.0).map(|w| w[0]);
+            m.push(metric("stopping distance from 1 m/s2", "ft", 1, stop.zip(origin).map(|(s, o)| (s.0 - (o.along - act[0].along)) * FT)));
+            m.push(metric("stopping time from 1 m/s2", "s", 2, stop.zip(origin).map(|(s, o)| s.1 - (o.t - act[0].t))));
+            m.push(metric("time from brake on to 1 m/s2", "s", 2, origin.map(|o| o.t - act[0].t)));
             m.push(metric("mean deceleration (v2 / 2d)", "g", 3, v0.zip(d).map(|(v, d)| v * v / (2.0 * d) / G)));
             // Steepest speed loss over any 0.25 s.
             let peak = act
