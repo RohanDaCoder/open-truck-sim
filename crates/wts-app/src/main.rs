@@ -40,6 +40,7 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
+mod effect_cov;
 mod compare;
 mod brakes;
 mod cameras;
@@ -915,6 +916,7 @@ fn main() -> Result<()> {
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
         "census" => census::census(&c, args),
+        "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
