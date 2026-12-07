@@ -461,7 +461,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 55] = [
+const KEYS: [(&str, KeyCode); 56] = [
     ("F11", KeyCode::F11),
     ("KeyE", KeyCode::KeyE),
     ("KeyB", KeyCode::KeyB),
@@ -492,6 +492,7 @@ const KEYS: [(&str, KeyCode); 55] = [
     ("KeyK", KeyCode::KeyK),
     ("KeyC", KeyCode::KeyC),
     ("KeyH", KeyCode::KeyH),
+    ("KeyN", KeyCode::KeyN),
     ("KeyP", KeyCode::KeyP),
     ("KeyM", KeyCode::KeyM),
     ("Digit1", KeyCode::Digit1),
@@ -657,12 +658,15 @@ mod tests {
     }
 }
 
-/// A key went down or up (every key, before the menus): the horn sounds while H or N is held.
+/// A key went down or up (every key, before the menus): H sounds the horn and N the air horn while held (stock: keyboard.h and keyboard.n in default_input_setup.sii).
 pub fn held(code: KeyCode, down: bool) {
     if code == KeyCode::KeyB {
         crate::brakes::engine_brake(down && !paused());
     }
-    if matches!(code, KeyCode::KeyH | KeyCode::KeyN) {
+    if code == KeyCode::KeyN {
+        crate::truck_lights::air_horn(down && !paused());
+    }
+    if code == KeyCode::KeyH {
         crate::truck_lights::horn(0, down && !paused());
     }
 }
