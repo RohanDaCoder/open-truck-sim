@@ -39,9 +39,9 @@ recipe's 570 s is too short for this row: it reaches the yard at 782 s).
 
 The flag word is now read by the spec (`Spot::difficulty`, `is_load`, `is_unload`, `length_m`; `docs/jobs.md`). Routes
 still lead to the medium places, the only ones read as unloading places before; the same 14 rows end exactly as
-above. Pick-ups still start on the first easy unloading place: a rig put on a load point stands 0.5 to 1.4 m deep in
-something and cannot leave (rows 1:1, 1:3, 2:2, 34:45), so where a load point's node lies on a waiting trailer is an open
-question. Row numbers are as before (re_train Bakersfield is still 3:35).
+above. Pick-ups then started on the first easy unloading place, because a rig put on a load point stood 0.5 to 1.4 m deep
+in something (rows 1:1, 1:3, 2:2, 34:45). They start on load points now (below). Row numbers are as before (re_train
+Bakersfield is still 3:35).
 
 Pull-up (`backing.rs` `Phase::PullUp`): when the tail reaches the node with the trailer more than 2 degrees off the
 axis or the tail more than 0.9 m beside it, the scripted driver pulls forward along the axis (at least 14 m, until the
@@ -70,11 +70,10 @@ row to the place at -98037.2, 27.0, 9790.0). The staging turn there runs onto dr
 yard, in a strip about 2.5 m long at -98062.3..-98064.2, 9818.4..9819.1 (`OTS_SIM_LINE`): above the obstacle band, so
 the yard grid does not see it. A ground defect, for the ground worker.
 
-Pick-ups at load points (spec "Load points 2026-12-07") are in behind `OTS_LOAD_POINTS=1`, off by default, so the
-rows and their numbers above are unchanged (with it off all 14 deliver since the road roll landed). With it on, 13 of 14
-deliver after the fourth round, the same in every run since the job test waits for its workers (lockstep): only Elegrid 38:2
-fails, its trailer starting inside a building, a question for RE (`docs/jobs.md`,
-"Pick-ups at load points").
+Pick-ups at load points (spec "Load points 2026-12-07" and its correction of the same day: the trailer lies ahead of
+the node) are on by default; `OTS_LOAD_POINTS=0` turns them off. All 14 rows deliver either way, the same in every run
+since the job test waits for its workers (lockstep). Elegrid 38:2 delivers, and Bitumen's 10:2 backs 10 m straight up
+before it turns round (`docs/jobs.md`, "Pick-ups at load points").
 
 ## Routes end at the yard's gate (2026-12-07)
 
