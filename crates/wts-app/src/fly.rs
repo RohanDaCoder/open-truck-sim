@@ -479,6 +479,7 @@ impl Assets {
             wts_trace::span!("decode model");
             let v = MeshView::new(blob)?;
             Some(CookedMesh {
+                extras_subs: Vec::new(),
                 vertices: v.vertices().to_vec(),
                 indices: v.indices().to_vec(),
                 meshlet_vertices: v.meshlet_vertices().to_vec(),
