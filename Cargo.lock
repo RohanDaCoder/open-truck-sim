@@ -3228,6 +3228,7 @@ dependencies = [
  "wts-jobs",
  "wts-nav",
  "wts-render",
+ "wts-rules",
  "wts-save",
  "wts-stream",
  "wts-trace",
@@ -3436,6 +3437,13 @@ dependencies = [
  "wts-stream",
  "wts-trace",
  "wts-world",
+]
+
+[[package]]
+name = "wts-rules"
+version = "0.0.1"
+dependencies = [
+ "wts-formats",
 ]
 
 [[package]]

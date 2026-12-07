@@ -33,6 +33,7 @@ wts-traffic = { path = "../wts-traffic" }
 wts-audio = { path = "../wts-audio" }
 wts-input = { path = "../wts-input" }
 wts-save = { path = "../wts-save" }
+wts-rules = { path = "../wts-rules" }
 winit = "0.30.13"
 
 [build-dependencies]
