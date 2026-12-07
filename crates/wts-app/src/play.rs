@@ -555,6 +555,7 @@ impl App {
             Act::Cruise => crate::cruise::key(),
             Act::CruiseStep(up) => crate::cruise::step(up),
             Act::Retarder(up) => crate::brakes::retarder(up),
+            Act::Engine => crate::brakes::engine_key(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -1715,6 +1716,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 throttle: cur.throttle,
                 engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
                 engine_brake: crate::brakes::sound(cur.throttle),
+                engine_on: crate::brakes::engine_running(),
                 speed: cur.speed,
                 gear: cur.gear,
                 shifting: cur.flags & 1 != 0,

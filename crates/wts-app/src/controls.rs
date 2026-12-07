@@ -83,6 +83,8 @@ pub enum Act {
     CruiseStep(bool),
     /// The retarder one level up (true) or down (`brakes.rs`).
     Retarder(bool),
+    /// The engine key: off when it runs, start when it does not (`brakes.rs`).
+    Engine,
     Wipers,
     /// Camera 1 (cab) or 2 (behind the truck).
     View(u8),
@@ -111,6 +113,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::KeyF => Act::Signal(2),
         KeyCode::KeyK => Act::Signal(3),
         KeyCode::KeyC => Act::Cruise,
+        KeyCode::KeyE => Act::Engine,
         // Ours: stock has the set speed steps on wheel buttons only.
         KeyCode::Digit0 | KeyCode::Minus => Act::CruiseStep(code == KeyCode::Digit0),
         KeyCode::Semicolon | KeyCode::Quote => Act::Retarder(code == KeyCode::Semicolon),
@@ -455,7 +458,8 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 53] = [
+const KEYS: [(&str, KeyCode); 54] = [
+    ("KeyE", KeyCode::KeyE),
     ("KeyB", KeyCode::KeyB),
     ("Semicolon", KeyCode::Semicolon),
     ("Quote", KeyCode::Quote),

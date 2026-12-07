@@ -42,6 +42,8 @@ pub const MAX_FRAME_US: i64 = 100_000;
 pub const MAX_STEPS_PER_FRAME: u32 = 7;
 
 /// The physics frame is moved when the truck is this far from its origin, metres.
+/// Seconds the starter cranks before the engine catches: an estimate (the engine def has no cranking time).
+pub const CRANK_SECONDS: f32 = 1.2;
 const REBASE_AT: f32 = 256.0;
 /// Most entries of a steering table: -70 to 70 degrees.
 const STEER_TABLE: usize = 141;
@@ -346,6 +348,10 @@ pub struct Truck {
     /// A gear-to-gear change is under way: set when it begins, cleared once the clutch is closed again.
     shifting: bool,
     limiter_cut: bool,
+    /// The driver switched the engine off (key): it does not restart by itself.
+    key_off: bool,
+    /// Seconds of cranking left after the driver asked for the engine on; 0 when not cranking.
+    crank: f32,
     stalled: bool,
     /// Pulling away from rest: set when the gearbox leaves neutral at a standstill, cleared when
     /// the clutch has closed.
@@ -657,6 +663,8 @@ impl Truck {
             pedal: 0.0,
             shifting: false,
             limiter_cut: false,
+            key_off: false,
+            crank: 0.0,
             stalled: false,
             launching: false,
             bogged: 0.0,
@@ -862,6 +870,29 @@ impl Truck {
     /// Keyboard and gamepad (the default) or steering wheel.
     pub fn set_steering_mode(&mut self, mode: SteeringMode) {
         self.steering_mode = mode;
+    }
+
+    /// The engine key: false switches the engine off (it runs down, the truck coasts; no throttle, no engine torque,
+    /// no restart by itself); true cranks it for [`CRANK_SECONDS`], then it idles. Nothing happens if it already runs.
+    pub fn set_engine(&mut self, on: bool) {
+        if !on {
+            self.key_off = true;
+            self.crank = 0.0;
+            self.stalled = true;
+        } else if self.key_off {
+            self.key_off = false;
+            self.crank = CRANK_SECONDS;
+        }
+    }
+
+    /// The engine is running (not off, stalled or cranking).
+    pub fn engine_running(&self) -> bool {
+        !self.stalled
+    }
+
+    /// The starter is turning the engine.
+    pub fn cranking(&self) -> bool {
+        self.crank > 0.0
     }
 
     /// Engine brake level 0..1 (3.8; position over position count, `[inferred]`).
@@ -1439,7 +1470,16 @@ impl Truck {
         } else {
             self.w_cf = self.w_c;
         }
-        if self.stalled && !in_gear && self.engine_omega <= 0.0 && self.tuning.auto_restart {
+        if self.crank > 0.0 {
+            // The starter turns the engine at a fifth of idle speed until it catches.
+            self.engine_omega = approach(self.engine_omega, 0.2 * c.idle, 4.0 * c.idle * H);
+            self.crank -= H;
+            if self.crank <= 0.0 {
+                self.crank = 0.0;
+                self.stalled = false;
+                self.engine_omega = c.idle;
+            }
+        } else if self.stalled && !self.key_off && !in_gear && self.engine_omega <= 0.0 && self.tuning.auto_restart {
             self.stalled = false;
             self.engine_omega = c.idle;
         }
@@ -1667,6 +1707,32 @@ mod tests {
         CollisionView::of(&[col])
     }
 
+    #[test]
+    fn engine_key_runs_the_engine_down_cranks_and_catches() {
+        let view = flat_view();
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        for _ in 0..120 {
+            truck.tick(Controls::default(), &view);
+        }
+        assert!(truck.engine_running());
+        truck.set_engine(false);
+        let mut s = TruckState::default();
+        for _ in 0..600 {
+            s = truck.tick(Controls { throttle: 1.0, ..Controls::default() }, &view);
+        }
+        assert!(!truck.engine_running() && s.rpm < 1.0, "off with a pedal down: rpm {}", s.rpm);
+        assert!(!truck.cranking());
+        truck.set_engine(true);
+        assert!(truck.cranking());
+        for _ in 0..30 {
+            s = truck.tick(Controls::default(), &view);
+        }
+        assert!(truck.cranking() && s.rpm > 50.0 && s.rpm < 400.0, "cranking rpm {}", s.rpm);
+        for _ in 0..240 {
+            s = truck.tick(Controls::default(), &view);
+        }
+        assert!(truck.engine_running() && s.rpm > 500.0, "caught: rpm {}", s.rpm);
+    }
 
     #[test]
     fn resume_keeps_speed_gear_and_engine_state() {

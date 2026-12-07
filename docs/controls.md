@@ -22,7 +22,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Steer | A / D, Left / Right | manual | same | same | Keys match. Ramp not measured, see below. |
 | Shift up, down | Left Shift, Right Shift / Left Ctrl, Right Ctrl | install file | same (range up, down) | E / Q | Match |
 | Parking brake | Space | install file | Space | P | Match |
-| Engine start, stop | E | install file | none | none | Missing: the engine always runs. |
+| Engine start, stop | E | install file | E | none | `Truck::set_engine`: off runs the engine down (no throttle or torque, no restart by itself); on cranks 1.2 s (an estimate, the engine def has no cranking time) and idles. The sound stops while it is off; there is no starter sound. The dash needle falls to 0; no dark-dash state yet. |
 | Lights (off, parking, low beam) | L | install file | L | L | Matches: off, parking, low beam, off (`truck_lights::switch`). High beam needs the low beam. |
 | High beam | K | install file | K | K | Matches the key. State and the dash lamp only (lit with the light switch on); the beams on the road and the lens do not change: the renderer has no high-beam lamp. |
 | Light horn | J | install file | none (J opens the job list) | none | Missing; J is taken by the job list, which stock opens from its menus. |
