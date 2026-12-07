@@ -99,13 +99,13 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     uvec4 mirror_n;         // x: views, y: texture slot of the mirror picture sheet, z: commands per mirror bucket,
                             // w: bit v set = view v is drawn this frame
     vec4 mirror_view;       // x: draw distance (m), y: smallest radius drawn (px)
-    mat4 mirror_vp[4];      // relative to the main camera, to the view's clip space
-    mat4 mirror_inv_vp[4];
-    vec4 mirror_planes[20]; // five per view, as `planes`
-    vec4 mirror_eye[4];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
-    vec4 mirror_face[4];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
-    vec4 mirror_uv[4];      // mesh UV to the picture sheet: xy scale, zw offset
-    vec4 mirror_rect[4];    // the view's part of the sheet, half a texel in: min xy, max zw
+    mat4 mirror_vp[5];      // relative to the main camera, to the view's clip space
+    mat4 mirror_inv_vp[5];
+    vec4 mirror_planes[25]; // five per view, as `planes`
+    vec4 mirror_eye[5];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
+    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
+    vec4 mirror_uv[5];      // mesh UV to the picture sheet: xy scale, zw offset
+    vec4 mirror_rect[5];    // the view's part of the sheet, half a texel in: min xy, max zw
     uvec4 flare_n;      // x: flares drawn this frame
     vec4 flare_pos[256];  // lamp flares: xyz centre relative to the camera; w texture slot
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
@@ -209,7 +209,7 @@ uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
 // Push values 19.. draw a face of the vehicle cube (src/cube.rs): 19 + 3 x face + pass. They have no
 // commands of their own: every face drawn in a frame reads the buckets of the one mirror view slot
 // that culled for the cube (F.cube_info.x), with the face's own view.
-const uint CUBE_BUCKET = MIRROR_BUCKET + 4u * MIRROR_PASSES;
+const uint CUBE_BUCKET = MIRROR_BUCKET + 5u * MIRROR_PASSES;
 bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
 uint cube_face_of(uint bucket) { return (bucket - CUBE_BUCKET) / MIRROR_PASSES; }
 
