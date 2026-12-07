@@ -2049,7 +2049,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
-    if save_hook.save_path.is_some() {
+    if save_hook.save_path.is_some() || save_hook.stock.is_some() { // save hook: --save, or --profile writes its stock quicksave
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
         save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
