@@ -1718,6 +1718,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 engine_brake: crate::brakes::sound(cur.throttle),
                 engine_on: crate::brakes::engine_running(),
                 cranking: crate::brakes::cranking(),
+                wiper_phase: wipers.as_ref().map_or(0.0, wipers::Wipers::sweep_phase),
                 speed: cur.speed,
                 gear: cur.gear,
                 shifting: cur.flags & 1 != 0,
