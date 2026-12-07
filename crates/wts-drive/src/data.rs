@@ -564,7 +564,7 @@ impl TruckSpec {
 
         let p = unit(vfs, "def/vehicle/physics.sii", "physics_data")?;
         let f = |key: &str, compiled: f32| num(&p, key).unwrap_or(compiled);
-        let physics = PhysicsSii {
+        let mut physics = PhysicsSii {
             steering_speed_coef: f("steering_speed_coef", 4.0),
             steering_angle_coef: f("steering_angle_coef", 2.0),
             steering_ratio_coef: f("steering_ratio_coef", 0.95),
@@ -625,6 +625,10 @@ impl TruckSpec {
         // sitting on the locator.
         let cabin_at = locators(vfs, model, variant)?.into_iter().find(|l| l.name == "cabin").map(|l| l.pos);
         let cabin_unit = pick(vfs, &base, &data, "cabin", None).and_then(|p| unit(vfs, &p, "accessory_cabin_data"));
+        // A cabin with `suspension: false` is part of the chassis: no cabin body, no joint, and its `cabin_mass` is not added (`tire-slip` sixth pass 3, the Volvo VNL).
+        if cabin_unit.as_ref().is_ok_and(|cab| cab.get("suspension").is_some_and(|v| v.trim() == "false")) {
+            physics.cabin_mass = 0.0;
+        }
         let cabin_joint = match (cabin_at, cabin_unit) {
             (Some(at), Ok(cab)) => {
                 let hinge = cab.get("suspension_type").is_some_and(|v| v.trim().trim_matches('"') == "hinge2air");
@@ -830,7 +834,7 @@ impl TrailerSpec {
             axles,
             kingpin,
             cog_height: if cog < 0.0 { 1.0 } else { cog },
-            cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(0.0)),
+            cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(20_000.0)),
             cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
             joint_limits: [limit("joint_yaw_limit"), limit("joint_pitch_limit"), limit("joint_roll_limit")],
             suspension_class: suspension_class(&chassis),
