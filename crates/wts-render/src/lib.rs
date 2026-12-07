@@ -2689,6 +2689,10 @@ impl Renderer {
         // Box filter in linear light.
         let to_lin: Vec<f32> = (0..256).map(|i| srgb_to_linear(i as f32 / 255.0)).collect();
         let (ow, oh) = (self.opts.width, self.opts.height);
+        if ID_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
+            // Ids are not colours: the first sample of each pixel, unfiltered.
+            return Ok((0..oh).flat_map(|y| (0..ow).map(move |x| ((y * w + x) * ss * 4) as usize)).flat_map(|i| src[i..i + 4].iter().copied()).collect());
+        }
         let mut out = vec![0u8; (ow * oh * 4) as usize];
         let n = (ss * ss) as f32;
         for y in 0..oh {
@@ -2809,8 +2813,20 @@ fn ab() -> u32 {
     *AB.get_or_init(|| std::env::var("WTS_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
+/// The ID view of `ots parity --ids` (debug view 17 of draw.frag and sky.frag): every pixel holds the
+/// material index and effect kind of the surface there, and `read_rgba` takes one sample per pixel.
+/// Off unless a tool turns it on; for stills only (one switch for the whole program).
+pub fn set_id_view(on: bool) {
+    ID_VIEW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static ID_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Debug view from env `WTS_DEBUG`, read once (1 = UV, 2 = unlit texture, 3 = material id).
 fn debug_view() -> u32 {
+    if ID_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
+        return 17;
+    }
     static VIEW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| std::env::var("WTS_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
