@@ -22,7 +22,13 @@ pub const WIDTH: usize = LANDMARKS * 2;
 
 /// Distance from `source` to every edge (`forward`), or from every edge to
 /// `source`, over the links `range` and `adjacent` describe.
-fn search(g: &Graph, adjacent: &[u32], range: &(dyn Fn(usize) -> Range<usize> + Sync), source: u32, forward: bool) -> Vec<f32> {
+fn search(
+    g: &Graph,
+    adjacent: &[u32],
+    range: &(dyn Fn(usize) -> Range<usize> + Sync),
+    source: u32,
+    forward: bool,
+) -> Vec<f32> {
     let mut dist = vec![f32::INFINITY; g.edges.len()];
     // The bits of floats that are not negative sort like the floats.
     let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
@@ -36,7 +42,11 @@ fn search(g: &Graph, adjacent: &[u32], range: &(dyn Fn(usize) -> Range<usize> + 
         for &v in &adjacent[range(e as usize)] {
             let t = link::edge(v);
             let tail = if forward { e } else { t };
-            let step = if link::kind(v) == link::CONTINUE { g.edges[tail as usize].length.max(0.0) } else { LANE_CHANGE_COST };
+            let step = if link::kind(v) == link::CONTINUE {
+                g.edges[tail as usize].length.max(0.0)
+            } else {
+                LANE_CHANGE_COST
+            };
             let nd = d + step;
             if nd < dist[t as usize] {
                 dist[t as usize] = nd;
@@ -52,17 +62,30 @@ pub fn build(g: &mut Graph) -> Vec<u32> {
     wts_trace::zone!("nav landmarks");
     let n = g.edges.len();
     g.alt.clear();
-    let main: Vec<u32> = (0..n as u32).filter(|&e| g.edges[e as usize].flags & eflag::MAIN != 0).collect();
+    let main: Vec<u32> = (0..n as u32)
+        .filter(|&e| g.edges[e as usize].flags & eflag::MAIN != 0)
+        .collect();
     if main.is_empty() {
         return Vec::new();
     }
-    let starts: Vec<[f64; 2]> = main.iter().map(|&e| g.point(e, 0)).map(|p| [p[0], p[2]]).collect();
-    let center = starts.iter().fold([0.0; 2], |a, p| [a[0] + p[0] / starts.len() as f64, a[1] + p[1] / starts.len() as f64]);
+    let starts: Vec<[f64; 2]> = main
+        .iter()
+        .map(|&e| g.point(e, 0))
+        .map(|p| [p[0], p[2]])
+        .collect();
+    let center = starts.iter().fold([0.0; 2], |a, p| {
+        [
+            a[0] + p[0] / starts.len() as f64,
+            a[1] + p[1] / starts.len() as f64,
+        ]
+    });
     let landmarks: Vec<u32> = (0..LANDMARKS)
         .map(|k| {
             let (sin, cos) = (k as f64 * std::f64::consts::TAU / LANDMARKS as f64).sin_cos();
             let reach = |p: &[f64; 2]| (p[0] - center[0]) * cos + (p[1] - center[1]) * sin;
-            let best = (0..main.len()).max_by(|&a, &b| reach(&starts[a]).total_cmp(&reach(&starts[b]))).unwrap_or(0);
+            let best = (0..main.len())
+                .max_by(|&a, &b| reach(&starts[a]).total_cmp(&reach(&starts[b])))
+                .unwrap_or(0);
             main[best]
         })
         .collect();
@@ -100,7 +123,10 @@ pub fn build(g: &mut Graph) -> Vec<u32> {
         for &l in &landmarks {
             handles.push(scope.spawn(move || search(shared, &shared.succ, forward_ref, l, true)));
         }
-        handles.into_iter().map(|h| h.join().expect("landmark search")).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("landmark search"))
+            .collect()
     });
     let mut alt = vec![0.0f32; n * WIDTH];
     for (column, table) in tables.iter().enumerate() {
@@ -120,7 +146,9 @@ pub fn bound(alt: &[f32], e: usize, goal: &[f32; WIDTH]) -> f32 {
     let mut h = 0.0f32;
     for l in 0..LANDMARKS {
         // `max` drops the not-a-number an unreachable pair gives.
-        h = h.max(row[l] - goal[l]).max(goal[LANDMARKS + l] - row[LANDMARKS + l]);
+        h = h
+            .max(row[l] - goal[l])
+            .max(goal[LANDMARKS + l] - row[LANDMARKS + l]);
     }
     h
 }

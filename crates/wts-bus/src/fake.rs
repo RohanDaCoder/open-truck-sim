@@ -9,7 +9,10 @@ pub const TICK_HZ: u64 = 60;
 
 /// Stamp of tick `tick` at 60 Hz. Integer math only.
 pub fn stamp(tick: u64) -> Stamp {
-    Stamp { tick, time_ns: tick * 1_000_000_000 / TICK_HZ }
+    Stamp {
+        tick,
+        time_ns: tick * 1_000_000_000 / TICK_HZ,
+    }
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -26,12 +29,25 @@ pub fn values(tick: u64) -> (Camera, FrameStats, StreamState) {
     let wild = f64::from_bits(r);
     let wild32 = f32::from_bits(r as u32);
     let camera = Camera {
-        position: [tick as f64 * 0.1 + 1.0e7 / 3.0, if wild.is_finite() { wild } else { 0.5 }, (tick as f64 * 0.01).sin() * 1.0e-9],
-        orientation: [if wild32.is_finite() { wild32 } else { 0.25 }, 0.1 * tick as f32, -0.0, 1.0 / 3.0],
-        fov_y: 1.047_197_6,
+        position: [
+            tick as f64 * 0.1 + 1.0e7 / 3.0,
+            if wild.is_finite() { wild } else { 0.5 },
+            (tick as f64 * 0.01).sin() * 1.0e-9,
+        ],
+        orientation: [
+            if wild32.is_finite() { wild32 } else { 0.25 },
+            0.1 * tick as f32,
+            -0.0,
+            1.0 / 3.0,
+        ],
+        fov_y: std::f32::consts::FRAC_PI_3,
         aspect: 16.0 / 9.0,
     };
-    let frame = FrameStats { frame: tick, cpu_frame_ns: 2_000_000 + r % 1_000_003, gpu_frame_ns: u64::MAX - r % 977 };
+    let frame = FrameStats {
+        frame: tick,
+        cpu_frame_ns: 2_000_000 + r % 1_000_003,
+        gpu_frame_ns: u64::MAX - r % 977,
+    };
     let stream = StreamState {
         sectors_loaded: 40 + (tick % 9) as u32,
         sectors_loading: (r % 5) as u32,

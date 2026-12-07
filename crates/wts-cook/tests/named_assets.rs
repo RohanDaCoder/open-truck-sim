@@ -15,7 +15,16 @@ use wts_formats::vfs::Vfs;
 /// absent from the archives.
 #[test]
 fn commented_out_models_are_not_named() {
-    let games = [("WTS_GAME", "F:/Steam/steamapps/common/American Truck Simulator"), ("WTS_GAME_ETS2", "F:/Steam/steamapps/common/Euro Truck Simulator 2")];
+    let games = [
+        (
+            "WTS_GAME",
+            "F:/Steam/steamapps/common/American Truck Simulator",
+        ),
+        (
+            "WTS_GAME_ETS2",
+            "F:/Steam/steamapps/common/Euro Truck Simulator 2",
+        ),
+    ];
     for (var, default) in games {
         let game = std::env::var_os(var).map_or_else(|| PathBuf::from(default), PathBuf::from);
         let Ok(vfs) = Vfs::open(&game) else {
@@ -23,11 +32,25 @@ fn commented_out_models_are_not_named() {
             continue;
         };
         let named = enumerate_defs(&vfs, "def/world");
-        assert!(named.models.len() > 1000, "{}: only {} models named", game.display(), named.models.len());
+        assert!(
+            named.models.len() > 1000,
+            "{}: only {} models named",
+            game.display(),
+            named.models.len()
+        );
         // Named only on a commented-out line of mover_desc.base_share.sii in both games.
         let retired = "/asset/character/human/farmer/f_farmer_01_mov.pmd";
-        assert!(!named.models.contains(retired), "{}: {retired} is commented out and must not be named", game.display());
+        assert!(
+            !named.models.contains(retired),
+            "{}: {retired} is commented out and must not be named",
+            game.display()
+        );
         let absent = named.models.iter().filter(|p| !vfs.contains(p)).count();
-        assert!(absent * 200 < named.models.len(), "{}: {absent} of {} named models are not in the archives", game.display(), named.models.len());
+        assert!(
+            absent * 200 < named.models.len(),
+            "{}: {absent} of {} named models are not in the archives",
+            game.display(),
+            named.models.len()
+        );
     }
 }

@@ -11,7 +11,10 @@ pub struct Ranges {
 
 impl Ranges {
     pub fn new(cap: u32) -> Self {
-        Ranges { free: if cap > 0 { vec![(0, cap)] } else { Vec::new() }, cap }
+        Ranges {
+            free: if cap > 0 { vec![(0, cap)] } else { Vec::new() },
+            cap,
+        }
     }
 
     pub fn cap(&self) -> u32 {
@@ -54,8 +57,14 @@ impl Ranges {
             return;
         }
         let i = self.free.partition_point(|&(s, _)| s < start);
-        debug_assert!(i == self.free.len() || start + n <= self.free[i].0, "double free");
-        debug_assert!(i == 0 || self.free[i - 1].0 + self.free[i - 1].1 <= start, "double free");
+        debug_assert!(
+            i == self.free.len() || start + n <= self.free[i].0,
+            "double free"
+        );
+        debug_assert!(
+            i == 0 || self.free[i - 1].0 + self.free[i - 1].1 <= start,
+            "double free"
+        );
         let joins_prev = i > 0 && self.free[i - 1].0 + self.free[i - 1].1 == start;
         let joins_next = i < self.free.len() && start + n == self.free[i].0;
         match (joins_prev, joins_next) {
@@ -81,7 +90,9 @@ impl Ranges {
     /// True when elements `start..start + n` are all free.
     pub fn is_free(&self, start: u32, n: u32) -> bool {
         let i = self.free.partition_point(|&(s, _)| s <= start);
-        i > 0 && u64::from(self.free[i - 1].0) + u64::from(self.free[i - 1].1) >= u64::from(start) + u64::from(n)
+        i > 0
+            && u64::from(self.free[i - 1].0) + u64::from(self.free[i - 1].1)
+                >= u64::from(start) + u64::from(n)
     }
 
     pub fn used(&self) -> u32 {
@@ -121,13 +132,31 @@ pub struct ArenaReserve {
 impl Default for ArenaReserve {
     /// About 300 MB: 4M vertices, 12M indices, 128k draws.
     fn default() -> Self {
-        ArenaReserve { vertices: 4 << 20, indices: 12 << 20, meshlets: 256 << 10, meshlet_vertices: 8 << 20, meshlet_triangles: 8 << 20, draws: 128 << 10, instances: 256 << 10, materials: 16 << 10 }
+        ArenaReserve {
+            vertices: 4 << 20,
+            indices: 12 << 20,
+            meshlets: 256 << 10,
+            meshlet_vertices: 8 << 20,
+            meshlet_triangles: 8 << 20,
+            draws: 128 << 10,
+            instances: 256 << 10,
+            materials: 16 << 10,
+        }
     }
 }
 
 impl ArenaReserve {
     pub(crate) fn as_array(&self) -> [u32; 8] {
-        [self.vertices, self.indices, self.meshlets, self.meshlet_vertices, self.meshlet_triangles, self.draws, self.instances, self.materials]
+        [
+            self.vertices,
+            self.indices,
+            self.meshlets,
+            self.meshlet_vertices,
+            self.meshlet_triangles,
+            self.draws,
+            self.instances,
+            self.materials,
+        ]
     }
 }
 

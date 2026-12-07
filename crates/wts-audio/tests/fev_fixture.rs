@@ -88,7 +88,13 @@ fn list(kind: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
 
 /// One range test on a parameter, as a condition block with its size in front.
 fn when(parameter: u8, flags: u32, min: f32, max: f32) -> Vec<u8> {
-    let t = W::default().u32(0x11).guid(parameter).u32(flags).f32(min).f32(max).0;
+    let t = W::default()
+        .u32(0x11)
+        .guid(parameter)
+        .u32(flags)
+        .f32(min)
+        .f32(max)
+        .0;
     W::default().u32(t.len() as u32).raw(&t).0
 }
 
@@ -148,7 +154,21 @@ const REGION: u8 = 30;
 /// held by `play`, a command that ends the event, and two looping samples on
 /// an `rpm` sheet that cross-fade between 1000 and 1500.
 fn fixture() -> Vec<u8> {
-    let param = |id: u8, name: &str, min: f32, max: f32, default: f32| chunk(b"PRMB", &W::default().guid(id).u32(0).u32(0).string(name).f32(min).f32(max).f32(default).zeros(6).0);
+    let param = |id: u8, name: &str, min: f32, max: f32, default: f32| {
+        chunk(
+            b"PRMB",
+            &W::default()
+                .guid(id)
+                .u32(0)
+                .u32(0)
+                .string(name)
+                .f32(min)
+                .f32(max)
+                .f32(default)
+                .zeros(6)
+                .0,
+        )
+    };
     let point = |x: u32, y: f32| W::default().u32(x).f32(y).f32(0.0).u32(0).0;
     let fx = |x: f32| x.to_bits();
     let mut c: Vec<Vec<u8>> = vec![
@@ -193,27 +213,104 @@ fn fixture() -> Vec<u8> {
                     .fixed(&[])
                     .0,
             ),
-            chunk(b"TRNB", &W::default().guid(31).guid(REGION).u32(9600).u32(9600).raw(&when(PLAY, 0x5020, 0.5, 1.0)).zeros(8).0),
+            chunk(
+                b"TRNB",
+                &W::default()
+                    .guid(31)
+                    .guid(REGION)
+                    .u32(9600)
+                    .u32(9600)
+                    .raw(&when(PLAY, 0x5020, 0.5, 1.0))
+                    .zeros(8)
+                    .0,
+            ),
         ],
     ));
-    c.push(chunk(b"PMLB", &W::default().guid(SHEET).guid(RPM).guids(&[LOW, HIGH]).fixed(&[]).u32(0).0));
+    c.push(chunk(
+        b"PMLB",
+        &W::default()
+            .guid(SHEET)
+            .guid(RPM)
+            .guids(&[LOW, HIGH])
+            .fixed(&[])
+            .u32(0)
+            .0,
+    ));
     c.push(chunk(b"CTRO", &W::default().guids(&[40, 41]).0));
     c.push(chunk(b"WAIB", &W::default().guid(LOW).guid(50).0));
-    c.push(inst(Inst { timeline: 0, volume_db: 0.0, loop_count: -1, autopitch: Some((RPM, 1000.0, 0.5)), track: TRACK, conditions: when(RPM, 0x5220, 500.0, 1500.0) }));
+    c.push(inst(Inst {
+        timeline: 0,
+        volume_db: 0.0,
+        loop_count: -1,
+        autopitch: Some((RPM, 1000.0, 0.5)),
+        track: TRACK,
+        conditions: when(RPM, 0x5220, 500.0, 1500.0),
+    }));
     c.push(chunk(b"WAIB", &W::default().guid(HIGH).guid(51).0));
-    c.push(inst(Inst { timeline: 0, volume_db: 0.0, loop_count: -1, autopitch: Some((RPM, 2000.0, 0.25)), track: TRACK, conditions: when(RPM, 0x5020, 1000.0, 2500.0) }));
+    c.push(inst(Inst {
+        timeline: 0,
+        volume_db: 0.0,
+        loop_count: -1,
+        autopitch: Some((RPM, 2000.0, 0.25)),
+        track: TRACK,
+        conditions: when(RPM, 0x5020, 1000.0, 2500.0),
+    }));
     c.push(chunk(b"WAIB", &W::default().guid(START).guid(52).0));
-    c.push(inst(Inst { timeline: TIMELINE, volume_db: -6.0, loop_count: 0, autopitch: None, track: TRACK, conditions: NO_TEST.to_vec() }));
-    c.push(chunk(b"CMDB", &W::default().guid(END).u32(0).guid(EVENT).u32(0).0));
-    c.push(inst(Inst { timeline: TIMELINE, volume_db: 0.0, loop_count: 0, autopitch: None, track: TRACK, conditions: NO_TEST.to_vec() }));
+    c.push(inst(Inst {
+        timeline: TIMELINE,
+        volume_db: -6.0,
+        loop_count: 0,
+        autopitch: None,
+        track: TRACK,
+        conditions: NO_TEST.to_vec(),
+    }));
+    c.push(chunk(
+        b"CMDB",
+        &W::default().guid(END).u32(0).guid(EVENT).u32(0).0,
+    ));
+    c.push(inst(Inst {
+        timeline: TIMELINE,
+        volume_db: 0.0,
+        loop_count: 0,
+        autopitch: None,
+        track: TRACK,
+        conditions: NO_TEST.to_vec(),
+    }));
     for (wave, sample) in [(50u8, 0u32), (51, 1), (52, 2)] {
         let block = W::default().u32(0).u32(sample).u32(0).0;
-        c.push(chunk(b"WAV ", &W::default().guid(wave).u16(block.len() as u16).raw(&block).0));
+        c.push(chunk(
+            b"WAV ",
+            &W::default()
+                .guid(wave)
+                .u16(block.len() as u16)
+                .raw(&block)
+                .0,
+        ));
     }
-    c.push(chunk(b"CTRL", &W::default().guid(40).guid(LOW).guid(60).u32(4).0));
-    c.push(chunk(b"CTRL", &W::default().guid(41).guid(HIGH).guid(61).u32(4).0));
-    c.push(chunk(b"CURV", &W::default().guid(60).guid(LOW).fixed(&[point(fx(1000.0), 1.0), point(fx(1500.0), 0.0)]).0));
-    c.push(chunk(b"CURV", &W::default().guid(61).guid(HIGH).fixed(&[point(fx(1000.0), 0.0), point(fx(1500.0), 1.0)]).0));
+    c.push(chunk(
+        b"CTRL",
+        &W::default().guid(40).guid(LOW).guid(60).u32(4).0,
+    ));
+    c.push(chunk(
+        b"CTRL",
+        &W::default().guid(41).guid(HIGH).guid(61).u32(4).0,
+    ));
+    c.push(chunk(
+        b"CURV",
+        &W::default()
+            .guid(60)
+            .guid(LOW)
+            .fixed(&[point(fx(1000.0), 1.0), point(fx(1500.0), 0.0)])
+            .0,
+    ));
+    c.push(chunk(
+        b"CURV",
+        &W::default()
+            .guid(61)
+            .guid(HIGH)
+            .fixed(&[point(fx(1000.0), 0.0), point(fx(1500.0), 1.0)])
+            .0,
+    ));
     // A chunk type the reader does not know, with an odd size to exercise padding.
     c.push(chunk(b"ZZZZ", &[1, 2, 3]));
     let mut body = b"FEV ".to_vec();
@@ -228,11 +325,17 @@ fn guids_text() -> String {
 }
 
 fn tone() -> Arc<Sound> {
-    Arc::new(Sound::new(48_000, 1, (0..4800).map(|i| (i as f32 * 0.05).sin()).collect()))
+    Arc::new(Sound::new(
+        48_000,
+        1,
+        (0..4800).map(|i| (i as f32 * 0.05).sin()).collect(),
+    ))
 }
 
 fn instance(bank: &Bank) -> EventInstance {
-    let e = bank.event_by_path("event:/test/engine").expect("the event is named");
+    let e = bank
+        .event_by_path("event:/test/engine")
+        .expect("the event is named");
     EventInstance::new(bank, e, &mut |_| Some(tone())).expect("the event lays out")
 }
 
@@ -256,12 +359,18 @@ fn reads_event_parameters_instruments_and_curves() {
     assert_eq!(bank.version, 146);
     assert_eq!(bank.guid, g(BANK));
     let e = bank.event_by_path("event:/test/engine").unwrap().clone();
-    assert_eq!((e.guid, e.timeline, e.min_distance, e.max_distance), (g(EVENT), g(TIMELINE), 2.0, 50.0));
+    assert_eq!(
+        (e.guid, e.timeline, e.min_distance, e.max_distance),
+        (g(EVENT), g(TIMELINE), 2.0, 50.0)
+    );
     assert_eq!(e.layouts, vec![g(SHEET)]);
     assert_eq!(e.tracks, vec![g(TRACK)]);
 
     let rpm = &bank.parameters[&g(RPM)];
-    assert_eq!((rpm.name.as_str(), rpm.min, rpm.max, rpm.default), ("rpm", 500.0, 2500.0, 500.0));
+    assert_eq!(
+        (rpm.name.as_str(), rpm.min, rpm.max, rpm.default),
+        ("rpm", 500.0, 2500.0, 500.0)
+    );
 
     let tl = &bank.timelines[&g(TIMELINE)];
     assert_eq!(tl.boxes.len(), 2);
@@ -276,13 +385,30 @@ fn reads_event_parameters_instruments_and_curves() {
 
     let low = &bank.instruments[&g(LOW)];
     assert!(matches!(low.kind, InstrumentKind::Wave { .. }));
-    assert_eq!((low.body.loop_count, low.body.autopitch_parameter, low.body.autopitch_root, low.body.autopitch_at_min), (-1, g(RPM), 1000.0, 0.5));
-    assert_eq!((low.body.conditions[0].min, low.body.conditions[0].max, low.body.conditions[0].flags), (500.0, 1500.0, 0x5220));
+    assert_eq!(
+        (
+            low.body.loop_count,
+            low.body.autopitch_parameter,
+            low.body.autopitch_root,
+            low.body.autopitch_at_min
+        ),
+        (-1, g(RPM), 1000.0, 0.5)
+    );
+    assert_eq!(
+        (
+            low.body.conditions[0].min,
+            low.body.conditions[0].max,
+            low.body.conditions[0].flags
+        ),
+        (500.0, 1500.0, 0x5220)
+    );
     assert_eq!(low.body.routing.output, g(TRACK));
     assert_eq!(bank.sample_of(&g(LOW)), Some(0));
     assert_eq!(bank.sample_of(&g(HIGH)), Some(1));
     assert_eq!(bank.sample_of(&g(START)), Some(2));
-    assert!(matches!(bank.instruments[&g(END)].kind, InstrumentKind::Command { kind: 0, target } if target == g(EVENT)));
+    assert!(
+        matches!(bank.instruments[&g(END)].kind, InstrumentKind::Command { kind: 0, target } if target == g(EVENT))
+    );
 
     let curve = &bank.curves[&g(60)];
     assert_eq!(curve.owner, g(LOW));
@@ -293,7 +419,11 @@ fn reads_event_parameters_instruments_and_curves() {
 }
 
 fn loops(inst: &EventInstance) -> Vec<(u32, f32, f32)> {
-    let mut v: Vec<(u32, f32, f32)> = inst.sounding().filter(|s| s.sample < 2).map(|s| (s.sample, s.gain, s.pitch)).collect();
+    let mut v: Vec<(u32, f32, f32)> = inst
+        .sounding()
+        .filter(|s| s.sample < 2)
+        .map(|s| (s.sample, s.gain, s.pitch))
+        .collect();
     v.sort_by_key(|s| s.0);
     v
 }
@@ -353,7 +483,11 @@ fn timeline_starts_loops_and_ends() {
     // While `play` is 1 the cursor returns from the region's end to its start.
     for _ in 0..500 {
         inst.advance(0.01);
-        assert!(inst.cursor() < 9600.0, "cursor {} left the loop region", inst.cursor());
+        assert!(
+            inst.cursor() < 9600.0,
+            "cursor {} left the loop region",
+            inst.cursor()
+        );
     }
     assert!(inst.cursor() >= 4800.0);
     assert!(!inst.finished());
@@ -413,7 +547,9 @@ fn exercise(b: &[u8]) {
     let _ = bank.describe(&[]);
     for e in &bank.events {
         let _ = bank.event_gaps(e);
-        let Ok(mut inst) = EventInstance::new(&bank, e, &mut |_| Some(tone())) else { continue };
+        let Ok(mut inst) = EventInstance::new(&bank, e, &mut |_| Some(tone())) else {
+            continue;
+        };
         let names: Vec<String> = inst.parameters().map(|p| p.0.to_string()).collect();
         for step in 0..40 {
             for n in &names {

@@ -38,7 +38,9 @@ fn f(v: &Value) -> f64 {
 }
 
 fn console(pipe: &mut Pipe, line: &str) -> Result<()> {
-    let reply = pipe.ask(&format!("{}\n", json!({ "cmd": "console", "line": line })))?.to_string();
+    let reply = pipe
+        .ask(&format!("{}\n", json!({ "cmd": "console", "line": line })))?
+        .to_string();
     ensure!(reply.contains("\"ok\""), "console `{line}`: {reply}");
     Ok(())
 }
@@ -102,9 +104,12 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
         presses: Vec::new(),
         also: Vec::new(),
         per_launch: take(&mut args, "--per-launch").map_or(Ok(usize::MAX), |s| s.parse())?,
-        queue: take(&mut args, "--queue").map(|q| q.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
+        queue: take(&mut args, "--queue")
+            .map(|q| q.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default(),
     };
-    let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    let only: Option<Vec<String>> =
+        take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     while let Some(l) = take(&mut args, "--console") {
         a.lines.push(l);
     }
@@ -113,15 +118,29 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     }
     while let Some(x) = take(&mut args, "--also") {
         let (cam, steer) = x.split_once(':').unwrap_or((&x, "0"));
-        a.also.push((cam.to_string(), steer.parse().context("--also CAM[:STEER]")?));
+        a.also.push((
+            cam.to_string(),
+            steer.parse().context("--also CAM[:STEER]")?,
+        ));
     }
     ensure!(args.is_empty(), "unknown arguments {args:?}");
-    for p in [&a.run_dir, &PathBuf::from(&a.start_mod), &PathBuf::from(&a.repo), &a.runner, &a.out] {
+    for p in [
+        &a.run_dir,
+        &PathBuf::from(&a.start_mod),
+        &PathBuf::from(&a.repo),
+        &a.runner,
+        &a.out,
+    ] {
         ensure!(p.is_absolute(), "{} must be an absolute path", p.display());
     }
     std::fs::create_dir_all(a.run_dir.join("reports"))?;
     std::fs::create_dir_all(&a.out)?;
-    let todo: Vec<Spot> = file.spots.iter().filter(|s| only.as_ref().is_none_or(|o| o.contains(&s.id))).cloned().collect();
+    let todo: Vec<Spot> = file
+        .spots
+        .iter()
+        .filter(|s| only.as_ref().is_none_or(|o| o.contains(&s.id)))
+        .cloned()
+        .collect();
 
     // `next` is the first spot without a picture; a launch that takes none skips its first spot.
     let (mut next, mut failed) = (0, Vec::new());
@@ -135,8 +154,21 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
             next += done;
         }
     }
-    println!("game pictures: {} of {} spots{}", todo.len() - failed.len(), todo.len(), if failed.is_empty() { String::new() } else { format!("; none for {}", failed.join(", ")) });
-    ensure!(failed.is_empty(), "no game picture for {}", failed.join(", "));
+    println!(
+        "game pictures: {} of {} spots{}",
+        todo.len() - failed.len(),
+        todo.len(),
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("; none for {}", failed.join(", "))
+        }
+    );
+    ensure!(
+        failed.is_empty(),
+        "no game picture for {}",
+        failed.join(", ")
+    );
     Ok(())
 }
 
@@ -145,7 +177,10 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
     let first = &todo[0];
     eprintln!("== launch on {} ({} spots to go)", first.id, todo.len());
     let home = a.run_dir.join("home");
-    let start = format!("{},{},{},{},{}", first.pos[0], first.pos[1], first.pos[2], first.forward[0], first.forward[1]);
+    let start = format!(
+        "{},{},{},{},{}",
+        first.pos[0], first.pos[1], first.pos[2], first.forward[0], first.forward[1]
+    );
     let mut c = match a.queue.split_first() {
         Some((program, rest)) => {
             let mut c = Command::new(program);
@@ -154,17 +189,51 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
         }
         None => Command::new(&a.runner),
     };
-    c.args(["launch", "--repo", &a.repo, "--mod", &a.start_mod, "--preview", map, "--bridge"])
-        .arg("--home")
-        .arg(&home)
-        .args(["--start", &start])
-        .args(["--secs", "570", "--settle", "570"])
-        .args(["--cfg", &format!("r_mode_width={}", a.size.0), "--cfg", &format!("r_mode_height={}", a.size.1)])
-        .args(["--cfg", "r_scale_x=1", "--cfg", "r_scale_y=1", "--cfg", "r_vsync=0", "--cfg", "t_limit_fps_inactive=1000"])
-        .args(["--cfg", "g_traffic=0", "--cfg", "g_developer=1", "--cfg", "g_console=1"])
-        .arg("--out")
-        .arg(a.run_dir.join("reports").join(format!("{}.json", first.id)));
-    let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().with_context(|| format!("start {}", a.runner.display()))?;
+    c.args([
+        "launch",
+        "--repo",
+        &a.repo,
+        "--mod",
+        &a.start_mod,
+        "--preview",
+        map,
+        "--bridge",
+    ])
+    .arg("--home")
+    .arg(&home)
+    .args(["--start", &start])
+    .args(["--secs", "570", "--settle", "570"])
+    .args([
+        "--cfg",
+        &format!("r_mode_width={}", a.size.0),
+        "--cfg",
+        &format!("r_mode_height={}", a.size.1),
+    ])
+    .args([
+        "--cfg",
+        "r_scale_x=1",
+        "--cfg",
+        "r_scale_y=1",
+        "--cfg",
+        "r_vsync=0",
+        "--cfg",
+        "t_limit_fps_inactive=1000",
+    ])
+    .args([
+        "--cfg",
+        "g_traffic=0",
+        "--cfg",
+        "g_developer=1",
+        "--cfg",
+        "g_console=1",
+    ])
+    .arg("--out")
+    .arg(a.run_dir.join("reports").join(format!("{}.json", first.id)));
+    let mut child = c
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("start {}", a.runner.display()))?;
     let mut pipe_name = None;
     let mut err = BufReader::new(child.stderr.take().context("stderr")?);
     let mut text = String::new();
@@ -196,7 +265,13 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
     Ok(done)
 }
 
-fn session(a: &Args, pipe_name: &str, child: &mut std::process::Child, home: &Path, todo: &[Spot]) -> usize {
+fn session(
+    a: &Args,
+    pipe_name: &str,
+    child: &mut std::process::Child,
+    home: &Path,
+    todo: &[Spot],
+) -> usize {
     let t0 = Instant::now();
     let mut done = 0;
     let mut pipe = None;
@@ -216,10 +291,16 @@ fn session(a: &Args, pipe_name: &str, child: &mut std::process::Child, home: &Pa
         loop {
             let v = p.state()?;
             let placed = v["position"][0].as_f64().is_some_and(|x| x != 0.0);
-            if placed && v["frame"].as_u64().unwrap_or(0) > 300 && v["paused"].as_bool() == Some(false) {
+            if placed
+                && v["frame"].as_u64().unwrap_or(0) > 300
+                && v["paused"].as_bool() == Some(false)
+            {
                 break;
             }
-            ensure!(t0.elapsed() < Duration::from_secs(300), "the game never reached a driving truck: {v}");
+            ensure!(
+                t0.elapsed() < Duration::from_secs(300),
+                "the game never reached a driving truck: {v}"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
         eprintln!("  truck placed after {:.1} s", t0.elapsed().as_secs_f64());
@@ -249,7 +330,15 @@ fn session(a: &Args, pipe_name: &str, child: &mut std::process::Child, home: &Pa
                 teleport(p, spot, &mut form)?;
             }
             let v = shot(a, p, home, spot)?;
-            eprintln!("  {}: picture at {:.1},{:.1},{:.1} heading {:.4} turns, clock {} min", spot.id, f(&v["position"][0]), f(&v["position"][1]), f(&v["position"][2]), f(&v["heading"]), v["game_time_min"]);
+            eprintln!(
+                "  {}: picture at {:.1},{:.1},{:.1} heading {:.4} turns, clock {} min",
+                spot.id,
+                f(&v["position"][0]),
+                f(&v["position"][1]),
+                f(&v["position"][2]),
+                f(&v["heading"]),
+                v["game_time_min"]
+            );
             done += 1;
         }
         Ok(())
@@ -281,7 +370,15 @@ fn teleport(pipe: &mut Pipe, spot: &Spot, form: &mut Option<usize>) -> Result<()
         let sign = if k & 1 == 0 { 1.0 } else { -1.0 };
         let rad = sign * target + (k >> 2) as f64 * std::f64::consts::FRAC_PI_2;
         let angle = if k & 2 == 0 { rad } else { rad.to_degrees() };
-        console(pipe, &format!("cheat teleport {};{};{};{angle:.5};0", spot.pos[0], spot.pos[1] + 0.3, spot.pos[2]))?;
+        console(
+            pipe,
+            &format!(
+                "cheat teleport {};{};{};{angle:.5};0",
+                spot.pos[0],
+                spot.pos[1] + 0.3,
+                spot.pos[2]
+            ),
+        )?;
         // A far spot loads first: wait until the truck is there and has come to rest.
         let t = Instant::now();
         let v = loop {
@@ -290,9 +387,19 @@ fn teleport(pipe: &mut Pipe, spot: &Spot, form: &mut Option<usize>) -> Result<()
             if d < 30.0 && f(&v["speed"]).abs() < 0.05 && t.elapsed() > Duration::from_secs(3) {
                 break v;
             }
-            ensure!(t.elapsed() < Duration::from_secs(60), "{}: 60 s after the teleport the truck is {d:.0} m from the spot", spot.id);
+            ensure!(
+                t.elapsed() < Duration::from_secs(60),
+                "{}: 60 s after the teleport the truck is {d:.0} m from the spot",
+                spot.id
+            );
         };
-        ensure!((f(&v["position"][1]) - spot.pos[1]).abs() < 15.0, "{}: the truck is at height {:.1}, the spot at {:.1}", spot.id, f(&v["position"][1]), spot.pos[1]);
+        ensure!(
+            (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0,
+            "{}: the truck is at height {:.1}, the spot at {:.1}",
+            spot.id,
+            f(&v["position"][1]),
+            spot.pos[1]
+        );
         if heading_off(spot, f(&v["heading"])).abs() < 0.02 {
             if form.is_none() {
                 eprintln!("  teleport heading form {k}");
@@ -301,7 +408,10 @@ fn teleport(pipe: &mut Pipe, spot: &Spot, form: &mut Option<usize>) -> Result<()
             return Ok(());
         }
     }
-    bail!("{}: no teleport form left the truck facing along the road", spot.id)
+    bail!(
+        "{}: no teleport form left the truck facing along the road",
+        spot.id
+    )
 }
 
 /// Settles, sets clock and sky, takes the game's screenshot and writes the pose file.
@@ -313,7 +423,13 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     console(pipe, &format!("g_set_time {}", a.time))?;
     let v = hold(pipe, 2.0)?;
     let d = (f(&v["position"][0]) - spot.pos[0]).hypot(f(&v["position"][2]) - spot.pos[2]);
-    ensure!(d < 30.0 && (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0, "{}: the truck is {d:.0} m from the spot at height {:.1} (spot {:.1})", spot.id, f(&v["position"][1]), spot.pos[1]);
+    ensure!(
+        d < 30.0 && (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0,
+        "{}: the truck is {d:.0} m from the spot at height {:.1} (spot {:.1})",
+        spot.id,
+        f(&v["position"][1]),
+        spot.pos[1]
+    );
     snap(a, pipe, home, &spot.id, 0.0)?;
     let mut cam = a.cam.as_str();
     for (n, (also, steer)) in a.also.iter().enumerate() {
@@ -341,7 +457,10 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
         "camera": a.cam,
         "size": format!("{}x{}", a.size.0, a.size.1),
     });
-    std::fs::write(a.out.join(format!("{}.game.json", spot.id)), serde_json::to_string_pretty(&pose)?)?;
+    std::fs::write(
+        a.out.join(format!("{}.game.json", spot.id)),
+        serde_json::to_string_pretty(&pose)?,
+    )?;
     Ok(v)
 }
 
@@ -349,7 +468,14 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
 fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Result<()> {
     let shots = home.join("American Truck Simulator").join("screenshot");
     let list = || -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(&shots).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect()).unwrap_or_default();
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&shots)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "png"))
+                    .collect()
+            })
+            .unwrap_or_default();
         v.sort();
         v
     };
@@ -363,7 +489,10 @@ fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Resul
         if let Some(p) = list().pop() {
             break p;
         }
-        ensure!(t.elapsed() < Duration::from_secs(15), "{name}: no screenshot appeared");
+        ensure!(
+            t.elapsed() < Duration::from_secs(15),
+            "{name}: no screenshot appeared"
+        );
     };
     // The file is listed before the game has finished writing it.
     hold_steer(pipe, 1.5, steer)?;

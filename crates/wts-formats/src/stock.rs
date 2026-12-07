@@ -49,7 +49,15 @@ pub fn map_files(vfs: &Vfs, name: &str) -> Vec<String> {
     let mut stack = vec![dir];
     while let Some(d) = stack.pop() {
         let (files, dirs) = vfs.list(&d);
-        out.extend(files.into_iter().filter(|f| f.rsplit_once('.').is_some_and(|(_, e)| MAP_EXTENSIONS.contains(&e))).map(|f| format!("{d}/{f}")));
+        out.extend(
+            files
+                .into_iter()
+                .filter(|f| {
+                    f.rsplit_once('.')
+                        .is_some_and(|(_, e)| MAP_EXTENSIONS.contains(&e))
+                })
+                .map(|f| format!("{d}/{f}")),
+        );
         stack.extend(dirs.into_iter().map(|s| format!("{d}/{s}")));
     }
     out.sort();
@@ -60,7 +68,10 @@ pub fn map_files(vfs: &Vfs, name: &str) -> Vec<String> {
 pub fn check_map(vfs: &Vfs, name: &str) -> MapCheck {
     let files = map_files(vfs, name);
     let mut out = MapCheck {
-        sectors: roundtrip_with(&files, &|path| vfs.read(path).map_err(|e| std::io::Error::other(format!("{e:#}")))),
+        sectors: roundtrip_with(&files, &|path| {
+            vfs.read(path)
+                .map_err(|e| std::io::Error::other(format!("{e:#}")))
+        }),
         ..Default::default()
     };
 
@@ -69,7 +80,12 @@ pub fn check_map(vfs: &Vfs, name: &str) -> MapCheck {
     let mut defs = Vec::new();
     while let Some(d) = stack.pop() {
         let (files, dirs) = vfs.list(&d);
-        defs.extend(files.into_iter().filter(|f| f.ends_with(".sii")).map(|f| format!("{d}/{f}")));
+        defs.extend(
+            files
+                .into_iter()
+                .filter(|f| f.ends_with(".sii"))
+                .map(|f| format!("{d}/{f}")),
+        );
         stack.extend(dirs.into_iter().map(|s| format!("{d}/{s}")));
     }
     defs.sort();
@@ -82,9 +98,13 @@ pub fn check_map(vfs: &Vfs, name: &str) -> MapCheck {
             // when a line outside `#` and `//` comments declares something.
             let bytes = vfs.read(f).unwrap_or_default();
             let text = String::from_utf8_lossy(&bytes);
-            let declares = text.lines().map(str::trim).any(|l| !l.starts_with('#') && !l.starts_with("//") && l.contains(':'));
+            let declares = text
+                .lines()
+                .map(str::trim)
+                .any(|l| !l.starts_with('#') && !l.starts_with("//") && l.contains(':'));
             if declares || !text.starts_with("SiiNunit") {
-                out.def_empty.push((f.clone(), text.chars().take(16).collect()));
+                out.def_empty
+                    .push((f.clone(), text.chars().take(16).collect()));
             } else {
                 out.def_comment_only += 1;
             }
@@ -104,7 +124,9 @@ pub fn check_map(vfs: &Vfs, name: &str) -> MapCheck {
             Err(e) => out.ppd_failed.push((p, format!("{e:#}"))),
             Ok(b) => {
                 if b.len() >= 4 {
-                    *out.ppd_by_version.entry(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).or_default() += 1;
+                    *out.ppd_by_version
+                        .entry(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                        .or_default() += 1;
                 }
                 if let Err(e) = crate::ppd::parse(&b) {
                     out.ppd_failed.push((p, format!("{e:?}")));

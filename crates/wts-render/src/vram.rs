@@ -12,7 +12,15 @@ use crate::sparse::SPARSE_PAGE;
 use crate::{ARENA_NAME, ELEM, Renderer, vk_format};
 
 /// Report rows, in print order. Each allocation name belongs to one.
-const KINDS: [&str; 7] = ["vertex/index pools", "scene tables", "texture pool", "render targets", "per-frame buffers", "staging", "other"];
+const KINDS: [&str; 7] = [
+    "vertex/index pools",
+    "scene tables",
+    "texture pool",
+    "render targets",
+    "per-frame buffers",
+    "staging",
+    "other",
+];
 
 fn kind(name: &str) -> usize {
     match name {
@@ -20,7 +28,8 @@ fn kind(name: &str) -> usize {
         "draws" | "instances" | "materials" | "commands" | "chunk offsets" => 1,
         "texture" => 2,
         "color" | "depth" | "shadow atlas" | "mirror color" | "mirror depth" => 3,
-        "frame" | "counts" | "stats" | "readback" | "dynamic instances" | "mover instances" | "overlay vertices" | "overlay indices" | "overlay lines" => 4,
+        "frame" | "counts" | "stats" | "readback" | "dynamic instances" | "mover instances"
+        | "overlay vertices" | "overlay indices" | "overlay lines" => 4,
         "staging" | "overlay staging" => 5,
         _ => 6,
     }
@@ -30,7 +39,9 @@ fn kind(name: &str) -> usize {
 fn hash_bytes(mut h: u64, b: &[u8]) -> u64 {
     let mut words = b.chunks_exact(8);
     for w in &mut words {
-        h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        h = (h ^ u64::from_le_bytes(w.try_into().unwrap()))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
     }
     for &x in words.remainder() {
         h = (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3);
@@ -73,10 +84,20 @@ impl Renderer {
         VramTotals {
             live: self.ctx.live_bytes,
             reserved: report.total_capacity_bytes + self.ctx.sparse_bytes,
-            driver_usage: heaps.iter().filter(|h| h.device_local).map(|h| h.usage).sum(),
-            driver_budget: heaps.iter().filter(|h| h.device_local).map(|h| h.budget).sum(),
+            driver_usage: heaps
+                .iter()
+                .filter(|h| h.device_local)
+                .map(|h| h.usage)
+                .sum(),
+            driver_budget: heaps
+                .iter()
+                .filter(|h| h.device_local)
+                .map(|h| h.budget)
+                .sum(),
             arena_capacity: (0..8).map(|a| self.arena_held(a)).sum(),
-            arena_used: (0..8).map(|a| u64::from(self.arenas[a].ranges.used()) * ELEM[a]).sum(),
+            arena_used: (0..8)
+                .map(|a| u64::from(self.arenas[a].ranges.used()) * ELEM[a])
+                .sum(),
             texture_bytes: self.tex_bytes,
         }
     }
@@ -88,19 +109,37 @@ impl Renderer {
         let report = self.ctx.alloc.as_ref().unwrap().generate_report();
         let _ = writeln!(s, "vram report ({}), MiB", self.ctx.name);
 
-        let _ = writeln!(s, "  by kind                      now      peak   buffers/images");
+        let _ = writeln!(
+            s,
+            "  by kind                      now      peak   buffers/images"
+        );
         for (k, kind_name) in KINDS.iter().enumerate() {
             let mine = || tags.iter().filter(|t| kind(&t.name) == k);
-            let (now, peak, count): (u64, u64, u32) = mine().fold((0, 0, 0), |a, t| (a.0 + t.bytes, a.1 + t.peak, a.2 + t.count));
+            let (now, peak, count): (u64, u64, u32) = mine().fold((0, 0, 0), |a, t| {
+                (a.0 + t.bytes, a.1 + t.peak, a.2 + t.count)
+            });
             if peak == 0 {
                 continue;
             }
-            let _ = writeln!(s, "  {kind_name:<24} {:>9.1} {:>9.1} {count:>8}", mib(now), mib(peak));
+            let _ = writeln!(
+                s,
+                "  {kind_name:<24} {:>9.1} {:>9.1} {count:>8}",
+                mib(now),
+                mib(peak)
+            );
             let mut rows: Vec<_> = mine().filter(|t| t.peak >= 1 << 16).collect();
             rows.sort_by_key(|t| std::cmp::Reverse(t.bytes));
             if rows.len() > 1 || rows.first().is_some_and(|t| t.name != *kind_name) {
                 for t in rows {
-                    let _ = writeln!(s, "    {:<22} {:>9.1} {:>9.1} {:>8}   made {}", t.name, mib(t.bytes), mib(t.peak), t.count, t.made);
+                    let _ = writeln!(
+                        s,
+                        "    {:<22} {:>9.1} {:>9.1} {:>8}   made {}",
+                        t.name,
+                        mib(t.bytes),
+                        mib(t.peak),
+                        t.count,
+                        t.made
+                    );
                 }
             }
         }
@@ -111,17 +150,34 @@ impl Renderer {
             mib(report.total_allocated_bytes),
             mib(report.total_capacity_bytes),
             report.blocks.len(),
-            mib(report.total_capacity_bytes.saturating_sub(report.total_allocated_bytes))
+            mib(report
+                .total_capacity_bytes
+                .saturating_sub(report.total_allocated_bytes))
         );
 
         if self.ctx.sparse_bytes > 0 {
-            let _ = writeln!(s, "  sparse pages (mesh arrays, one driver allocation per {} MiB page, outside the allocator): {:.1}", SPARSE_PAGE >> 20, mib(self.ctx.sparse_bytes));
+            let _ = writeln!(
+                s,
+                "  sparse pages (mesh arrays, one driver allocation per {} MiB page, outside the allocator): {:.1}",
+                SPARSE_PAGE >> 20,
+                mib(self.ctx.sparse_bytes)
+            );
         }
         let q = &self.ctx.sparse_q;
         if q.spare_taken + q.spare_late > 0 {
-            let _ = writeln!(s, "  spare pages (made by the page thread): {} taken ready, {} not ready and allocated on the main thread; the page thread allocated for {:.1} ms", q.spare_taken, q.spare_late, q.spare_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3);
+            let _ = writeln!(
+                s,
+                "  spare pages (made by the page thread): {} taken ready, {} not ready and allocated on the main thread; the page thread allocated for {:.1} ms",
+                q.spare_taken,
+                q.spare_late,
+                q.spare_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3
+            );
         }
-        let _ = writeln!(s, "  scene arrays                 memory    in use  address range  most memory   grows {}", self.arena_grows);
+        let _ = writeln!(
+            s,
+            "  scene arrays                 memory    in use  address range  most memory   grows {}",
+            self.arena_grows
+        );
         for a in 0..8 {
             let r = &self.arenas[a].ranges;
             let (range, used) = (u64::from(r.cap()) * ELEM[a], u64::from(r.used()) * ELEM[a]);
@@ -142,16 +198,40 @@ impl Renderer {
                     );
                 }
                 None => {
-                    let _ = writeln!(s, "    {:<22} {:>9.1} {:>9.1} {:>9.1} {:>9.1}", ARENA_NAME[a], mib(range), mib(used), mib(range), mib(range));
+                    let _ = writeln!(
+                        s,
+                        "    {:<22} {:>9.1} {:>9.1} {:>9.1} {:>9.1}",
+                        ARENA_NAME[a],
+                        mib(range),
+                        mib(used),
+                        mib(range),
+                        mib(range)
+                    );
                 }
             }
         }
-        let _ = writeln!(s, "    {:<22} {:>9.1}   (indirect commands: {} buckets x 24 bytes per draw slot)", "commands", mib(self.cmds.size), crate::BUCKETS);
+        let _ = writeln!(
+            s,
+            "    {:<22} {:>9.1}   (indirect commands: {} buckets x 24 bytes per draw slot)",
+            "commands",
+            mib(self.cmds.size),
+            crate::BUCKETS
+        );
         if self.ctx.sparse {
             let q = &self.ctx.sparse_q;
-            let _ = writeln!(s, "    sparse bind calls {}: {:.1} ms in all on the main thread, worst {:.2} ms (no wait for the GPU; the next submit waits on the bind's semaphore); freeing pages took {:.1} ms on its own thread", q.calls, q.call_ms, q.worst_call_ms, q.free_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3);
+            let _ = writeln!(
+                s,
+                "    sparse bind calls {}: {:.1} ms in all on the main thread, worst {:.2} ms (no wait for the GPU; the next submit waits on the bind's semaphore); freeing pages took {:.1} ms on its own thread",
+                q.calls,
+                q.call_ms,
+                q.worst_call_ms,
+                q.free_us.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e3
+            );
         } else {
-            let _ = writeln!(s, "    no sparse buffers on this device (or WTS_NO_SPARSE): the arrays are whole buffers, reserved at start");
+            let _ = writeln!(
+                s,
+                "    no sparse buffers on this device (or WTS_NO_SPARSE): the arrays are whole buffers, reserved at start"
+            );
         }
 
         // Meshes: who uses them, how large they are, and whether two keys hold the same bytes.
@@ -174,15 +254,33 @@ impl Renderer {
                 if extra > 0 {
                     extras = (extras.0 + 1, extras.1 + extra);
                 }
-                let class = [4u64 << 20, 32 << 20, 128 << 20].iter().filter(|&&limit| bytes >= limit).count();
+                let class = [4u64 << 20, 32 << 20, 128 << 20]
+                    .iter()
+                    .filter(|&&limit| bytes >= limit)
+                    .count();
                 classes[class] = (classes[class].0 + 1, classes[class].1 + bytes);
                 let m = e.data.mesh();
                 let hash = (0..MESH_PARTS).fold(0u64, |h, p| hash_bytes(h, mesh_part(m, p)));
                 let group = by_content.entry((bytes, hash)).or_default();
                 *group = (group.0 + 1, bytes);
             }
-            let chunk_owned: u64 = self.chunks.iter().flatten().chain(self.legacy.iter()).map(|c| (0..5).map(|a| u64::from(c.ranges[a].1) * ELEM[a]).sum::<u64>()).sum();
-            let copies = by_content.values().filter(|g| g.0 > 1).fold((0u32, 0u32, 0u64), |a, g| (a.0 + 1, a.1 + g.0 - 1, a.2 + u64::from(g.0 - 1) * g.1));
+            let chunk_owned: u64 = self
+                .chunks
+                .iter()
+                .flatten()
+                .chain(self.legacy.iter())
+                .map(|c| {
+                    (0..5)
+                        .map(|a| u64::from(c.ranges[a].1) * ELEM[a])
+                        .sum::<u64>()
+                })
+                .sum();
+            let copies = by_content
+                .values()
+                .filter(|g| g.0 > 1)
+                .fold((0u32, 0u32, 0u64), |a, g| {
+                    (a.0 + 1, a.1 + g.0 - 1, a.2 + u64::from(g.0 - 1) * g.1)
+                });
             let _ = writeln!(
                 s,
                 "  meshes: {} in {:.1} (with one user {} in {:.1}); vertex color and second UV rows {:.1} of it in {} meshes; arrays owned by a chunk outright {:.1}",
@@ -206,20 +304,31 @@ impl Renderer {
                 classes[3].0,
                 mib(classes[3].1)
             );
-            let _ = writeln!(s, "    same bytes under more than one key: {} sets, {} extra copies, {:.1}", copies.0, copies.1, mib(copies.2));
+            let _ = writeln!(
+                s,
+                "    same bytes under more than one key: {} sets, {} extra copies, {:.1}",
+                copies.0,
+                copies.1,
+                mib(copies.2)
+            );
         }
 
         // Textures: by format, by first mip on the GPU, by size of that mip.
         let mut by_format: BTreeMap<String, (u32, u64, u64)> = BTreeMap::new();
         let mut by_base: BTreeMap<u32, (u32, u64, u64)> = BTreeMap::new();
         let mut by_side: BTreeMap<u32, (u32, u64)> = BTreeMap::new();
-        let (mut pinned, mut streamed, mut pending) = ((0u32, 0u64), (0u32, 0u64, 0u64), (0u32, 0u64));
+        let (mut pinned, mut streamed, mut pending) =
+            ((0u32, 0u64), (0u32, 0u64, 0u64), (0u32, 0u64));
         for e in self.tex.iter().flatten() {
-            let f = by_format.entry(format!("{:?}", vk_format(e.tex.format, e.tex.srgb))).or_default();
+            let f = by_format
+                .entry(format!("{:?}", vk_format(e.tex.format, e.tex.srgb)))
+                .or_default();
             *f = (f.0 + 1, f.1 + e.bytes, f.2 + e.full);
             let b = by_base.entry(e.base).or_default();
             *b = (b.0 + 1, b.1 + e.bytes, b.2 + e.full);
-            let side = by_side.entry((e.tex.width.max(e.tex.height) >> e.base).max(1)).or_default();
+            let side = by_side
+                .entry((e.tex.width.max(e.tex.height) >> e.base).max(1))
+                .or_default();
             *side = (side.0 + 1, side.1 + e.bytes);
             if e.pinned {
                 pinned = (pinned.0 + 1, pinned.1 + e.bytes);
@@ -246,13 +355,29 @@ impl Renderer {
             mib(pending.1),
             self.dropped_textures
         );
-        let _ = writeln!(s, "    by format                 count    on GPU  full chain");
+        let _ = writeln!(
+            s,
+            "    by format                 count    on GPU  full chain"
+        );
         for (name, (n, bytes, full)) in &by_format {
-            let _ = writeln!(s, "    {name:<22} {n:>8} {:>9.1} {:>9.1}", mib(*bytes), mib(*full));
+            let _ = writeln!(
+                s,
+                "    {name:<22} {n:>8} {:>9.1} {:>9.1}",
+                mib(*bytes),
+                mib(*full)
+            );
         }
-        let _ = writeln!(s, "    by first mip on GPU       count    on GPU  full chain");
+        let _ = writeln!(
+            s,
+            "    by first mip on GPU       count    on GPU  full chain"
+        );
         for (base, (n, bytes, full)) in &by_base {
-            let _ = writeln!(s, "    mip {base:<18} {n:>8} {:>9.1} {:>9.1}", mib(*bytes), mib(*full));
+            let _ = writeln!(
+                s,
+                "    mip {base:<18} {n:>8} {:>9.1} {:>9.1}",
+                mib(*bytes),
+                mib(*full)
+            );
         }
         let _ = writeln!(s, "    by size of that mip       count    on GPU");
         for (side, (n, bytes)) in by_side.iter().rev() {
@@ -264,7 +389,11 @@ impl Renderer {
                 let _ = writeln!(
                     s,
                     "  driver heap {i} ({}): size {:.0}, this process holds {:.1}, budget {:.0}",
-                    if h.device_local { "video memory" } else { "system memory" },
+                    if h.device_local {
+                        "video memory"
+                    } else {
+                        "system memory"
+                    },
                     mib(h.size),
                     mib(h.usage),
                     mib(h.budget)
@@ -277,7 +406,10 @@ impl Renderer {
                 mib(t.driver_usage) - mib(t.reserved)
             );
         } else {
-            let _ = writeln!(s, "  driver budget: VK_EXT_memory_budget is not available on this device");
+            let _ = writeln!(
+                s,
+                "  driver budget: VK_EXT_memory_budget is not available on this device"
+            );
         }
         s
     }

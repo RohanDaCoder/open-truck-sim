@@ -42,7 +42,10 @@ struct Beams {
 
 fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
     let inner = s.trim().trim_start_matches('(').trim_end_matches(')');
-    let v: Vec<f32> = inner.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    let v: Vec<f32> = inner
+        .split(',')
+        .map(|x| x.trim().parse().ok())
+        .collect::<Option<_>>()?;
     v.try_into().ok()
 }
 
@@ -53,14 +56,26 @@ impl Beams {
         let (mut files, _) = vfs.list(&dir);
         // `standard.sii` (halogen) first when the truck has it; otherwise the first by name.
         files.sort_by_key(|f| (f != "standard.sii", f.clone()));
-        let u = files.iter().flat_map(|f| units(vfs, &format!("{dir}/{f}"))).find(|u| u.kind == "accessory_head_lights_data")?;
+        let u = files
+            .iter()
+            .flat_map(|f| units(vfs, &format!("{dir}/{f}")))
+            .find(|u| u.kind == "accessory_head_lights_data")?;
         let v3 = |k: &str| u.get(k).and_then(floats::<3>);
         let one = |k: &str| u.get(k).and_then(|s| s.trim().parse::<f32>().ok());
         let offset = Vec3::from(v3("reflectors_offset")?);
         let half = one("reflectors_distance")? * 0.5;
         // Taken as pitch (negative is down), yaw (positive is left) and roll, in degrees.
         // The order is our reading of the numbers, not a documented fact.
-        let turn = |k: &str| v3(k).map_or(Quat::IDENTITY, |r| Quat::from_euler(EulerRot::YXZ, r[1].to_radians(), r[0].to_radians(), r[2].to_radians()));
+        let turn = |k: &str| {
+            v3(k).map_or(Quat::IDENTITY, |r| {
+                Quat::from_euler(
+                    EulerRot::YXZ,
+                    r[1].to_radians(),
+                    r[0].to_radians(),
+                    r[2].to_radians(),
+                )
+            })
+        };
         let color = v3("low_beam_color")?;
         let spec = v3("low_beam_color_specular").unwrap_or(color);
         let angle = one("low_beam_angle")?.clamp(1.0, 170.0);
@@ -77,7 +92,13 @@ impl Beams {
                 let c = v3("hi_beam_color")?;
                 let s = v3("hi_beam_color_specular").unwrap_or(c);
                 let h = (one("hi_beam_angle")?.clamp(1.0, 170.0).to_radians() * 0.5).tan();
-                Some((c, s[0] / c[0].max(1e-6), one("hi_beam_range")?, h, h / one("hi_beam_aspect").unwrap_or(2.0).max(0.1)))
+                Some((
+                    c,
+                    s[0] / c[0].max(1e-6),
+                    one("hi_beam_range")?,
+                    h,
+                    h / one("hi_beam_aspect").unwrap_or(2.0).max(0.1),
+                ))
             })(),
         })
     }
@@ -101,7 +122,10 @@ pub struct DayNight {
     sky_cache: SkyCache,
     /// Set by `prepare`: sky pictures are read on jobs from then on.
     sky_jobs: Option<wts_jobs::Jobs>,
-    sky_loading: Vec<(String, wts_jobs::Handle<Result<Arc<wts_cook::CookedTexture>>>)>,
+    sky_loading: Vec<(
+        String,
+        wts_jobs::Handle<Result<Arc<wts_cook::CookedTexture>>>,
+    )>,
     sky_last: Option<wts_render::sky::SkyState>,
     /// Lamps are lit at the hour shown.
     night: bool,
@@ -112,13 +136,20 @@ impl DayNight {
     /// Takes `--time`, `--time-rate` and `--headlights` out of `args`. `truck` names the
     /// truck whose head lights to read (none for a flight).
     pub fn new(vfs: &Arc<Vfs>, args: &mut Vec<String>, truck: Option<&str>) -> Result<Self> {
-        let hours = take(args, "--time").map(|s| Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
-        let rate_arg = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?;
+        let hours = take(args, "--time")
+            .map(|s| Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM")))
+            .transpose()?;
+        let rate_arg = take(args, "--time-rate")
+            .map(|s| s.parse())
+            .transpose()
+            .context("--time-rate")?;
         let rate: f32 = rate_arg.unwrap_or(0.1);
         let headlights = flag(args, "--headlights");
         let climate = Climate::load(vfs, "default");
         if hours.is_some() && climate.is_empty() {
-            eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");
+            eprintln!(
+                "ots: def/climate/default/nice.sii not found or empty: --time has no light to show"
+            );
         }
         let beams = truck.and_then(|t| Beams::load(vfs, t));
         if truck.is_some() && beams.is_none() {
@@ -128,7 +159,10 @@ impl DayNight {
             vfs: Arc::clone(vfs),
             climate,
             lamps_on: lamps_on_elevation(vfs),
-            clock: hours.map(|hours| Clock { hours, rate: if rate_arg.is_some() { rate } else { 0.0 } }),
+            clock: hours.map(|hours| Clock {
+                hours,
+                rate: if rate_arg.is_some() { rate } else { 0.0 },
+            }),
             rate,
             beams,
             headlights,
@@ -150,13 +184,19 @@ impl DayNight {
 
     /// The running clock rate, game hours per real second.
     pub fn rate(&self) -> f32 {
-        self.clock.as_ref().map_or(self.rate, |c| if c.rate != 0.0 { c.rate } else { self.rate })
+        self.clock.as_ref().map_or(
+            self.rate,
+            |c| if c.rate != 0.0 { c.rate } else { self.rate },
+        )
     }
 
     /// Restores saved clock hours and rate.
     pub fn set_clock(&mut self, hours: Option<f32>, rate: f32) {
         self.rate = rate;
-        self.clock = hours.map(|h| Clock { hours: h.rem_euclid(24.0), rate: 0.0 });
+        self.clock = hours.map(|h| Clock {
+            hours: h.rem_euclid(24.0),
+            rate: 0.0,
+        });
         self.shown = None;
     }
 
@@ -166,7 +206,10 @@ impl DayNight {
             KeyCode::KeyL => self.headlights = !self.headlights,
             KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY if !self.climate.is_empty() => {
                 // The first clock key starts the clock at the fixed frame's hour.
-                let c = self.clock.get_or_insert(Clock { hours: 13.0, rate: 0.0 });
+                let c = self.clock.get_or_insert(Clock {
+                    hours: 13.0,
+                    rate: 0.0,
+                });
                 match key {
                     KeyCode::KeyT => c.step(0.5),
                     KeyCode::KeyG => c.step(-0.5),
@@ -179,7 +222,14 @@ impl DayNight {
 
     /// Once per frame, after `frame`: the street lamps near `at` go to the renderer while
     /// lamps are lit (crate::maplights).
-    pub fn map_lights(&mut self, vfs: &std::sync::Arc<Vfs>, loader: &wts_world::WorldLoader, jobs: &wts_jobs::Jobs, r: &mut Renderer, at: DVec3) {
+    pub fn map_lights(
+        &mut self,
+        vfs: &std::sync::Arc<Vfs>,
+        loader: &wts_world::WorldLoader,
+        jobs: &wts_jobs::Jobs,
+        r: &mut Renderer,
+        at: DVec3,
+    ) {
         self.lamps.frame(self.night, vfs, loader, jobs, r, at);
     }
 
@@ -218,7 +268,11 @@ impl DayNight {
         let s = match &self.clock {
             Some(c) => {
                 // The light is worked out again only when the clock has moved a second of game time.
-                if self.sky_loading.is_empty() && !self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) {
+                if self.sky_loading.is_empty()
+                    && !self
+                        .shown
+                        .is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0)
+                {
                     return;
                 }
                 self.shown = Some(c.hours);
@@ -257,13 +311,21 @@ impl DayNight {
             waiting = true;
             if !self.sky_loading.iter().any(|l| l.0 == path) {
                 let (vfs, p, max) = (self.vfs.clone(), path.to_string(), self.sky_cache.max_dim());
-                self.sky_loading.push((path.to_string(), jobs.spawn_in(wts_jobs::Priority::Streaming, move || SkyCache::decode(&vfs, &p, max))));
+                self.sky_loading.push((
+                    path.to_string(),
+                    jobs.spawn_in(wts_jobs::Priority::Streaming, move || {
+                        SkyCache::decode(&vfs, &p, max)
+                    }),
+                ));
             }
         }
         let mut sky = self.sky_cache.state(&s);
         match self.sky_last {
             // The pictures of the hour before stay up, with their own blend, until the new ones are read.
-            Some(last) if waiting => (sky.tex_a, sky.tex_b, sky.blend, sky.stars_tex) = (last.tex_a, last.tex_b, last.blend, last.stars_tex),
+            Some(last) if waiting => {
+                (sky.tex_a, sky.tex_b, sky.blend, sky.stars_tex) =
+                    (last.tex_a, last.tex_b, last.blend, last.stars_tex)
+            }
             _ => self.sky_last = Some(sky),
         }
         r.set_sky(sky);
@@ -272,12 +334,17 @@ impl DayNight {
     fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
         let mut lights = [SpotLight::default(); 2];
         // Parking lights only (the light switch's first stage, truck_lights.rs) throw no beam.
-        if let (true, Some(b), Some((pos, rot))) = (self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
+        if let (true, Some(b), Some((pos, rot))) = (
+            self.headlights && crate::truck_lights::low_beam() > 0.0,
+            &self.beams,
+            truck,
+        ) {
             // The high beam (K): the file's hi_beam colour, range and angle (80 to 180 m on the W900).
-            let (color, specular, range, tan_h, tan_v) = match b.high.filter(|_| crate::truck_lights::last().high_beam) {
-                Some(h) => h,
-                None => (b.color, b.specular, b.range, b.tan_h, b.tan_v),
-            };
+            let (color, specular, range, tan_h, tan_v) =
+                match b.high.filter(|_| crate::truck_lights::last().high_beam) {
+                    Some(h) => h,
+                    None => (b.color, b.specular, b.range, b.tan_h, b.tan_v),
+                };
             for (i, l) in lights.iter_mut().enumerate() {
                 let q = rot * b.turn[i];
                 *l = SpotLight {

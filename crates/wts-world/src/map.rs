@@ -30,7 +30,11 @@ pub fn parse_sector_name(file: &str) -> Option<SectorName> {
     if s.len() != 10 {
         return None;
     }
-    Some(SectorName { x: s[0..5].parse().ok()?, z: s[5..10].parse().ok()?, stem: stem.to_string() })
+    Some(SectorName {
+        x: s[0..5].parse().ok()?,
+        z: s[5..10].parse().ok()?,
+        stem: stem.to_string(),
+    })
 }
 
 /// Every sector of a map.
@@ -43,7 +47,10 @@ impl MapIndex {
     pub fn open(vfs: &Vfs, map: &str) -> Self {
         let (files, _) = vfs.list(&format!("map/{map}"));
         let sectors = files.iter().filter_map(|f| parse_sector_name(f)).collect();
-        MapIndex { map: map.to_string(), sectors }
+        MapIndex {
+            map: map.to_string(),
+            sectors,
+        }
     }
 
     /// Sectors whose square overlaps the ground box `[x0, z0, x1, z1]`.
@@ -52,7 +59,10 @@ impl MapIndex {
             .iter()
             .filter(|s| {
                 let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
-                x0 < area[2] && x0 + SECTOR_SIZE > area[0] && z0 < area[3] && z0 + SECTOR_SIZE > area[1]
+                x0 < area[2]
+                    && x0 + SECTOR_SIZE > area[0]
+                    && z0 < area[3]
+                    && z0 + SECTOR_SIZE > area[1]
             })
             .collect()
     }
@@ -86,9 +96,14 @@ pub(crate) struct One {
 pub(crate) fn load_one(vfs: &Vfs, map: &str, stem: &str) -> Result<One> {
     wts_trace::span!("load sector");
     let base_path = format!("map/{map}/{stem}.base");
-    let base = Sector::parse(&vfs.read(&base_path)?).map_err(|e| anyhow::anyhow!("{base_path}: {e}"))?;
+    let base =
+        Sector::parse(&vfs.read(&base_path)?).map_err(|e| anyhow::anyhow!("{base_path}: {e}"))?;
     let kinds = data_kinds(&base);
-    let mut one = One { items: Vec::new(), nodes: Vec::new(), data: Vec::new() };
+    let mut one = One {
+        items: Vec::new(),
+        nodes: Vec::new(),
+        data: Vec::new(),
+    };
     let data_path = format!("map/{map}/{stem}.data");
     if let Ok(b) = vfs.read(&data_path) {
         match DataFile::parse(&b, &kinds) {
@@ -131,7 +146,9 @@ fn flatten_compounds(one: &mut One) {
 pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, sectors: &[&SectorName]) -> Result<Loaded> {
     wts_trace::zone!("map load");
     let stems: Vec<String> = sectors.iter().map(|s| s.stem.clone()).collect();
-    let parts = jobs.map(&stems, 1, &|stem| load_one(vfs, map, stem).with_context(|| stem.clone()));
+    let parts = jobs.map(&stems, 1, &|stem| {
+        load_one(vfs, map, stem).with_context(|| stem.clone())
+    });
     let mut out = Loaded::default();
     for p in parts {
         let p = p?;

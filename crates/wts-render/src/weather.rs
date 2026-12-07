@@ -22,7 +22,11 @@ pub struct RainConfig {
 
 impl Default for RainConfig {
     fn default() -> Self {
-        Self { cube_strength: 0.9, planar_strength: 0.9, specular_strength: 0.9 }
+        Self {
+            cube_strength: 0.9,
+            planar_strength: 0.9,
+            specular_strength: 0.9,
+        }
     }
 }
 
@@ -104,7 +108,12 @@ impl BadWeather {
         let clim = Climate::load_file(vfs, &path);
         let rain = RainConfig::load(vfs);
         let variant = pick_rain_variant(&clim);
-        Self { climate: clim, rain, variant, lamps_on }
+        Self {
+            climate: clim,
+            rain,
+            variant,
+            lamps_on,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -122,7 +131,11 @@ impl BadWeather {
                     let va = a.get::<1>(key, self.variant)[0];
                     let vb = b.get::<1>(key, self.variant)[0];
                     let v = va + (vb - va) * w;
-                    if v == 0.0 && a.values.get(key).is_none() { fallback } else { v }
+                    if v == 0.0 && a.values.get(key).is_none() {
+                        fallback
+                    } else {
+                        v
+                    }
                 };
                 (
                     lerp("rain_intensity", 0.7).clamp(0.0, 1.0),
@@ -159,13 +172,19 @@ impl BadWeather {
 /// in stock `bad.sii`) over the dark-storm edge case (variant 9) so scene exposure
 /// matches the stock `g_set_weather 1 f` capture.
 fn pick_rain_variant(climate: &Climate) -> usize {
-    let Some(p) = climate.profiles.iter().max_by(|a, b| a.elevation.total_cmp(&b.elevation)) else {
+    let Some(p) = climate
+        .profiles
+        .iter()
+        .max_by(|a, b| a.elevation.total_cmp(&b.elevation))
+    else {
         return 0;
     };
     let count = p.values.get("rain_intensity").map_or(0, Vec::len);
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let bright_heavy = (0..count)
-        .filter(|&k| p.get::<1>("rain_intensity", k)[0] >= 0.5 && p.get::<1>("rain_max_wetness", k)[0] >= 0.6)
+        .filter(|&k| {
+            p.get::<1>("rain_intensity", k)[0] >= 0.5 && p.get::<1>("rain_max_wetness", k)[0] >= 0.6
+        })
         .max_by(|&i, &j| {
             let b = |k: usize| lum(p.get::<3>("ambient", k)) + lum(p.get::<3>("diffuse", k));
             b(i).total_cmp(&b(j))
@@ -173,7 +192,10 @@ fn pick_rain_variant(climate: &Climate) -> usize {
     bright_heavy.unwrap_or_else(|| {
         (0..count)
             .max_by(|&i, &j| {
-                let score = |k: usize| p.get::<1>("rain_intensity", k)[0] * (0.5 + p.get::<1>("rain_max_wetness", k)[0]);
+                let score = |k: usize| {
+                    p.get::<1>("rain_intensity", k)[0]
+                        * (0.5 + p.get::<1>("rain_max_wetness", k)[0])
+                };
                 score(i).total_cmp(&score(j))
             })
             .unwrap_or(0)
@@ -198,9 +220,18 @@ mod tests {
     #[test]
     fn picks_rainiest_variant_from_profiles() {
         let mut values = HashMap::new();
-        values.insert("rain_intensity".into(), vec![vec![0.2], vec![0.6], vec![0.94]]);
-        values.insert("rain_max_wetness".into(), vec![vec![0.4], vec![0.7], vec![1.0]]);
-        values.insert("sun_shadow_strength".into(), vec![vec![1.0], vec![1.0], vec![1.0]]);
+        values.insert(
+            "rain_intensity".into(),
+            vec![vec![0.2], vec![0.6], vec![0.94]],
+        );
+        values.insert(
+            "rain_max_wetness".into(),
+            vec![vec![0.4], vec![0.7], vec![1.0]],
+        );
+        values.insert(
+            "sun_shadow_strength".into(),
+            vec![vec![1.0], vec![1.0], vec![1.0]],
+        );
         values.insert("ambient".into(), vec![vec![2.0, 2.5, 3.0]; 3]);
         values.insert("diffuse".into(), vec![vec![1.2, 1.4, 1.6]; 3]);
         values.insert("specular".into(), vec![vec![1.2, 1.4, 1.6]; 3]);
@@ -211,11 +242,22 @@ mod tests {
         values.insert("max_scale".into(), vec![vec![1.0]; 3]);
         values.insert("target_gray".into(), vec![vec![0.18]; 3]);
         let clim = Climate {
-            profiles: vec![Profile { name: "test".into(), elevation: 70.0, direction: 0, values, strings: HashMap::new() }],
+            profiles: vec![Profile {
+                name: "test".into(),
+                elevation: 70.0,
+                direction: 0,
+                values,
+                strings: HashMap::new(),
+            }],
             variant: 0,
         };
         assert_eq!(pick_rain_variant(&clim), 2);
-        let bw = BadWeather { climate: clim, rain: RainConfig::default(), variant: 2, lamps_on: 5.0 };
+        let bw = BadWeather {
+            climate: clim,
+            rain: RainConfig::default(),
+            variant: 2,
+            lamps_on: 5.0,
+        };
         let (_, st) = bw.at(13.0, 1.5, 7);
         assert!((st.wetness - 1.0).abs() < 1e-5);
         assert!((st.rain_intensity - 0.94).abs() < 1e-5);

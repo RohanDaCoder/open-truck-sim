@@ -73,7 +73,11 @@ pub struct Font {
 
 impl Font {
     fn glyph(&self, c: char) -> &Glyph {
-        let i = if (' '..='~').contains(&c) { c as usize - 32 } else { '?' as usize - 32 };
+        let i = if (' '..='~').contains(&c) {
+            c as usize - 32
+        } else {
+            '?' as usize - 32
+        };
         &self.glyphs[i]
     }
 
@@ -88,7 +92,15 @@ impl Font {
         for c in s.chars() {
             let g = self.glyph(c);
             if let Some(atlas) = g.atlas {
-                o.image(atlas, pen + g.off[0] * px, y + g.off[1] * px, g.size[0] * px, g.size[1] * px, g.uv, color);
+                o.image(
+                    atlas,
+                    pen + g.off[0] * px,
+                    y + g.off[1] * px,
+                    g.size[0] * px,
+                    g.size[1] * px,
+                    g.uv,
+                    color,
+                );
             }
             pen += g.advance * px;
         }
@@ -113,7 +125,11 @@ fn spreads(tex: &wts_formats::texture::Texture) -> [u8; 4] {
     let mut out = [0u8; 4];
     for i in 0..4 {
         // Bytes are b, g, r, a in a BGRA texture.
-        let component = if matches!(tex.format, Format::Bgra8) && i != 1 && i != 3 { 2 - i } else { i };
+        let component = if matches!(tex.format, Format::Bgra8) && i != 1 && i != 3 {
+            2 - i
+        } else {
+            i
+        };
         out[component] = hi[i].saturating_sub(lo[i]);
     }
     out
@@ -131,7 +147,11 @@ pub fn hex_color(s: &str) -> Option<[u8; 4]> {
 
 fn linear_to_srgb(v: f32) -> u8 {
     let v = v.clamp(0.0, 1.0);
-    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let s = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
     (s * 255.0).round() as u8
 }
 
@@ -157,7 +177,11 @@ pub struct Assets {
 impl Assets {
     pub fn new(vfs: &Vfs) -> Result<Self> {
         let mut colors = HashMap::new();
-        let text = String::from_utf8_lossy(&vfs.read("/locale/ui_colors.sui").context("/locale/ui_colors.sui")?).into_owned();
+        let text = String::from_utf8_lossy(
+            &vfs.read("/locale/ui_colors.sui")
+                .context("/locale/ui_colors.sui")?,
+        )
+        .into_owned();
         let mut key: Option<String> = None;
         let quoted = |line: &str| line.split('"').nth(1).map(str::to_string);
         for line in text.lines() {
@@ -179,8 +203,18 @@ impl Assets {
                 }
             }
         }
-        anyhow::ensure!(!colors.is_empty() && !templates.is_empty(), "the game's UI colors or text templates did not load");
-        Ok(Assets { colors, templates, mats: HashMap::new(), fonts: Vec::new(), font_paths: HashMap::new(), debug: std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") })
+        anyhow::ensure!(
+            !colors.is_empty() && !templates.is_empty(),
+            "the game's UI colors or text templates did not load"
+        );
+        Ok(Assets {
+            colors,
+            templates,
+            mats: HashMap::new(),
+            fonts: Vec::new(),
+            font_paths: HashMap::new(),
+            debug: std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1"),
+        })
     }
 
     /// A color written as `@@clr_name@@` or as `AABBGGRR`.
@@ -216,11 +250,25 @@ impl Assets {
         img
     }
 
-    fn load_mat(&mut self, vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, path: &str) -> Result<Img> {
+    fn load_mat(
+        &mut self,
+        vfs: &Vfs,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        path: &str,
+    ) -> Result<Img> {
         let text = String::from_utf8_lossy(&vfs.read(path)?).into_owned();
         let sdf = text.contains("ui.sdf");
-        let source = text.split("source").nth(1).and_then(|s| s.split('"').nth(1)).context("no texture source")?;
-        let tobj = if source.starts_with('/') { source.to_string() } else { format!("{}/{source}", path.rsplit_once('/').map_or("", |(d, _)| d)) };
+        let source = text
+            .split("source")
+            .nth(1)
+            .and_then(|s| s.split('"').nth(1))
+            .context("no texture source")?;
+        let tobj = if source.starts_with('/') {
+            source.to_string()
+        } else {
+            format!("{}/{source}", path.rsplit_once('/').map_or("", |(d, _)| d))
+        };
         // aux[0] is the picture's size in design units, aux[1] and aux[2] the colors of its shapes.
         let aux = |n: usize| -> Option<[f32; 4]> {
             let at = text.find(&format!("aux[{n}]"))?;
@@ -234,36 +282,79 @@ impl Assets {
         let tex = vfs.texture(&tobj, 4096).with_context(|| tobj.clone())?;
         let texels = [tex.width as f32, tex.height as f32];
         if self.debug {
-            println!("ots ui: {path}: {}x{} {:?} srgb {} sdf {sdf} aux0 {:?} aux1 {:?} aux2 {:?} spreads {:?}", tex.width, tex.height, tex.format, tex.srgb, aux(0), aux(1), aux(2), spreads(&tex));
+            println!(
+                "ots ui: {path}: {}x{} {:?} srgb {} sdf {sdf} aux0 {:?} aux1 {:?} aux2 {:?} spreads {:?}",
+                tex.width,
+                tex.height,
+                tex.format,
+                tex.srgb,
+                aux(0),
+                aux(1),
+                aux(2),
+                spreads(&tex)
+            );
         }
         if !sdf {
             let atlas = o.add_texture(r, &tex, TexKind::Color)?;
-            return Ok(Img { layers: [Some((atlas, [255; 4])), None], natural: texels, texels, sdf: false });
+            return Ok(Img {
+                layers: [Some((atlas, [255; 4])), None],
+                natural: texels,
+                texels,
+                sdf: false,
+            });
         }
         let one_channel = matches!(tex.format, Format::Bc4);
-        let tint = |a: [f32; 4]| [linear_to_srgb(a[0]), linear_to_srgb(a[1]), linear_to_srgb(a[2]), (a[3].clamp(0.0, 1.0) * 255.0) as u8];
+        let tint = |a: [f32; 4]| {
+            [
+                linear_to_srgb(a[0]),
+                linear_to_srgb(a[1]),
+                linear_to_srgb(a[2]),
+                (a[3].clamp(0.0, 1.0) * 255.0) as u8,
+            ]
+        };
         // Red, green and blue all in use: one shape as a multi-channel field. Otherwise each
         // channel that varies is a shape of its own, colored by aux[1], aux[2].
         let s = spreads(&tex);
         let mut layers = [None, None];
         if one_channel || s[..3].iter().all(|&v| v > 32) || s[..3].iter().all(|&v| v <= 32) {
-            let kind = if one_channel || s[..3].iter().all(|&v| v <= 32) { TexKind::Sdf(if s[3] > 32 { 3 } else { 0 }) } else { TexKind::Msdf };
-            layers[0] = Some((o.add_texture(r, &tex, kind)?, tint(aux(1).unwrap_or([1.0; 4]))));
+            let kind = if one_channel || s[..3].iter().all(|&v| v <= 32) {
+                TexKind::Sdf(if s[3] > 32 { 3 } else { 0 })
+            } else {
+                TexKind::Msdf
+            };
+            layers[0] = Some((
+                o.add_texture(r, &tex, kind)?,
+                tint(aux(1).unwrap_or([1.0; 4])),
+            ));
         } else {
             let mut n = 0;
             for channel in 0..2u8 {
                 if s[usize::from(channel)] > 32 {
-                    layers[n] = Some((o.add_texture(r, &tex, TexKind::Sdf(channel))?, tint(aux(1 + usize::from(channel)).unwrap_or([1.0; 4]))));
+                    layers[n] = Some((
+                        o.add_texture(r, &tex, TexKind::Sdf(channel))?,
+                        tint(aux(1 + usize::from(channel)).unwrap_or([1.0; 4])),
+                    ));
                     n += 1;
                 }
             }
         }
         let natural = aux(0).map_or(texels, |a| [a[0], a[1]]);
-        Ok(Img { layers, natural, texels, sdf: true })
+        Ok(Img {
+            layers,
+            natural,
+            texels,
+            sdf: true,
+        })
     }
 
     /// Loads a `.font` once and returns its index for [`Assets::font`].
-    pub fn load_font(&mut self, vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, path: &str) -> Option<usize> {
+    pub fn load_font(
+        &mut self,
+        vfs: &Vfs,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        path: &str,
+    ) -> Option<usize> {
         if let Some(known) = self.font_paths.get(path) {
             return *known;
         }
@@ -284,7 +375,13 @@ impl Assets {
     /// texels to font units, padding of the distance field in texels), then
     /// one line per glyph: code, atlas x, y, width, height, pen offset x, y,
     /// advance, image number.
-    fn parse_font(&mut self, vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, path: &str) -> Result<Font> {
+    fn parse_font(
+        &mut self,
+        vfs: &Vfs,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        path: &str,
+    ) -> Result<Font> {
         let bytes = vfs.read(path)?;
         let text = String::from_utf8_lossy(&bytes);
         struct Image {
@@ -295,7 +392,12 @@ impl Assets {
             atlas: Option<AtlasId>,
         }
         let mut images: Vec<Image> = Vec::new();
-        let mut font = Font { glyphs: Box::new([Glyph::default(); 96]), vert_span: 20.0, ascent: 0.0, scale: 1.0 };
+        let mut font = Font {
+            glyphs: Box::new([Glyph::default(); 96]),
+            vert_span: 20.0,
+            ascent: 0.0,
+            scale: 1.0,
+        };
         let number = |s: &str| -> Option<f32> { s.split('#').next()?.trim().parse().ok() };
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("vert_span:") {
@@ -308,37 +410,72 @@ impl Assets {
                 let p: Vec<&str> = v.split(',').map(str::trim).collect();
                 anyhow::ensure!(p.len() >= 6, "image line: {line}");
                 let f = |i: usize| number(p[i]).unwrap_or(1.0);
-                images.push(Image { mat: p[0].to_string(), size: [f(1), f(2)], scale: [f(3), f(4)], pad: f(5), atlas: None });
+                images.push(Image {
+                    mat: p[0].to_string(),
+                    size: [f(1), f(2)],
+                    scale: [f(3), f(4)],
+                    pad: f(5),
+                    atlas: None,
+                });
             } else if let Some(v) = line.strip_prefix('x') {
                 let p: Vec<&str> = v.split(',').map(str::trim).collect();
                 if p.len() < 9 {
                     continue;
                 }
-                let Ok(code) = u32::from_str_radix(p[0], 16) else { continue };
+                let Ok(code) = u32::from_str_radix(p[0], 16) else {
+                    continue;
+                };
                 if !(32..127).contains(&code) {
                     continue;
                 }
                 let f = |i: usize| number(p[i]).unwrap_or(0.0);
                 let image = f(8) as usize;
-                let Some(im) = images.get_mut(image) else { continue };
+                let Some(im) = images.get_mut(image) else {
+                    continue;
+                };
                 // Every column of the table is in texels of its image.
-                let mut g = Glyph { advance: f(7) * im.scale[0], ..Glyph::default() };
+                let mut g = Glyph {
+                    advance: f(7) * im.scale[0],
+                    ..Glyph::default()
+                };
                 if f(3) > 0.0 && f(4) > 0.0 {
                     if im.atlas.is_none() {
                         // A font atlas is a one-shape distance field; the material names its texture.
                         let mat = String::from_utf8_lossy(&vfs.read(&im.mat)?).into_owned();
-                        let source = mat.split("source").nth(1).and_then(|s| s.split('"').nth(1)).context("font material without a texture")?;
-                        let tobj = if source.starts_with('/') { source.to_string() } else { format!("{}/{source}", im.mat.rsplit_once('/').map_or("", |(d, _)| d)) };
+                        let source = mat
+                            .split("source")
+                            .nth(1)
+                            .and_then(|s| s.split('"').nth(1))
+                            .context("font material without a texture")?;
+                        let tobj = if source.starts_with('/') {
+                            source.to_string()
+                        } else {
+                            format!(
+                                "{}/{source}",
+                                im.mat.rsplit_once('/').map_or("", |(d, _)| d)
+                            )
+                        };
                         let tex = vfs.texture(&tobj, 8192).with_context(|| tobj.clone())?;
                         if self.debug {
-                            println!("ots ui: {path} image {image}: {}x{} {:?} spreads {:?}", tex.width, tex.height, tex.format, spreads(&tex));
+                            println!(
+                                "ots ui: {path} image {image}: {}x{} {:?} spreads {:?}",
+                                tex.width,
+                                tex.height,
+                                tex.format,
+                                spreads(&tex)
+                            );
                         }
                         im.size = [tex.width as f32, tex.height as f32];
                         im.atlas = Some(o.add_texture(r, &tex, TexKind::Msdf)?);
                     }
                     let (pad, [w, h], [sx, sy]) = (im.pad, im.size, im.scale);
                     g.atlas = im.atlas;
-                    g.uv = [(f(1) - pad) / w, (f(2) - pad) / h, (f(1) + f(3) + pad) / w, (f(2) + f(4) + pad) / h];
+                    g.uv = [
+                        (f(1) - pad) / w,
+                        (f(2) - pad) / h,
+                        (f(1) + f(3) + pad) / w,
+                        (f(2) + f(4) + pad) / h,
+                    ];
                     g.off = [(f(5) - pad) * sx, (f(6) - pad) * sy];
                     g.size = [(f(3) + 2.0 * pad) * sx, (f(4) + 2.0 * pad) * sy];
                 }
@@ -380,7 +517,12 @@ impl Assets {
         let mut words = tag.split_whitespace();
         let name = words.next().unwrap_or("");
         let attrs: Vec<(&str, &str)> = words.filter_map(|w| w.split_once('=')).collect();
-        let get = |k: &str| attrs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.trim_matches('"'));
+        let get = |k: &str| {
+            attrs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.trim_matches('"'))
+        };
         match name {
             "align" => {
                 let h = get("hstyle").map(|v| match v {
@@ -413,7 +555,9 @@ impl Assets {
                 ops.push(Op::Offset(n("hshift"), n("vshift")));
             }
             "img" => {
-                let Some(img) = get("src").and_then(|p| self.mat(vfs, o, r, p)) else { return };
+                let Some(img) = get("src").and_then(|p| self.mat(vfs, o, r, p)) else {
+                    return;
+                };
                 let dim = |k: &str, stretch: &str| -> Dim {
                     if get(stretch) == Some("stretch") {
                         return Dim::Stretch;
@@ -434,7 +578,13 @@ impl Assets {
                         },
                     }
                 };
-                ops.push(Op::Img { img, w: dim("width", "xscale"), h: dim("height", "yscale"), color: get("color").map(|v| self.color_src(v)), crop: [crop("left"), crop("right"), crop("top"), crop("bottom")] });
+                ops.push(Op::Img {
+                    img,
+                    w: dim("width", "xscale"),
+                    h: dim("height", "yscale"),
+                    color: get("color").map(|v| self.color_src(v)),
+                    crop: [crop("left"), crop("right"), crop("top"), crop("bottom")],
+                });
             }
             _ => {}
         }
@@ -450,12 +600,31 @@ impl Assets {
     /// Draws compiled markup into `rect` (x, y, width, height in window
     /// pixels), `u` pixels per design unit. `args` fill `%0`, `%1`, ...
     /// `alpha` fades the whole thing.
-    pub fn draw(&self, o: &mut Overlay, m: &Markup, args: &[&str], rect: [f32; 4], u: f32, alpha: f32) {
-        let mut state = State { font: None, sx: 1.0, sy: 1.0, color: [255; 4], color_set: false, h: Side::Start, v: Side::Start };
+    pub fn draw(
+        &self,
+        o: &mut Overlay,
+        m: &Markup,
+        args: &[&str],
+        rect: [f32; 4],
+        u: f32,
+        alpha: f32,
+    ) {
+        let mut state = State {
+            font: None,
+            sx: 1.0,
+            sy: 1.0,
+            color: [255; 4],
+            color_set: false,
+            h: Side::Start,
+            v: Side::Start,
+        };
         // Layers: `<ret>` goes back to the start and draws over.
         let mut start = 0;
         while start <= m.ops.len() {
-            let end = m.ops[start..].iter().position(|op| matches!(op, Op::Ret)).map_or(m.ops.len(), |i| start + i);
+            let end = m.ops[start..]
+                .iter()
+                .position(|op| matches!(op, Op::Ret))
+                .map_or(m.ops.len(), |i| start + i);
             let layer = &m.ops[start..end];
             let mut lines = Lines::default();
             let mut probe = state;
@@ -468,7 +637,17 @@ impl Assets {
     /// One pass over a layer: with `o` absent it measures the lines, with `o`
     /// present it draws using those measurements.
     #[allow(clippy::too_many_arguments)]
-    fn run(&self, mut o: Option<&mut Overlay>, ops: &[Op], args: &[&str], rect: [f32; 4], u: f32, alpha: f32, st: &mut State, lines: &mut Lines) {
+    fn run(
+        &self,
+        mut o: Option<&mut Overlay>,
+        ops: &[Op],
+        args: &[&str],
+        rect: [f32; 4],
+        u: f32,
+        alpha: f32,
+        st: &mut State,
+        lines: &mut Lines,
+    ) {
         let drawing = o.is_some();
         let fade = |c: [u8; 4]| [c[0], c[1], c[2], (f32::from(c[3]) * alpha) as u8];
         let arg = |n: u8| args.get(usize::from(n)).copied().unwrap_or("");
@@ -524,9 +703,13 @@ impl Assets {
                         // An empty line is as tall as the font.
                         let l = line.min(MAX_LINES - 1);
                         if lines.h[l] == 0.0 {
-                            lines.h[l] = st.font.map_or(0.0, |f| self.fonts[f].vert_span * self.fonts[f].scale * st.sy * u);
+                            lines.h[l] = st.font.map_or(0.0, |f| {
+                                self.fonts[f].vert_span * self.fonts[f].scale * st.sy * u
+                            });
                         }
-                        lines.adv[l] = lines.h[l] * st.font.map_or(1.0, |f| self.fonts[f].ascent / self.fonts[f].vert_span);
+                        lines.adv[l] = lines.h[l]
+                            * st.font
+                                .map_or(1.0, |f| self.fonts[f].ascent / self.fonts[f].vert_span);
                     } else {
                         y += lines.adv[line.min(MAX_LINES - 1)];
                     }
@@ -536,7 +719,9 @@ impl Assets {
                 }
                 Op::Ret => {}
                 Op::Text(parts) => {
-                    let Some(f) = st.font.map(|f| &self.fonts[f]) else { continue };
+                    let Some(f) = st.font.map(|f| &self.fonts[f]) else {
+                        continue;
+                    };
                     let (px, py) = (f.scale * st.sx * u, f.scale * st.sy * u);
                     let height = f.vert_span * py;
                     let l = line.min(MAX_LINES - 1);
@@ -550,7 +735,14 @@ impl Assets {
                             Some(o) => {
                                 // The glyph table is in x units; a different y scale is rare and small.
                                 let ty = y + shift_y + (lines.h[l] - height) * 0.5;
-                                x = f.draw(o, (x + shift_x).round() - shift_x, ty.round(), px, fade(st.color), s);
+                                x = f.draw(
+                                    o,
+                                    (x + shift_x).round() - shift_x,
+                                    ty.round(),
+                                    px,
+                                    fade(st.color),
+                                    s,
+                                );
                             }
                         }
                     }
@@ -559,14 +751,25 @@ impl Assets {
                         lines.n = lines.n.max(l + 1);
                     }
                 }
-                Op::Img { img, w, h, color, crop } => {
+                Op::Img {
+                    img,
+                    w,
+                    h,
+                    color,
+                    crop,
+                } => {
                     let frac = |c: Crop, texels: f32, default: f32| match c {
                         Crop::None => default,
                         Crop::Texels(p) => p / texels,
                         Crop::Fraction(v) => v,
                         Crop::Arg(n) => arg(n).trim().parse().unwrap_or(default),
                     };
-                    let uv = [frac(crop[0], img.texels[0], 0.0), frac(crop[2], img.texels[1], 0.0), frac(crop[1], img.texels[0], 1.0), frac(crop[3], img.texels[1], 1.0)];
+                    let uv = [
+                        frac(crop[0], img.texels[0], 0.0),
+                        frac(crop[2], img.texels[1], 0.0),
+                        frac(crop[1], img.texels[0], 1.0),
+                        frac(crop[3], img.texels[1], 1.0),
+                    ];
                     let size = |d: Dim, natural: f32, span: f32, room: f32| match d {
                         Dim::Stretch => room,
                         Dim::Units(v) => v * u,
@@ -584,10 +787,17 @@ impl Assets {
                         }
                         Some(o) => {
                             let iy = y + shift_y + (lines.h[l] - height) * 0.5;
-                            let own = color.as_ref().map(&resolve).or(st.color_set.then_some(st.color));
+                            let own = color
+                                .as_ref()
+                                .map(&resolve)
+                                .or(st.color_set.then_some(st.color));
                             for (atlas, base) in img.layers.iter().flatten() {
                                 // A material's own color is used when the markup gives none.
-                                let c = if img.sdf { own.unwrap_or(*base) } else { own.unwrap_or([255; 4]) };
+                                let c = if img.sdf {
+                                    own.unwrap_or(*base)
+                                } else {
+                                    own.unwrap_or([255; 4])
+                                };
                                 o.image(*atlas, x + shift_x, iy, width, height, uv, fade(c));
                                 if own.is_some() {
                                     break;
@@ -689,7 +899,13 @@ enum Op {
     FontEnd,
     Color(ColorSrc),
     Text(Vec<Piece>),
-    Img { img: Img, w: Dim, h: Dim, color: Option<ColorSrc>, crop: [Crop; 4] },
+    Img {
+        img: Img,
+        w: Dim,
+        h: Dim,
+        color: Option<ColorSrc>,
+        crop: [Crop; 4],
+    },
     Br,
     Ret,
     Offset(f32, f32),
@@ -705,8 +921,15 @@ pub struct Markup {
 /// The class and name of a unit. The shared SII reader splits a header at its
 /// first colon, which cuts a class like `ui::group` in two: this puts it back.
 fn header(unit: &Unit) -> (String, String) {
-    match unit.name.strip_prefix(':').and_then(|rest| rest.split_once(" : ")) {
-        Some((class, name)) => (format!("{}::{}", unit.kind, class.trim()), name.trim().to_string()),
+    match unit
+        .name
+        .strip_prefix(':')
+        .and_then(|rest| rest.split_once(" : "))
+    {
+        Some((class, name)) => (
+            format!("{}::{}", unit.kind, class.trim()),
+            name.trim().to_string(),
+        ),
         None => (unit.kind.clone(), unit.name.clone()),
     }
 }
@@ -738,7 +961,10 @@ impl Script {
                 Element {
                     kind: header(&unit).0,
                     name: header(&unit).1,
-                    id: unit.get("id").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                    id: unit
+                        .get("id")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
                     coords: [n("coords_l"), n("coords_r"), n("coords_t"), n("coords_b")],
                     parent: unit.get("my_parent").unwrap_or("").to_string(),
                     unit,

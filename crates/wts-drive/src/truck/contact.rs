@@ -37,11 +37,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use wts_cook::Store;
+use wts_formats::vfs::Vfs;
 use wts_input::Controls;
 use wts_jobs::{Handle, Jobs};
 use wts_stream::SectorId;
-use wts_cook::Store;
-use wts_formats::vfs::Vfs;
 use wts_world::SectorBuilder;
 use wts_world::collide::SectorCollide;
 
@@ -82,7 +82,15 @@ pub struct ContactTuning {
 
 impl Default for ContactTuning {
     fn default() -> Self {
-        ContactTuning { friction: 0.35, tilt: 0.25, push: 0.4, max_push: 0.1, slop: 0.01, seam: 0.15, upright: 0.7 }
+        ContactTuning {
+            friction: 0.35,
+            tilt: 0.25,
+            push: 0.4,
+            max_push: 0.1,
+            slop: 0.01,
+            seam: 0.15,
+            upright: 0.7,
+        }
     }
 }
 
@@ -158,8 +166,16 @@ impl ObstacleWorld {
 
     /// Starts making a sector's obstacles on a job (`source` reads the cache
     /// or builds). Does nothing when the sector is loaded or under way.
-    pub fn submit(&mut self, jobs: &Jobs, id: SectorId, source: impl FnOnce() -> Option<SectorCollide> + Send + 'static) {
-        if self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id) {
+    pub fn submit(
+        &mut self,
+        jobs: &Jobs,
+        id: SectorId,
+        source: impl FnOnce() -> Option<SectorCollide> + Send + 'static,
+    ) {
+        if self.sectors.contains_key(&id)
+            || self.pending.iter().any(|p| p.0 == id)
+            || self.failed.contains(&id)
+        {
             return;
         }
         self.pending.push((id, jobs.spawn(source)));
@@ -216,12 +232,18 @@ impl ObstacleWorld {
     pub fn within(&self, pos: [f64; 3], reach: f64) -> impl Iterator<Item = SectorId> + '_ {
         let lo = sector_of(pos[0] - reach, pos[2] - reach);
         let hi = sector_of(pos[0] + reach, pos[2] + reach);
-        (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z))).filter(move |id| self.known.as_ref().is_none_or(|k| k.contains(id)))
+        (lo.x..=hi.x)
+            .flat_map(move |x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z)))
+            .filter(move |id| self.known.as_ref().is_none_or(|k| k.contains(id)))
     }
 
     /// Needed sectors that are neither loaded, under way nor failed.
     pub fn wanted(&self, pos: [f64; 3]) -> impl Iterator<Item = SectorId> + '_ {
-        self.needed(pos).filter(|id| !self.sectors.contains_key(id) && !self.failed.contains(id) && !self.pending.iter().any(|p| p.0 == *id))
+        self.needed(pos).filter(|id| {
+            !self.sectors.contains_key(id)
+                && !self.failed.contains(id)
+                && !self.pending.iter().any(|p| p.0 == *id)
+        })
     }
 
     /// The obstacles for a tick at `pos`: whatever of the needed sectors is
@@ -259,7 +281,14 @@ struct Contact {
     rubbed: f32,
 }
 
-const NO_CONTACT: Contact = Contact { body: 0, r: Vec3::ZERO, n: Vec3::ZERO, depth: 0.0, held: 0.0, rubbed: 0.0 };
+const NO_CONTACT: Contact = Contact {
+    body: 0,
+    r: Vec3::ZERO,
+    n: Vec3::ZERO,
+    depth: 0.0,
+    held: 0.0,
+    rubbed: 0.0,
+};
 
 /// The boxes of a truck: (cab and hood, frame behind the cab), chassis frame.
 fn truck_parts(t: &Truck) -> ([Part; 2], usize) {
@@ -270,9 +299,21 @@ fn truck_parts(t: &Truck) -> ([Part; 2], usize) {
     if !(z0 < front && z1 > rear && z1 - z0 < 15.0) {
         (z0, z1) = (front - 1.3, rear + 1.2);
     }
-    let half_w = if s.body_max[0] > 0.5 { s.body_max[0].min(1.3) } else { 1.25 };
-    let top = if s.body_max[1] > CLEARANCE + 1.0 { s.body_max[1].min(4.2) } else { 3.0 };
-    let whole = Part { body: 0, center: Vec3::new(0.0, 0.5 * (CLEARANCE + top), 0.5 * (z0 + z1)), half: Vec3::new(half_w, 0.5 * (top - CLEARANCE), 0.5 * (z1 - z0)) };
+    let half_w = if s.body_max[0] > 0.5 {
+        s.body_max[0].min(1.3)
+    } else {
+        1.25
+    };
+    let top = if s.body_max[1] > CLEARANCE + 1.0 {
+        s.body_max[1].min(4.2)
+    } else {
+        3.0
+    };
+    let whole = Part {
+        body: 0,
+        center: Vec3::new(0.0, 0.5 * (CLEARANCE + top), 0.5 * (z0 + z1)),
+        half: Vec3::new(half_w, 0.5 * (top - CLEARANCE), 0.5 * (z1 - z0)),
+    };
     // Behind the cab the truck is only its frame, up to the fifth wheel's plate.
     let fw = t.fifth_wheel;
     let cab_end = fw.z - 1.0;
@@ -280,18 +321,38 @@ fn truck_parts(t: &Truck) -> ([Part; 2], usize) {
         return ([whole, whole], 1);
     }
     let low_top = fw.y + 0.1;
-    let cab = Part { body: 0, center: Vec3::new(0.0, 0.5 * (CLEARANCE + top), 0.5 * (z0 + cab_end)), half: Vec3::new(half_w, 0.5 * (top - CLEARANCE), 0.5 * (cab_end - z0)) };
-    let frame = Part { body: 0, center: Vec3::new(0.0, 0.5 * (CLEARANCE + low_top), 0.5 * (cab_end + z1)), half: Vec3::new(half_w, 0.5 * (low_top - CLEARANCE), 0.5 * (z1 - cab_end)) };
+    let cab = Part {
+        body: 0,
+        center: Vec3::new(0.0, 0.5 * (CLEARANCE + top), 0.5 * (z0 + cab_end)),
+        half: Vec3::new(half_w, 0.5 * (top - CLEARANCE), 0.5 * (cab_end - z0)),
+    };
+    let frame = Part {
+        body: 0,
+        center: Vec3::new(0.0, 0.5 * (CLEARANCE + low_top), 0.5 * (cab_end + z1)),
+        half: Vec3::new(half_w, 0.5 * (low_top - CLEARANCE), 0.5 * (z1 - cab_end)),
+    };
     ([cab, frame], 2)
 }
 
 fn trailer_part(spec: &crate::data::TrailerSpec) -> Part {
     let (lo, hi) = (Vec3::from(spec.body_min), Vec3::from(spec.body_max));
     let half_w = if hi.x > 0.5 { hi.x.min(1.3) } else { 1.25 };
-    let top = if hi.y > CLEARANCE + 1.0 { hi.y.min(4.3) } else { 4.0 };
+    let top = if hi.y > CLEARANCE + 1.0 {
+        hi.y.min(4.3)
+    } else {
+        4.0
+    };
     let bottom = CLEARANCE + 0.1;
-    let (z0, z1) = if hi.z - lo.z > 3.0 && hi.z - lo.z < 30.0 { (lo.z, hi.z) } else { (-1.0, 12.0) };
-    Part { body: 1, center: Vec3::new(0.0, 0.5 * (bottom + top), 0.5 * (z0 + z1)), half: Vec3::new(half_w, 0.5 * (top - bottom), 0.5 * (z1 - z0)) }
+    let (z0, z1) = if hi.z - lo.z > 3.0 && hi.z - lo.z < 30.0 {
+        (lo.z, hi.z)
+    } else {
+        (-1.0, 12.0)
+    };
+    Part {
+        body: 1,
+        center: Vec3::new(0.0, 0.5 * (bottom + top), 0.5 * (z0 + z1)),
+        half: Vec3::new(half_w, 0.5 * (top - bottom), 0.5 * (z1 - z0)),
+    }
 }
 
 /// A triangle (in the box's frame) against the box of half extents `h`.
@@ -385,7 +446,14 @@ fn inv_i(b: &Body, v: Vec3) -> Vec3 {
 impl Truck {
     /// [`Truck::tick`], then the contact step against `obstacles`. `report`
     /// is added to. With no obstacle touched the result is the plain tick's.
-    pub fn tick_with_obstacles(&mut self, input: Controls, view: &CollisionView, obstacles: &ObstacleView, tuning: &ContactTuning, report: &mut ContactReport) -> TruckState {
+    pub fn tick_with_obstacles(
+        &mut self,
+        input: Controls,
+        view: &CollisionView,
+        obstacles: &ObstacleView,
+        tuning: &ContactTuning,
+        report: &mut ContactReport,
+    ) -> TruckState {
         let state = self.tick(input, view);
         report.ticks_missing += u64::from(obstacles.missing > 0);
         report.last_contacts = 0;
@@ -397,7 +465,11 @@ impl Truck {
         let state = self.state(&input);
         self.hash.push(&state);
         if let Some(t) = &self.trailer {
-            self.hash.push_trailer(&t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel));
+            self.hash.push_trailer(&t.state(
+                &self.frame_origin,
+                self.rot,
+                self.pos + self.rot * self.fifth_wheel,
+            ));
         }
         state
     }
@@ -410,7 +482,11 @@ impl Truck {
         let mut k = 0;
         let mut put = |pos: Vec3, rot: Quat, p: &Part| {
             let c = pos + rot * p.center;
-            out[k] = ([0, 1, 2].map(|i| self.frame_origin[i] + f64::from(c.to_array()[i])), rot.to_array(), p.half.to_array());
+            out[k] = (
+                [0, 1, 2].map(|i| self.frame_origin[i] + f64::from(c.to_array()[i])),
+                rot.to_array(),
+                p.half.to_array(),
+            );
             k += 1;
         };
         for p in &parts[..n] {
@@ -423,7 +499,12 @@ impl Truck {
     }
 
     /// Finds and solves this tick's contacts. True when a body touched.
-    fn contacts(&mut self, obstacles: &ObstacleView, tuning: &ContactTuning, report: &mut ContactReport) -> bool {
+    fn contacts(
+        &mut self,
+        obstacles: &ObstacleView,
+        tuning: &ContactTuning,
+        report: &mut ContactReport,
+    ) -> bool {
         if obstacles.sectors.iter().all(Option::is_none) {
             return false;
         }
@@ -437,8 +518,24 @@ impl Truck {
         }
         let tilt = Vec3::new(tuning.tilt, 1.0, tuning.tilt);
         let mut bodies = [
-            Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.c.com, inv_mass: 1.0 / (self.c.mass + self.c.cabin), inv_mass_up: 0.0, inv_inertia: self.c.inv_inertia * tilt },
-            Body { rot: Quat::IDENTITY, linvel: Vec3::ZERO, angvel: Vec3::ZERO, com_w: Vec3::ZERO, inv_mass: 0.0, inv_mass_up: 0.0, inv_inertia: Vec3::ZERO },
+            Body {
+                rot: self.rot,
+                linvel: self.linvel,
+                angvel: self.angvel,
+                com_w: self.pos + self.rot * self.c.com,
+                inv_mass: 1.0 / (self.c.mass + self.c.cabin),
+                inv_mass_up: 0.0,
+                inv_inertia: self.c.inv_inertia * tilt,
+            },
+            Body {
+                rot: Quat::IDENTITY,
+                linvel: Vec3::ZERO,
+                angvel: Vec3::ZERO,
+                com_w: Vec3::ZERO,
+                inv_mass: 0.0,
+                inv_mass_up: 0.0,
+                inv_inertia: Vec3::ZERO,
+            },
         ];
         let mut origins = [self.pos, Vec3::ZERO];
         if let Some(t) = &self.trailer {
@@ -465,12 +562,18 @@ impl Truck {
             );
             for sector in obstacles.sectors.iter().flatten() {
                 // From the sector's coordinates to the physics frame.
-                let shift = Vec3::new((sector.origin[0] - self.frame_origin[0]) as f32, (sector.origin[1] - self.frame_origin[1]) as f32, (sector.origin[2] - self.frame_origin[2]) as f32);
+                let shift = Vec3::new(
+                    (sector.origin[0] - self.frame_origin[0]) as f32,
+                    (sector.origin[1] - self.frame_origin[1]) as f32,
+                    (sector.origin[2] - self.frame_origin[2]) as f32,
+                );
                 let lo = (center - reach - shift).to_array();
                 let hi = (center + reach - shift).to_array();
                 sector.query(lo.into(), hi.into(), &mut |_, tri| {
                     let v = tri.map(|p| inv * (Vec3::from(p.to_array()) + shift - center));
-                    let Some((n, depth, nearest, way)) = box_triangle(part.half, &v) else { return };
+                    let Some((n, depth, nearest, way)) = box_triangle(part.half, &v) else {
+                        return;
+                    };
                     // A face that is far out along its own normal is a seam between
                     // triangles, unless the nearest way out points the same way: a
                     // thin post turned a little from the box's face. Then that way
@@ -497,7 +600,14 @@ impl Truck {
                     let (n_w, depth) = (flat / l, (depth / l).min(depth + tuning.seam));
                     deepest = deepest.max(depth);
                     for p in &poly[..m] {
-                        let c = Contact { body: part.body, r: center + rot * *p - body.com_w, n: n_w, depth, held: 0.0, rubbed: 0.0 };
+                        let c = Contact {
+                            body: part.body,
+                            r: center + rot * *p - body.com_w,
+                            n: n_w,
+                            depth,
+                            held: 0.0,
+                            rubbed: 0.0,
+                        };
                         if count < MAX_CONTACTS {
                             contacts[count] = c;
                             count += 1;
@@ -525,7 +635,13 @@ impl Truck {
 
         // ---- speeds: contacts and the fifth wheel together
         let before = [bodies[0].linvel, bodies[1].linvel];
-        let joint = self.trailer.as_ref().map(|t| (self.rot * (self.fifth_wheel - self.c.com), t.rot * (t.kingpin - t.com), t.limits));
+        let joint = self.trailer.as_ref().map(|t| {
+            (
+                self.rot * (self.fifth_wheel - self.c.com),
+                t.rot * (t.kingpin - t.com),
+                t.limits,
+            )
+        });
         for _ in 0..PASSES {
             for c in contacts.iter_mut() {
                 let b = &mut bodies[c.body];
@@ -589,7 +705,10 @@ impl Truck {
         report.ticks_overflowed += u64::from(overflowed);
         report.most_contacts = report.most_contacts.max(count as u32);
         report.deepest = report.deepest.max(deepest);
-        report.hardest = report.hardest.max((bodies[0].linvel - before[0]).length()).max((bodies[1].linvel - before[1]).length());
+        report.hardest = report
+            .hardest
+            .max((bodies[0].linvel - before[0]).length())
+            .max((bodies[1].linvel - before[1]).length());
         report.last_contacts = count as u32;
         report.last_depth = deepest;
         true
@@ -633,7 +752,11 @@ impl Streamer {
     pub fn start(builder: SectorBuilder, vfs: Arc<Vfs>, store: Arc<Store>) -> Streamer {
         let mut world = ObstacleWorld::new();
         world.set_known(builder.sectors());
-        let shared = Arc::new(Shared { world: Mutex::new(world), at: Mutex::new(None), loads: Mutex::new(Vec::new()) });
+        let shared = Arc::new(Shared {
+            world: Mutex::new(world),
+            at: Mutex::new(None),
+            loads: Mutex::new(Vec::new()),
+        });
         let weak = Arc::downgrade(&shared);
         let run = move || {
             wts_trace::init("obstacles");
@@ -645,20 +768,29 @@ impl Streamer {
                 };
                 let next = {
                     let mut w = lock(&shared.world);
-                    let far: Vec<SectorId> = w.loaded().filter(|id| !w.within(at, 3.0 * AHEAD).any(|n| n == *id)).collect();
+                    let far: Vec<SectorId> = w
+                        .loaded()
+                        .filter(|id| !w.within(at, 3.0 * AHEAD).any(|n| n == *id))
+                        .collect();
                     for id in far {
                         w.remove(id);
                     }
                     // Nearest first: what a tick needs now, then the ring ahead.
-                    w.within(at, OBSTACLE_REACH).chain(w.within(at, AHEAD)).find(|id| !w.sectors.contains_key(id) && !w.failed.contains(id))
+                    w.within(at, OBSTACLE_REACH)
+                        .chain(w.within(at, AHEAD))
+                        .find(|id| !w.sectors.contains_key(id) && !w.failed.contains(id))
                 };
                 let Some(id) = next else {
                     drop(shared);
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 };
-                let made = wts_world::collide::load_cached(&builder, id).or_else(|| match builder.build(id) {
-                    Ok(pkg) => Some(wts_world::collide::load_or_build(&builder, &pkg, &vfs, &store)),
+                let made = wts_world::collide::load_cached(&builder, id).or_else(|| match builder
+                    .build(id)
+                {
+                    Ok(pkg) => Some(wts_world::collide::load_or_build(
+                        &builder, &pkg, &vfs, &store,
+                    )),
                     Err(e) => {
                         eprintln!("obstacles of sector {} {}: {e:#}", id.x, id.z);
                         None
@@ -667,7 +799,13 @@ impl Streamer {
                 let mut w = lock(&shared.world);
                 match made {
                     Some(c) => {
-                        lock(&shared.loads).push(Load { id, ms: c.stats.ms, bytes: c.bytes(), triangles: c.stored_triangles(), cached: c.stats.cached });
+                        lock(&shared.loads).push(Load {
+                            id,
+                            ms: c.stats.ms,
+                            bytes: c.bytes(),
+                            triangles: c.stored_triangles(),
+                            cached: c.stats.cached,
+                        });
                         w.insert(c);
                     }
                     None => {
@@ -676,7 +814,10 @@ impl Streamer {
                 }
             }
         };
-        std::thread::Builder::new().name("obstacles".into()).spawn(run).expect("starting the obstacle thread");
+        std::thread::Builder::new()
+            .name("obstacles".into())
+            .spawn(run)
+            .expect("starting the obstacle thread");
         Streamer { shared }
     }
 
@@ -727,20 +868,40 @@ pub fn from_env(truck: Truck) -> EnvTruck {
     static OBSTACLES: OnceLock<Option<Streamer>> = OnceLock::new();
     let obstacles = OBSTACLES.get_or_init(|| {
         if std::env::var("OTS_COLLIDE").is_ok_and(|v| v != "0") {
-            let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("OTS_COLLIDE needs {name}"));
-            let vfs = Arc::new(Vfs::open(var("WTS_GAME").as_ref()).expect("opening the game for OTS_COLLIDE"));
+            let var = |name: &str| {
+                std::env::var(name).unwrap_or_else(|_| panic!("OTS_COLLIDE needs {name}"))
+            };
+            let vfs = Arc::new(
+                Vfs::open(var("WTS_GAME").as_ref()).expect("opening the game for OTS_COLLIDE"),
+            );
             let defs = Arc::new(wts_formats::defs::WorldDefs::load(&vfs));
             let index = std::path::PathBuf::from(var("WTS_COOK")).join("index.wtsi");
             // The builder keeps what it needs of the pool; builds run on the obstacle thread.
             let jobs = Box::leak(Box::new(Jobs::new(1)));
             let map = std::env::var("WTS_MAP").unwrap_or_else(|_| "usa".into());
-            let builder = SectorBuilder::new(vfs.clone(), defs, &index, jobs, &map, var("WTS_CACHE").as_ref()).expect("opening the sector builder for OTS_COLLIDE");
-            Some(Streamer::start(builder, vfs, Arc::new(Store::open(&index).expect("opening the cooked store for OTS_COLLIDE"))))
+            let builder = SectorBuilder::new(
+                vfs.clone(),
+                defs,
+                &index,
+                jobs,
+                &map,
+                var("WTS_CACHE").as_ref(),
+            )
+            .expect("opening the sector builder for OTS_COLLIDE");
+            Some(Streamer::start(
+                builder,
+                vfs,
+                Arc::new(Store::open(&index).expect("opening the cooked store for OTS_COLLIDE")),
+            ))
         } else {
             None
         }
     });
-    EnvTruck { truck, obstacles: obstacles.clone(), report: ContactReport::default() }
+    EnvTruck {
+        truck,
+        obstacles: obstacles.clone(),
+        report: ContactReport::default(),
+    }
 }
 
 impl EnvTruck {
@@ -748,7 +909,13 @@ impl EnvTruck {
         match &self.obstacles {
             Some(s) => {
                 let obstacles = s.view_complete(self.truck.position());
-                self.truck.tick_with_obstacles(input, view, &obstacles, &ContactTuning::default(), &mut self.report)
+                self.truck.tick_with_obstacles(
+                    input,
+                    view,
+                    &obstacles,
+                    &ContactTuning::default(),
+                    &mut self.report,
+                )
             }
             None => self.truck.tick(input, view),
         }
@@ -789,9 +956,17 @@ mod tests {
     #[test]
     fn a_wall_in_front_pushes_straight_back() {
         // A big wall at z = -2.9: the box (front face at z = -3) is 0.1 m into it.
-        let wall = [Vec3::new(-50.0, -50.0, -2.9), Vec3::new(50.0, -50.0, -2.9), Vec3::new(0.0, 80.0, -2.9)];
+        let wall = [
+            Vec3::new(-50.0, -50.0, -2.9),
+            Vec3::new(50.0, -50.0, -2.9),
+            Vec3::new(0.0, 80.0, -2.9),
+        ];
         let (n, depth, nearest, _) = box_triangle(H, &wall).unwrap();
-        assert!((n - Vec3::Z).length() < 1e-5 && (depth - 0.1).abs() < 1e-5 && (nearest - 0.1).abs() < 1e-5);
+        assert!(
+            (n - Vec3::Z).length() < 1e-5
+                && (depth - 0.1).abs() < 1e-5
+                && (nearest - 0.1).abs() < 1e-5
+        );
         let (poly, m) = clip(H, &wall);
         assert!(m >= 4);
         for p in &poly[..m] {
@@ -801,17 +976,29 @@ mod tests {
 
     #[test]
     fn a_triangle_out_of_reach_is_apart() {
-        let far = [Vec3::new(-1.0, 0.0, -3.2), Vec3::new(1.0, 0.0, -3.2), Vec3::new(0.0, 1.0, -3.2)];
+        let far = [
+            Vec3::new(-1.0, 0.0, -3.2),
+            Vec3::new(1.0, 0.0, -3.2),
+            Vec3::new(0.0, 1.0, -3.2),
+        ];
         assert!(box_triangle(H, &far).is_none());
         // Past a corner on the diagonal: the boxes overlap, the shapes do not.
-        let corner = [Vec3::new(1.2, 0.0, -2.2), Vec3::new(1.2, 1.0, -2.2), Vec3::new(2.2, 0.0, -3.2)];
+        let corner = [
+            Vec3::new(1.2, 0.0, -2.2),
+            Vec3::new(1.2, 1.0, -2.2),
+            Vec3::new(2.2, 0.0, -3.2),
+        ];
         assert!(box_triangle(H, &corner).is_none());
     }
 
     #[test]
     fn the_top_of_a_block_met_from_the_side_is_far_along_its_normal() {
         // The top face (y = -1) of a block the box's front is 0.05 m into.
-        let top = [Vec3::new(-5.0, -1.0, -2.95), Vec3::new(5.0, -1.0, -2.95), Vec3::new(0.0, -1.0, -9.0)];
+        let top = [
+            Vec3::new(-5.0, -1.0, -2.95),
+            Vec3::new(5.0, -1.0, -2.95),
+            Vec3::new(0.0, -1.0, -9.0),
+        ];
         let (_, depth, nearest, _) = box_triangle(H, &top).unwrap();
         assert!((nearest - 0.05).abs() < 1e-4 && depth > 0.9);
     }
@@ -822,7 +1009,11 @@ mod tests {
         let (s, c) = 15f32.to_radians().sin_cos();
         let mid = Vec3::new(0.0, 0.0, -3.0);
         let half = Vec3::new(c, 0.0, s) * 0.1;
-        let face = [mid - half - Vec3::Y * 5.0, mid + half - Vec3::Y * 5.0, mid + half + Vec3::Y * 5.0];
+        let face = [
+            mid - half - Vec3::Y * 5.0,
+            mid + half - Vec3::Y * 5.0,
+            mid + half + Vec3::Y * 5.0,
+        ];
         let (n, depth, nearest, way) = box_triangle(H, &face).unwrap();
         assert!(depth > nearest + 0.15, "depth {depth} nearest {nearest}");
         assert!((way - Vec3::Z).length() < 1e-5 && way.dot(n) > 0.9 && nearest < 0.05);

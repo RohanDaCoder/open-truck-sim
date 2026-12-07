@@ -197,7 +197,10 @@ impl Streamer {
     /// Panics when the configuration could let a loaded sector be farther from
     /// the camera than `f32` render offsets allow ([`MAX_RENDER_OFFSET`]).
     pub fn new(index: &SectorIndex, cfg: StreamConfig) -> Self {
-        assert!(cfg.load_radius > 0.0 && cfg.unload_radius > cfg.load_radius, "unload_radius must be larger than load_radius");
+        assert!(
+            cfg.load_radius > 0.0 && cfg.unload_radius > cfg.load_radius,
+            "unload_radius must be larger than load_radius"
+        );
         assert!(cfg.lookahead_s >= 0.0 && cfg.max_lookahead >= 0.0 && cfg.max_in_flight > 0);
         assert!(
             cfg.unload_radius + cfg.max_lookahead + SECTOR_SIZE <= MAX_RENDER_OFFSET,
@@ -293,7 +296,10 @@ impl Streamer {
 
     /// The sectors that can be drawn this frame.
     pub fn ready(&self) -> impl Iterator<Item = SectorId> + '_ {
-        self.active.iter().filter(|&&s| self.state[s as usize] == SectorState::Ready).map(|&s| self.index.id(s))
+        self.active
+            .iter()
+            .filter(|&&s| self.state[s as usize] == SectorState::Ready)
+            .map(|&s| self.index.id(s))
     }
 
     /// Sets the planned route: map positions `[x, z]` in metres, in travel
@@ -323,11 +329,24 @@ impl Streamer {
     /// Replaces the route prefetch settings. Panics when they could let a
     /// loaded sector be farther from the camera than `f32` render offsets allow.
     pub fn set_route_config(&mut self, cfg: RouteConfig) {
-        assert!(cfg.rejoin_m > 0.0 && cfg.corridor_m >= cfg.rejoin_m, "corridor_m must be at least rejoin_m");
-        assert!(cfg.ahead_m >= 0.0 && cfg.behind_m >= 0.0 && cfg.keep_margin_m >= 0.0 && cfg.leave_grace_s >= 0.0);
+        assert!(
+            cfg.rejoin_m > 0.0 && cfg.corridor_m >= cfg.rejoin_m,
+            "corridor_m must be at least rejoin_m"
+        );
+        assert!(
+            cfg.ahead_m >= 0.0
+                && cfg.behind_m >= 0.0
+                && cfg.keep_margin_m >= 0.0
+                && cfg.leave_grace_s >= 0.0
+        );
         assert!((0.0..=1.0).contains(&cfg.prefetch_budget_share));
         assert!(
-            cfg.ahead_m.max(cfg.behind_m) + cfg.corridor_m + self.cfg.load_radius + cfg.keep_margin_m + SECTOR_SIZE <= MAX_RENDER_OFFSET,
+            cfg.ahead_m.max(cfg.behind_m)
+                + cfg.corridor_m
+                + self.cfg.load_radius
+                + cfg.keep_margin_m
+                + SECTOR_SIZE
+                <= MAX_RENDER_OFFSET,
             "route reach + corridor_m + load_radius + keep_margin_m + one sector must stay within {MAX_RENDER_OFFSET} m"
         );
         self.route_cfg = cfg;
@@ -353,9 +372,18 @@ impl Streamer {
     /// writes to. Until its first reading the budget is the configured one,
     /// kept within the floor and the ceiling.
     pub fn set_adaptive_budget(&mut self, cfg: AdaptiveBudget, status: MemoryStatus) {
-        assert!(cfg.floor_bytes <= cfg.ceiling_bytes, "floor_bytes must not be over ceiling_bytes");
-        assert!(cfg.hold_radius <= CAMERA_CAP, "hold_radius must stay within {CAMERA_CAP} m");
-        self.budget = self.cfg.budget_bytes.clamp(cfg.floor_bytes, cfg.ceiling_bytes);
+        assert!(
+            cfg.floor_bytes <= cfg.ceiling_bytes,
+            "floor_bytes must not be over ceiling_bytes"
+        );
+        assert!(
+            cfg.hold_radius <= CAMERA_CAP,
+            "hold_radius must stay within {CAMERA_CAP} m"
+        );
+        self.budget = self
+            .cfg
+            .budget_bytes
+            .clamp(cfg.floor_bytes, cfg.ceiling_bytes);
         self.adaptive = Some(cfg);
         self.memory = Some(status);
         self.mem_seq = 0;
@@ -381,22 +409,30 @@ impl Streamer {
     }
 
     fn held(&self, s: usize) -> bool {
-        self.state[s] == SectorState::Ready && self.d_seg[s] > self.cfg.unload_radius && !self.route_keeps(s)
+        self.state[s] == SectorState::Ready
+            && self.d_seg[s] > self.cfg.unload_radius
+            && !self.route_keeps(s)
     }
 
     /// The route marks say: load this sector.
     fn route_wants(&self, s: usize) -> bool {
-        self.route_stamp[s] == self.route_gen && self.route_want_d[s] <= self.cfg.load_radius && self.d_cam[s] <= CAMERA_CAP
+        self.route_stamp[s] == self.route_gen
+            && self.route_want_d[s] <= self.cfg.load_radius
+            && self.d_cam[s] <= CAMERA_CAP
     }
 
     /// The route marks say: keep this sector loaded.
     fn route_keeps(&self, s: usize) -> bool {
-        self.route_stamp[s] == self.route_gen && self.route_keep_d[s] <= self.cfg.load_radius + self.route_cfg.keep_margin_m && self.d_cam[s] <= CAMERA_CAP
+        self.route_stamp[s] == self.route_gen
+            && self.route_keep_d[s] <= self.cfg.load_radius + self.route_cfg.keep_margin_m
+            && self.d_cam[s] <= CAMERA_CAP
     }
 
     /// Follows free memory with the budget, once per new reading.
     fn adapt_budget(&mut self) {
-        let (Some(ad), Some(mem)) = (self.adaptive, &self.memory) else { return };
+        let (Some(ad), Some(mem)) = (self.adaptive, &self.memory) else {
+            return;
+        };
         let seq = mem.readings();
         if seq == self.mem_seq {
             return;
@@ -433,7 +469,10 @@ impl Streamer {
             return false;
         }
         let pts = &self.route.pts;
-        let (lo, hi) = (self.route_cursor.saturating_sub(2), (self.route_cursor + 8).min(segs - 1));
+        let (lo, hi) = (
+            self.route_cursor.saturating_sub(2),
+            (self.route_cursor + 8).min(segs - 1),
+        );
         let (mut best_d, mut best_i, mut best_t) = (f64::INFINITY, lo, 0.0);
         for i in lo..=hi {
             let (d, t) = point_segment(p, pts[i], pts[i + 1]);
@@ -441,7 +480,11 @@ impl Streamer {
                 (best_d, best_i, best_t) = (d, i, t);
             }
         }
-        let limit = if self.route_on { self.route_cfg.corridor_m } else { self.route_cfg.rejoin_m };
+        let limit = if self.route_on {
+            self.route_cfg.corridor_m
+        } else {
+            self.route_cfg.rejoin_m
+        };
         if best_d > limit {
             // Not near where the camera was: look for the route elsewhere, a few segments per frame.
             for _ in 0..SCAN_PER_FRAME.min(segs) {
@@ -456,7 +499,8 @@ impl Streamer {
         }
         if best_d <= limit {
             self.route_cursor = best_i;
-            self.route_s = self.route.cum[best_i] + (self.route.cum[best_i + 1] - self.route.cum[best_i]) * best_t;
+            self.route_s = self.route.cum[best_i]
+                + (self.route.cum[best_i + 1] - self.route.cum[best_i]) * best_t;
             if !self.route_on {
                 self.route_on = true;
                 self.route_marked_s = f64::NAN;
@@ -468,7 +512,8 @@ impl Streamer {
                 self.route_left_at = self.now;
                 self.stats.route_leaves += 1;
             }
-            if self.route_marks_live && self.now - self.route_left_at > self.route_cfg.leave_grace_s {
+            if self.route_marks_live && self.now - self.route_left_at > self.route_cfg.leave_grace_s
+            {
                 self.route_marks_live = false;
                 self.route_gen = self.route_gen.wrapping_add(1).max(1);
             }
@@ -483,8 +528,14 @@ impl Streamer {
         self.route_marks_live = true;
         self.route_marked_s = self.route_s;
         let generation = self.route_gen;
-        let (r, keep_r) = (self.cfg.load_radius, self.cfg.load_radius + self.route_cfg.keep_margin_m);
-        let (s0, s1) = (self.route_s - self.route_cfg.behind_m, self.route_s + self.route_cfg.ahead_m);
+        let (r, keep_r) = (
+            self.cfg.load_radius,
+            self.cfg.load_radius + self.route_cfg.keep_margin_m,
+        );
+        let (s0, s1) = (
+            self.route_s - self.route_cfg.behind_m,
+            self.route_s + self.route_cfg.ahead_m,
+        );
         let (lo, hi) = self.index.bounds();
         let cell = |v: f64| (v / SECTOR_SIZE).floor().clamp(-1e9, 1e9) as i32;
         let segs = self.route.segs();
@@ -496,12 +547,20 @@ impl Streamer {
             let (pa, pb) = (self.route.pts[i], self.route.pts[i + 1]);
             let ahead = self.route.cum[i + 1] > self.route_s;
             let arrive = self.route.cum[i].max(self.route_s);
-            let (x0, x1) = (cell(pa[0].min(pb[0]) - keep_r).max(lo.x), cell(pa[0].max(pb[0]) + keep_r).min(hi.x));
-            let (z0, z1) = (cell(pa[1].min(pb[1]) - keep_r).max(lo.z), cell(pa[1].max(pb[1]) + keep_r).min(hi.z));
+            let (x0, x1) = (
+                cell(pa[0].min(pb[0]) - keep_r).max(lo.x),
+                cell(pa[0].max(pb[0]) + keep_r).min(hi.x),
+            );
+            let (z0, z1) = (
+                cell(pa[1].min(pb[1]) - keep_r).max(lo.z),
+                cell(pa[1].max(pb[1]) + keep_r).min(hi.z),
+            );
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     let id = SectorId::new(x, z);
-                    let Some(slot) = self.index.slot(id) else { continue };
+                    let Some(slot) = self.index.slot(id) else {
+                        continue;
+                    };
                     let s = slot as usize;
                     let d = segment_distance(id, pa, pb);
                     if d > keep_r {
@@ -538,7 +597,13 @@ impl Streamer {
     }
 
     /// One frame. `velocity` is in metres per second, `dt` in seconds.
-    pub fn update<L: SectorLoader>(&mut self, camera: WorldPos, velocity: DVec3, dt: f64, loader: &mut L) {
+    pub fn update<L: SectorLoader>(
+        &mut self,
+        camera: WorldPos,
+        velocity: DVec3,
+        dt: f64,
+        loader: &mut L,
+    ) {
         wts_trace::span!("stream update");
         self.now += dt;
         loader.poll(self.now, &mut |e| self.apply(e));
@@ -546,7 +611,10 @@ impl Streamer {
 
         // The look-ahead segment on the ground plane.
         let a = [camera.0.x, camera.0.z];
-        let mut look = [velocity.x * self.cfg.lookahead_s, velocity.z * self.cfg.lookahead_s];
+        let mut look = [
+            velocity.x * self.cfg.lookahead_s,
+            velocity.z * self.cfg.lookahead_s,
+        ];
         let len = (look[0] * look[0] + look[1] * look[1]).sqrt();
         if len > self.cfg.max_lookahead {
             let k = self.cfg.max_lookahead / len;
@@ -565,12 +633,20 @@ impl Streamer {
         let (lo, hi) = self.index.bounds();
         let r = self.cfg.load_radius;
         let cell = |v: f64| (v / SECTOR_SIZE).floor().clamp(-1e9, 1e9) as i32;
-        let (x0, x1) = (cell(a[0].min(b[0]) - r).max(lo.x), cell(a[0].max(b[0]) + r).min(hi.x));
-        let (z0, z1) = (cell(a[1].min(b[1]) - r).max(lo.z), cell(a[1].max(b[1]) + r).min(hi.z));
+        let (x0, x1) = (
+            cell(a[0].min(b[0]) - r).max(lo.x),
+            cell(a[0].max(b[0]) + r).min(hi.x),
+        );
+        let (z0, z1) = (
+            cell(a[1].min(b[1]) - r).max(lo.z),
+            cell(a[1].max(b[1]) + r).min(hi.z),
+        );
         for z in z0..=z1 {
             for x in x0..=x1 {
                 let id = SectorId::new(x, z);
-                let Some(slot) = self.index.slot(id) else { continue };
+                let Some(slot) = self.index.slot(id) else {
+                    continue;
+                };
                 let s = slot as usize;
                 if self.state[s] != SectorState::Unloaded || self.now < self.retry_at[s] {
                     continue;
@@ -639,7 +715,12 @@ impl Streamer {
 
         // A sector that came out larger than its hint, or a budget that shrank, can put us over budget.
         while self.used - self.evicting > self.budget {
-            let Some(far) = self.farthest_held().or_else(|| self.farthest_ready(f64::NEG_INFINITY)) else { break };
+            let Some(far) = self
+                .farthest_held()
+                .or_else(|| self.farthest_ready(f64::NEG_INFINITY))
+            else {
+                break;
+            };
             self.evict(far, loader);
             self.stats.budget_evictions += 1;
         }
@@ -647,13 +728,19 @@ impl Streamer {
         // Start loads, lowest rank first.
         let mut allow_prefetch = true;
         while self.in_flight < self.cfg.max_in_flight {
-            let Some(slot) = self.next_queued(allow_prefetch) else { break };
+            let Some(slot) = self.next_queued(allow_prefetch) else {
+                break;
+            };
             let s = slot as usize;
             let id = self.index.id(slot);
             let hint = loader.size_hint(id);
             // Prefetch: the route wants it, the camera's reach does not yet.
             let prefetch = self.is_prefetch(s);
-            let limit = if prefetch { (self.budget as f64 * self.route_cfg.prefetch_budget_share) as u64 } else { self.budget };
+            let limit = if prefetch {
+                (self.budget as f64 * self.route_cfg.prefetch_budget_share) as u64
+            } else {
+                self.budget
+            };
             if self.used + hint > limit {
                 while self.used - self.evicting + hint > limit {
                     let far = match self.farthest_held() {
@@ -697,7 +784,9 @@ impl Streamer {
     fn apply(&mut self, e: LoaderEvent) {
         match e {
             LoaderEvent::Loaded { id, bytes } => {
-                let Some(slot) = self.index.slot(id) else { return };
+                let Some(slot) = self.index.slot(id) else {
+                    return;
+                };
                 let s = slot as usize;
                 if self.state[s] != SectorState::Loading {
                     debug_assert!(false, "Loaded for {id:?} in state {:?}", self.state[s]);
@@ -713,7 +802,9 @@ impl Streamer {
                 self.stats.peak_ready = self.stats.peak_ready.max(self.ready);
             }
             LoaderEvent::Failed { id } => {
-                let Some(slot) = self.index.slot(id) else { return };
+                let Some(slot) = self.index.slot(id) else {
+                    return;
+                };
                 let s = slot as usize;
                 if self.state[s] != SectorState::Loading {
                     debug_assert!(false, "Failed for {id:?} in state {:?}", self.state[s]);
@@ -728,7 +819,9 @@ impl Streamer {
                 self.remove_active(slot);
             }
             LoaderEvent::Unloaded { id } => {
-                let Some(slot) = self.index.slot(id) else { return };
+                let Some(slot) = self.index.slot(id) else {
+                    return;
+                };
                 let s = slot as usize;
                 if self.state[s] != SectorState::Evicting {
                     debug_assert!(false, "Unloaded for {id:?} in state {:?}", self.state[s]);
@@ -774,7 +867,10 @@ impl Streamer {
         let mut best: Option<u32> = None;
         for &slot in &self.active {
             let s = slot as usize;
-            if self.state[s] == SectorState::Queued && best.is_none_or(|b| self.rank[s] < self.rank[b as usize]) && (allow_prefetch || !self.is_prefetch(s)) {
+            if self.state[s] == SectorState::Queued
+                && best.is_none_or(|b| self.rank[s] < self.rank[b as usize])
+                && (allow_prefetch || !self.is_prefetch(s))
+            {
                 best = Some(slot);
             }
         }
@@ -845,7 +941,12 @@ fn segment_distance(id: SectorId, a: [f64; 2], b: [f64; 2]) -> f64 {
     }
     // Otherwise the nearest pair has a segment end or a square corner in it.
     let mut best = point(a).min(point(b));
-    for c in [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]] {
+    for c in [
+        [lo[0], lo[1]],
+        [hi[0], lo[1]],
+        [lo[0], hi[1]],
+        [hi[0], hi[1]],
+    ] {
         let t = (((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
         let (px, pz) = (a[0] + d[0] * t - c[0], a[1] + d[1] * t - c[1]);
         best = best.min((px * px + pz * pz).sqrt());
@@ -872,10 +973,22 @@ mod tests {
     #[test]
     fn segment_distance_cases() {
         let id = SectorId::new(0, 0);
-        assert_eq!(segment_distance(id, [2000.0, 2000.0], [2000.0, 2000.0]), 0.0);
-        assert_eq!(segment_distance(id, [-1000.0, 2000.0], [9000.0, 2000.0]), 0.0);
-        assert_eq!(segment_distance(id, [-3000.0, -500.0], [-3000.0, 9000.0]), 3000.0);
-        assert_eq!(segment_distance(id, [5000.0, 2000.0], [9000.0, 2000.0]), 1000.0);
+        assert_eq!(
+            segment_distance(id, [2000.0, 2000.0], [2000.0, 2000.0]),
+            0.0
+        );
+        assert_eq!(
+            segment_distance(id, [-1000.0, 2000.0], [9000.0, 2000.0]),
+            0.0
+        );
+        assert_eq!(
+            segment_distance(id, [-3000.0, -500.0], [-3000.0, 9000.0]),
+            3000.0
+        );
+        assert_eq!(
+            segment_distance(id, [5000.0, 2000.0], [9000.0, 2000.0]),
+            1000.0
+        );
         // Diagonal passing the (4000, 0) corner: x - z = 6000, distance 2000 / sqrt(2).
         let d = segment_distance(id, [0.0, -6000.0], [12000.0, 6000.0]);
         assert!((d - 2000.0 / 2f64.sqrt()).abs() < 1e-6, "{d}");
@@ -885,7 +998,13 @@ mod tests {
     fn loads_around_camera_and_unloads_with_hysteresis() {
         wts_trace::init("test");
         let ix = grid(12);
-        let cfg = StreamConfig { load_radius: 3000.0, unload_radius: 5000.0, lookahead_s: 0.0, max_lookahead: 0.0, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 3000.0,
+            unload_radius: 5000.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.1, 0.05, 10, 0, 256);
         let cam = WorldPos::new(22_000.0, 50.0, 22_000.0);
@@ -914,7 +1033,13 @@ mod tests {
     fn lookahead_loads_ahead_of_travel() {
         wts_trace::init("test");
         let ix = grid(12);
-        let cfg = StreamConfig { load_radius: 1000.0, unload_radius: 3000.0, lookahead_s: 10.0, max_lookahead: 8000.0, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 1000.0,
+            unload_radius: 3000.0,
+            lookahead_s: 10.0,
+            max_lookahead: 8000.0,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.0, 0.0, 10, 0, 256);
         let cam = WorldPos::new(6000.0, 0.0, 22_000.0);
@@ -932,7 +1057,14 @@ mod tests {
         wts_trace::init("test");
         let ix = grid(12);
         // Room for 6 sectors of 10 bytes; the camera wants 9.
-        let cfg = StreamConfig { load_radius: 3000.0, unload_radius: 5000.0, lookahead_s: 0.0, max_lookahead: 0.0, budget_bytes: 60, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 3000.0,
+            unload_radius: 5000.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            budget_bytes: 60,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.1, 0.05, 10, 0, 256);
         let mut cam = WorldPos::new(22_000.0, 0.0, 22_000.0);
@@ -952,7 +1084,14 @@ mod tests {
     fn failed_load_is_retried_later() {
         wts_trace::init("test");
         let ix = grid(3);
-        let cfg = StreamConfig { load_radius: 100.0, unload_radius: 200.0, lookahead_s: 0.0, max_lookahead: 0.0, retry_s: 1.0, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 100.0,
+            unload_radius: 200.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            retry_s: 1.0,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.1, 0.0, 10, 0, 16);
         l.failing.push(SectorId::new(1, 1));
@@ -970,12 +1109,24 @@ mod tests {
     fn jobs_loader_round_trip() {
         wts_trace::init("test");
         let ix = grid(3);
-        let cfg = StreamConfig { load_radius: 100.0, unload_radius: 200.0, lookahead_s: 0.0, max_lookahead: 0.0, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 100.0,
+            unload_radius: 200.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let jobs = wts_jobs::Jobs::new(2);
         let mut dropped = Vec::new();
         {
-            let mut l = crate::loader::JobsLoader::new(&jobs, 64, 16, |id: SectorId| (id.x == 1).then_some(48), |id| dropped.push(id));
+            let mut l = crate::loader::JobsLoader::new(
+                &jobs,
+                64,
+                16,
+                |id: SectorId| (id.x == 1).then_some(48),
+                |id| dropped.push(id),
+            );
             let step = |st: &mut Streamer, l: &mut _, x: f64| {
                 for _ in 0..500 {
                     st.update(WorldPos::new(x, 0.0, 6000.0), DVec3::ZERO, 1.0 / 60.0, l);
@@ -989,7 +1140,12 @@ mod tests {
             assert!(st.is_ready(SectorId::new(1, 1)));
             assert_eq!(st.used_bytes(), 48);
             step(&mut st, &mut l, 60_000.0);
-            st.update(WorldPos::new(60_000.0, 0.0, 6000.0), DVec3::ZERO, 1.0 / 60.0, &mut l);
+            st.update(
+                WorldPos::new(60_000.0, 0.0, 6000.0),
+                DVec3::ZERO,
+                1.0 / 60.0,
+                &mut l,
+            );
             assert_eq!(st.used_bytes(), 0);
         }
         assert_eq!(dropped, vec![SectorId::new(1, 1)]);
@@ -1000,7 +1156,13 @@ mod tests {
     fn route_prefetches_ahead_and_falls_back_off_route() {
         wts_trace::init("test");
         let ix = grid(12);
-        let cfg = StreamConfig { load_radius: 3000.0, unload_radius: 5000.0, lookahead_s: 0.0, max_lookahead: 0.0, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 3000.0,
+            unload_radius: 5000.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.1, 0.05, 10, 0, 256);
         st.set_route(&[[2000.0, 22_000.0], [46_000.0, 22_000.0]]);
@@ -1017,14 +1179,27 @@ mod tests {
         let off = WorldPos::new(6000.0, 0.0, 30_000.0);
         settle(&mut st, &mut l, off, 300);
         assert!(!st.route_active());
-        assert!(st.is_ready(SectorId::new(1, 7)), "the velocity rule keeps loading off the route");
-        assert!(st.is_ready(SectorId::new(3, 5)), "kept during the grace time");
+        assert!(
+            st.is_ready(SectorId::new(1, 7)),
+            "the velocity rule keeps loading off the route"
+        );
+        assert!(
+            st.is_ready(SectorId::new(3, 5)),
+            "kept during the grace time"
+        );
         settle(&mut st, &mut l, off, 1500);
         assert_eq!(st.state(SectorId::new(3, 5)), Some(SectorState::Unloaded));
         // Back on the route.
         settle(&mut st, &mut l, on, 120);
         assert!(st.route_active() && st.is_ready(SectorId::new(3, 5)));
-        assert_eq!((st.stats().route_joins, st.stats().route_leaves, st.stats().thrash), (2, 1, 0));
+        assert_eq!(
+            (
+                st.stats().route_joins,
+                st.stats().route_leaves,
+                st.stats().thrash
+            ),
+            (2, 1, 0)
+        );
         st.clear_route();
         settle(&mut st, &mut l, on, 60);
         assert!(!st.route_active());
@@ -1035,11 +1210,25 @@ mod tests {
     fn adaptive_budget_holds_with_spare_memory_and_shrinks_without_thrash() {
         wts_trace::init("test");
         let ix = grid(12);
-        let cfg = StreamConfig { load_radius: 3000.0, unload_radius: 5000.0, lookahead_s: 0.0, max_lookahead: 0.0, budget_bytes: 90, ..Default::default() };
+        let cfg = StreamConfig {
+            load_radius: 3000.0,
+            unload_radius: 5000.0,
+            lookahead_s: 0.0,
+            max_lookahead: 0.0,
+            budget_bytes: 90,
+            ..Default::default()
+        };
         let mut st = Streamer::new(&ix, cfg);
         let mut l = FakeLoader::new(0.1, 0.05, 10, 0, 256);
         let mem = MemoryStatus::new();
-        let ad = AdaptiveBudget { floor_bytes: 90, ceiling_bytes: 400, reserve_bytes: 1000, regrow_margin_bytes: 50, vram_reserve_bytes: 0, hold_radius: 12_000.0 };
+        let ad = AdaptiveBudget {
+            floor_bytes: 90,
+            ceiling_bytes: 400,
+            reserve_bytes: 1000,
+            regrow_margin_bytes: 50,
+            vram_reserve_bytes: 0,
+            hold_radius: 12_000.0,
+        };
         st.set_adaptive_budget(ad, mem.clone());
         assert_eq!(st.budget_bytes(), 90);
         mem.set_ram(2000, 4000);
@@ -1054,7 +1243,11 @@ mod tests {
         assert_eq!(st.stats().unload_requests, 0);
         let loads = st.stats().load_requests;
         settle(&mut st, &mut l, home, 60);
-        assert_eq!(st.stats().load_requests, loads, "turning back loads nothing");
+        assert_eq!(
+            st.stats().load_requests,
+            loads,
+            "turning back loads nothing"
+        );
         settle(&mut st, &mut l, away, 60);
         let held_before = st.ready().count();
         // Free RAM falls 30 under the reserve: three sectors' worth goes, held ones first.
@@ -1063,7 +1256,10 @@ mod tests {
         assert_eq!(st.ready().count(), held_before - 3);
         assert!(st.used_bytes() <= st.budget_bytes());
         for dx in 6..=8 {
-            assert!(st.is_ready(SectorId::new(dx, 5)), "the camera's reach stays loaded");
+            assert!(
+                st.is_ready(SectorId::new(dx, 5)),
+                "the camera's reach stays loaded"
+            );
         }
         // Free RAM back at the reserve, then a little over: inside the margin, nothing grows.
         let budget = st.budget_bytes();

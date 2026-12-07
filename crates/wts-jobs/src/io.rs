@@ -56,7 +56,9 @@ impl IoBuf {
         let layout = std::alloc::Layout::from_size_align(cap, IO_ALIGN).expect("buffer layout");
         // SAFETY: the layout is not zero-sized.
         let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-        let Some(ptr) = NonNull::new(ptr) else { std::alloc::handle_alloc_error(layout) };
+        let Some(ptr) = NonNull::new(ptr) else {
+            std::alloc::handle_alloc_error(layout)
+        };
         IoBuf { ptr, cap, len: 0 }
     }
 
@@ -97,7 +99,8 @@ impl IoBuf {
 
 impl Drop for IoBuf {
     fn drop(&mut self) {
-        let layout = std::alloc::Layout::from_size_align(self.cap, IO_ALIGN).expect("buffer layout");
+        let layout =
+            std::alloc::Layout::from_size_align(self.cap, IO_ALIGN).expect("buffer layout");
         // SAFETY: allocated in `new` with this layout.
         unsafe { std::alloc::dealloc(self.ptr.as_ptr(), layout) };
     }
@@ -130,7 +133,10 @@ impl FileHandle {
 
     #[cfg(windows)]
     fn from_native(native: win::NativeFile) -> Self {
-        FileHandle(Arc::new(FileInner { sync: OnceLock::new(), native: Some(native) }))
+        FileHandle(Arc::new(FileInner {
+            sync: OnceLock::new(),
+            native: Some(native),
+        }))
     }
 
     #[cfg(windows)]
@@ -145,7 +151,12 @@ impl FileHandle {
         self.0.sync.get_or_init(|| {
             #[cfg(windows)]
             {
-                self.0.native.as_ref().expect("file without a handle").reopen_sync().expect("open a blocking handle")
+                self.0
+                    .native
+                    .as_ref()
+                    .expect("file without a handle")
+                    .reopen_sync()
+                    .expect("open a blocking handle")
             }
             #[cfg(not(windows))]
             {
@@ -187,7 +198,11 @@ pub struct ReadDone {
 }
 
 enum Completion {
-    Job { jobs: Jobs, node: JobRef, set: unsafe fn(*mut JobNode, ReadDone) },
+    Job {
+        jobs: Jobs,
+        node: JobRef,
+        set: unsafe fn(*mut JobNode, ReadDone),
+    },
     Handle(Arc<ReadSlot>),
 }
 
@@ -232,13 +247,19 @@ impl ReadRequest {
     }
 
     fn finish(&mut self, result: std::io::Result<usize>) {
-        let (Some(mut buf), Some(done)) = (self.buf.take(), self.done.take()) else { return };
+        let (Some(mut buf), Some(done)) = (self.buf.take(), self.done.take()) else {
+            return;
+        };
         buf.len = *result.as_ref().unwrap_or(&0);
         if let Some(io) = self.queue_depth.take() {
             let left = io.in_flight.fetch_sub(1, Ordering::SeqCst) - 1;
             wts_trace::load::io("complete", left, buf.len);
         }
-        let done_value = ReadDone { result, buf, offset: self.offset };
+        let done_value = ReadDone {
+            result,
+            buf,
+            offset: self.offset,
+        };
         match done {
             Completion::Job { jobs, node, set } => {
                 // SAFETY: the node waits on the hold taken in `read_then`, so
@@ -261,7 +282,9 @@ impl Drop for ReadRequest {
     fn drop(&mut self) {
         // A backend that drops a request still owes its follow-up an answer.
         if self.done.is_some() {
-            self.finish(Err(std::io::Error::other("read request dropped by the backend")));
+            self.finish(Err(std::io::Error::other(
+                "read request dropped by the backend",
+            )));
         }
     }
 }
@@ -291,7 +314,10 @@ impl ReadQueue {
 
     /// The next request if one is waiting (for backends that batch).
     pub fn try_pop(&self) -> Option<ReadRequest> {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -299,7 +325,10 @@ impl ReadQueue {
     }
 
     fn push(&self, r: ReadRequest) {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(r);
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(r);
         self.cv.notify_one();
     }
 }
@@ -421,7 +450,11 @@ pub struct ReadHandle(Arc<ReadSlot>);
 impl ReadHandle {
     /// The result if the read is done. Never blocks.
     pub fn try_take(&self) -> Option<ReadDone> {
-        self.0.value.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.0
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Blocks until the read is done. Not for worker or frame threads.
@@ -465,7 +498,11 @@ pub fn default_backend() -> Arc<dyn ReadBackend> {
     #[cfg(windows)]
     {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let spin = if cores >= 8 { win::DEFAULT_SPIN } else { std::time::Duration::ZERO };
+        let spin = if cores >= 8 {
+            win::DEFAULT_SPIN
+        } else {
+            std::time::Duration::ZERO
+        };
         if let Ok(b) = IocpReads::with_spin(spin) {
             return Arc::new(b);
         }
@@ -480,11 +517,20 @@ impl Io {
         Self::with_backend(jobs, threads, true, default_backend())
     }
 
-    pub fn with_backend(jobs: &Jobs, threads: usize, pin: bool, backend: Arc<dyn ReadBackend>) -> Self {
+    pub fn with_backend(
+        jobs: &Jobs,
+        threads: usize,
+        pin: bool,
+        backend: Arc<dyn ReadBackend>,
+    ) -> Self {
         let n = if threads == 0 { 2 } else { threads };
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let shared = Arc::new(IoShared {
-            queue: ReadQueue { queue: Mutex::new(VecDeque::with_capacity(1024)), cv: Condvar::new(), closed: AtomicBool::new(false) },
+            queue: ReadQueue {
+                queue: Mutex::new(VecDeque::with_capacity(1024)),
+                cv: Condvar::new(),
+                closed: AtomicBool::new(false),
+            },
             in_flight: AtomicUsize::new(0),
             low_latency: backend.low_latency(),
             backend,
@@ -507,7 +553,10 @@ impl Io {
             })
             .collect();
         *shared.threads.lock().unwrap_or_else(|e| e.into_inner()) = handles;
-        Io { jobs: jobs.clone(), shared }
+        Io {
+            jobs: jobs.clone(),
+            shared,
+        }
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -533,20 +582,43 @@ impl Io {
         self.shared.in_flight.load(Ordering::Relaxed)
     }
 
-    fn submit(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, done: Completion, more: bool) {
-        assert!(len <= buf.capacity(), "read of {len} bytes into a {} byte buffer", buf.capacity());
+    fn submit(
+        &self,
+        file: &FileHandle,
+        offset: u64,
+        len: usize,
+        buf: IoBuf,
+        done: Completion,
+        more: bool,
+    ) {
+        assert!(
+            len <= buf.capacity(),
+            "read of {len} bytes into a {} byte buffer",
+            buf.capacity()
+        );
         let depth = self.shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         wts_trace::load::io("submit", depth, len);
         if wts_trace::tracy_client::Client::is_connected() {
             if let Some(c) = wts_trace::tracy_client::Client::running() {
-                c.plot(wts_trace::tracy_client::plot_name!("io reads in flight"), depth as f64);
+                c.plot(
+                    wts_trace::tracy_client::plot_name!("io reads in flight"),
+                    depth as f64,
+                );
             }
         }
         let expected = self.shared.low_latency && matches!(done, Completion::Job { .. });
         if expected {
             self.jobs.shared.io_pending.0.fetch_add(1, Ordering::SeqCst);
         }
-        let req = ReadRequest { file: file.clone(), offset, len, buf: Some(buf), done: Some(done), queue_depth: Some(self.shared.clone()), expected };
+        let req = ReadRequest {
+            file: file.clone(),
+            offset,
+            len,
+            buf: Some(buf),
+            done: Some(done),
+            queue_depth: Some(self.shared.clone()),
+            expected,
+        };
         if self.shared.queue.is_closed() {
             // Dropping the request reports an error to its follow-up.
             return;
@@ -564,31 +636,58 @@ impl Io {
     /// This is the call for a sector load that needs many small ranges of
     /// one pack: the I/O ring backend sends the whole batch to the OS with
     /// one system call.
-    pub fn read_many_then<I, F>(&self, file: &FileHandle, ranges: I, class: Priority, name: &'static str, f: F)
-    where
+    pub fn read_many_then<I, F>(
+        &self,
+        file: &FileHandle,
+        ranges: I,
+        class: Priority,
+        name: &'static str,
+        f: F,
+    ) where
         I: IntoIterator<Item = ReadRange>,
         F: Fn(usize, ReadDone) + Clone + Send + 'static,
     {
         let mut ranges = ranges.into_iter().enumerate().peekable();
         while let Some((index, r)) = ranges.next() {
-            let node = pool::new_node(class as u8, name, FollowUpAt { f: f.clone(), index, done: None }, |node| {
-                // SAFETY: run once by the scheduler, after `set` below.
-                let p = unsafe { pool::take_payload::<FollowUpAt<F>>(node) };
-                (p.f)(p.index, p.done.expect("read result"));
-            });
+            let node = pool::new_node(
+                class as u8,
+                name,
+                FollowUpAt {
+                    f: f.clone(),
+                    index,
+                    done: None,
+                },
+                |node| {
+                    // SAFETY: run once by the scheduler, after `set` below.
+                    let p = unsafe { pool::take_payload::<FollowUpAt<F>>(node) };
+                    (p.f)(p.index, p.done.expect("read result"));
+                },
+            );
             let set: unsafe fn(*mut JobNode, ReadDone) = |node, done| {
                 // SAFETY: called once by `ReadRequest::finish` before the release.
                 unsafe { (*pool::payload::<FollowUpAt<F>>(node)).done = Some(done) };
             };
-            let done = Completion::Job { jobs: self.jobs.clone(), node: JobRef(node), set };
+            let done = Completion::Job {
+                jobs: self.jobs.clone(),
+                node: JobRef(node),
+                set,
+            };
             self.submit(file, r.offset, r.len, r.buf, done, ranges.peek().is_some());
         }
     }
 
     /// Reads `len` bytes at `offset` into `buf`, then runs `f` with the
     /// result as a job named `name` in class `class`.
-    pub fn read_then<F>(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, class: Priority, name: &'static str, f: F)
-    where
+    pub fn read_then<F>(
+        &self,
+        file: &FileHandle,
+        offset: u64,
+        len: usize,
+        buf: IoBuf,
+        class: Priority,
+        name: &'static str,
+        f: F,
+    ) where
         F: FnOnce(ReadDone) + Send + 'static,
     {
         // The job exists now and is queued by the read's completion: its
@@ -602,13 +701,34 @@ impl Io {
             // SAFETY: called once by `ReadRequest::finish` before the release.
             unsafe { (*pool::payload::<FollowUp<F>>(node)).done = Some(done) };
         };
-        self.submit(file, offset, len, buf, Completion::Job { jobs: self.jobs.clone(), node: JobRef(node), set }, false);
+        self.submit(
+            file,
+            offset,
+            len,
+            buf,
+            Completion::Job {
+                jobs: self.jobs.clone(),
+                node: JobRef(node),
+                set,
+            },
+            false,
+        );
     }
 
     /// Reads `len` bytes at `offset` into `buf`; the handle gives the result.
     pub fn read(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf) -> ReadHandle {
-        let slot = Arc::new(ReadSlot { value: Mutex::new(None), cv: Condvar::new() });
-        self.submit(file, offset, len, buf, Completion::Handle(slot.clone()), false);
+        let slot = Arc::new(ReadSlot {
+            value: Mutex::new(None),
+            cv: Condvar::new(),
+        });
+        self.submit(
+            file,
+            offset,
+            len,
+            buf,
+            Completion::Handle(slot.clone()),
+            false,
+        );
         ReadHandle(slot)
     }
 
@@ -616,13 +736,24 @@ impl Io {
     pub fn shutdown(&self) {
         self.shared.queue.closed.store(true, Ordering::SeqCst);
         {
-            let _g = self.shared.queue.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = self
+                .shared
+                .queue
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.shared.queue.cv.notify_all();
         }
         for _ in 0..self.shared.thread_count {
             self.shared.backend.wake();
         }
-        let threads = std::mem::take(&mut *self.shared.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        let threads = std::mem::take(
+            &mut *self
+                .shared
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         for t in threads {
             let _ = t.join();
         }
@@ -636,13 +767,18 @@ mod tests {
 
     fn temp_file(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("wts-jobs-io-{tag}-{}.bin", std::process::id()));
-        File::create(&p).expect("create").write_all(bytes).expect("write");
+        File::create(&p)
+            .expect("create")
+            .write_all(bytes)
+            .expect("write");
         p
     }
 
     #[test]
     fn reads_reach_follow_up_jobs_and_handles() {
-        let data: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let data: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
         let path = temp_file("basic", &data);
         let jobs = Jobs::new(2);
         let io = Io::new(&jobs, 2);
@@ -654,21 +790,35 @@ mod tests {
             let expect = data[offset as usize..offset as usize + 4096].to_vec();
             let (d, bad) = (done.clone(), bad.clone());
             done.add(1);
-            io.read_then(&file, offset, 4096, IoBuf::new(4096), Priority::Streaming, "check read", move |r| {
-                let ok = matches!(r.result, Ok(4096)) && r.buf.as_slice() == expect && Jobs::current_priority() == Priority::Streaming;
-                if !ok {
-                    bad.fetch_add(1, Ordering::SeqCst);
-                }
-                d.decrement();
-            });
+            io.read_then(
+                &file,
+                offset,
+                4096,
+                IoBuf::new(4096),
+                Priority::Streaming,
+                "check read",
+                move |r| {
+                    let ok = matches!(r.result, Ok(4096))
+                        && r.buf.as_slice() == expect
+                        && Jobs::current_priority() == Priority::Streaming;
+                    if !ok {
+                        bad.fetch_add(1, Ordering::SeqCst);
+                    }
+                    d.decrement();
+                },
+            );
         }
         jobs.wait(&done);
         assert_eq!(bad.load(Ordering::SeqCst), 0);
         // A read across the end of the file is short, not an error.
-        let r = io.read(&file, data.len() as u64 - 100, 4096, IoBuf::new(4096)).wait();
+        let r = io
+            .read(&file, data.len() as u64 - 100, 4096, IoBuf::new(4096))
+            .wait();
         assert_eq!(r.result.expect("short read"), 100);
         assert_eq!(r.buf.as_slice(), &data[data.len() - 100..]);
-        let r = io.read(&file, data.len() as u64 + 4096, 4096, IoBuf::new(4096)).wait();
+        let r = io
+            .read(&file, data.len() as u64 + 4096, 4096, IoBuf::new(4096))
+            .wait();
         assert_eq!(r.result.expect("read past the end"), 0);
         assert_eq!(io.in_flight(), 0);
         io.shutdown();
@@ -677,11 +827,15 @@ mod tests {
     }
 
     fn every_backend() -> Vec<Arc<dyn ReadBackend>> {
+        // The vec is only extended on Windows (IOCP, IoRing).
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
         #[cfg(windows)]
         {
             v.push(Arc::new(IocpReads::new().expect("completion port")));
-            v.push(Arc::new(IocpReads::with_spin(std::time::Duration::ZERO).expect("completion port")));
+            v.push(Arc::new(
+                IocpReads::with_spin(std::time::Duration::ZERO).expect("completion port"),
+            ));
             // Not on Windows 10.
             if let Ok(ring) = IoRingReads::new() {
                 v.push(Arc::new(ring));
@@ -692,7 +846,9 @@ mod tests {
 
     #[test]
     fn every_backend_reads_batches_reports_errors_and_cancels() {
-        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+        let data: Vec<u8> = (0..1_000_000u32)
+            .map(|i| (i.wrapping_mul(2246822519) >> 11) as u8)
+            .collect();
         let path = temp_file("backends", &data);
         let jobs = Jobs::new(2);
         for backend in every_backend() {
@@ -702,15 +858,26 @@ mod tests {
             let bad = Arc::new(AtomicUsize::new(0));
             let seen = Arc::new(AtomicUsize::new(0));
             // A batch on a cached, an unbuffered and a caller-opened file.
-            let files = [io.open(&path).expect("open"), io.open_unbuffered(&path).expect("open unbuffered"), FileHandle::from_file(File::open(&path).expect("open"))];
+            let files = [
+                io.open(&path).expect("open"),
+                io.open_unbuffered(&path).expect("open unbuffered"),
+                FileHandle::from_file(File::open(&path).expect("open")),
+            ];
             for file in &files {
                 let expect = Arc::new(data.clone());
                 let (d, bad, seen) = (done.clone(), bad.clone(), seen.clone());
                 done.add(100);
-                let ranges = (0..100usize).map(|i| ReadRange { offset: (i * 8192) as u64, len: 4096, buf: IoBuf::new(4096) });
+                let ranges = (0..100usize).map(|i| ReadRange {
+                    offset: (i * 8192) as u64,
+                    len: 4096,
+                    buf: IoBuf::new(4096),
+                });
                 io.read_many_then(file, ranges, Priority::Background, "batch", move |i, r| {
                     let at = i * 8192;
-                    let ok = matches!(r.result, Ok(4096)) && r.offset == at as u64 && r.buf.as_slice() == &expect[at..at + 4096] && Jobs::current_priority() == Priority::Background;
+                    let ok = matches!(r.result, Ok(4096))
+                        && r.offset == at as u64
+                        && r.buf.as_slice() == &expect[at..at + 4096]
+                        && Jobs::current_priority() == Priority::Background;
                     if !ok {
                         bad.fetch_add(1, Ordering::SeqCst);
                     }
@@ -719,30 +886,52 @@ mod tests {
                 });
             }
             jobs.wait(&done);
-            assert_eq!((seen.load(Ordering::SeqCst), bad.load(Ordering::SeqCst)), (300, 0), "{name}");
+            assert_eq!(
+                (seen.load(Ordering::SeqCst), bad.load(Ordering::SeqCst)),
+                (300, 0),
+                "{name}"
+            );
             // The end of the file: short, then empty, never an error.
-            let r = io.read(&files[0], data.len() as u64 - 100, 4096, IoBuf::new(4096)).wait();
+            let r = io
+                .read(&files[0], data.len() as u64 - 100, 4096, IoBuf::new(4096))
+                .wait();
             assert_eq!(r.result.expect("short read"), 100, "{name}");
             assert_eq!(r.buf.as_slice(), &data[data.len() - 100..], "{name}");
-            let r = io.read(&files[0], data.len() as u64 + 4096, 4096, IoBuf::new(4096)).wait();
+            let r = io
+                .read(&files[0], data.len() as u64 + 4096, 4096, IoBuf::new(4096))
+                .wait();
             assert_eq!(r.result.expect("read past the end"), 0, "{name}");
             // An OS error reaches the caller: Windows refuses an unbuffered
             // read at an offset that is not a multiple of the sector size.
             #[cfg(windows)]
             {
                 let r = io.read(&files[1], 3, 4096, IoBuf::new(4096)).wait();
-                assert_eq!(r.result.expect_err("unaligned unbuffered read").raw_os_error(), Some(87), "{name}");
+                assert_eq!(
+                    r.result
+                        .expect_err("unaligned unbuffered read")
+                        .raw_os_error(),
+                    Some(87),
+                    "{name}"
+                );
             }
             // Cancelled reads still end, each with data or an error.
             let ended = Arc::new(AtomicUsize::new(0));
             for i in 0..64u64 {
                 let (d, ended) = (done.clone(), ended.clone());
                 done.add(1);
-                io.read_then(&files[1], i * 4096, 4096, IoBuf::new(4096), Priority::Streaming, "cancelled", move |r| {
-                    assert!(r.result.is_err() || r.buf.len() == 4096);
-                    ended.fetch_add(1, Ordering::SeqCst);
-                    d.decrement();
-                });
+                io.read_then(
+                    &files[1],
+                    i * 4096,
+                    4096,
+                    IoBuf::new(4096),
+                    Priority::Streaming,
+                    "cancelled",
+                    move |r| {
+                        assert!(r.result.is_err() || r.buf.len() == 4096);
+                        ended.fetch_add(1, Ordering::SeqCst);
+                        d.decrement();
+                    },
+                );
             }
             files[1].cancel_reads();
             jobs.wait(&done);
@@ -773,10 +962,21 @@ mod tests {
         for i in 0..2u64 {
             let token = after.hold();
             let s = sum.clone();
-            io.read_then(&file, i * 4096, 4096, IoBuf::new(4096), Priority::Background, "sum", move |r| {
-                s.fetch_add(r.buf.as_slice().iter().map(|b| *b as usize).sum(), Ordering::SeqCst);
-                token.release();
-            });
+            io.read_then(
+                &file,
+                i * 4096,
+                4096,
+                IoBuf::new(4096),
+                Priority::Background,
+                "sum",
+                move |r| {
+                    s.fetch_add(
+                        r.buf.as_slice().iter().map(|b| *b as usize).sum(),
+                        Ordering::SeqCst,
+                    );
+                    token.release();
+                },
+            );
         }
         after.submit();
         jobs.wait(&done);

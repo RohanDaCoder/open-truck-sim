@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, bsn-port]
+  pull_request:
+    branches: [main, bsn-port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+      - name: Install system libraries (udev, ALSA)
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
+      - name: Install glslc (wts-render shaders)
+        run: bash .github/scripts/install-glslc-linux.sh
+      # Correctness, suspicious and perf lints fail the build. The style and
+      # complexity groups are allowed: the code predates them, and their ~100
+      # open findings are not worth blocking on (2026-12).
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity
+
+  test:
+    name: test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+      - name: Install system libraries (udev, ALSA)
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
+      - name: Install glslc (wts-render shaders)
+        run: bash .github/scripts/install-glslc-linux.sh
+      # A plain build proves every workspace binary links on Linux; the
+      # headless test suite then runs without a GPU, a display or a game
+      # install (game-dependent tests are #[ignore]d in wts-app).
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked

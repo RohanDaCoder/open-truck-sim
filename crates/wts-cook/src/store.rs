@@ -22,7 +22,6 @@
 //! grown to the largest blob. Either way the bytes that come back are a flat
 //! blob for [`crate::blob`]'s views.
 
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
@@ -129,7 +128,9 @@ pub struct ReadGroup {
 /// A read costs a fixed amount however small it is, so one read over a
 /// region of small blobs beats one read per blob (docs/bench-cook.md).
 pub fn read_plan(entries: &[IndexEntry], gap: u64, max_len: usize) -> Vec<ReadGroup> {
-    let mut order: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].status == STATUS_OK).collect();
+    let mut order: Vec<usize> = (0..entries.len())
+        .filter(|&i| entries[i].status == STATUS_OK)
+        .collect();
     order.sort_by_key(|&i| (entries[i].pack, entries[i].offset));
     let mut groups: Vec<ReadGroup> = Vec::new();
     for i in order {
@@ -138,13 +139,21 @@ pub fn read_plan(entries: &[IndexEntry], gap: u64, max_len: usize) -> Vec<ReadGr
         let end = (e.offset + u64::from(e.stored_len)).next_multiple_of(4096);
         if let Some(g) = groups.last_mut() {
             let g_end = g.offset + g.len as u64;
-            if g.pack == e.pack && start <= g_end + gap && (end.max(g_end) - g.offset) as usize <= max_len {
+            if g.pack == e.pack
+                && start <= g_end + gap
+                && (end.max(g_end) - g.offset) as usize <= max_len
+            {
                 g.len = (end.max(g_end) - g.offset) as usize;
                 g.items.push((i, (e.offset - g.offset) as usize));
                 continue;
             }
         }
-        groups.push(ReadGroup { pack: e.pack, offset: start, len: (end - start) as usize, items: vec![(i, (e.offset - start) as usize)] });
+        groups.push(ReadGroup {
+            pack: e.pack,
+            offset: start,
+            len: (end - start) as usize,
+            items: vec![(i, (e.offset - start) as usize)],
+        });
     }
     groups
 }
@@ -193,7 +202,12 @@ fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
 }
 
 /// Writes the index atomically (temporary file, then rename).
-pub fn write_index(cache: &Path, entries: &HashMap<String, IndexEntry>, pack_count: u32, complete: bool) -> Result<()> {
+pub fn write_index(
+    cache: &Path,
+    entries: &HashMap<String, IndexEntry>,
+    pack_count: u32,
+    complete: bool,
+) -> Result<()> {
     wts_trace::span!("write_index");
     let mut list: Vec<(&String, IndexEntry)> = entries.iter().map(|(p, e)| (p, *e)).collect();
     list.sort_by(|a, b| (a.1.path_hash, a.0).cmp(&(b.1.path_hash, b.0)));
@@ -208,7 +222,8 @@ pub fn write_index(cache: &Path, entries: &HashMap<String, IndexEntry>, pack_cou
         version: INDEX_VERSION,
         cache_version: CACHE_VERSION,
         entry_count: list.len() as u32,
-        strings_offset: (std::mem::size_of::<IndexHeader>() + list.len() * std::mem::size_of::<IndexEntry>()) as u64,
+        strings_offset: (std::mem::size_of::<IndexHeader>()
+            + list.len() * std::mem::size_of::<IndexEntry>()) as u64,
         strings_len: strings.len() as u64,
         pack_count,
         complete: u32::from(complete),
@@ -236,7 +251,11 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new() -> Result<Self> {
-        Ok(Decoder { ctx: zstd::bulk::Decompressor::new()?, buf: Vec::new(), tmp: Vec::new() })
+        Ok(Decoder {
+            ctx: zstd::bulk::Decompressor::new()?,
+            buf: Vec::new(),
+            tmp: Vec::new(),
+        })
     }
 
     /// Decodes stored bytes of `codec` ([`CODEC_ZSTD`] or [`CODEC_MESH`]) into
@@ -260,15 +279,22 @@ impl Decoder {
                 if self.tmp.len() < stream_len {
                     self.tmp.resize(stream_len, 0);
                 }
-                let n = self.ctx.decompress_to_buffer(&src[4..], &mut self.tmp[..stream_len])?;
-                ensure!(n == stream_len, "decoded {n} stream bytes, entry says {stream_len}");
+                let n = self
+                    .ctx
+                    .decompress_to_buffer(&src[4..], &mut self.tmp[..stream_len])?;
+                ensure!(
+                    n == stream_len,
+                    "decoded {n} stream bytes, entry says {stream_len}"
+                );
                 crate::codec::mesh_unpack(&self.tmp[..stream_len], out)?;
             }
             CODEC_TEX => {
                 if self.tmp.len() < raw_len {
                     self.tmp.resize(raw_len, 0);
                 }
-                let n = self.ctx.decompress_to_buffer(src, &mut self.tmp[..raw_len])?;
+                let n = self
+                    .ctx
+                    .decompress_to_buffer(src, &mut self.tmp[..raw_len])?;
                 ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
                 crate::codec::tex_unshuffle(&self.tmp[..raw_len], out)?;
             }
@@ -316,26 +342,58 @@ impl Store {
         let size = std::mem::size_of::<IndexHeader>();
         ensure!(map.len() >= size, "{}: too short", index.display());
         let head: IndexHeader = bytemuck::pod_read_unaligned(&map[..size]);
-        ensure!(head.magic == INDEX_MAGIC && head.version == INDEX_VERSION, "{}: not a cache index", index.display());
-        let same = if strict { head.cache_version == CACHE_VERSION } else { head.cache_version % 1000 == crate::blob::BLOB_VERSION && head.cache_version <= CACHE_VERSION };
-        ensure!(same, "{}: cooked by cooker version {} (this is {CACHE_VERSION})", index.display(), head.cache_version);
-        let end = head.strings_offset.checked_add(head.strings_len).filter(|&e| e <= map.len() as u64);
-        ensure!(end.is_some() && size + head.entry_count as usize * std::mem::size_of::<IndexEntry>() <= head.strings_offset as usize, "{}: cut short", index.display());
+        ensure!(
+            head.magic == INDEX_MAGIC && head.version == INDEX_VERSION,
+            "{}: not a cache index",
+            index.display()
+        );
+        let same = if strict {
+            head.cache_version == CACHE_VERSION
+        } else {
+            head.cache_version % 1000 == crate::blob::BLOB_VERSION
+                && head.cache_version <= CACHE_VERSION
+        };
+        ensure!(
+            same,
+            "{}: cooked by cooker version {} (this is {CACHE_VERSION})",
+            index.display(),
+            head.cache_version
+        );
+        let end = head
+            .strings_offset
+            .checked_add(head.strings_len)
+            .filter(|&e| e <= map.len() as u64);
+        ensure!(
+            end.is_some()
+                && size + head.entry_count as usize * std::mem::size_of::<IndexEntry>()
+                    <= head.strings_offset as usize,
+            "{}: cut short",
+            index.display()
+        );
         let mut packs = Vec::new();
         for i in 0..head.pack_count {
             let p = pack_path(cache, i as u16);
             packs.push(match File::open(&p) {
                 // SAFETY: as above; packs are append-only.
-                Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => Some(unsafe { Mmap::map(&f)? }),
+                Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => {
+                    Some(unsafe { Mmap::map(&f)? })
+                }
                 _ => None,
             });
         }
         let small = match File::open(pack_path(cache, SMALL_PACK)) {
             // SAFETY: as above.
-            Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => Some(unsafe { Mmap::map(&f)? }),
+            Ok(f) if f.metadata().map(|m| m.len()).unwrap_or(0) > 0 => {
+                Some(unsafe { Mmap::map(&f)? })
+            }
             _ => None,
         };
-        Ok(Store { index: map, packs, small, cache: cache.to_path_buf() })
+        Ok(Store {
+            index: map,
+            packs,
+            small,
+            cache: cache.to_path_buf(),
+        })
     }
 
     pub fn header(&self) -> IndexHeader {
@@ -351,7 +409,10 @@ impl Store {
 
     pub fn path(&self, e: &IndexEntry) -> &str {
         let at = self.header().strings_offset as usize + e.path_offset as usize;
-        self.index.get(at..at + usize::from(e.path_len)).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
+        self.index
+            .get(at..at + usize::from(e.path_len))
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("")
     }
 
     /// The entry of a source path (any case, with or without the leading slash).
@@ -360,14 +421,18 @@ impl Store {
         let hash = path_hash(&path);
         let all = self.entries();
         let first = all.partition_point(|e| e.path_hash < hash);
-        all[first..].iter().take_while(|e| e.path_hash == hash).find(|e| self.path(e) == path)
+        all[first..]
+            .iter()
+            .take_while(|e| e.path_hash == hash)
+            .find(|e| self.path(e) == path)
     }
 
     /// The entry of a path by its hash alone (what blobs store for the paths
     /// they refer to).
     pub fn find_hash(&self, hash: u64) -> Option<&IndexEntry> {
         let all = self.entries();
-        all.get(all.partition_point(|e| e.path_hash < hash)).filter(|e| e.path_hash == hash)
+        all.get(all.partition_point(|e| e.path_hash < hash))
+            .filter(|e| e.path_hash == hash)
     }
 
     /// The stored bytes of an entry, straight from the pack mapping: the flat
@@ -376,15 +441,32 @@ impl Store {
         if e.status != STATUS_OK {
             return None;
         }
-        let pack = if e.pack == SMALL_PACK { self.small.as_ref()? } else { self.packs.get(usize::from(e.pack))?.as_ref()? };
+        let pack = if e.pack == SMALL_PACK {
+            self.small.as_ref()?
+        } else {
+            self.packs.get(usize::from(e.pack))?.as_ref()?
+        };
         pack.get(e.offset as usize..e.offset as usize + e.stored_len as usize)
     }
 
     /// The flat blob of an entry: the pack mapping itself when it is stored
     /// raw, else decoded into `dec`.
     pub fn blob<'a>(&'a self, e: &IndexEntry, dec: &'a mut Decoder) -> Result<&'a [u8]> {
-        let stored = self.stored(e).with_context(|| format!("{}: no stored bytes", self.path(e)))?;
-        wts_trace::load::mapped(if e.kind == KIND_TEXTURE { "store texture" } else { "store mesh" }, u64::from(e.pack), e.offset, stored, u64::from(e.raw_len), e.path_hash);
+        let stored = self
+            .stored(e)
+            .with_context(|| format!("{}: no stored bytes", self.path(e)))?;
+        wts_trace::load::mapped(
+            if e.kind == KIND_TEXTURE {
+                "store texture"
+            } else {
+                "store mesh"
+            },
+            u64::from(e.pack),
+            e.offset,
+            stored,
+            u64::from(e.raw_len),
+            e.path_hash,
+        );
         match e.codec {
             CODEC_RAW => Ok(stored),
             c => dec.decode(c, stored, e.raw_len as usize),
@@ -398,15 +480,22 @@ impl Store {
     /// call; [`Store::decode`] turns them into the flat blob. Entries that
     /// did not cook are left out. Returns the number of reads made. Blocks
     /// on the reads: for jobs, never the main thread.
-    pub fn read_many(&self, entries: &[IndexEntry], reader: &mut Reader, mut each: impl FnMut(usize, &[u8])) -> Result<usize> {
+    pub fn read_many(
+        &self,
+        entries: &[IndexEntry],
+        reader: &mut Reader,
+        mut each: impl FnMut(usize, &[u8]),
+    ) -> Result<usize> {
         let groups = read_plan(entries, READ_GAP, READ_MAX);
         for g in &groups {
             let kind = entries[g.items[0].0].kind;
-            let mut load = wts_trace::load::scope("pack read").values(u64::from(g.pack), g.offset, g.len as u64).text(|| match kind {
-                KIND_TEXTURE => "texture".into(),
-                KIND_MATERIAL => "material".into(),
-                _ => "model".into(),
-            });
+            let mut load = wts_trace::load::scope("pack read")
+                .values(u64::from(g.pack), g.offset, g.len as u64)
+                .text(|| match kind {
+                    KIND_TEXTURE => "texture".into(),
+                    KIND_MATERIAL => "material".into(),
+                    _ => "model".into(),
+                });
             load.set(3, g.items.len() as u64);
             let file = reader.file(pack_path(&self.cache, g.pack))?;
             let words = g.len.div_ceil(16);
@@ -417,24 +506,41 @@ impl Store {
             // The last read of a pack may reach past its end: it is rounded up to 4 KiB.
             let mut got = 0;
             while got < g.len {
-                match read_at(&reader.files[file].1, &mut buf[got..], g.offset + got as u64) {
+                match read_at(
+                    &reader.files[file].1,
+                    &mut buf[got..],
+                    g.offset + got as u64,
+                ) {
                     Ok(0) => break,
                     Ok(n) => got += n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) => return Err(e).with_context(|| reader.files[file].0.display().to_string()),
+                    Err(e) => {
+                        return Err(e).with_context(|| reader.files[file].0.display().to_string());
+                    }
                 }
             }
             drop(load);
             for &(i, at) in &g.items {
                 let e = &entries[i];
-                let stored = buf.get(at..at + e.stored_len as usize).filter(|_| at + e.stored_len as usize <= got);
-                let stored = stored.with_context(|| format!("{}: pack {} ends before its blob", self.path(e), g.pack))?;
+                let stored = buf
+                    .get(at..at + e.stored_len as usize)
+                    .filter(|_| at + e.stored_len as usize <= got);
+                let stored = stored.with_context(|| {
+                    format!("{}: pack {} ends before its blob", self.path(e), g.pack)
+                })?;
                 let name = match e.kind {
                     KIND_TEXTURE => "store texture",
                     KIND_MATERIAL => "store material",
                     _ => "store mesh",
                 };
-                wts_trace::load::mapped(name, u64::from(e.pack), e.offset, stored, u64::from(e.raw_len), e.path_hash);
+                wts_trace::load::mapped(
+                    name,
+                    u64::from(e.pack),
+                    e.offset,
+                    stored,
+                    u64::from(e.raw_len),
+                    e.path_hash,
+                );
                 each(i, stored);
             }
         }
@@ -447,7 +553,12 @@ impl Store {
 
     /// The flat blob of an entry from its stored bytes ([`Store::read_many`]):
     /// the bytes themselves when it is stored raw, else decoded into `dec`.
-    pub fn decode<'a>(&self, e: &IndexEntry, stored: &'a [u8], dec: &'a mut Decoder) -> Result<&'a [u8]> {
+    pub fn decode<'a>(
+        &self,
+        e: &IndexEntry,
+        stored: &'a [u8],
+        dec: &'a mut Decoder,
+    ) -> Result<&'a [u8]> {
         match e.codec {
             CODEC_RAW => Ok(stored),
             c => dec.decode(c, stored, e.raw_len as usize),
@@ -487,13 +598,24 @@ impl PackWriter {
     /// Continues after `used`: the highest (pack, end offset) the index knows.
     /// Anything a killed run left past that point is overwritten.
     pub fn open(cache: &Path, used: Option<(u16, u64)>) -> Result<Self> {
-        std::fs::create_dir_all(cache.join("packs")).with_context(|| cache.display().to_string())?;
+        std::fs::create_dir_all(cache.join("packs"))
+            .with_context(|| cache.display().to_string())?;
         let (pack, end) = used.unwrap_or((0, 0));
         let path = pack_path(cache, pack);
-        let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).with_context(|| path.display().to_string())?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| path.display().to_string())?;
         let offset = end.next_multiple_of(16);
         file.set_len(offset)?;
-        let mut w = PackWriter { cache: cache.to_path_buf(), pack, file: std::io::BufWriter::with_capacity(1 << 20, file), offset };
+        let mut w = PackWriter {
+            cache: cache.to_path_buf(),
+            pack,
+            file: std::io::BufWriter::with_capacity(1 << 20, file),
+            offset,
+        };
         std::io::Seek::seek(&mut w.file, std::io::SeekFrom::Start(offset))?;
         Ok(w)
     }
@@ -509,12 +631,17 @@ impl PackWriter {
 
     /// Writes one blob; returns (pack, offset).
     pub fn append(&mut self, bytes: &[u8]) -> Result<(u16, u64)> {
-        if self.pack != SMALL_PACK && self.offset > 0 && self.offset + bytes.len() as u64 > PACK_ROLL {
-
+        if self.pack != SMALL_PACK
+            && self.offset > 0
+            && self.offset + bytes.len() as u64 > PACK_ROLL
+        {
             self.file.flush()?;
             self.pack += 1;
             let path = pack_path(&self.cache, self.pack);
-            self.file = std::io::BufWriter::with_capacity(1 << 20, File::create(&path).with_context(|| path.display().to_string())?);
+            self.file = std::io::BufWriter::with_capacity(
+                1 << 20,
+                File::create(&path).with_context(|| path.display().to_string())?,
+            );
             self.offset = 0;
         }
         let at = (self.pack, self.offset);
@@ -549,22 +676,51 @@ mod tests {
     fn pack_index_round_trip() {
         let dir = std::env::temp_dir().join(format!("wts-cook-store-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let p: Vec<[f32; 3]> = (0..9).map(|i| [(i % 3) as f32, 0.0, (i / 3) as f32]).collect();
+        let p: Vec<[f32; 3]> = (0..9)
+            .map(|i| [(i % 3) as f32, 0.0, (i / 3) as f32])
+            .collect();
         let n = vec![[0.0, 1.0, 0.0]; 9];
         let uv = vec![[0.0; 2]; 9];
-        let idx = [0u32, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8];
-        let mesh = cook_mesh(&[MeshInput { material: 0, part: 0, positions: &p, normals: &n, uvs: &uv, indices: &idx }]);
-        let meta = ModelMeta { looks: vec![1], variants: vec![2], part_names: vec![3], visible: vec![vec![true]], materials: vec![vec!["/a/b.mat".into()]] };
+        let idx = [
+            0u32, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8,
+        ];
+        let mesh = cook_mesh(&[MeshInput {
+            material: 0,
+            part: 0,
+            positions: &p,
+            normals: &n,
+            uvs: &uv,
+            indices: &idx,
+        }]);
+        let meta = ModelMeta {
+            looks: vec![1],
+            variants: vec![2],
+            part_names: vec![3],
+            visible: vec![vec![true]],
+            materials: vec![vec!["/a/b.mat".into()]],
+        };
         let blob = mesh_blob(&mesh, &meta);
         let packed = zstd::bulk::compress(&blob, 3).unwrap();
 
         let mut w = PackWriter::open(&dir, None).unwrap();
         let mut entries = HashMap::new();
-        for (path, codec, bytes) in [("/m/zstd.pmd", CODEC_ZSTD, &packed), ("/m/raw.pmd", CODEC_RAW, &blob)] {
+        for (path, codec, bytes) in [
+            ("/m/zstd.pmd", CODEC_ZSTD, &packed),
+            ("/m/raw.pmd", CODEC_RAW, &blob),
+        ] {
             let (pack, offset) = w.append(bytes).unwrap();
             entries.insert(
                 path.to_string(),
-                IndexEntry { path_hash: path_hash(path), offset, pack, stored_len: bytes.len() as u32, raw_len: blob.len() as u32, kind: KIND_MESH, codec, ..Default::default() },
+                IndexEntry {
+                    path_hash: path_hash(path),
+                    offset,
+                    pack,
+                    stored_len: bytes.len() as u32,
+                    raw_len: blob.len() as u32,
+                    kind: KIND_MESH,
+                    codec,
+                    ..Default::default()
+                },
             );
         }
         w.flush().unwrap();
@@ -582,7 +738,10 @@ mod tests {
             assert_eq!(view.indices(), &mesh.indices[..]);
             assert_eq!(view.material(0, 0).1, "/a/b.mat");
             assert_eq!(store.find_hash(view.material(0, 0).0), None);
-            assert!(store.texture("/m/raw.pmd", &mut dec).is_none(), "kind is checked");
+            assert!(
+                store.texture("/m/raw.pmd", &mut dec).is_none(),
+                "kind is checked"
+            );
             assert!(store.mesh("/m/none.pmd", &mut dec).is_none());
         }
         std::fs::remove_dir_all(&dir).unwrap();

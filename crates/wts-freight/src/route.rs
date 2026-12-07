@@ -32,7 +32,10 @@ impl Line {
     /// A copy that runs on to `p` (when `p` is not already at its end): the
     /// part from the last lane to the unloading place, for the maps.
     pub fn with_end(&self, p: [f32; 2]) -> Line {
-        let mut out = Line { pts: self.pts.clone(), along: self.along.clone() };
+        let mut out = Line {
+            pts: self.pts.clone(),
+            along: self.along.clone(),
+        };
         if let Some(&last) = out.pts.last() {
             let step = f64::from((p[0] - last[0]).hypot(p[1] - last[1]));
             if step > 0.5 {
@@ -69,12 +72,18 @@ impl Line {
                 continue;
             }
             let r = ROUND_REACH_M.min(0.45 * lu).min(0.45 * lv);
-            let (s, e) = ([p[0] - ux / lu * r, p[1] - uz / lu * r], [p[0] + vx / lv * r, p[1] + vz / lv * r]);
+            let (s, e) = (
+                [p[0] - ux / lu * r, p[1] - uz / lu * r],
+                [p[0] + vx / lv * r, p[1] + vz / lv * r],
+            );
             pts.push(s);
             for k in 1..6 {
                 let t = k as f32 / 6.0;
                 let (w0, w1, w2) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
-                pts.push([w0 * s[0] + w1 * p[0] + w2 * e[0], w0 * s[1] + w1 * p[1] + w2 * e[1]]);
+                pts.push([
+                    w0 * s[0] + w1 * p[0] + w2 * e[0],
+                    w0 * s[1] + w1 * p[1] + w2 * e[1],
+                ]);
             }
             pts.push(e);
         }
@@ -100,7 +109,10 @@ impl Line {
         let (a, b) = (self.pts[i - 1], self.pts[i]);
         let span = (self.along[i] - self.along[i - 1]).max(1e-6);
         let t = ((m - self.along[i - 1]) / span).clamp(0.0, 1.0);
-        Some([f64::from(a[0]) + f64::from(b[0] - a[0]) * t, f64::from(a[1]) + f64::from(b[1] - a[1]) * t])
+        Some([
+            f64::from(a[0]) + f64::from(b[0] - a[0]) * t,
+            f64::from(a[1]) + f64::from(b[1] - a[1]) * t,
+        ])
     }
 }
 
@@ -118,7 +130,10 @@ pub struct Route {
 }
 
 fn continues(graph: &Graph, a: u32, b: u32) -> bool {
-    graph.successors(a).iter().any(|&v| link::edge(v) == b && link::kind(v) == link::CONTINUE)
+    graph
+        .successors(a)
+        .iter()
+        .any(|&v| link::edge(v) == b && link::kind(v) == link::CONTINUE)
 }
 
 /// The line of a lane path between two lane positions. A lane left by a lane
@@ -134,7 +149,18 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
             continue;
         }
         let n = graph.edges[e as usize].point_count as usize;
-        let (lo, hi) = (if k == 0 { f64::from(from.s) } else { f64::NEG_INFINITY }, if k == last { f64::from(to.s) } else { f64::INFINITY });
+        let (lo, hi) = (
+            if k == 0 {
+                f64::from(from.s)
+            } else {
+                f64::NEG_INFINITY
+            },
+            if k == last {
+                f64::from(to.s)
+            } else {
+                f64::INFINITY
+            },
+        );
         let mut s = 0.0f64;
         let mut prev: Option<[f64; 3]> = None;
         if k == 0 {
@@ -177,7 +203,8 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
         let (a, b) = (raw[anchor], raw[end]);
         let step = f64::from((b[0] - a[0]).hypot(b[1] - a[1]));
         if step > 0.0 {
-            out.along.push(out.along.last().copied().unwrap_or(0.0) + step);
+            out.along
+                .push(out.along.last().copied().unwrap_or(0.0) + step);
             out.pts.push(b);
         }
         anchor = end;
@@ -192,12 +219,30 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
     let mut path = Vec::new();
     let info = graph.route(from, to, scratch, &mut path)?;
     let line = line(graph, &path, &from, &to);
-    Some(Route { path, line, length: info.length, from, to, expanded: info.expanded, search_ms: t.elapsed().as_secs_f64() * 1e3 })
+    Some(Route {
+        path,
+        line,
+        length: info.length,
+        from,
+        to,
+        expanded: info.expanded,
+        search_ms: t.elapsed().as_secs_f64() * 1e3,
+    })
 }
 
 /// The route from the lane of the drivable network nearest to `position`.
-pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
-    search(graph, graph.nearest_with(position, 1.0, eflag::MAIN)?, to, scratch)
+pub fn search_from(
+    graph: &Graph,
+    position: [f64; 3],
+    to: Hit,
+    scratch: &mut RouteScratch,
+) -> Option<Route> {
+    search(
+        graph,
+        graph.nearest_with(position, 1.0, eflag::MAIN)?,
+        to,
+        scratch,
+    )
 }
 
 /// Where the truck is on a [`Line`].
@@ -224,7 +269,12 @@ impl Tracker {
             let mut best = (f64::MAX, 0usize, 0.0f64);
             for i in range {
                 let (a, b) = (line.pts[i], line.pts[i + 1]);
-                let (ax, az, dx, dz) = (f64::from(a[0]), f64::from(a[1]), f64::from(b[0] - a[0]), f64::from(b[1] - a[1]));
+                let (ax, az, dx, dz) = (
+                    f64::from(a[0]),
+                    f64::from(a[1]),
+                    f64::from(b[0] - a[0]),
+                    f64::from(b[1] - a[1]),
+                );
                 let len2 = (dx * dx + dz * dz).max(1e-9);
                 let t = (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0);
                 let d = (ax + dx * t - x).hypot(az + dz * t - z);
@@ -255,7 +305,10 @@ mod tests {
 
     fn bent() -> Line {
         // 100 m east, then 50 m south.
-        Line { pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]], along: vec![0.0, 100.0, 150.0] }
+        Line {
+            pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]],
+            along: vec![0.0, 100.0, 150.0],
+        }
     }
 
     #[test]
@@ -280,12 +333,23 @@ mod tests {
         assert_eq!(line.pts.last(), Some(&[100.0, 50.0]));
         assert!(line.pts.len() > 3 && line.along.len() == line.pts.len());
         // No point is left on the old corner, and the curve stays inside it.
-        let near = line.pts.iter().map(|p| (p[0] - 100.0).hypot(p[1])).fold(f32::MAX, f32::min);
+        let near = line
+            .pts
+            .iter()
+            .map(|p| (p[0] - 100.0).hypot(p[1]))
+            .fold(f32::MAX, f32::min);
         assert!(near > 2.0 && near < 5.0, "{near}");
         // Rounding cuts the corner, so the line is shorter than the 150 m of the square corner, but only a little.
-        assert!(line.length() < 150.0 && line.length() > 144.0, "{}", line.length());
+        assert!(
+            line.length() < 150.0 && line.length() > 144.0,
+            "{}",
+            line.length()
+        );
         // A gentle bend is left alone.
-        let mut gentle = Line { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]], along: vec![0.0, 50.0, 100.1] };
+        let mut gentle = Line {
+            pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]],
+            along: vec![0.0, 50.0, 100.1],
+        };
         gentle.round_corners();
         assert_eq!(gentle.pts.len(), 3);
     }

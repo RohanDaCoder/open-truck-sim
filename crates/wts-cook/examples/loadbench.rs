@@ -27,7 +27,10 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use wts_cook::blob::{MaterialView, MeshView, TextureView};
 use wts_cook::codec;
-use wts_cook::store::{self, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, Decoder, IndexEntry, ReadGroup, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, STATUS_OK, Store};
+use wts_cook::store::{
+    self, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, Decoder, IndexEntry, KIND_MATERIAL, KIND_MESH,
+    KIND_TEXTURE, ReadGroup, STATUS_OK, Store,
+};
 use wts_formats::texture::Format;
 use wts_formats::vfs::Vfs;
 use wts_jobs::io::{FileHandle, Io, IoBuf, ReadDone, ReadRange};
@@ -43,7 +46,12 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 
 fn unique(store: &Store, kind: u8) -> Vec<IndexEntry> {
     let mut seen = HashSet::new();
-    store.entries().iter().filter(|e| e.kind == kind && e.status == STATUS_OK && seen.insert(e.key)).copied().collect()
+    store
+        .entries()
+        .iter()
+        .filter(|e| e.kind == kind && e.status == STATUS_OK && seen.insert(e.key))
+        .copied()
+        .collect()
 }
 
 fn sample(store: &Store, kind: u8, n: usize) -> Vec<IndexEntry> {
@@ -61,7 +69,19 @@ fn format_name(c: u8) -> String {
 }
 
 fn dir_size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| if e.path().is_dir() { dir_size(&e.path()) } else { e.metadata().map_or(0, |m| m.len()) }).sum()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        dir_size(&e.path())
+                    } else {
+                        e.metadata().map_or(0, |m| m.len())
+                    }
+                })
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------- classes
@@ -79,16 +99,30 @@ fn classes(cache: &Path) -> Result<()> {
         let class = match e.kind {
             KIND_MESH => "meshes".to_string(),
             KIND_MATERIAL => "materials".to_string(),
-            _ => format!("textures {} {} -> {}", format_name(e.aux[0] & 15), if e.aux[0] & 16 != 0 { "sRGB" } else { "linear" }, format_name(e.aux[1])),
+            _ => format!(
+                "textures {} {} -> {}",
+                format_name(e.aux[0] & 15),
+                if e.aux[0] & 16 != 0 { "sRGB" } else { "linear" },
+                format_name(e.aux[1])
+            ),
         };
         let r = rows.entry(class).or_default();
         r.0 += 1;
         r.1 += u64::from(e.raw_len);
         r.2 += u64::from(e.stored_len);
-        if e.kind == KIND_TEXTURE && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc) {
+        if e.kind == KIND_TEXTURE
+            && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc)
+        {
             if let Some(v) = store.blob(e, &mut dec).ok().and_then(TextureView::new) {
                 let full = 32 - v.header.width.max(v.header.height).leading_zeros();
-                plain.push(format!("  {:>5} x {:<5} mips {:>2} of {:>2}  {}", v.header.width, v.header.height, v.header.mip_count, full, store.path(e)));
+                plain.push(format!(
+                    "  {:>5} x {:<5} mips {:>2} of {:>2}  {}",
+                    v.header.width,
+                    v.header.height,
+                    v.header.mip_count,
+                    full,
+                    store.path(e)
+                ));
             }
         }
     }
@@ -96,15 +130,31 @@ fn classes(cache: &Path) -> Result<()> {
     println!("|---|---|---|---|---|");
     let (mut n, mut raw, mut stored) = (0, 0u64, 0u64);
     for (class, (c, r, s)) in &rows {
-        println!("| {class} | {c} | {:.3} | {:.3} | {:.2} |", *r as f64 / MIB / 1024.0, *s as f64 / MIB / 1024.0, *r as f64 / *s as f64);
+        println!(
+            "| {class} | {c} | {:.3} | {:.3} | {:.2} |",
+            *r as f64 / MIB / 1024.0,
+            *s as f64 / MIB / 1024.0,
+            *r as f64 / *s as f64
+        );
         n += c;
         raw += r;
         stored += s;
     }
     let disk = dir_size(cache);
-    println!("| other (index, report, pack padding) | | | {:.3} | |", (disk - stored) as f64 / MIB / 1024.0);
-    println!("| total | {n} | {:.3} | {:.3} | {:.2} |", raw as f64 / MIB / 1024.0, disk as f64 / MIB / 1024.0, raw as f64 / disk as f64);
-    println!("\ntextures cooked from an uncompressed source ({}):", plain.len());
+    println!(
+        "| other (index, report, pack padding) | | | {:.3} | |",
+        (disk - stored) as f64 / MIB / 1024.0
+    );
+    println!(
+        "| total | {n} | {:.3} | {:.3} | {:.2} |",
+        raw as f64 / MIB / 1024.0,
+        disk as f64 / MIB / 1024.0,
+        raw as f64 / disk as f64
+    );
+    println!(
+        "\ntextures cooked from an uncompressed source ({}):",
+        plain.len()
+    );
     for p in &plain {
         println!("{p}");
     }
@@ -127,9 +177,21 @@ struct Plan {
 
 /// `gap` None: one 4 KiB-aligned read per blob. Some: [`store::read_plan`].
 fn plan(entries: &[IndexEntry], gap: Option<u64>) -> Arc<Plan> {
-    let groups = store::read_plan(entries, gap.unwrap_or(0), if gap.is_some() { GROUP_MAX } else { 0 });
-    let flat = groups.iter().enumerate().flat_map(|(g, grp)| grp.items.iter().map(move |&(e, at)| (g, at, e))).collect();
-    Arc::new(Plan { entries: entries.to_vec(), groups, flat })
+    let groups = store::read_plan(
+        entries,
+        gap.unwrap_or(0),
+        if gap.is_some() { GROUP_MAX } else { 0 },
+    );
+    let flat = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(g, grp)| grp.items.iter().map(move |&(e, at)| (g, at, e)))
+        .collect();
+    Arc::new(Plan {
+        entries: entries.to_vec(),
+        groups,
+        flat,
+    })
 }
 
 /// Longest grouped read.
@@ -144,7 +206,9 @@ fn decode(e: &IndexEntry, buf: &[u8], at: usize) -> usize {
     }
     DEC.with(|d| {
         let mut d = d.borrow_mut();
-        let out = d.decode(e.codec, stored, e.raw_len as usize).expect("decode");
+        let out = d
+            .decode(e.codec, stored, e.raw_len as usize)
+            .expect("decode");
         black_box(out.as_ptr());
         out.len()
     })
@@ -180,30 +244,45 @@ impl Bench {
         for (i, g) in plan.groups.iter().enumerate() {
             let p = by_pack.entry(g.pack).or_default();
             p.0.push(i);
-            p.1.push(ReadRange { offset: g.offset, len: g.len, buf: IoBuf::new(g.len) });
+            p.1.push(ReadRange {
+                offset: g.offset,
+                len: g.len,
+                buf: IoBuf::new(g.len),
+            });
         }
         let start = Instant::now();
         for (pack, (ids, ranges)) in by_pack {
             let (tx, plan, ids) = (tx.clone(), plan.clone(), Arc::new(ids));
-            self.io.read_many_then(&self.files[&pack], ranges, Priority::Streaming, "bench read", move |i, done: ReadDone| {
-                let g = &plan.groups[ids[i]];
-                let n = done.result.expect("read");
-                for &(e, at) in &g.items {
-                    let e = &plan.entries[e];
-                    assert!(n >= at + e.stored_len as usize, "short read");
-                    if and_decode {
-                        decode(e, done.buf.as_slice(), at);
+            self.io.read_many_then(
+                &self.files[&pack],
+                ranges,
+                Priority::Streaming,
+                "bench read",
+                move |i, done: ReadDone| {
+                    let g = &plan.groups[ids[i]];
+                    let n = done.result.expect("read");
+                    for &(e, at) in &g.items {
+                        let e = &plan.entries[e];
+                        assert!(n >= at + e.stored_len as usize, "short read");
+                        if and_decode {
+                            decode(e, done.buf.as_slice(), at);
+                        }
                     }
-                }
-                let _ = tx.send((ids[i], done.buf));
-            });
+                    let _ = tx.send((ids[i], done.buf));
+                },
+            );
         }
         drop(tx);
         let mut bufs: Vec<Option<IoBuf>> = (0..plan.groups.len()).map(|_| None).collect();
         for (i, b) in rx {
             bufs[i] = Some(b);
         }
-        (start.elapsed(), bufs.into_iter().map(|b| b.expect("every read came back")).collect())
+        (
+            start.elapsed(),
+            bufs.into_iter()
+                .map(|b| b.expect("every read came back"))
+                .collect(),
+        )
     }
 
     /// Decodes buffers already in memory on the job threads; wall time.
@@ -212,11 +291,12 @@ impl Bench {
         let start = Instant::now();
         for i in 0..plan.flat.len() {
             let (tx, plan, bufs) = (tx.clone(), plan.clone(), bufs.clone());
-            self.jobs.spawn_at(Priority::Streaming, "bench decode", move || {
-                let (g, at, e) = plan.flat[i];
-                decode(&plan.entries[e], bufs[g].as_slice(), at);
-                let _ = tx.send(());
-            });
+            self.jobs
+                .spawn_at(Priority::Streaming, "bench decode", move || {
+                    let (g, at, e) = plan.flat[i];
+                    decode(&plan.entries[e], bufs[g].as_slice(), at);
+                    let _ = tx.send(());
+                });
         }
         drop(tx);
         rx.iter().count();
@@ -237,7 +317,8 @@ impl Bench {
             v.sort();
             v
         };
-        let (mut pipes, mut reads, mut decs, mut ones) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut pipes, mut reads, mut decs, mut ones) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for _ in 0..REPEATS {
             pipes.push(self.read(&plan, true).0);
             let (read, bufs) = self.read(&plan, false);
@@ -251,7 +332,12 @@ impl Bench {
             ones.push(one.elapsed());
         }
         let pipes = sorted(pipes);
-        let (pipe, read, dec, one) = (pipes[REPEATS / 2], sorted(reads)[REPEATS / 2], sorted(decs)[REPEATS / 2], sorted(ones)[REPEATS / 2]);
+        let (pipe, read, dec, one) = (
+            pipes[REPEATS / 2],
+            sorted(reads)[REPEATS / 2],
+            sorted(decs)[REPEATS / 2],
+            sorted(ones)[REPEATS / 2],
+        );
         let (s, r) = (stored as f64 / MIB, ready as f64 / MIB);
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         println!(
@@ -280,7 +366,11 @@ const GAP: u64 = 256 << 10;
 fn read(cache: &Path, n: usize) -> Result<()> {
     let store = Store::open_layout(&store::index_path(cache))?;
     let b = Bench::new(cache, &store)?;
-    println!("read backend: {}, {} job threads", b.io.backend_name(), std::thread::available_parallelism().map_or(0, |n| n.get()) - 1);
+    println!(
+        "read backend: {}, {} job threads",
+        b.io.backend_name(),
+        std::thread::available_parallelism().map_or(0, |n| n.get()) - 1
+    );
     println!("{READ_HEAD}");
     for gap in [None, Some(GAP)] {
         b.row("textures", &sample(&store, KIND_TEXTURE, n), gap);
@@ -332,7 +422,15 @@ impl Codec {
             Codec::Lz4 => "LZ4".into(),
             Codec::Gdeflate(l) => format!("GDeflate {l} (CPU, 64 KiB tiles)"),
             Codec::MeshZstd(l) => format!("meshopt + zstd {l}"),
-            Codec::MeshMask(m, l) => format!("meshopt ({}) + zstd {l}", [(1, "vertices"), (2, "indices"), (4, "meshlet vertices")].iter().filter(|(b, _)| m & b != 0).map(|(_, n)| *n).collect::<Vec<_>>().join(", ")),
+            Codec::MeshMask(m, l) => format!(
+                "meshopt ({}) + zstd {l}",
+                [(1, "vertices"), (2, "indices"), (4, "meshlet vertices")]
+                    .iter()
+                    .filter(|(b, _)| m & b != 0)
+                    .map(|(_, n)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 
@@ -348,15 +446,23 @@ impl Codec {
                     9 => L::Level9,
                     _ => L::Level12,
                 };
-                let mut r = gdeflate::Compressor::new(level).expect("gdeflate").compress(raw, 65536).expect("gdeflate");
+                let mut r = gdeflate::Compressor::new(level)
+                    .expect("gdeflate")
+                    .compress(raw, 65536)
+                    .expect("gdeflate");
                 // The decoder reads whole words and can step past the last
                 // tile's end; the pad is not counted as stored bytes.
                 r.bytes.extend_from_slice(&[0; 64]);
                 Packed::Tiles(r)
             }
             Codec::MeshZstd(l) | Codec::MeshMask(_, l) => {
-                let mask = if let Codec::MeshMask(m, _) = self { m } else { codec::MASK_DEFAULT };
-                let stream = codec::mesh_pack_with(raw, mask).expect("sample meshes are in the filter's layout");
+                let mask = if let Codec::MeshMask(m, _) = self {
+                    m
+                } else {
+                    codec::MASK_DEFAULT
+                };
+                let stream = codec::mesh_pack_with(raw, mask)
+                    .expect("sample meshes are in the filter's layout");
                 let mut out = (stream.len() as u32).to_le_bytes().to_vec();
                 out.extend(zstd::bulk::compress(&stream, l).expect("zstd"));
                 Packed::Bytes(out)
@@ -374,8 +480,12 @@ impl Codec {
             black_box(out.as_ptr());
         };
         match (self, p) {
-            (Codec::Zstd(_), Packed::Bytes(b)) => DEC.with(|d| check(d.borrow_mut().decode(CODEC_ZSTD, b, raw_len).expect("zstd"))),
-            (Codec::MeshZstd(_) | Codec::MeshMask(..), Packed::Bytes(b)) => DEC.with(|d| check(d.borrow_mut().decode(CODEC_MESH, b, raw_len).expect("mesh"))),
+            (Codec::Zstd(_), Packed::Bytes(b)) => {
+                DEC.with(|d| check(d.borrow_mut().decode(CODEC_ZSTD, b, raw_len).expect("zstd")))
+            }
+            (Codec::MeshZstd(_) | Codec::MeshMask(..), Packed::Bytes(b)) => {
+                DEC.with(|d| check(d.borrow_mut().decode(CODEC_MESH, b, raw_len).expect("mesh")))
+            }
             (Codec::Lz4, Packed::Bytes(b)) => SCRATCH.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.out.len() < raw_len.div_ceil(16) {
@@ -394,11 +504,21 @@ impl Codec {
                 let out = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut s.out)[..raw_len];
                 let (mut from, mut to) = (0usize, 0usize);
                 for tile in &t.tiles {
-                    let mut page = gdeflate::sys::libdeflate_gdeflate_in_page { data: t.bytes[from..].as_ptr().cast(), nbytes: tile.compressed_size as _ };
+                    let mut page = gdeflate::sys::libdeflate_gdeflate_in_page {
+                        data: t.bytes[from..].as_ptr().cast(),
+                        nbytes: tile.compressed_size as _,
+                    };
                     // SAFETY: the page is `compressed_size` bytes of `t.bytes`
                     // and the output has `uncompressed_size` bytes left.
                     unsafe {
-                        gdeflate::sys::libdeflate_gdeflate_decompress(gd, &mut page, 1, out[to..].as_mut_ptr().cast(), tile.uncompressed_size as _, std::ptr::null_mut());
+                        gdeflate::sys::libdeflate_gdeflate_decompress(
+                            gd,
+                            &mut page,
+                            1,
+                            out[to..].as_mut_ptr().cast(),
+                            tile.uncompressed_size as _,
+                            std::ptr::null_mut(),
+                        );
                     }
                     from += tile.compressed_size as usize;
                     to += tile.uncompressed_size as usize;
@@ -414,7 +534,9 @@ fn codec_rows(jobs: &Jobs, name: &str, raws: &Arc<Vec<Vec<u8>>>, list: &[Codec])
     let raw_total: usize = raws.iter().map(Vec::len).sum();
     let r = raw_total as f64 / MIB;
     println!("\n{name}: {} blobs, {r:.1} MiB ready\n", raws.len());
-    println!("| Codec | On disk MiB | Ratio | Encode MiB/s (1 core) | Decode MiB/s (1 thread) | Decode MiB/s (job threads) |");
+    println!(
+        "| Codec | On disk MiB | Ratio | Encode MiB/s (1 core) | Decode MiB/s (1 thread) | Decode MiB/s (job threads) |"
+    );
     println!("|---|---|---|---|---|---|");
     for &c in list {
         let packed: Vec<(Packed, Duration)> = raws
@@ -452,7 +574,15 @@ fn codec_rows(jobs: &Jobs, name: &str, raws: &Arc<Vec<Vec<u8>>>, list: &[Codec])
         drop(tx);
         rx.iter().count();
         let many = t.elapsed().as_secs_f64();
-        println!("| {} | {:.1} | {:.3} | {:.0} | {:.0} | {:.0} |", c.name(), stored as f64 / MIB, raw_total as f64 / stored as f64, r / enc, r / one, r * ROUNDS as f64 / many);
+        println!(
+            "| {} | {:.1} | {:.3} | {:.0} | {:.0} | {:.0} |",
+            c.name(),
+            stored as f64 / MIB,
+            raw_total as f64 / stored as f64,
+            r / enc,
+            r / one,
+            r * ROUNDS as f64 / many
+        );
     }
 }
 
@@ -464,7 +594,11 @@ fn codecs(cache: &Path, n: usize) -> Result<()> {
         let mut v = Vec::new();
         for e in sample(&store, kind, n) {
             let raw = store.blob(&e, &mut dec)?.to_vec();
-            v.push(if kind == KIND_MESH { codec::canonical_mesh(raw) } else { raw });
+            v.push(if kind == KIND_MESH {
+                codec::canonical_mesh(raw)
+            } else {
+                raw
+            });
         }
         Ok(Arc::new(v))
     };
@@ -477,19 +611,55 @@ fn codecs(cache: &Path, n: usize) -> Result<()> {
         b.copy_from_slice(m);
         let v = MeshView::new(b).context("mesh view")?;
         let h = v.header;
-        for (name, bytes) in [("vertices", h.vertices.count * 24), ("indices", h.indices.count * 4), ("meshlet vertices", h.meshlet_vertices.count * 4), ("meshlet triangles", h.meshlet_triangles.count * 4), ("meshlets", h.meshlets.count * 48)] {
+        for (name, bytes) in [
+            ("vertices", h.vertices.count * 24),
+            ("indices", h.indices.count * 4),
+            ("meshlet vertices", h.meshlet_vertices.count * 4),
+            ("meshlet triangles", h.meshlet_triangles.count * 4),
+            ("meshlets", h.meshlets.count * 48),
+        ] {
             *sections.entry(name).or_default() += bytes as usize;
         }
         *sections.entry("whole blobs").or_default() += m.len();
     }
-    println!("mesh sample bytes by section: {}", sections.iter().map(|(k, v)| format!("{k} {:.1} MiB", *v as f64 / MIB)).collect::<Vec<_>>().join(", "));
-    let base = [Codec::Zstd(1), Codec::Zstd(3), Codec::Zstd(9), Codec::Zstd(12), Codec::Zstd(15), Codec::Zstd(19), Codec::Lz4, Codec::Gdeflate(6), Codec::Gdeflate(12)];
+    println!(
+        "mesh sample bytes by section: {}",
+        sections
+            .iter()
+            .map(|(k, v)| format!("{k} {:.1} MiB", *v as f64 / MIB))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let base = [
+        Codec::Zstd(1),
+        Codec::Zstd(3),
+        Codec::Zstd(9),
+        Codec::Zstd(12),
+        Codec::Zstd(15),
+        Codec::Zstd(19),
+        Codec::Lz4,
+        Codec::Gdeflate(6),
+        Codec::Gdeflate(12),
+    ];
     // The gdeflate crate's compressor crashes in its C code on some texture
     // blobs (first seen on a 1.4 MB one), so its rows are opt-in.
-    let base: Vec<Codec> = base.into_iter().filter(|c| !matches!(c, Codec::Gdeflate(_)) || std::env::var_os("LOADBENCH_GDEFLATE").is_some()).collect();
+    let base: Vec<Codec> = base
+        .into_iter()
+        .filter(|c| {
+            !matches!(c, Codec::Gdeflate(_)) || std::env::var_os("LOADBENCH_GDEFLATE").is_some()
+        })
+        .collect();
     codec_rows(&jobs, "textures", &textures, &base);
     let mut mesh_list = base.to_vec();
-    mesh_list.extend([Codec::MeshZstd(3), Codec::MeshZstd(9), Codec::MeshZstd(19), Codec::MeshMask(6, 9), Codec::MeshMask(6, 19), Codec::MeshMask(2, 19), Codec::MeshMask(1, 19)]);
+    mesh_list.extend([
+        Codec::MeshZstd(3),
+        Codec::MeshZstd(9),
+        Codec::MeshZstd(19),
+        Codec::MeshMask(6, 9),
+        Codec::MeshMask(6, 19),
+        Codec::MeshMask(2, 19),
+        Codec::MeshMask(1, 19),
+    ]);
 
     codec_rows(&jobs, "meshes", &meshes, &mesh_list);
     Ok(())
@@ -507,7 +677,14 @@ fn error(want: impl Iterator<Item = f64>, got: impl Iterator<Item = f64>, peak: 
         n += 1;
     }
     let mse = sum / n.max(1) as f64;
-    (if mse == 0.0 { f64::INFINITY } else { 10.0 * (peak * peak / mse).log10() }, max)
+    (
+        if mse == 0.0 {
+            f64::INFINITY
+        } else {
+            10.0 * (peak * peak / mse).log10()
+        },
+        max,
+    )
 }
 
 /// Decodes a BC7 or BC5 level to tight pixels (4 or 2 bytes each).
@@ -523,7 +700,8 @@ fn unblock(format: Format, data: &[u8], w: usize, h: usize) -> Vec<u8> {
             bcdec_rs::bc7(b, &mut block, 16);
         }
         for row in 0..4 {
-            out[((by + row) * w + bx) * px..][..4 * px].copy_from_slice(&block[row * 4 * px..][..4 * px]);
+            out[((by + row) * w + bx) * px..][..4 * px]
+                .copy_from_slice(&block[row * 4 * px..][..4 * px]);
         }
     }
     out
@@ -535,32 +713,71 @@ fn texerr(cache: &Path, game: &Path) -> Result<()> {
     let mut paths: Vec<String> = store
         .entries()
         .iter()
-        .filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc))
+        .filter(|e| {
+            e.kind == KIND_TEXTURE
+                && e.status == STATUS_OK
+                && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc)
+        })
         .map(|e| store.path(e).to_string())
         .collect();
     paths.sort();
-    println!("| Texture | Size | Source | Source levels | Cooked | Levels | Source bytes | Cooked bytes | PSNR dB (top level) | Largest error | BC7 path PSNR dB (what the cooker uses) |");
+    println!(
+        "| Texture | Size | Source | Source levels | Cooked | Levels | Source bytes | Cooked bytes | PSNR dB (top level) | Largest error | BC7 path PSNR dB (what the cooker uses) |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|---|---|");
     let (mut before, mut after, mut worst, mut n) = (0usize, 0usize, f64::INFINITY, 0);
     for p in &paths {
-        let Ok(t) = vfs.texture(p, 16384) else { continue };
+        let Ok(t) = vfs.texture(p, 16384) else {
+            continue;
+        };
         if t.format.is_bc() {
             continue;
         }
-        let c = if t.rg16.is_empty() { wts_cook::cook_texture(&t)? } else { wts_cook::texture::cook_rg16_bc5(&t) };
+        let c = if t.rg16.is_empty() {
+            wts_cook::cook_texture(&t)?
+        } else {
+            wts_cook::texture::cook_rg16_bc5(&t)
+        };
         if !c.format.is_bc() {
-            println!("| {p} | {} x {} | {:?} | {} | kept uncompressed (not whole blocks) | | | | | | |", t.width, t.height, t.format, t.mips.len());
+            println!(
+                "| {p} | {} x {} | {:?} | {} | kept uncompressed (not whole blocks) | | | | | | |",
+                t.width,
+                t.height,
+                t.format,
+                t.mips.len()
+            );
             continue;
         }
         let (w, h) = (t.width as usize, t.height as usize);
         let got = unblock(c.format, &c.mips[0], w, h);
         let (source, src_bytes, psnr, max, old) = if t.rg16.is_empty() {
-            let want: Vec<u8> = if t.format == Format::Bgra8 { t.mips[0].chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect() } else { t.mips[0].clone() };
-            let (psnr, max) = error(want.iter().map(|&v| f64::from(v)), got.iter().map(|&v| f64::from(v)), 255.0);
-            (format!("{:?}{}", t.format, if t.srgb { " sRGB" } else { "" }), t.bytes(), psnr, format!("{max:.0} of 255"), String::new())
+            let want: Vec<u8> = if t.format == Format::Bgra8 {
+                t.mips[0]
+                    .chunks_exact(4)
+                    .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                    .collect()
+            } else {
+                t.mips[0].clone()
+            };
+            let (psnr, max) = error(
+                want.iter().map(|&v| f64::from(v)),
+                got.iter().map(|&v| f64::from(v)),
+                255.0,
+            );
+            (
+                format!("{:?}{}", t.format, if t.srgb { " sRGB" } else { "" }),
+                t.bytes(),
+                psnr,
+                format!("{max:.0} of 255"),
+                String::new(),
+            )
         } else {
             // Against the 16-bit source, in 16-bit steps (an 8-bit step is 257).
-            let want = || t.rg16[0].chunks_exact(2).map(|p| f64::from(u16::from_le_bytes([p[0], p[1]])));
+            let want = || {
+                t.rg16[0]
+                    .chunks_exact(2)
+                    .map(|p| f64::from(u16::from_le_bytes([p[0], p[1]])))
+            };
             let (psnr, max) = error(want(), got.iter().map(|&v| f64::from(v) * 257.0), 65535.0);
             // What the cooker stores: the 8-bit narrowing as BC7.
 
@@ -568,16 +785,38 @@ fn texerr(cache: &Path, game: &Path) -> Result<()> {
             narrow.rg16.clear();
             let old = wts_cook::cook_texture(&narrow)?;
             let old_px = unblock(old.format, &old.mips[0], w, h);
-            let (old_psnr, _) = error(want(), old_px.chunks_exact(4).flat_map(|p| [f64::from(p[0]) * 257.0, f64::from(p[1]) * 257.0]), 65535.0);
-            ("R16G16".to_string(), t.rg16.iter().map(Vec::len).sum(), psnr, format!("{:.0} of 65535 ({:.2} of 255)", max, max / 257.0), format!("{old_psnr:.2}"))
+            let (old_psnr, _) = error(
+                want(),
+                old_px
+                    .chunks_exact(4)
+                    .flat_map(|p| [f64::from(p[0]) * 257.0, f64::from(p[1]) * 257.0]),
+                65535.0,
+            );
+            (
+                "R16G16".to_string(),
+                t.rg16.iter().map(Vec::len).sum(),
+                psnr,
+                format!("{:.0} of 65535 ({:.2} of 255)", max, max / 257.0),
+                format!("{old_psnr:.2}"),
+            )
         };
-        println!("| {p} | {w} x {h} | {source} | {} | {:?} | {} | {src_bytes} | {} | {psnr:.2} | {max} | {old} |", t.mips.len(), c.format, c.mips.len(), c.bytes());
+        println!(
+            "| {p} | {w} x {h} | {source} | {} | {:?} | {} | {src_bytes} | {} | {psnr:.2} | {max} | {old} |",
+            t.mips.len(),
+            c.format,
+            c.mips.len(),
+            c.bytes()
+        );
         before += src_bytes;
         after += c.bytes();
         worst = worst.min(psnr);
         n += 1;
     }
-    println!("\n{n} textures encoded: {:.2} MiB of source pixels -> {:.2} MiB cooked; lowest PSNR {worst:.2} dB", before as f64 / MIB, after as f64 / MIB);
+    println!(
+        "\n{n} textures encoded: {:.2} MiB of source pixels -> {:.2} MiB cooked; lowest PSNR {worst:.2} dB",
+        before as f64 / MIB,
+        after as f64 / MIB
+    );
     Ok(())
 }
 
@@ -588,9 +827,15 @@ fn first_route_point() -> Result<[f64; 3]> {
     let text = std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
     let at = text.find("\"points\"").context("route has no points")?;
     let rest = &text[at..];
-    let open = rest.find("[").and_then(|a| rest[a + 1..].find('[').map(|b| a + 1 + b + 1)).context("route points")?;
+    let open = rest
+        .find("[")
+        .and_then(|a| rest[a + 1..].find('[').map(|b| a + 1 + b + 1))
+        .context("route points")?;
     let close = rest[open..].find(']').context("route points")?;
-    let v: Vec<f64> = rest[open..open + close].split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let v: Vec<f64> = rest[open..open + close]
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
     if v.len() != 3 {
         bail!("first route point has {} numbers", v.len());
     }
@@ -607,7 +852,14 @@ fn sector(cache: &Path, game: &Path, list_cache: &Path) -> Result<()> {
     let scratch = std::env::temp_dir().join(format!("wts-loadbench-{}", std::process::id()));
     // The sector's asset list comes from a cache of this cooker's version
     // (`--list-cache`); the reads that are timed go to `--cache`.
-    let builder = wts_world::SectorBuilder::new(vfs, defs, &store::index_path(list_cache), &b.jobs, "usa", &scratch)?;
+    let builder = wts_world::SectorBuilder::new(
+        vfs,
+        defs,
+        &store::index_path(list_cache),
+        &b.jobs,
+        "usa",
+        &scratch,
+    )?;
     let t = Instant::now();
     let package = builder.build_cold(id)?;
     let build_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -618,10 +870,18 @@ fn sector(cache: &Path, game: &Path, list_cache: &Path) -> Result<()> {
     // texture those materials use.
     let mut dec = Decoder::new()?;
     let mut picked: BTreeMap<(u16, u64), IndexEntry> = BTreeMap::new();
-    let mut materials: Vec<IndexEntry> = package.materials.iter().filter_map(|m| store.find(m).copied()).collect();
+    let mut materials: Vec<IndexEntry> = package
+        .materials
+        .iter()
+        .filter_map(|m| store.find(m).copied())
+        .collect();
     let mut missing = 0;
     for m in &package.models {
-        let Some(e) = store.find(m).copied().filter(|e| e.kind == KIND_MESH && e.status == STATUS_OK) else {
+        let Some(e) = store
+            .find(m)
+            .copied()
+            .filter(|e| e.kind == KIND_MESH && e.status == STATUS_OK)
+        else {
             missing += 1;
             continue;
         };
@@ -635,19 +895,36 @@ fn sector(cache: &Path, game: &Path, list_cache: &Path) -> Result<()> {
             }
         }
     }
-    for me in materials.iter().filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK) {
+    for me in materials
+        .iter()
+        .filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK)
+    {
         picked.insert((me.pack, me.offset), *me);
         let view = MaterialView::new(store.blob(me, &mut dec)?).context("material blob")?;
         for (_, hash, _) in view.textures() {
-            if let Some(te) = store.find_hash(hash).filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK) {
+            if let Some(te) = store
+                .find_hash(hash)
+                .filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK)
+            {
                 picked.insert((te.pack, te.offset), *te);
             }
         }
     }
     let all: Vec<IndexEntry> = picked.into_values().collect();
-    println!("sector {} {} (gate route start {:.0}, {:.0}): {} models named ({missing} not in the cache); sector build (not part of the load number) {build_ms:.0} ms", id.x, id.z, p[0], p[2], package.models.len());
+    println!(
+        "sector {} {} (gate route start {:.0}, {:.0}): {} models named ({missing} not in the cache); sector build (not part of the load number) {build_ms:.0} ms",
+        id.x,
+        id.z,
+        p[0],
+        p[2],
+        package.models.len()
+    );
     println!("{READ_HEAD}");
-    for (name, kind) in [("meshes", KIND_MESH), ("materials", KIND_MATERIAL), ("textures", KIND_TEXTURE)] {
+    for (name, kind) in [
+        ("meshes", KIND_MESH),
+        ("materials", KIND_MATERIAL),
+        ("textures", KIND_TEXTURE),
+    ] {
         let part: Vec<IndexEntry> = all.iter().filter(|e| e.kind == kind).copied().collect();
         for gap in [None, Some(GAP)] {
             b.row(name, &part, gap);
@@ -673,34 +950,48 @@ fn shuffle(cache: &Path, n: usize) -> Result<()> {
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
     for e in sample(&store, KIND_TEXTURE, n) {
         let raw = store.blob(&e, &mut dec)?.to_vec();
-        let name = TextureView::new(&raw).and_then(|v| v.format()).map_or("other".to_string(), |f| format!("{f:?}"));
+        let name = TextureView::new(&raw)
+            .and_then(|v| v.format())
+            .map_or("other".to_string(), |f| format!("{f:?}"));
         blobs.push((name, raw));
     }
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
-    println!("| Level | Format | Textures | Ready MiB | zstd MiB | shuffle + zstd MiB | Change | Encode s (zstd / shuffle + zstd, all cores) | Decode 1 thread MiB/s (zstd / shuffle + zstd) | Decode job threads ms (zstd / shuffle + zstd) |");
+    println!(
+        "| Level | Format | Textures | Ready MiB | zstd MiB | shuffle + zstd MiB | Change | Encode s (zstd / shuffle + zstd, all cores) | Decode 1 thread MiB/s (zstd / shuffle + zstd) | Decode job threads ms (zstd / shuffle + zstd) |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|---|");
     for level in [3, 9] {
         let t = Instant::now();
-        let plain: Vec<Vec<u8>> = blobs.par_iter().map(|(_, b)| zstd::bulk::compress(b, level).expect("zstd")).collect();
+        let plain: Vec<Vec<u8>> = blobs
+            .par_iter()
+            .map(|(_, b)| zstd::bulk::compress(b, level).expect("zstd"))
+            .collect();
         let plain_s = t.elapsed().as_secs_f64();
         let t = Instant::now();
         let packed: Vec<(u8, Vec<u8>)> = blobs
             .par_iter()
             .map(|(_, b)| match codec::tex_shuffle(b) {
-                Some(s) => (store::CODEC_TEX, zstd::bulk::compress(&s, level).expect("zstd")),
+                Some(s) => (
+                    store::CODEC_TEX,
+                    zstd::bulk::compress(&s, level).expect("zstd"),
+                ),
                 None => (CODEC_ZSTD, zstd::bulk::compress(b, level).expect("zstd")),
             })
             .collect();
         let packed_s = t.elapsed().as_secs_f64();
         // Every blob must come back byte for byte.
         for ((_, b), (c, p)) in blobs.iter().zip(&packed) {
-            anyhow::ensure!(dec.decode(*c, p, b.len())? == &b[..], "shuffle round trip failed");
+            anyhow::ensure!(
+                dec.decode(*c, p, b.len())? == &b[..],
+                "shuffle round trip failed"
+            );
         }
         let ready: usize = blobs.iter().map(|(_, b)| b.len()).sum();
-        let (mut one_plain, mut one_packed, mut jobs_plain, mut jobs_packed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut one_plain, mut one_packed, mut jobs_plain, mut jobs_packed) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for _ in 0..7 {
             let t = Instant::now();
             for ((_, b), p) in blobs.iter().zip(&plain) {
@@ -717,8 +1008,26 @@ fn shuffle(cache: &Path, n: usize) -> Result<()> {
                 (0..blobs.len()).into_par_iter().for_each(f);
                 t.elapsed().as_secs_f64()
             };
-            jobs_plain.push(par(&|i| DEC.with(|d| { black_box(d.borrow_mut().decode(CODEC_ZSTD, &plain[i], blobs[i].1.len()).expect("decode").as_ptr()); })));
-            jobs_packed.push(par(&|i| DEC.with(|d| { black_box(d.borrow_mut().decode(packed[i].0, &packed[i].1, blobs[i].1.len()).expect("decode").as_ptr()); })));
+            jobs_plain.push(par(&|i| {
+                DEC.with(|d| {
+                    black_box(
+                        d.borrow_mut()
+                            .decode(CODEC_ZSTD, &plain[i], blobs[i].1.len())
+                            .expect("decode")
+                            .as_ptr(),
+                    );
+                })
+            }));
+            jobs_packed.push(par(&|i| {
+                DEC.with(|d| {
+                    black_box(
+                        d.borrow_mut()
+                            .decode(packed[i].0, &packed[i].1, blobs[i].1.len())
+                            .expect("decode")
+                            .as_ptr(),
+                    );
+                })
+            }));
         }
         let mut by: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
         for (((name, b), p), (_, q)) in blobs.iter().zip(&plain).zip(&packed) {
@@ -733,11 +1042,25 @@ fn shuffle(cache: &Path, n: usize) -> Result<()> {
         for (name, v) in by {
             let timing = if name == "~all" {
                 let r = ready as f64 / MIB;
-                format!("{plain_s:.2} / {packed_s:.2} | {:.0} / {:.0} | {:.1} / {:.1}", r / median(one_plain.clone()), r / median(one_packed.clone()), median(jobs_plain.clone()) * 1000.0, median(jobs_packed.clone()) * 1000.0)
+                format!(
+                    "{plain_s:.2} / {packed_s:.2} | {:.0} / {:.0} | {:.1} / {:.1}",
+                    r / median(one_plain.clone()),
+                    r / median(one_packed.clone()),
+                    median(jobs_plain.clone()) * 1000.0,
+                    median(jobs_packed.clone()) * 1000.0
+                )
             } else {
                 " | | ".to_string()
             };
-            println!("| {level} | {} | {} | {:.1} | {:.2} | {:.2} | {:+.1}% | {timing} |", name.trim_start_matches('~'), v[0], v[1] as f64 / MIB, v[2] as f64 / MIB, v[3] as f64 / MIB, (v[3] as f64 / v[2] as f64 - 1.0) * 100.0);
+            println!(
+                "| {level} | {} | {} | {:.1} | {:.2} | {:.2} | {:+.1}% | {timing} |",
+                name.trim_start_matches('~'),
+                v[0],
+                v[1] as f64 / MIB,
+                v[2] as f64 / MIB,
+                v[3] as f64 / MIB,
+                (v[3] as f64 / v[2] as f64 - 1.0) * 100.0
+            );
         }
     }
     Ok(())
@@ -754,14 +1077,21 @@ fn exactcost(cache: &Path, game: &Path) -> Result<()> {
     let list: Vec<(String, IndexEntry)> = store
         .entries()
         .iter()
-        .filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc) && seen.insert(e.key))
+        .filter(|e| {
+            e.kind == KIND_TEXTURE
+                && e.status == STATUS_OK
+                && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc)
+                && seen.insert(e.key)
+        })
         .map(|e| (store.path(e).to_string(), *e))
         .collect();
     // (textures, source pixel bytes, exact stored bytes at zstd 3, 16-bit two-channel count and bytes)
     let sums = list
         .par_iter()
         .map(|(p, _)| {
-            let Ok(t) = vfs.texture(p, 16384) else { return [0usize; 5] };
+            let Ok(t) = vfs.texture(p, 16384) else {
+                return [0usize; 5];
+            };
             if t.format.is_bc() {
                 return [0; 5];
             }
@@ -774,7 +1104,9 @@ fn exactcost(cache: &Path, game: &Path) -> Result<()> {
     let now: u64 = list.iter().map(|(_, e)| u64::from(e.stored_len)).sum();
     let now_ready: u64 = list.iter().map(|(_, e)| u64::from(e.raw_len)).sum();
     let total = dir_size(&cache.join("packs"));
-    println!("| Textures not block-compressed | Source pixels MiB | In the cache now MiB (ready / stored) | Exact, stored with zstd 3 MiB | Extra on disk MiB | Cache now GiB | 16-bit two-channel textures | their 16-bit bytes MiB |");
+    println!(
+        "| Textures not block-compressed | Source pixels MiB | In the cache now MiB (ready / stored) | Exact, stored with zstd 3 MiB | Extra on disk MiB | Cache now GiB | 16-bit two-channel textures | their 16-bit bytes MiB |"
+    );
     println!("|---|---|---|---|---|---|---|---|");
     println!(
         "| {} (of {} unique entries listed) | {:.1} | {:.1} / {:.1} | {:.1} | {:+.1} | {:.3} | {} | {:.1} |",
@@ -796,8 +1128,13 @@ fn main() -> Result<()> {
     wts_trace::init("main");
     below_normal_priority();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()));
-    let game = PathBuf::from(take(&mut args, "--game").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()),
+    );
+    let game = PathBuf::from(
+        take(&mut args, "--game")
+            .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()),
+    );
     let n: usize = take(&mut args, "--n").map_or(Ok(500), |v| v.parse())?;
     let list_cache = take(&mut args, "--list-cache").map_or_else(|| cache.clone(), PathBuf::from);
     match args.first().map(String::as_str) {
@@ -808,7 +1145,9 @@ fn main() -> Result<()> {
         Some("sector") => sector(&cache, &game, &list_cache),
         Some("shuffle") => shuffle(&cache, n),
         Some("exactcost") => exactcost(&cache, &game),
-        _ => bail!("usage: loadbench classes|read|codecs|texerr|sector|shuffle|exactcost [--cache DIR] [--game DIR] [--n N]"),
+        _ => bail!(
+            "usage: loadbench classes|read|codecs|texerr|sector|shuffle|exactcost [--cache DIR] [--game DIR] [--n N]"
+        ),
     }
 }
 

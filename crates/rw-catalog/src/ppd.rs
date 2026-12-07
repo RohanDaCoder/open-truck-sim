@@ -211,7 +211,9 @@ pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
         return Err(Error::PrefabVersion(version));
     }
     let token = |at: usize| -> Result<String, Error> {
-        Ok(crate::token_text(u64::from(b.u32(at)?) | u64::from(b.u32(at + 4)?) << 32))
+        Ok(crate::token_text(
+            u64::from(b.u32(at)?) | u64::from(b.u32(at + 4)?) << 32,
+        ))
     };
     b.table(b.u32(0x34)? as usize, b.u32(0x08)?, CURVE_SIZE)?
         .into_iter()
@@ -246,13 +248,22 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let trigger_offset = b.u32(0x54)? as usize;
     let semaphore_offset = b.u32(0x3c)? as usize;
     let (point_count, variant_count) = (b.u32(0x18)? as usize, b.u32(0x1c)? as usize);
-    let (point_pos_offset, point_normal_offset, point_variant_offset) = (b.u32(0x44)? as usize, b.u32(0x48)? as usize, b.u32(0x4c)? as usize);
+    let (point_pos_offset, point_normal_offset, point_variant_offset) = (
+        b.u32(0x44)? as usize,
+        b.u32(0x48)? as usize,
+        b.u32(0x4c)? as usize,
+    );
     let semaphores = b
         .table(semaphore_offset, semaphore_count, SEMAPHORE_SIZE)?
         .into_iter()
         .map(|at| {
             let profile = u64::from(b.u32(at + 56)?) | u64::from(b.u32(at + 60)?) << 32;
-            Ok(Semaphore { position: b.floats(at)?, rotation: b.floats(at + 12)?, id: b.u32(at + 32)?, profile: crate::token_text(profile) })
+            Ok(Semaphore {
+                position: b.floats(at)?,
+                rotation: b.floats(at + 12)?,
+                id: b.u32(at + 32)?,
+                profile: crate::token_text(profile),
+            })
         })
         .collect::<Result<_, Error>>()?;
 
@@ -267,16 +278,32 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
                 if i >= point_count {
                     return Err(Error::Truncated(point_pos_offset));
                 }
-                Ok(TerrainPoint { position: b.floats(point_pos_offset + i * 12)?, normal: b.floats(point_normal_offset + i * 12)? })
+                Ok(TerrainPoint {
+                    position: b.floats(point_pos_offset + i * 12)?,
+                    normal: b.floats(point_normal_offset + i * 12)?,
+                })
             };
             let mut terrain_points = Vec::new();
             if v_count == 0 || v_first + v_count > variant_count {
-                terrain_points.push((first..first + count).map(point).collect::<Result<Vec<_>, Error>>()?);
+                terrain_points.push(
+                    (first..first + count)
+                        .map(point)
+                        .collect::<Result<Vec<_>, Error>>()?,
+                );
             } else {
                 for v in v_first..v_first + v_count {
-                    let (s, n) = (b.u32(point_variant_offset + v * 8)? as usize, b.u32(point_variant_offset + v * 8 + 4)? as usize);
+                    let (s, n) = (
+                        b.u32(point_variant_offset + v * 8)? as usize,
+                        b.u32(point_variant_offset + v * 8 + 4)? as usize,
+                    );
                     // A range that leaves the node's points is not this layout: no outline.
-                    let list = if s + n <= count { (first + s..first + s + n).map(point).collect::<Result<Vec<_>, Error>>()? } else { Vec::new() };
+                    let list = if s + n <= count {
+                        (first + s..first + s + n)
+                            .map(point)
+                            .collect::<Result<Vec<_>, Error>>()?
+                    } else {
+                        Vec::new()
+                    };
                     terrain_points.push(list);
                 }
             }

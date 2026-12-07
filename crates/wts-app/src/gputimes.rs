@@ -28,12 +28,25 @@ use crate::shot::write_png;
 const METRICS: usize = 10;
 /// Pass times, then camera draws and triangles per bucket, shadow draws and triangles, route metres.
 const COLUMNS: usize = METRICS + 9;
-const COUNT_NAMES: [&str; 8] = ["draws opaque", "draws cutout", "draws blend", "tris opaque", "tris cutout", "tris blend", "draws shadow", "tris shadow"];
+const COUNT_NAMES: [&str; 8] = [
+    "draws opaque",
+    "draws cutout",
+    "draws blend",
+    "tris opaque",
+    "tris cutout",
+    "tris blend",
+    "draws shadow",
+    "tris shadow",
+];
 const BUCKET_NAMES: [&str; 3] = ["opaque", "cutout", "blend"];
 const CLASS_NAMES: [&str; 2] = ["plants", "rest"];
 
 fn band_name(b: usize) -> String {
-    if b == 3 { format!("{:.0}+ m", BAND_EDGES_M[3]) } else { format!("{:.0}-{:.0} m", BAND_EDGES_M[b], BAND_EDGES_M[b + 1]) }
+    if b == 3 {
+        format!("{:.0}+ m", BAND_EDGES_M[3])
+    } else {
+        format!("{:.0}-{:.0} m", BAND_EDGES_M[b], BAND_EDGES_M[b + 1])
+    }
 }
 
 /// The culling configs of a cost split: everything, then each band for plants and for the rest.
@@ -41,7 +54,14 @@ fn split_configs() -> Vec<(String, Option<MeasureBand>)> {
     let mut v = vec![("all".to_string(), None)];
     for b in 0..4 {
         for (class, name) in [(BandClass::Plants, "plants"), (BandClass::Rest, "rest")] {
-            v.push((format!("{} {name}", band_name(b)), Some(MeasureBand { min_m: BAND_EDGES_M[b], max_m: BAND_EDGES_M[b + 1], class })));
+            v.push((
+                format!("{} {name}", band_name(b)),
+                Some(MeasureBand {
+                    min_m: BAND_EDGES_M[b],
+                    max_m: BAND_EDGES_M[b + 1],
+                    class,
+                }),
+            ));
         }
     }
     v
@@ -79,10 +99,18 @@ fn stats(rows: &[[f32; COLUMNS]], column: usize) -> [f64; 4] {
 fn write_config(out: &mut String, scope: &str, config: &str, rows: &[[f32; COLUMNS]]) {
     for (m, name) in PassTimes::NAMES.iter().enumerate() {
         let [p50, mean, min, p95] = stats(rows, m);
-        let _ = writeln!(out, "ms\t{scope}\t{config}\t{name}\t{p50:.4}\t{mean:.4}\t{min:.4}\t{p95:.4}\t{}", rows.len());
+        let _ = writeln!(
+            out,
+            "ms\t{scope}\t{config}\t{name}\t{p50:.4}\t{mean:.4}\t{min:.4}\t{p95:.4}\t{}",
+            rows.len()
+        );
     }
     for (c, name) in COUNT_NAMES.iter().enumerate() {
-        let _ = writeln!(out, "count\t{scope}\t{config}\t{name}\t{:.0}", stats(rows, METRICS + c)[1]);
+        let _ = writeln!(
+            out,
+            "count\t{scope}\t{config}\t{name}\t{:.0}",
+            stats(rows, METRICS + c)[1]
+        );
     }
 }
 
@@ -118,10 +146,21 @@ pub struct Recorder {
 impl Recorder {
     pub fn new(renderer: &mut Renderer, path: PathBuf, cycle: bool, frames: usize) -> Result<Self> {
         renderer.set_pass_timing(true)?;
-        let configs = if cycle { split_configs() } else { vec![("all".to_string(), None)] };
+        let configs = if cycle {
+            split_configs()
+        } else {
+            vec![("all".to_string(), None)]
+        };
         let each = (frames / configs.len() + 1).min(1 << 20);
         let rows = configs.iter().map(|_| Vec::with_capacity(each)).collect();
-        Ok(Recorder { path, configs, rows, current: 0, dropped: 0, last: PassTimes::default() })
+        Ok(Recorder {
+            path,
+            configs,
+            rows,
+            current: 0,
+            dropped: 0,
+            last: PassTimes::default(),
+        })
     }
 
     pub fn before_frame(&mut self, renderer: &mut Renderer, frame: u64) {
@@ -147,7 +186,11 @@ impl Recorder {
     pub fn finish(&mut self, renderer: &mut Renderer, length_m: f64) -> String {
         renderer.set_measure_band(None);
         let mut out = String::new();
-        let _ = writeln!(out, "info\troute\tframes dropped from the record\t{}", self.dropped);
+        let _ = writeln!(
+            out,
+            "info\troute\tframes dropped from the record\t{}",
+            self.dropped
+        );
         for ((name, _), rows) in self.configs.iter().zip(&self.rows) {
             write_config(&mut out, "route", name, rows);
         }
@@ -155,8 +198,17 @@ impl Recorder {
         // Tenths of the route, everything drawn.
         for k in 0..10 {
             let (a, b) = (length_m * k as f64 / 10.0, length_m * (k + 1) as f64 / 10.0);
-            let part: Vec<[f32; COLUMNS]> = self.rows[0].iter().filter(|r| f64::from(r[METRICS + 8]) >= a && f64::from(r[METRICS + 8]) < b).copied().collect();
-            write_config(&mut out, &format!("route {}-{}%", k * 10, (k + 1) * 10), "all", &part);
+            let part: Vec<[f32; COLUMNS]> = self.rows[0]
+                .iter()
+                .filter(|r| f64::from(r[METRICS + 8]) >= a && f64::from(r[METRICS + 8]) < b)
+                .copied()
+                .collect();
+            write_config(
+                &mut out,
+                &format!("route {}-{}%", k * 10, (k + 1) * 10),
+                "all",
+                &part,
+            );
         }
         out
     }
@@ -175,7 +227,12 @@ pub fn save(path: &Path, text: &str) -> Result<()> {
 
 // ---- a parked spot -------------------------------------------------------------
 
-fn run(renderer: &mut Renderer, cam: &Camera, warm: usize, frames: usize) -> Result<Vec<[f32; COLUMNS]>> {
+fn run(
+    renderer: &mut Renderer,
+    cam: &Camera,
+    warm: usize,
+    frames: usize,
+) -> Result<Vec<[f32; COLUMNS]>> {
     for _ in 0..warm {
         renderer.render(cam)?;
     }
@@ -188,13 +245,23 @@ fn run(renderer: &mut Renderer, cam: &Camera, warm: usize, frames: usize) -> Res
 }
 
 fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
-    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x != y).count()
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(x, y)| x != y)
+        .count()
 }
 
 /// Everything measured at one parked camera, streaming at rest: pass times
 /// for every config of the cost split, the draws hidden behind the final depth
 /// buffer, the frame without them, and the picture checks. Returns the rows.
-pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: usize, shots: Option<&Path>, size: (u32, u32)) -> Result<String> {
+pub fn measure_spot(
+    renderer: &mut Renderer,
+    cam: &Camera,
+    scope: &str,
+    frames: usize,
+    shots: Option<&Path>,
+    size: (u32, u32),
+) -> Result<String> {
     let mut out = String::new();
     // The picture with the marks off, then on.
     renderer.set_measure_band(None);
@@ -212,17 +279,29 @@ pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: 
         }
         floor = floor.max(differing_pixels(&plain, &renderer.read_rgba()?));
     }
-    let _ = writeln!(out, "info	{scope}	pixels differing, pass timing off against off (noise floor, worst of 3)	{floor}");
+    let _ = writeln!(
+        out,
+        "info	{scope}	pixels differing, pass timing off against off (noise floor, worst of 3)	{floor}"
+    );
     renderer.set_pass_timing(true)?;
     for _ in 0..4 {
         renderer.render(cam)?;
     }
     let timed = renderer.read_rgba()?;
-    let _ = writeln!(out, "info\t{scope}\tpixels differing, pass timing on against off\t{}", differing_pixels(&plain, &timed));
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tpixels differing, pass timing on against off\t{}",
+        differing_pixels(&plain, &timed)
+    );
 
     for (name, band) in split_configs() {
         renderer.set_measure_band(band);
-        let rows = run(renderer, cam, 6, if band.is_some() { frames / 2 } else { frames })?;
+        let rows = run(
+            renderer,
+            cam,
+            6,
+            if band.is_some() { frames / 2 } else { frames },
+        )?;
         write_config(&mut out, scope, &name, &rows);
         if band.is_none() {
             write_binds(&mut out, scope, &renderer.pass_times().unwrap_or_default());
@@ -235,16 +314,48 @@ pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: 
     for bucket in 0..3 {
         for band in 0..4 {
             for class in 0..2 {
-                let (t, e, h) = (hidden.total[bucket][band][class], hidden.hidden_exact[bucket][band][class], hidden.hidden_hiz[bucket][band][class]);
-                let _ = writeln!(out, "hidden\t{scope}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", BUCKET_NAMES[bucket], band_name(band), CLASS_NAMES[class], t.draws, t.triangles, e.draws, e.triangles, h.draws, h.triangles);
+                let (t, e, h) = (
+                    hidden.total[bucket][band][class],
+                    hidden.hidden_exact[bucket][band][class],
+                    hidden.hidden_hiz[bucket][band][class],
+                );
+                let _ = writeln!(
+                    out,
+                    "hidden\t{scope}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    BUCKET_NAMES[bucket],
+                    band_name(band),
+                    CLASS_NAMES[class],
+                    t.draws,
+                    t.triangles,
+                    e.draws,
+                    e.triangles,
+                    h.draws,
+                    h.triangles
+                );
             }
         }
     }
-    let _ = writeln!(out, "info\t{scope}\tdraws reaching the near plane (counted visible)\t{}", hidden.near_plane.draws);
-    let _ = writeln!(out, "info\t{scope}\tdraws beyond the record buffer (not tested)\t{}", hidden.truncated);
-    let _ = writeln!(out, "info\t{scope}\thidden test on the CPU, ms (not a frame cost)\t{:.1}", hidden.test_ms);
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tdraws reaching the near plane (counted visible)\t{}",
+        hidden.near_plane.draws
+    );
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tdraws beyond the record buffer (not tested)\t{}",
+        hidden.truncated
+    );
+    let _ = writeln!(
+        out,
+        "info\t{scope}\thidden test on the CPU, ms (not a frame cost)\t{:.1}",
+        hidden.test_ms
+    );
     // Three rounds, each config in turn, so drift from other programs on the GPU shows as spread between rounds.
-    let masks: [(&str, Option<&[u32]>); 3] = [("all (again)", None), ("no hidden (hi-z)", Some(&hidden.mask_hiz)), ("no hidden (exact)", Some(&hidden.mask_exact))];
+    let masks: [(&str, Option<&[u32]>); 3] = [
+        ("all (again)", None),
+        ("no hidden (hi-z)", Some(&hidden.mask_hiz)),
+        ("no hidden (exact)", Some(&hidden.mask_exact)),
+    ];
     let mut rows: [Vec<[f32; COLUMNS]>; 3] = Default::default();
     let mut pictures: [Vec<u8>; 3] = Default::default();
     for round in 0..3 {
@@ -260,19 +371,32 @@ pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: 
     for (k, (name, _)) in masks.iter().enumerate() {
         write_config(&mut out, scope, name, &rows[k]);
     }
-    let _ = writeln!(out, "info\t{scope}\tpixels differing, hidden (hi-z) draws removed against all\t{}", differing_pixels(&pictures[0], &pictures[1]));
-    let _ = writeln!(out, "info\t{scope}\tpixels differing, hidden (exact) draws removed against all\t{}", differing_pixels(&pictures[0], &pictures[2]));
-    let _ = writeln!(out, "info\t{scope}\tpixels differing, last frame against the first (same settings)\t{}", differing_pixels(&pictures[0], &timed));
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tpixels differing, hidden (hi-z) draws removed against all\t{}",
+        differing_pixels(&pictures[0], &pictures[1])
+    );
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tpixels differing, hidden (exact) draws removed against all\t{}",
+        differing_pixels(&pictures[0], &pictures[2])
+    );
+    let _ = writeln!(
+        out,
+        "info\t{scope}\tpixels differing, last frame against the first (same settings)\t{}",
+        differing_pixels(&pictures[0], &timed)
+    );
     // The exact picture checks, with the draw order fixed.
     renderer.set_ordered_culling(true)?;
-    let ordered = |renderer: &mut Renderer, timing: bool, mask: Option<&[u32]>| -> Result<Vec<u8>> {
-        renderer.set_pass_timing(timing)?;
-        renderer.set_hidden_mask(mask)?;
-        for _ in 0..4 {
-            renderer.render(cam)?;
-        }
-        renderer.read_rgba()
-    };
+    let ordered =
+        |renderer: &mut Renderer, timing: bool, mask: Option<&[u32]>| -> Result<Vec<u8>> {
+            renderer.set_pass_timing(timing)?;
+            renderer.set_hidden_mask(mask)?;
+            for _ in 0..4 {
+                renderer.render(cam)?;
+            }
+            renderer.read_rgba()
+        };
     let base = ordered(renderer, false, None)?;
     let again = ordered(renderer, false, None)?;
     let with_timing = ordered(renderer, true, None)?;
@@ -280,17 +404,52 @@ pub fn measure_spot(renderer: &mut Renderer, cam: &Camera, scope: &str, frames: 
     let no_exact = ordered(renderer, true, Some(&hidden.mask_exact))?;
     renderer.set_hidden_mask(None)?;
     renderer.set_ordered_culling(false)?;
-    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, pass timing off against off	{}", differing_pixels(&base, &again));
-    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, pass timing on against off	{}", differing_pixels(&base, &with_timing));
-    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, hidden (hi-z) draws removed against all	{}", differing_pixels(&with_timing, &no_hiz));
-    let _ = writeln!(out, "info	{scope}	fixed draw order: pixels differing, hidden (exact) draws removed against all	{}", differing_pixels(&with_timing, &no_exact));
-    let _ = writeln!(out, "info	{scope}	fixed draw order against the normal order: pixels differing	{}", differing_pixels(&base, &plain));
+    let _ = writeln!(
+        out,
+        "info	{scope}	fixed draw order: pixels differing, pass timing off against off	{}",
+        differing_pixels(&base, &again)
+    );
+    let _ = writeln!(
+        out,
+        "info	{scope}	fixed draw order: pixels differing, pass timing on against off	{}",
+        differing_pixels(&base, &with_timing)
+    );
+    let _ = writeln!(
+        out,
+        "info	{scope}	fixed draw order: pixels differing, hidden (hi-z) draws removed against all	{}",
+        differing_pixels(&with_timing, &no_hiz)
+    );
+    let _ = writeln!(
+        out,
+        "info	{scope}	fixed draw order: pixels differing, hidden (exact) draws removed against all	{}",
+        differing_pixels(&with_timing, &no_exact)
+    );
+    let _ = writeln!(
+        out,
+        "info	{scope}	fixed draw order against the normal order: pixels differing	{}",
+        differing_pixels(&base, &plain)
+    );
     if let Some(dir) = shots {
         std::fs::create_dir_all(dir)?;
         let name = scope.replace(' ', "-");
-        write_png(&dir.join(format!("{name}-timing-off.png")), size.0, size.1, &plain)?;
-        write_png(&dir.join(format!("{name}-timing-on.png")), size.0, size.1, &timed)?;
-        write_png(&dir.join(format!("{name}-no-hidden-hiz.png")), size.0, size.1, &pictures[1])?;
+        write_png(
+            &dir.join(format!("{name}-timing-off.png")),
+            size.0,
+            size.1,
+            &plain,
+        )?;
+        write_png(
+            &dir.join(format!("{name}-timing-on.png")),
+            size.0,
+            size.1,
+            &timed,
+        )?;
+        write_png(
+            &dir.join(format!("{name}-no-hidden-hiz.png")),
+            size.0,
+            size.1,
+            &pictures[1],
+        )?;
     }
     Ok(out)
 }
@@ -321,12 +480,23 @@ fn load(path: &str, column: usize) -> Result<Loaded> {
                 if !l.order.contains(&key) {
                     l.order.push(key.clone());
                 }
-                l.ms.entry(key).or_default().insert(f[3].into(), num(column));
+                l.ms.entry(key)
+                    .or_default()
+                    .insert(f[3].into(), num(column));
             }
             Some("count") if f.len() >= 5 => {
-                l.counts.entry((f[1].into(), f[2].into())).or_default().insert(f[3].into(), num(4));
+                l.counts
+                    .entry((f[1].into(), f[2].into()))
+                    .or_default()
+                    .insert(f[3].into(), num(4));
             }
-            Some("hidden") if f.len() >= 11 => l.hidden.push((f[1].into(), f[2].into(), f[3].into(), f[4].into(), [num(5), num(6), num(7), num(8), num(9), num(10)])),
+            Some("hidden") if f.len() >= 11 => l.hidden.push((
+                f[1].into(),
+                f[2].into(),
+                f[3].into(),
+                f[4].into(),
+                [num(5), num(6), num(7), num(8), num(9), num(10)],
+            )),
             _ => {}
         }
     }
@@ -337,14 +507,22 @@ fn load(path: &str, column: usize) -> Result<Loaded> {
 }
 
 fn pct(part: f64, whole: f64) -> String {
-    if whole > 0.0 { format!("{:.1}%", 100.0 * part / whole) } else { "-".into() }
+    if whole > 0.0 {
+        format!("{:.1}%", 100.0 * part / whole)
+    } else {
+        "-".into()
+    }
 }
 
 /// `wts gpu-report A [B] [--tolerance PCT]`: markdown tables from a
 /// `--gpu-times` file; with a second file of the same run, the repeat check.
 pub fn report(mut args: Vec<String>) -> Result<()> {
-    let tolerance: f64 = crate::take(&mut args, "--tolerance").and_then(|t| t.parse().ok()).unwrap_or(10.0);
-    let floor_ms: f64 = crate::take(&mut args, "--floor-ms").and_then(|t| t.parse().ok()).unwrap_or(0.02);
+    let tolerance: f64 = crate::take(&mut args, "--tolerance")
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(10.0);
+    let floor_ms: f64 = crate::take(&mut args, "--floor-ms")
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0.02);
     // Which statistic of the frames to print and compare: min is the steadiest on a shared PC.
     let stat = crate::take(&mut args, "--stat").unwrap_or_else(|| "p50".into());
     let column = match stat.as_str() {
@@ -354,14 +532,21 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
         "p95" => 7,
         other => bail!("--stat {other}: use p50, mean, min or p95"),
     };
-    let Some(a_path) = args.first() else { bail!("usage: wts gpu-report A.tsv [B.tsv] [--stat p50|mean|min|p95] [--tolerance PCT] [--floor-ms MS]") };
+    let Some(a_path) = args.first() else {
+        bail!(
+            "usage: wts gpu-report A.tsv [B.tsv] [--stat p50|mean|min|p95] [--tolerance PCT] [--floor-ms MS]"
+        )
+    };
     let a = load(a_path, column)?;
     println!("### Pass times, {stat} ms ({a_path})\n");
     println!("| scope | config | {} |", PassTimes::NAMES.join(" | "));
     println!("|---|---|{}", "---:|".repeat(METRICS));
     for key in &a.order {
         let m = &a.ms[key];
-        let cells: Vec<String> = PassTimes::NAMES.iter().map(|n| format!("{:.3}", m.get(*n).copied().unwrap_or(0.0))).collect();
+        let cells: Vec<String> = PassTimes::NAMES
+            .iter()
+            .map(|n| format!("{:.3}", m.get(*n).copied().unwrap_or(0.0)))
+            .collect();
         println!("| {} | {} | {} |", key.0, key.1, cells.join(" | "));
     }
     println!("\n### Draws and triangles the culling emitted, mean per frame\n");
@@ -369,21 +554,40 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
     println!("|---|---|{}", "---:|".repeat(COUNT_NAMES.len()));
     for key in &a.order {
         let Some(c) = a.counts.get(key) else { continue };
-        let cells: Vec<String> = COUNT_NAMES.iter().map(|n| format!("{:.0}", c.get(*n).copied().unwrap_or(0.0))).collect();
+        let cells: Vec<String> = COUNT_NAMES
+            .iter()
+            .map(|n| format!("{:.0}", c.get(*n).copied().unwrap_or(0.0)))
+            .collect();
         println!("| {} | {} | {} |", key.0, key.1, cells.join(" | "));
     }
     println!("\n### Render-thread state changes per frame (config all)\n");
-    let bind_names = ["descriptor set binds", "pipeline binds", "index buffer binds", "vertex buffer binds", "push constants", "indirect draw calls", "direct draw calls", "compute dispatches"];
+    let bind_names = [
+        "descriptor set binds",
+        "pipeline binds",
+        "index buffer binds",
+        "vertex buffer binds",
+        "push constants",
+        "indirect draw calls",
+        "direct draw calls",
+        "compute dispatches",
+    ];
     println!("| scope | {} |", bind_names.join(" | "));
     println!("|---|{}", "---:|".repeat(bind_names.len()));
     for key in a.order.iter().filter(|k| k.1 == "all") {
-        let Some(c) = a.counts.get(key).filter(|c| c.contains_key(bind_names[0])) else { continue };
-        let cells: Vec<String> = bind_names.iter().map(|n| format!("{:.0}", c.get(*n).copied().unwrap_or(0.0))).collect();
+        let Some(c) = a.counts.get(key).filter(|c| c.contains_key(bind_names[0])) else {
+            continue;
+        };
+        let cells: Vec<String> = bind_names
+            .iter()
+            .map(|n| format!("{:.0}", c.get(*n).copied().unwrap_or(0.0)))
+            .collect();
         println!("| {} | {} |", key.0, cells.join(" | "));
     }
     if !a.hidden.is_empty() {
         println!("\n### Camera draws hidden behind the final depth buffer\n");
-        println!("| scope | part | draws | triangles | hidden draws (exact) | hidden triangles (exact) | hidden draws (Hi-Z 2x2) | hidden triangles (Hi-Z 2x2) |");
+        println!(
+            "| scope | part | draws | triangles | hidden draws (exact) | hidden triangles (exact) | hidden draws (Hi-Z 2x2) | hidden triangles (Hi-Z 2x2) |"
+        );
         println!("|---|---|---:|---:|---:|---:|---:|---:|");
         let mut scopes: Vec<&String> = Vec::new();
         for h in &a.hidden {
@@ -413,7 +617,9 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
             }
             for b in 0..4 {
                 for class in CLASS_NAMES {
-                    line(format!("{} {class}", band_name(b)), &|h| h.2 == band_name(b) && h.3 == class);
+                    line(format!("{} {class}", band_name(b)), &|h| {
+                        h.2 == band_name(b) && h.3 == class
+                    });
                 }
             }
         }
@@ -422,22 +628,37 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
     for (scope, key, value) in &a.info {
         println!("- {scope}: {key}: {value}");
     }
-    let Some(b_path) = args.get(1) else { return Ok(()) };
+    let Some(b_path) = args.get(1) else {
+        return Ok(());
+    };
     let b = load(b_path, column)?;
     println!("\n### Repeat check: {a_path} against {b_path}\n");
     println!("Tolerance {tolerance}% of the larger {stat}, or {floor_ms} ms for small values.\n");
-    println!("| scope | config | gpu_total A | gpu_total B | difference | worst pass | A | B | verdict |");
+    println!(
+        "| scope | config | gpu_total A | gpu_total B | difference | worst pass | A | B | verdict |"
+    );
     println!("|---|---|---:|---:|---:|---|---:|---:|---|");
     let (mut worst, mut failed, mut checked) = (0.0f64, 0, 0);
     for key in &a.order {
-        let (Some(ma), Some(mb)) = (a.ms.get(key), b.ms.get(key)) else { continue };
+        let (Some(ma), Some(mb)) = (a.ms.get(key), b.ms.get(key)) else {
+            continue;
+        };
         let gpu = |m: &BTreeMap<String, f64>| m.get("gpu_total").copied().unwrap_or(0.0);
         let (ta, tb) = (gpu(ma), gpu(mb));
-        let rel = |x: f64, y: f64| if x.max(y) > 0.0 { 100.0 * (x - y).abs() / x.max(y) } else { 0.0 };
+        let rel = |x: f64, y: f64| {
+            if x.max(y) > 0.0 {
+                100.0 * (x - y).abs() / x.max(y)
+            } else {
+                0.0
+            }
+        };
         // The pass (GPU passes only) that moved the most in milliseconds.
         let (mut pass, mut pa, mut pb) = ("-", 0.0f64, 0.0f64);
         for name in &PassTimes::NAMES[..7] {
-            let (x, y) = (ma.get(*name).copied().unwrap_or(0.0), mb.get(*name).copied().unwrap_or(0.0));
+            let (x, y) = (
+                ma.get(*name).copied().unwrap_or(0.0),
+                mb.get(*name).copied().unwrap_or(0.0),
+            );
             if (x - y).abs() >= (pa - pb).abs() {
                 (pass, pa, pb) = (name, x, y);
             }
@@ -446,8 +667,16 @@ pub fn report(mut args: Vec<String>) -> Result<()> {
         checked += 1;
         failed += usize::from(!ok);
         worst = worst.max(rel(ta, tb));
-        println!("| {} | {} | {ta:.3} | {tb:.3} | {:.1}% | {pass} | {pa:.3} | {pb:.3} | {} |", key.0, key.1, rel(ta, tb), if ok { "ok" } else { "OUT" });
+        println!(
+            "| {} | {} | {ta:.3} | {tb:.3} | {:.1}% | {pass} | {pa:.3} | {pb:.3} | {} |",
+            key.0,
+            key.1,
+            rel(ta, tb),
+            if ok { "ok" } else { "OUT" }
+        );
     }
-    println!("\n{checked} rows checked, {failed} outside the tolerance, largest difference of a frame total {worst:.1}%.");
+    println!(
+        "\n{checked} rows checked, {failed} outside the tolerance, largest difference of a frame total {worst:.1}%."
+    );
     Ok(())
 }

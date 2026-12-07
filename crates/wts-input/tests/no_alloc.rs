@@ -5,7 +5,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use wts_input::ffb::SpeedCentering;
-use wts_input::wheel::{AxisLog, DEFAULT_WHEEL_BINDINGS, DeviceKind, DeviceState, RigConfig, SimWheel, WheelRig};
+use wts_input::wheel::{
+    AxisLog, DEFAULT_WHEEL_BINDINGS, DeviceKind, DeviceState, RigConfig, SimWheel, WheelRig,
+};
 use wts_input::{Bindings, DEFAULT_BINDINGS, InputMapper};
 
 thread_local! {
@@ -35,7 +37,10 @@ static GLOBAL: Counting = Counting;
 #[test]
 fn a_frame_of_wheel_input_does_not_allocate() {
     // Slot 0 a wheel that comes and goes, so the unplug path is covered too.
-    let mut pedals = DeviceState { kind: DeviceKind::Raw, ..Default::default() };
+    let mut pedals = DeviceState {
+        kind: DeviceKind::Raw,
+        ..Default::default()
+    };
     pedals.axes[0] = 0.4;
     let mut log = AxisLog::sweep(250, 2.0);
     log.frames.extend(std::iter::repeat_n(pedals, 100));
@@ -43,7 +48,9 @@ fn a_frame_of_wheel_input_does_not_allocate() {
     let sim = sim.unplugged_during(200..260);
     let mut rig = WheelRig::stepped(Box::new(sim), RigConfig::default());
     rig.set_active(true);
-    let text = format!("{DEFAULT_BINDINGS}{DEFAULT_WHEEL_BINDINGS}brake = dev:joy1.a1\nwheel.rotation = 540\nwheel.nonlinearity = 0.5\n");
+    let text = format!(
+        "{DEFAULT_BINDINGS}{DEFAULT_WHEEL_BINDINGS}brake = dev:joy1.a1\nwheel.rotation = 540\nwheel.nonlinearity = 0.5\n"
+    );
     let mut mapper = InputMapper::new(Bindings::parse(&text).unwrap());
     let gains = mapper.bindings().ffb;
 
@@ -54,8 +61,20 @@ fn a_frame_of_wheel_input_does_not_allocate() {
         mapper.poll(&mut rig);
         let c = mapper.sample(1.0 / 250.0);
         let extras = mapper.extras();
-        rig.drive(&SpeedCentering { steer: c.steer, speed: 20.0, engine_rpm: 1200.0, throttle: c.throttle }, &gains);
-        sum += c.steer.abs() + c.brake + extras.clutch + rig.sent().constant.abs() + rig.connected() as f32;
+        rig.drive(
+            &SpeedCentering {
+                steer: c.steer,
+                speed: 20.0,
+                engine_rpm: 1200.0,
+                throttle: c.throttle,
+            },
+            &gains,
+        );
+        sum += c.steer.abs()
+            + c.brake
+            + extras.clutch
+            + rig.sent().constant.abs()
+            + rig.connected() as f32;
     }
     let after = ALLOCATIONS.with(Cell::get);
     assert!(sum > 0.0, "the loop did real work");

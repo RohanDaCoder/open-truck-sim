@@ -12,15 +12,23 @@ use crate::vfs::Vfs;
 
 /// Parses one `.sii` file, resolving `@include` relative to its folder.
 pub fn units(vfs: &Vfs, path: &str) -> Vec<Unit> {
-    let Ok(bytes) = vfs.read(path) else { return Vec::new() };
+    let Ok(bytes) = vfs.read(path) else {
+        return Vec::new();
+    };
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let base = path.trim_matches('/').rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    let base = path
+        .trim_matches('/')
+        .rsplit_once('/')
+        .map_or("", |(d, _)| d)
+        .to_string();
     sii::parse(&text, &mut |inc| {
         let target = match inc.strip_prefix('/') {
             Some(a) => a.to_string(),
             None => format!("{base}/{inc}"),
         };
-        vfs.read(&target).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+        vfs.read(&target)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
     })
 }
 
@@ -30,7 +38,9 @@ pub fn definitions(vfs: &Vfs, dir: &str, stem: &str) -> BTreeMap<String, Unit> {
     let (files, _) = vfs.list(dir);
     let mut out = BTreeMap::new();
     for f in files {
-        let ok = f.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".sii"));
+        let ok = f
+            .strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".sii"));
         if ok {
             for u in units(vfs, &format!("{dir}/{f}")) {
                 out.insert(u.short_name().to_string(), u);
@@ -102,7 +112,9 @@ impl WorldDefs {
                 break;
             }
             let parent = unit.get("inherited")?;
-            unit = self.semaphore_profiles.get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
+            unit = self
+                .semaphore_profiles
+                .get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
         }
         let name = unit.all("model").nth(id as usize)?;
         self.semaphore_models.get(name)?.get("model_desc")
@@ -112,12 +124,21 @@ impl WorldDefs {
     /// `model_def` lists them as `color_variant[]: "name | pattern : r,g,b | ..."` (the
     /// game's own `/def/world/model*.sii` text); the map item picks one by number.
     pub fn model_colors(&self, token: &str, index: usize) -> Vec<(String, [u8; 3])> {
-        let Some(line) = self.models.get(token).and_then(|u| u.all("color_variant").filter(|v| v.contains('|')).nth(index)) else { return Vec::new() };
+        let Some(line) = self.models.get(token).and_then(|u| {
+            u.all("color_variant")
+                .filter(|v| v.contains('|'))
+                .nth(index)
+        }) else {
+            return Vec::new();
+        };
         line.split('|')
             .skip(1)
             .filter_map(|e| {
                 let (pattern, rgb) = e.split_once(':')?;
-                let c: Vec<u8> = rgb.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let c: Vec<u8> = rgb
+                    .split(',')
+                    .filter_map(|x| x.trim().parse().ok())
+                    .collect();
                 (c.len() == 3).then(|| (pattern.trim().to_string(), [c[0], c[1], c[2]]))
             })
             .collect()
@@ -130,13 +151,22 @@ impl WorldDefs {
         let mut lods = Vec::new();
         if let Some(pmd) = u.get("model_desc") {
             lods.push((0.0, pmd.to_string()));
-            let descs: Vec<&str> = u.all("dynamic_lod_desc").filter(|v| v.starts_with('/')).collect();
-            let dists: Vec<f32> = u.all("dynamic_lod_dist").filter_map(|v| v.parse().ok()).collect();
+            let descs: Vec<&str> = u
+                .all("dynamic_lod_desc")
+                .filter(|v| v.starts_with('/'))
+                .collect();
+            let dists: Vec<f32> = u
+                .all("dynamic_lod_dist")
+                .filter_map(|v| v.parse().ok())
+                .collect();
             let dists = &dists[dists.len().saturating_sub(descs.len())..];
             for (p, &dist) in descs.iter().zip(dists) {
                 lods.push((dist, p.to_string()));
             }
-        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1))) {
+        } else if let Some(v) = u.get("vegetation_model").and_then(|n| {
+            self.vegetation_models
+                .get(n.split_once('.').map_or(n, |x| x.1))
+        }) {
             if let Some(hi) = v.get("hi_poly_model") {
                 lods.push((0.0, hi.to_string()));
             }

@@ -29,7 +29,6 @@ rw-catalog = { path = "crates/rw-catalog" }
 anyhow = "1"
 ash = "0.38"
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
-crossbeam-deque = "0.8"
 flate2 = "1"
 gdeflate = "0.4"
 glam = { version = "0.34", features = ["bytemuck"] }

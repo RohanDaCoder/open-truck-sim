@@ -19,7 +19,11 @@ impl Endpoint {
     /// either: the `WTS_BUS_PORT` environment variable, then the default port.
     pub fn from_args(args: &mut Vec<String>) -> Result<Endpoint, String> {
         if let Some(i) = args.iter().position(|a| a == "--port") {
-            let value = args.get(i + 1).ok_or("--port needs a number")?.parse().map_err(|_| "--port needs a number")?;
+            let value = args
+                .get(i + 1)
+                .ok_or("--port needs a number")?
+                .parse()
+                .map_err(|_| "--port needs a number")?;
             args.drain(i..=i + 1);
             return Ok(Endpoint::Tcp(value));
         }
@@ -29,7 +33,10 @@ impl Endpoint {
             return Ok(Endpoint::Pipe(named.unwrap_or_else(|| DEFAULT_PIPE.into())));
         }
         match std::env::var("WTS_BUS_PORT") {
-            Ok(v) => v.parse().map(Endpoint::Tcp).map_err(|_| "WTS_BUS_PORT is not a port number".to_string()),
+            Ok(v) => v
+                .parse()
+                .map(Endpoint::Tcp)
+                .map_err(|_| "WTS_BUS_PORT is not a port number".to_string()),
             Err(_) => Ok(Endpoint::Tcp(DEFAULT_PORT)),
         }
     }
@@ -38,12 +45,19 @@ impl Endpoint {
 /// Opens the client end of the named pipe `\\.\pipe\<name>`.
 pub fn open_pipe(name: &str) -> io::Result<File> {
     if !cfg!(windows) {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "named pipes are Windows only"));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "named pipes are Windows only",
+        ));
     }
     let path = format!(r"\\.\pipe\{name}");
     let mut tries = 0;
     loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
             Ok(file) => return Ok(file),
             // 231 = ERROR_PIPE_BUSY: the server is between two instances.
             Err(e) if e.raw_os_error() == Some(231) && tries < 100 => {
@@ -76,7 +90,10 @@ impl Client {
             }
             Endpoint::Pipe(name) => Io::Pipe(open_pipe(name)?),
         };
-        Ok(Client { io, buf: Vec::new() })
+        Ok(Client {
+            io,
+            buf: Vec::new(),
+        })
     }
 
     /// Read timeout (TCP only; a pipe read waits until the server answers or

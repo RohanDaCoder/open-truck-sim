@@ -42,7 +42,14 @@ struct State {
     accel: f32,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pressed: false, step: 0, set: None, hold: 0.0, last_speed: 0.0, accel: 0.0 });
+static STATE: Mutex<State> = Mutex::new(State {
+    pressed: false,
+    step: 0,
+    set: None,
+    hold: 0.0,
+    last_speed: 0.0,
+    accel: 0.0,
+});
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -68,7 +75,11 @@ pub fn set_speed() -> Option<f32> {
 pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
     let mut s = state();
     // Acceleration from the speed change, smoothed over about 0.15 s.
-    let raw = if dt > 0.0 && s.last_speed > 0.0 { (speed - s.last_speed) / dt } else { 0.0 };
+    let raw = if dt > 0.0 && s.last_speed > 0.0 {
+        (speed - s.last_speed) / dt
+    } else {
+        0.0
+    };
     s.last_speed = speed;
     s.accel += (raw - s.accel) * (dt / (dt + 0.15)).min(1.0);
     if std::mem::take(&mut s.pressed) {
@@ -80,17 +91,34 @@ pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
             None if speed >= MIN_SPEED => {
                 s.set = Some(speed);
                 s.hold = throttle.min(HOLD_START_MAX);
-                println!("cruise control: holding {:.1} mph ({:.1} km/h)", speed * 2.236_94, speed * 3.6);
+                println!(
+                    "cruise control: holding {:.1} mph ({:.1} km/h)",
+                    speed * 2.236_94,
+                    speed * 3.6
+                );
             }
-            None => println!("cruise control: not taken under {:.0} km/h (at {:.1} km/h)", MIN_SPEED * 3.6, speed * 3.6),
+            None => println!(
+                "cruise control: not taken under {:.0} km/h (at {:.1} km/h)",
+                MIN_SPEED * 3.6,
+                speed * 3.6
+            ),
         }
     }
     let step = std::mem::take(&mut s.step);
     if let (Some(set), true) = (s.set, step != 0) {
         let cells = set / GRID;
-        let next = (if step > 0 { (cells + 0.01).floor() + f32::from(step) } else { (cells - 0.01).ceil() + f32::from(step) } * GRID).max(MIN_SPEED);
+        let next = (if step > 0 {
+            (cells + 0.01).floor() + f32::from(step)
+        } else {
+            (cells - 0.01).ceil() + f32::from(step)
+        } * GRID)
+            .max(MIN_SPEED);
         s.set = Some(next);
-        println!("cruise control: set speed {:.1} mph ({:.0} km/h)", next * 2.236_94, next * 3.6);
+        println!(
+            "cruise control: set speed {:.1} mph ({:.0} km/h)",
+            next * 2.236_94,
+            next * 3.6
+        );
     }
     let Some(set) = s.set else { return throttle };
     if brake > BRAKE_CANCEL {

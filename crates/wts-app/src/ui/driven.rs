@@ -27,20 +27,39 @@ pub struct Driven {
 
 impl Driven {
     pub fn new(graph: &Graph, color: [u8; 4]) -> Driven {
-        let items = graph.edges.iter().map(|e| e.item).max().map_or(0, |m| m as usize + 1);
-        Driven { seen: vec![0; items.div_ceil(64)], segs: Vec::with_capacity(512), pts: Vec::with_capacity(256), scratch: Vec::with_capacity(256), color, full: false }
+        let items = graph
+            .edges
+            .iter()
+            .map(|e| e.item)
+            .max()
+            .map_or(0, |m| m as usize + 1);
+        Driven {
+            seen: vec![0; items.div_ceil(64)],
+            segs: Vec::with_capacity(512),
+            pts: Vec::with_capacity(256),
+            scratch: Vec::with_capacity(256),
+            color,
+            full: false,
+        }
     }
 
     /// The truck is on lane `edge`: paints the lane's item if it is new.
     pub fn visit(&mut self, o: &mut Overlay, graph: &Graph, edge: u32) {
-        let Some(e) = graph.edges.get(edge as usize) else { return };
+        let Some(e) = graph.edges.get(edge as usize) else {
+            return;
+        };
         let (word, bit) = ((e.item / 64) as usize, 1u64 << (e.item % 64));
         if self.full || self.seen.get(word).is_none_or(|w| w & bit != 0) {
             return;
         }
         self.seen[word] |= bit;
         // An item's lanes lie side by side in the edge list.
-        let same = |i: u32| graph.edges.get(i as usize).is_some_and(|x| x.item == e.item && x.sector == e.sector);
+        let same = |i: u32| {
+            graph
+                .edges
+                .get(i as usize)
+                .is_some_and(|x| x.item == e.item && x.sector == e.sector)
+        };
         let (mut lo, mut hi) = (edge, edge);
         while lo > 0 && same(lo - 1) {
             lo -= 1;
@@ -50,7 +69,14 @@ impl Driven {
         }
         self.segs.clear();
         for i in lo..=hi {
-            super::map::edge_segments(graph, i, self.color, &mut self.segs, &mut self.pts, &mut self.scratch);
+            super::map::edge_segments(
+                graph,
+                i,
+                self.color,
+                &mut self.segs,
+                &mut self.pts,
+                &mut self.scratch,
+            );
         }
         self.full = !o.add_lines(&self.segs);
     }

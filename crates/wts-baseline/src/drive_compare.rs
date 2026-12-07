@@ -57,14 +57,27 @@ fn shift_line(c: &Curve) -> String {
     if s.is_empty() {
         return "none".into();
     }
-    s.iter().map(|x| format!("{}>{} {:.1}s {:.1}mph {:.0}rpm", x.from, x.to, x.t, x.speed_mph, x.rpm)).collect::<Vec<_>>().join("; ")
+    s.iter()
+        .map(|x| {
+            format!(
+                "{}>{} {:.1}s {:.1}mph {:.0}rpm",
+                x.from, x.to, x.t, x.speed_mph, x.rpm
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub fn main(mut args: Vec<String>) -> Result<()> {
-    let stock = PathBuf::from(take(&mut args, "--stock").unwrap_or_else(|| "bench/drive/stock".into()));
-    let ours = PathBuf::from(take(&mut args, "--ours").unwrap_or_else(|| "bench/drive/ours".into()));
+    let stock =
+        PathBuf::from(take(&mut args, "--stock").unwrap_or_else(|| "bench/drive/stock".into()));
+    let ours =
+        PathBuf::from(take(&mut args, "--ours").unwrap_or_else(|| "bench/drive/ours".into()));
     let tol: f64 = take(&mut args, "--tol").map_or(Ok(2.5), |s| s.parse())?;
-    let mut cold: Vec<(String, String)> = vec![("brake_full".into(), "default-cold-a".into()), ("brake_half".into(), "default-cold-b".into())];
+    let mut cold: Vec<(String, String)> = vec![
+        ("brake_full".into(), "default-cold-a".into()),
+        ("brake_half".into(), "default-cold-b".into()),
+    ];
     while let Some(r) = take(&mut args, "--cold") {
         let (a, b) = r.split_once('=').context("--cold SCRIPT=LABEL")?;
         cold.retain(|(s, _)| s != a);
@@ -92,13 +105,26 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
     let (mut outside, mut total) = (0u32, 0u32);
     for label in &labels {
         for script in Script::ALL {
-            let stock_label = if label == "default" { cold.iter().find(|(s, _)| s == script.name()).map_or("default", |(_, l)| l.as_str()) } else { label.as_str() };
-            let (Some(a), Some(b)) = (load(&stock, stock_label, script), load(&ours, label, script)) else { continue };
+            let stock_label = if label == "default" {
+                cold.iter()
+                    .find(|(s, _)| s == script.name())
+                    .map_or("default", |(_, l)| l.as_str())
+            } else {
+                label.as_str()
+            };
+            let (Some(a), Some(b)) = (
+                load(&stock, stock_label, script),
+                load(&ours, label, script),
+            ) else {
+                continue;
+            };
             println!("== {label} / {}  (stock run: {stock_label})", script.name());
             for (name, ph) in [("run-up", phase::RUN), ("manoeuvre", phase::ACT)] {
                 // The run-up of `accel` is its manoeuvre; the others' run-ups repeat it to 60 mph.
                 if let Some((rms, worst, at)) = speed_error(&a.samples, &b.samples, ph) {
-                    println!("  speed error, {name:9}  rms {rms:6.2} mph   largest {worst:+6.2} mph at {at:5.1} s");
+                    println!(
+                        "  speed error, {name:9}  rms {rms:6.2} mph   largest {worst:+6.2} mph at {at:5.1} s"
+                    );
                 }
             }
             let (ma, mb) = (metrics(script, &a.samples), metrics(script, &b.samples));
@@ -122,7 +148,14 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
                     }
                     None => "",
                 };
-                println!("  {:44} {:>9} {:>9} {:>8} {}{mark}", m.name, f(m.value), f(y), pct.map_or("-".into(), |p| format!("{p:+.1}%")), m.unit);
+                println!(
+                    "  {:44} {:>9} {:>9} {:>8} {}{mark}",
+                    m.name,
+                    f(m.value),
+                    f(y),
+                    pct.map_or("-".into(), |p| format!("{p:+.1}%")),
+                    m.unit
+                );
             }
             println!("  gears stock: {}", shift_line(&a));
             println!("  gears ours:  {}", shift_line(&b));

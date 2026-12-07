@@ -50,16 +50,23 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_HANDLE_EOF, ERROR_IO_PENDING, GENERIC_READ, GetLastError, HANDLE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError, STATUS_END_OF_FILE,
+    CloseHandle, ERROR_HANDLE_EOF, ERROR_IO_PENDING, GENERIC_READ, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, RtlNtStatusToDosError, STATUS_END_OF_FILE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, HIORING, IORING_BUFFER_REF, IORING_BUFFER_REF_0,
-    IORING_CAPABILITIES, IORING_CQE, IORING_CREATE_FLAGS, IORING_HANDLE_REF, IORING_HANDLE_REF_0, IORING_REF_RAW, IORING_VERSION_3, ReOpenFile, ReadFile,
-    SetFileCompletionNotificationModes,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, HIORING, IORING_BUFFER_REF, IORING_BUFFER_REF_0, IORING_CAPABILITIES,
+    IORING_CQE, IORING_CREATE_FLAGS, IORING_HANDLE_REF, IORING_HANDLE_REF_0, IORING_REF_RAW,
+    IORING_VERSION_3, ReOpenFile, ReadFile, SetFileCompletionNotificationModes,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatusEx, OVERLAPPED, OVERLAPPED_ENTRY, PostQueuedCompletionStatus};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatusEx, OVERLAPPED, OVERLAPPED_ENTRY,
+    PostQueuedCompletionStatus,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+};
 
 use super::{FileHandle, ReadBackend, ReadQueue, ReadRequest, serve_blocking};
 
@@ -131,7 +138,9 @@ impl Poller {
             return false;
         }
         let idle = last_event.elapsed();
-        idle < self.spin / 8 || (idle < self.spin && self.in_flight.load(Ordering::SeqCst) + self.queued.load(Ordering::SeqCst) > 0)
+        idle < self.spin / 8
+            || (idle < self.spin
+                && self.in_flight.load(Ordering::SeqCst) + self.queued.load(Ordering::SeqCst) > 0)
     }
 
     /// True if a submit should wake the completion thread now, so it is
@@ -149,7 +158,10 @@ impl Poller {
     /// itself: only while none of its own reads are in flight (a blocking
     /// read could hold their completions up), or when nobody else will.
     fn may_serve(&self, queue: &ReadQueue) -> bool {
-        self.queued.load(Ordering::SeqCst) > 0 && (self.in_flight.load(Ordering::SeqCst) == 0 || self.blockers.load(Ordering::SeqCst) == 0 || queue.is_closed())
+        self.queued.load(Ordering::SeqCst) > 0
+            && (self.in_flight.load(Ordering::SeqCst) == 0
+                || self.blockers.load(Ordering::SeqCst) == 0
+                || queue.is_closed())
     }
 
     /// Does one queued blocking read on the completion thread if it should.
@@ -191,8 +203,20 @@ pub(super) struct NativeFile {
 impl NativeFile {
     fn open(path: &Path, unbuffered: bool, owner: usize) -> std::io::Result<Self> {
         let mut o = std::fs::OpenOptions::new();
-        o.read(true).custom_flags(FILE_FLAG_OVERLAPPED | if unbuffered { FILE_FLAG_NO_BUFFERING } else { 0 });
-        Ok(NativeFile { file: o.open(path)?, owner, inline: false, unbuffered })
+        o.read(true).custom_flags(
+            FILE_FLAG_OVERLAPPED
+                | if unbuffered {
+                    FILE_FLAG_NO_BUFFERING
+                } else {
+                    0
+                },
+        );
+        Ok(NativeFile {
+            file: o.open(path)?,
+            owner,
+            inline: false,
+            unbuffered,
+        })
     }
 
     fn handle(&self) -> HANDLE {
@@ -201,9 +225,20 @@ impl NativeFile {
 
     /// A second, synchronous handle to the same file, for blocking reads.
     pub(super) fn reopen_sync(&self) -> std::io::Result<File> {
-        let flags = if self.unbuffered { FILE_FLAG_NO_BUFFERING } else { 0 };
+        let flags = if self.unbuffered {
+            FILE_FLAG_NO_BUFFERING
+        } else {
+            0
+        };
         // SAFETY: the handle is open for the life of `self`.
-        let h = unsafe { ReOpenFile(self.handle(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, flags) };
+        let h = unsafe {
+            ReOpenFile(
+                self.handle(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                flags,
+            )
+        };
         if h == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::last_os_error());
         }
@@ -239,18 +274,28 @@ impl OpPool {
         for _ in 0..256 {
             free.push(Self::fresh());
         }
-        OpPool { free: Mutex::new(free) }
+        OpPool {
+            free: Mutex::new(free),
+        }
     }
 
     fn fresh() -> *mut Op {
         // SAFETY: an all-zero OVERLAPPED is its documented starting state.
-        Box::into_raw(Box::new(Op { ov: unsafe { std::mem::zeroed() }, req: None }))
+        Box::into_raw(Box::new(Op {
+            ov: unsafe { std::mem::zeroed() },
+            req: None,
+        }))
     }
 
     /// An `Op` holding `req`, set to read at the request's offset. Returns
     /// the buffer pointer and length too.
     fn start(&self, mut req: ReadRequest) -> (*mut Op, *mut u8, u32) {
-        let op = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_else(Self::fresh);
+        let op = self
+            .free
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_else(Self::fresh);
         let offset = req.offset();
         let buf = req.buf_mut();
         let (ptr, len) = (buf.as_mut_ptr(), buf.len() as u32);
@@ -278,7 +323,12 @@ impl OpPool {
 
 impl Drop for OpPool {
     fn drop(&mut self) {
-        for op in self.free.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for op in self
+            .free
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
             // SAFETY: made by `Box::into_raw` in `fresh`.
             drop(unsafe { Box::from_raw(op) });
         }
@@ -286,7 +336,10 @@ impl Drop for OpPool {
 }
 
 fn too_long(req: ReadRequest) {
-    req.complete(Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "one read is limited to 4 GiB")));
+    req.complete(Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "one read is limited to 4 GiB",
+    )));
 }
 
 /// Overlapped reads on an I/O completion port. The default on Windows.
@@ -328,7 +381,12 @@ impl IocpReads {
         if port.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(IocpReads { port, id: NEXT_BACKEND.fetch_add(1, Ordering::Relaxed), pool: OpPool::new(), poller: Poller::new(spin) })
+        Ok(IocpReads {
+            port,
+            id: NEXT_BACKEND.fetch_add(1, Ordering::Relaxed),
+            pool: OpPool::new(),
+            poller: Poller::new(spin),
+        })
     }
 
     /// Wakes the completion thread out of its wait.
@@ -356,7 +414,11 @@ impl Drop for IocpReads {
 
 impl ReadBackend for IocpReads {
     fn name(&self) -> &'static str {
-        if self.poller.spin.is_zero() { "overlapped + completion port, no polling" } else { "overlapped + completion port" }
+        if self.poller.spin.is_zero() {
+            "overlapped + completion port, no polling"
+        } else {
+            "overlapped + completion port"
+        }
     }
 
     fn low_latency(&self) -> bool {
@@ -370,7 +432,9 @@ impl ReadBackend for IocpReads {
             return Err(std::io::Error::last_os_error());
         }
         // SAFETY: the handle is open.
-        native.inline = unsafe { SetFileCompletionNotificationModes(native.handle(), SKIP_PORT_AND_EVENT) } != 0;
+        native.inline =
+            unsafe { SetFileCompletionNotificationModes(native.handle(), SKIP_PORT_AND_EVENT) }
+                != 0;
         Ok(FileHandle::from_native(native))
     }
 
@@ -440,7 +504,16 @@ impl ReadBackend for IocpReads {
             }
             let mut n = 0u32;
             // SAFETY: `entries` has room for 64 entries.
-            let got = unsafe { GetQueuedCompletionStatusEx(self.port, entries.as_mut_ptr(), entries.len() as u32, &mut n, wait, 0) } != 0;
+            let got = unsafe {
+                GetQueuedCompletionStatusEx(
+                    self.port,
+                    entries.as_mut_ptr(),
+                    entries.len() as u32,
+                    &mut n,
+                    wait,
+                    0,
+                )
+            } != 0;
             if !poll {
                 self.poller.asleep.store(false, Ordering::SeqCst);
                 last_event = Instant::now();
@@ -465,22 +538,36 @@ impl ReadBackend for IocpReads {
                         let result = if status >= 0 || status == STATUS_END_OF_FILE {
                             Ok(e.dwNumberOfBytesTransferred as usize)
                         } else {
-                            Err(std::io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32))
+                            Err(std::io::Error::from_raw_os_error(
+                                RtlNtStatusToDosError(status) as i32,
+                            ))
                         };
                         self.finish(op, result);
                     }
                 }
             }
-            if queue.is_closed() && !self.poller.may_serve(queue) && self.poller.in_flight.load(Ordering::SeqCst) == 0 {
+            if queue.is_closed()
+                && !self.poller.may_serve(queue)
+                && self.poller.in_flight.load(Ordering::SeqCst) == 0
+            {
                 return;
             }
         }
     }
 }
 
-type CreateIoRingFn = unsafe extern "system" fn(i32, IORING_CREATE_FLAGS, u32, u32, *mut HIORING) -> i32;
+type CreateIoRingFn =
+    unsafe extern "system" fn(i32, IORING_CREATE_FLAGS, u32, u32, *mut HIORING) -> i32;
 type CloseIoRingFn = unsafe extern "system" fn(HIORING) -> i32;
-type BuildReadFn = unsafe extern "system" fn(HIORING, IORING_HANDLE_REF, IORING_BUFFER_REF, u32, u64, usize, i32) -> i32;
+type BuildReadFn = unsafe extern "system" fn(
+    HIORING,
+    IORING_HANDLE_REF,
+    IORING_BUFFER_REF,
+    u32,
+    u64,
+    usize,
+    i32,
+) -> i32;
 type SubmitFn = unsafe extern "system" fn(HIORING, u32, u32, *mut u32) -> i32;
 type PopFn = unsafe extern "system" fn(HIORING, *mut IORING_CQE) -> i32;
 type SetEventFn = unsafe extern "system" fn(HIORING, HANDLE) -> i32;
@@ -511,7 +598,10 @@ impl RingApi {
             }
             macro_rules! get {
                 ($name:literal) => {
-                    std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress(module, $name.as_ptr().cast())?)
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress(
+                        module,
+                        $name.as_ptr().cast(),
+                    )?)
                 };
             }
             Some(RingApi {
@@ -542,7 +632,9 @@ fn ring_result(cqe: &IORING_CQE) -> std::io::Result<usize> {
         Err(std::io::Error::from_raw_os_error((hr & 0xFFFF) as i32))
     } else if hr & 0x1000_0000 != 0 {
         // SAFETY: a pure function.
-        Err(std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError((hr & !0x1000_0000) as i32) } as i32))
+        Err(std::io::Error::from_raw_os_error(unsafe {
+            RtlNtStatusToDosError((hr & !0x1000_0000) as i32)
+        } as i32))
     } else {
         Err(hresult(cqe.ResultCode, "ring read"))
     }
@@ -584,7 +676,12 @@ impl IoRingReads {
 
     /// As [`IoRingReads::new`], with the polling time chosen by the caller.
     pub fn with_spin(spin: Duration) -> std::io::Result<Self> {
-        let api = RingApi::load().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Unsupported, "this Windows has no I/O ring"))?;
+        let api = RingApi::load().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this Windows has no I/O ring",
+            )
+        })?;
         // SAFETY: out-pointers are valid; handles are checked before use.
         unsafe {
             let mut caps: IORING_CAPABILITIES = std::mem::zeroed();
@@ -595,13 +692,23 @@ impl IoRingReads {
             let cq = caps.MaxCompletionQueueSize.min(4096);
             let sq = caps.MaxSubmissionQueueSize.min(1024);
             let mut ring: HIORING = null_mut();
-            let hr = (api.create)(caps.MaxVersion.min(IORING_VERSION_3), IORING_CREATE_FLAGS::default(), sq, cq, &mut ring);
+            let hr = (api.create)(
+                caps.MaxVersion.min(IORING_VERSION_3),
+                IORING_CREATE_FLAGS::default(),
+                sq,
+                cq,
+                &mut ring,
+            );
             if hr < 0 {
                 return Err(hresult(hr, "CreateIoRing"));
             }
             let done_event = CreateEventW(null(), 0, 0, null());
             let wake_event = CreateEventW(null(), 0, 0, null());
-            let hr = if done_event.is_null() || wake_event.is_null() { -1 } else { (api.set_event)(ring, done_event) };
+            let hr = if done_event.is_null() || wake_event.is_null() {
+                -1
+            } else {
+                (api.set_event)(ring, done_event)
+            };
             if hr < 0 {
                 (api.close)(ring);
                 for e in [done_event, wake_event] {
@@ -671,7 +778,9 @@ impl ReadBackend for IoRingReads {
     }
 
     fn open(&self, path: &Path, unbuffered: bool) -> std::io::Result<FileHandle> {
-        Ok(FileHandle::from_native(NativeFile::open(path, unbuffered, self.id)?))
+        Ok(FileHandle::from_native(NativeFile::open(
+            path, unbuffered, self.id,
+        )?))
     }
 
     fn submit(&self, req: ReadRequest, more: bool) -> Option<ReadRequest> {
@@ -689,8 +798,16 @@ impl ReadBackend for IoRingReads {
         }
         let offset = req.offset();
         let (op, ptr, len) = self.pool.start(req);
-        let file = IORING_HANDLE_REF { Kind: IORING_REF_RAW, Handle: IORING_HANDLE_REF_0 { Handle: handle } };
-        let data = IORING_BUFFER_REF { Kind: IORING_REF_RAW, Buffer: IORING_BUFFER_REF_0 { Address: ptr as *mut c_void } };
+        let file = IORING_HANDLE_REF {
+            Kind: IORING_REF_RAW,
+            Handle: IORING_HANDLE_REF_0 { Handle: handle },
+        };
+        let data = IORING_BUFFER_REF {
+            Kind: IORING_REF_RAW,
+            Buffer: IORING_BUFFER_REF_0 {
+                Address: ptr as *mut c_void,
+            },
+        };
         let mut cqes = [IORING_CQE::default(); 16];
         let mut submitted = 0u32;
         let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());

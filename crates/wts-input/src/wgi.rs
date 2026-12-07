@@ -18,14 +18,23 @@
 //! unit `MaxWheelAngle` reports.
 
 use windows::Foundation::TimeSpan;
-use windows::Gaming::Input::ForceFeedback::{ConditionForceEffect, ConditionForceEffectKind, ConstantForceEffect, ForceFeedbackEffectAxes, ForceFeedbackEffectState, ForceFeedbackLoadEffectResult, ForceFeedbackMotor, IForceFeedbackEffect, PeriodicForceEffect, PeriodicForceEffectKind};
-use windows::Gaming::Input::{GameControllerSwitchPosition, Gamepad, RacingWheel, RacingWheelButtons, RawGameController};
+use windows::Gaming::Input::ForceFeedback::{
+    ConditionForceEffect, ConditionForceEffectKind, ConstantForceEffect, ForceFeedbackEffectAxes,
+    ForceFeedbackEffectState, ForceFeedbackLoadEffectResult, ForceFeedbackMotor,
+    IForceFeedbackEffect, PeriodicForceEffect, PeriodicForceEffectKind,
+};
+use windows::Gaming::Input::{
+    GameControllerSwitchPosition, Gamepad, RacingWheel, RacingWheelButtons, RawGameController,
+};
 use windows::core::{HSTRING, Interface};
 use windows_future::{AsyncStatus, IAsyncOperation};
 use windows_numerics::Vector3;
 
 use crate::ffb::FfbFrame;
-use crate::wheel::{AXIS_BRAKE, AXIS_CLUTCH, AXIS_HANDBRAKE, AXIS_STEER, AXIS_THROTTLE, DeviceKind, DeviceState, MAX_AXES, MAX_BUTTONS, MAX_DEVICES, MAX_SWITCHES, WheelBackend};
+use crate::wheel::{
+    AXIS_BRAKE, AXIS_CLUTCH, AXIS_HANDBRAKE, AXIS_STEER, AXIS_THROTTLE, DeviceKind, DeviceState,
+    MAX_AXES, MAX_BUTTONS, MAX_DEVICES, MAX_SWITCHES, WheelBackend,
+};
 
 /// Effects run for this long and are started again when they end, so a
 /// force cannot outlive the program by more than this.
@@ -86,16 +95,25 @@ struct Motor {
 }
 
 fn duration() -> TimeSpan {
-    TimeSpan { Duration: EFFECT_SECONDS * 10_000_000 }
+    TimeSpan {
+        Duration: EFFECT_SECONDS * 10_000_000,
+    }
 }
 
 fn x(v: f32) -> Vector3 {
-    Vector3 { X: v, Y: 0.0, Z: 0.0 }
+    Vector3 {
+        X: v,
+        Y: 0.0,
+        Z: 0.0,
+    }
 }
 
 impl Effect {
     fn new<T: Interface>(effect: &T) -> windows::core::Result<Effect> {
-        Ok(Effect { effect: effect.cast()?, stage: Stage::New })
+        Ok(Effect {
+            effect: effect.cast()?,
+            stage: Stage::New,
+        })
     }
 
     /// Moves the effect towards running; true once it runs. Never waits:
@@ -113,8 +131,14 @@ impl Effect {
                 match op.Status() {
                     Ok(AsyncStatus::Started) => {}
                     Ok(AsyncStatus::Completed) => {
-                        let loaded = op.GetResults().is_ok_and(|r| r == ForceFeedbackLoadEffectResult::Succeeded);
-                        self.stage = if loaded && self.effect.Start().is_ok() { Stage::Running } else { Stage::Refused };
+                        let loaded = op
+                            .GetResults()
+                            .is_ok_and(|r| r == ForceFeedbackLoadEffectResult::Succeeded);
+                        self.stage = if loaded && self.effect.Start().is_ok() {
+                            Stage::Running
+                        } else {
+                            Stage::Refused
+                        };
                     }
                     _ => self.stage = Stage::Refused,
                 }
@@ -127,7 +151,12 @@ impl Effect {
 
     /// Starts a running effect again after its duration ran out.
     fn keep_running(&self) {
-        if matches!(self.stage, Stage::Running) && self.effect.State().is_ok_and(|s| s == ForceFeedbackEffectState::Stopped) {
+        if matches!(self.stage, Stage::Running)
+            && self
+                .effect
+                .State()
+                .is_ok_and(|s| s == ForceFeedbackEffectState::Stopped)
+        {
             let _ = self.effect.Start();
         }
     }
@@ -162,26 +191,66 @@ impl Motor {
     fn play(&mut self, f: &FfbFrame) {
         let changed = |a: f32, b: f32| (a - b).abs() > EPSILON || (a == 0.0) != (b == 0.0);
         let wanted = |now: f32, effect: &Effect| now != 0.0 || !matches!(effect.stage, Stage::New);
-        if wanted(f.constant, &self.constant.1) && self.constant.1.pump(&self.motor) && changed(f.constant, self.last.constant) && self.constant.0.SetParameters(x(f.constant), duration()).is_ok() {
+        if wanted(f.constant, &self.constant.1)
+            && self.constant.1.pump(&self.motor)
+            && changed(f.constant, self.last.constant)
+            && self
+                .constant
+                .0
+                .SetParameters(x(f.constant), duration())
+                .is_ok()
+        {
             self.last.constant = f.constant;
         }
-        if wanted(f.spring, &self.spring.1) && self.spring.1.pump(&self.motor) && changed(f.spring, self.last.spring) && self.spring.0.SetParameters(x(1.0), f.spring, f.spring, 1.0, 1.0, 0.0, 0.0).is_ok() {
+        if wanted(f.spring, &self.spring.1)
+            && self.spring.1.pump(&self.motor)
+            && changed(f.spring, self.last.spring)
+            && self
+                .spring
+                .0
+                .SetParameters(x(1.0), f.spring, f.spring, 1.0, 1.0, 0.0, 0.0)
+                .is_ok()
+        {
             self.last.spring = f.spring;
         }
-        if wanted(f.damper, &self.damper.1) && self.damper.1.pump(&self.motor) && changed(f.damper, self.last.damper) && self.damper.0.SetParameters(x(1.0), f.damper, f.damper, 1.0, 1.0, 0.0, 0.0).is_ok() {
+        if wanted(f.damper, &self.damper.1)
+            && self.damper.1.pump(&self.motor)
+            && changed(f.damper, self.last.damper)
+            && self
+                .damper
+                .0
+                .SetParameters(x(1.0), f.damper, f.damper, 1.0, 1.0, 0.0, 0.0)
+                .is_ok()
+        {
             self.last.damper = f.damper;
         }
-        for (now, (typed, effect), last) in [(f.road, &mut self.road, &mut self.last.road), (f.engine, &mut self.engine, &mut self.last.engine)] {
+        for (now, (typed, effect), last) in [
+            (f.road, &mut self.road, &mut self.last.road),
+            (f.engine, &mut self.engine, &mut self.last.engine),
+        ] {
             // A frequency change under 1 Hz is not worth a call to the device.
-            let differs = changed(now.amplitude, last.amplitude) || (now.amplitude != 0.0 && (now.hz - last.hz).abs() > 1.0);
-            if wanted(now.amplitude, effect) && effect.pump(&self.motor) && differs && typed.SetParameters(x(now.amplitude), now.hz.max(1.0), 0.0, 0.0, duration()).is_ok() {
+            let differs = changed(now.amplitude, last.amplitude)
+                || (now.amplitude != 0.0 && (now.hz - last.hz).abs() > 1.0);
+            if wanted(now.amplitude, effect)
+                && effect.pump(&self.motor)
+                && differs
+                && typed
+                    .SetParameters(x(now.amplitude), now.hz.max(1.0), 0.0, 0.0, duration())
+                    .is_ok()
+            {
                 *last = now;
             }
         }
     }
 
     fn keep_running(&self) {
-        for e in [&self.constant.1, &self.spring.1, &self.damper.1, &self.road.1, &self.engine.1] {
+        for e in [
+            &self.constant.1,
+            &self.spring.1,
+            &self.damper.1,
+            &self.road.1,
+            &self.engine.1,
+        ] {
             e.keep_running();
         }
     }
@@ -195,7 +264,12 @@ impl Drop for Motor {
 
 impl Wgi {
     pub fn new() -> Wgi {
-        Wgi { slots: [const { None }; MAX_DEVICES], buttons: [false; SCRATCH_BUTTONS], switches: [GameControllerSwitchPosition::Center; SCRATCH_SWITCHES], axes: [0.0; SCRATCH_AXES] }
+        Wgi {
+            slots: [const { None }; MAX_DEVICES],
+            buttons: [false; SCRATCH_BUTTONS],
+            switches: [GameControllerSwitchPosition::Center; SCRATCH_SWITCHES],
+            axes: [0.0; SCRATCH_AXES],
+        }
     }
 
     fn open(raw: RawGameController, id: HSTRING) -> Option<Device> {
@@ -204,8 +278,16 @@ impl Wgi {
             return None;
         }
         let count = |n: windows::core::Result<i32>| n.map_or(0, |n| n.max(0) as usize);
-        let counts = (count(raw.ButtonCount()), count(raw.SwitchCount()), count(raw.AxisCount()));
-        if counts.0 > SCRATCH_BUTTONS || counts.1 > SCRATCH_SWITCHES || counts.2 > SCRATCH_AXES || counts.0 + counts.2 == 0 {
+        let counts = (
+            count(raw.ButtonCount()),
+            count(raw.SwitchCount()),
+            count(raw.AxisCount()),
+        );
+        if counts.0 > SCRATCH_BUTTONS
+            || counts.1 > SCRATCH_SWITCHES
+            || counts.2 > SCRATCH_AXES
+            || counts.0 + counts.2 == 0
+        {
             return None;
         }
         let wheel = RacingWheel::FromGameController(&raw).ok();
@@ -215,12 +297,25 @@ impl Wgi {
             None => motors.extend(raw.ForceFeedbackMotors().into_iter().flatten()),
         }
         // Only motors that push along X (the rim) are driven.
-        let motors = motors.into_iter().filter(|m| m.SupportedAxes().is_ok_and(|a| a.contains(ForceFeedbackEffectAxes::X))).filter_map(|m| Motor::new(m).ok()).collect();
-        let usb = u32::from(raw.HardwareVendorId().unwrap_or(0)) << 16 | u32::from(raw.HardwareProductId().unwrap_or(0));
+        let motors = motors
+            .into_iter()
+            .filter(|m| {
+                m.SupportedAxes()
+                    .is_ok_and(|a| a.contains(ForceFeedbackEffectAxes::X))
+            })
+            .filter_map(|m| Motor::new(m).ok())
+            .collect();
+        let usb = u32::from(raw.HardwareVendorId().unwrap_or(0)) << 16
+            | u32::from(raw.HardwareProductId().unwrap_or(0));
         Some(Device {
             id,
-            max_angle: wheel.as_ref().and_then(|w| w.MaxWheelAngle().ok()).unwrap_or(0.0) as f32,
-            shifter: wheel.as_ref().is_some_and(|w| w.HasPatternShifter().unwrap_or(false)),
+            max_angle: wheel
+                .as_ref()
+                .and_then(|w| w.MaxWheelAngle().ok())
+                .unwrap_or(0.0) as f32,
+            shifter: wheel
+                .as_ref()
+                .is_some_and(|w| w.HasPatternShifter().unwrap_or(false)),
             raw,
             wheel,
             motors,
@@ -233,13 +328,22 @@ impl Wgi {
 impl WheelBackend for Wgi {
     fn rescan(&mut self) {
         // The first call starts Windows' own device watcher; the list fills in shortly after.
-        let Ok(list) = RawGameController::RawGameControllers() else { return };
+        let Ok(list) = RawGameController::RawGameControllers() else {
+            return;
+        };
         let mut present = [false; MAX_DEVICES];
         for raw in &list {
-            let Ok(id) = raw.NonRoamableId() else { continue };
-            if let Some(i) = self.slots.iter().position(|s| s.as_ref().is_some_and(|d| d.id == id)) {
+            let Ok(id) = raw.NonRoamableId() else {
+                continue;
+            };
+            if let Some(i) = self
+                .slots
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|d| d.id == id))
+            {
                 present[i] = true;
-            } else if let Some(i) = (0..MAX_DEVICES).find(|&i| self.slots[i].is_none() && !present[i])
+            } else if let Some(i) =
+                (0..MAX_DEVICES).find(|&i| self.slots[i].is_none() && !present[i])
                 && let Some(device) = Wgi::open(raw, id)
             {
                 self.slots[i] = Some(device);
@@ -264,7 +368,9 @@ impl WheelBackend for Wgi {
             state.id = d.usb;
             if let Some(wheel) = &d.wheel {
                 // A failed read (the device just went away) leaves the slot empty until the next rescan.
-                let Ok(r) = wheel.GetCurrentReading() else { continue };
+                let Ok(r) = wheel.GetCurrentReading() else {
+                    continue;
+                };
                 state.kind = DeviceKind::Wheel;
                 state.shifter = d.shifter;
                 state.gear = r.PatternShifterGear.clamp(-1, 127) as i8;
@@ -278,14 +384,25 @@ impl WheelBackend for Wgi {
                 state.buttons = u64::from(r.Buttons.0 & (RacingWheelButtons::Button16.0 * 2 - 1));
             } else {
                 let (nb, ns, na) = d.counts;
-                if d.raw.GetCurrentReading(&mut self.buttons[..nb], &mut self.switches[..ns], &mut self.axes[..na]).is_err() {
+                if d.raw
+                    .GetCurrentReading(
+                        &mut self.buttons[..nb],
+                        &mut self.switches[..ns],
+                        &mut self.axes[..na],
+                    )
+                    .is_err()
+                {
                     continue;
                 }
                 state.kind = DeviceKind::Raw;
                 for (i, a) in self.axes[..na.min(MAX_AXES)].iter().enumerate() {
                     state.axes[i] = *a as f32;
                 }
-                for (i, _) in self.buttons[..nb.min(MAX_BUTTONS)].iter().enumerate().filter(|(_, b)| **b) {
+                for (i, _) in self.buttons[..nb.min(MAX_BUTTONS)]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b)
+                {
                     state.buttons |= 1 << i;
                 }
                 for (i, s) in self.switches[..ns.min(MAX_SWITCHES)].iter().enumerate() {

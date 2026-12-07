@@ -24,7 +24,13 @@ fn report(name: &str, mut v: Vec<f64>) {
     v.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize];
     let late = v.iter().filter(|&&x| x > 5.0).count();
-    println!("  {name:<28} median {:.3} ms, p99 {:.3}, worst {:.3}; over 5 ms: {late} of {}", q(0.5), q(0.99), q(1.0), v.len());
+    println!(
+        "  {name:<28} median {:.3} ms, p99 {:.3}, worst {:.3}; over 5 ms: {late} of {}",
+        q(0.5),
+        q(0.99),
+        q(1.0),
+        v.len()
+    );
 }
 
 fn main() {
@@ -42,7 +48,11 @@ fn main() {
             seed ^= seed << 17;
             let us = seed % 3000;
             // Short pauses spin (the pool is still awake), long ones sleep (it has gone to sleep).
-            if us < 300 { spin(us) } else { std::thread::sleep(Duration::from_micros(us)) }
+            if us < 300 {
+                spin(us)
+            } else {
+                std::thread::sleep(Duration::from_micros(us))
+            }
         };
         let rounds = 1500;
         let mut one = Vec::new();

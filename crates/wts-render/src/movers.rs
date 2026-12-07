@@ -33,7 +33,12 @@ pub(crate) struct Movers {
 
 impl Default for Movers {
     fn default() -> Self {
-        Movers { chunk: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO }
+        Movers {
+            chunk: None,
+            buf: None,
+            locals: Vec::new(),
+            origin: DVec3::ZERO,
+        }
     }
 }
 
@@ -47,9 +52,19 @@ impl Renderer {
         if n > MAX_MOVER_INSTANCES {
             bail!("the moving set has at most {MAX_MOVER_INSTANCES} instances, got {n}");
         }
-        self.movers.locals = chunk.flat.instances.iter().map(|i| (Vec3::ZERO, i.hi[3], Mat3::ZERO)).collect();
+        self.movers.locals = chunk
+            .flat
+            .instances
+            .iter()
+            .map(|i| (Vec3::ZERO, i.hi[3], Mat3::ZERO))
+            .collect();
         if self.movers.buf.is_none() {
-            self.movers.buf = Some(self.ctx.buffer(MAX_MOVER_INSTANCES as u64 * ELEM[A_INST], vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "mover instances")?);
+            self.movers.buf = Some(self.ctx.buffer(
+                MAX_MOVER_INSTANCES as u64 * ELEM[A_INST],
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryLocation::CpuToGpu,
+                "mover instances",
+            )?);
         }
         let id = self.add_chunk_shared(SectorId::new(0, 0), chunk)?;
         self.movers.chunk = Some(id);
@@ -79,7 +94,11 @@ impl Renderer {
     pub fn set_mover(&mut self, index: usize, local: Vec3, basis: Mat3) {
         if let Some(l) = self.movers.locals.get_mut(index) {
             l.0 = local;
-            l.1 = basis.x_axis.length().max(basis.y_axis.length()).max(basis.z_axis.length());
+            l.1 = basis
+                .x_axis
+                .length()
+                .max(basis.y_axis.length())
+                .max(basis.z_axis.length());
             l.2 = basis;
         }
     }
@@ -93,14 +112,24 @@ impl Renderer {
 
     pub(crate) fn record_movers(&mut self) {
         let Some(id) = self.movers.chunk else { return };
-        let Some(c) = self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).filter(|c| c.generation == id.generation) else { return };
+        let Some(c) = self
+            .chunks
+            .get(id.slot as usize)
+            .and_then(|c| c.as_ref())
+            .filter(|c| c.generation == id.generation)
+        else {
+            return;
+        };
         if c.ready_seq > self.done_seq {
             return;
         }
         let (slot, first, count) = (id.slot, c.ranges[A_INST].0, c.ranges[A_INST].1);
         let n = (count as usize).min(self.movers.locals.len());
-        let (Some(buf), true) = (self.movers.buf.as_mut(), n > 0) else { return };
-        let out: &mut [Instance] = bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
+        let (Some(buf), true) = (self.movers.buf.as_mut(), n > 0) else {
+            return;
+        };
+        let out: &mut [Instance] =
+            bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
         for (o, (p, scale, b)) in out.iter_mut().zip(&self.movers.locals) {
             *o = Instance {
                 hi: [p.x, p.y, p.z, *scale],
@@ -110,15 +139,23 @@ impl Renderer {
                 c2: [b.z_axis.x, b.z_axis.y, b.z_axis.z, 0.0],
             };
         }
-        let region = [vk::BufferCopy::default().dst_offset(u64::from(first) * ELEM[A_INST]).size(n as u64 * ELEM[A_INST])];
-        unsafe { self.ctx.device.cmd_copy_buffer(self.cb, buf.buf, self.arenas[A_INST].buf.buf, &region) };
+        let region = [vk::BufferCopy::default()
+            .dst_offset(u64::from(first) * ELEM[A_INST])
+            .size(n as u64 * ELEM[A_INST])];
+        unsafe {
+            self.ctx
+                .device
+                .cmd_copy_buffer(self.cb, buf.buf, self.arenas[A_INST].buf.buf, &region)
+        };
     }
 
     pub(crate) fn write_movers_offset(&mut self, cam: &Camera) {
         let Some(id) = self.movers.chunk else { return };
         let o = (self.movers.origin - DVec3::from_array(cam.position)).as_vec3();
         let at = id.slot as usize * 16;
-        let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else { return };
+        let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else {
+            return;
+        };
         let out: &mut [f32; 4] = bytemuck::from_bytes_mut(out);
         if out[3] != 0.0 {
             *out = [o.x, o.y, o.z, 1.0];

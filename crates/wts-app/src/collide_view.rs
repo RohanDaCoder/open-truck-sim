@@ -61,9 +61,13 @@ pub fn toggle() {
 
 /// The simulation thread's tick. Never waits for obstacles and does not allocate.
 pub fn tick(truck: &mut Truck, c: Controls, view: &CollisionView) -> TruckState {
-    let Some(obstacles) = OBSTACLES.get() else { return truck.tick(c, view) };
+    let Some(obstacles) = OBSTACLES.get() else {
+        return truck.tick(c, view);
+    };
     let near = obstacles.view(truck.position());
-    let mut report = REPORT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut report = REPORT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     truck.tick_with_obstacles(c, view, &near, &ContactTuning::default(), &mut report)
 }
 
@@ -85,11 +89,24 @@ impl Collide {
         if std::env::var("OTS_COLLIDE").is_ok_and(|v| v == "0") {
             println!("collisions: off (OTS_COLLIDE=0)");
         } else {
-            let _ = OBSTACLES.set(Streamer::start(builder.clone(), vfs.clone(), Arc::new(Store::open(store_index)?)));
+            let _ = OBSTACLES.set(Streamer::start(
+                builder.clone(),
+                vfs.clone(),
+                Arc::new(Store::open(store_index)?),
+            ));
         }
         // For scripted runs: the lines on from the start.
-        SHOW.store(std::env::var("OTS_COLLIDE_LINES").is_ok_and(|v| v == "1"), Ordering::Relaxed);
-        Ok(Collide { chunk: None, built_at: None, making: None, serial: 0, lines: 0 })
+        SHOW.store(
+            std::env::var("OTS_COLLIDE_LINES").is_ok_and(|v| v == "1"),
+            Ordering::Relaxed,
+        );
+        Ok(Collide {
+            chunk: None,
+            built_at: None,
+            making: None,
+            serial: 0,
+            lines: 0,
+        })
     }
 
     /// Once a frame: puts the lines up, moves them along or takes them down.
@@ -97,7 +114,11 @@ impl Collide {
     pub fn frame(&mut self, renderer: &mut Renderer, pos: [f64; 3]) -> Result<()> {
         let show = SHOW.load(Ordering::Relaxed) && OBSTACLES.get().is_some();
         if self.making.as_ref().is_some_and(JoinHandle::is_finished) {
-            let (lines, made) = self.making.take().and_then(|h| h.join().ok()).unwrap_or((0, None));
+            let (lines, made) = self
+                .making
+                .take()
+                .and_then(|h| h.join().ok())
+                .unwrap_or((0, None));
             if let Some(id) = self.chunk.take() {
                 renderer.remove_chunk(id);
             }
@@ -118,16 +139,24 @@ impl Collide {
             self.built_at = Some(here);
             self.serial += 1;
             let serial = self.serial;
-            self.making = Some(std::thread::Builder::new().name("collide lines".into()).spawn(move || lines(pos, serial))?);
+            self.making = Some(
+                std::thread::Builder::new()
+                    .name("collide lines".into())
+                    .spawn(move || lines(pos, serial))?,
+            );
         }
         Ok(())
     }
 
     /// The end-of-run lines of the report.
     pub fn summary(&self) {
-        let Some(obstacles) = OBSTACLES.get() else { return };
+        let Some(obstacles) = OBSTACLES.get() else {
+            return;
+        };
         let loads = obstacles.loads();
-        let r = *REPORT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let r = *REPORT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         println!(
             "collisions: obstacles of {} sectors loaded ({} from the cache; {:.0} ms and {:.1} MiB in all); steps that touched an obstacle: {} (most contact points {}, deepest overlap {:.3} m, hardest {:.1} mph taken in a step); steps with a needed sector's obstacles not loaded: {}",
             loads.len(),
@@ -141,7 +170,10 @@ impl Collide {
             r.ticks_missing
         );
         if self.lines > 0 {
-            println!("collisions: the line view (F8) last drew {} edges", self.lines);
+            println!(
+                "collisions: the line view (F8) last drew {} edges",
+                self.lines
+            );
         }
     }
 }
@@ -149,7 +181,9 @@ impl Collide {
 /// Makes the line chunk for the obstacles around `pos`.
 fn lines(pos: [f64; 3], serial: u32) -> Lines {
     let here = DVec3::from(pos);
-    let Some(obstacles) = OBSTACLES.get() else { return (0, None) };
+    let Some(obstacles) = OBSTACLES.get() else {
+        return (0, None);
+    };
     let view = obstacles.view(pos);
     // Triangles by kind, relative to the truck; a smaller reach when there are too many.
     let mut tris: [Vec<[Vec3; 3]>; 3] = Default::default();
@@ -157,8 +191,13 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
         tris.iter_mut().for_each(Vec::clear);
         for s in view.sectors() {
             let shift = (DVec3::from(s.origin) - here).as_vec3();
-            let (lo, hi) = (Vec3::new(-reach, -20.0, -reach) - shift, Vec3::new(reach, 30.0, reach) - shift);
-            s.query(lo, hi, &mut |kind, t| tris[kind as usize].push(t.map(|p| p + shift)));
+            let (lo, hi) = (
+                Vec3::new(-reach, -20.0, -reach) - shift,
+                Vec3::new(reach, 30.0, reach) - shift,
+            );
+            s.query(lo, hi, &mut |kind, t| {
+                tris[kind as usize].push(t.map(|p| p + shift))
+            });
         }
         if tris.iter().map(Vec::len).sum::<usize>() <= MOST {
             break;
@@ -171,7 +210,12 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
         if list.is_empty() {
             continue;
         }
-        let (mut pos, mut nrm, mut uvs, mut idx): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) = Default::default();
+        let (mut pos, mut nrm, mut uvs, mut idx): (
+            Vec<[f32; 3]>,
+            Vec<[f32; 3]>,
+            Vec<[f32; 2]>,
+            Vec<u32>,
+        ) = Default::default();
         for t in list {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -183,19 +227,54 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
                 for side in [u, along.cross(u)] {
                     let base = pos.len() as u32;
                     let n = along.cross(side);
-                    for p in [a - side * WIDTH, a + side * WIDTH, b + side * WIDTH, b - side * WIDTH] {
+                    for p in [
+                        a - side * WIDTH,
+                        a + side * WIDTH,
+                        b + side * WIDTH,
+                        b - side * WIDTH,
+                    ] {
                         pos.push(p.to_array());
                         nrm.push(n.to_array());
                         uvs.push([0.0, 0.0]);
                     }
                     // Both faces.
-                    idx.extend([base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]);
+                    idx.extend([
+                        base,
+                        base + 1,
+                        base + 2,
+                        base,
+                        base + 2,
+                        base + 3,
+                        base,
+                        base + 2,
+                        base + 1,
+                        base,
+                        base + 3,
+                        base + 2,
+                    ]);
                 }
             }
         }
         let name = ["real", "visible", "bent"][kind];
-        materials.push(SharedMaterial { key: path_hash(&format!("/play/collide/{name}")), flags: 0, tint: tints[kind], texture: None, hidden: false, shading: Default::default() });
-        meshes.push(SharedMesh { key: path_hash(&format!("/play/collide/{serial}/{name}")), data: Arc::new(cook_mesh(&[MeshInput { material: 0, part: 0, positions: &pos, normals: &nrm, uvs: &uvs, indices: &idx }])) });
+        materials.push(SharedMaterial {
+            key: path_hash(&format!("/play/collide/{name}")),
+            flags: 0,
+            tint: tints[kind],
+            texture: None,
+            hidden: false,
+            shading: Default::default(),
+        });
+        meshes.push(SharedMesh {
+            key: path_hash(&format!("/play/collide/{serial}/{name}")),
+            data: Arc::new(cook_mesh(&[MeshInput {
+                material: 0,
+                part: 0,
+                positions: &pos,
+                normals: &nrm,
+                uvs: &uvs,
+                indices: &idx,
+            }])),
+        });
     }
     if meshes.is_empty() {
         return (edges, None);
@@ -203,7 +282,10 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     let count = meshes.len();
     let mut chunk = SharedChunk::new(meshes, materials, 1, count);
     let sector = WorldPos(here).sector();
-    let i = chunk.instance((here - sector.origin()).as_vec3().to_array(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let i = chunk.instance(
+        (here - sector.origin()).as_vec3().to_array(),
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    );
     for m in 0..count as u32 {
         chunk.draw(m, 0, i, m);
     }
@@ -212,13 +294,26 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
 
 /// Samples static obstacle triangles around `center` (`[center - half_m, center + half_m]`)
 /// at `step_m` resolution into a [`wts_freight::yard::YardGrid`].
-pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [f64; 3], half_m: f64, step_m: f64) -> wts_freight::yard::YardGrid {
+pub fn sample_yard_grid(
+    obs: &wts_drive::truck::contact::ObstacleView,
+    center: [f64; 3],
+    half_m: f64,
+    step_m: f64,
+) -> wts_freight::yard::YardGrid {
     let n = ((half_m * 2.0) / step_m).ceil().max(1.0) as usize;
     let origin_xz = [center[0] - half_m, center[2] - half_m];
     let mut blocked = vec![false; n * n];
     for sec in obs.sectors() {
-        let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
-        let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
+        let lo = Vec3::new(
+            (origin_xz[0] - sec.origin[0]) as f32,
+            (center[1] + 0.5 - sec.origin[1]) as f32,
+            (origin_xz[1] - sec.origin[2]) as f32,
+        );
+        let hi = Vec3::new(
+            (center[0] + half_m - sec.origin[0]) as f32,
+            (center[1] + 4.0 - sec.origin[1]) as f32,
+            (center[2] + half_m - sec.origin[2]) as f32,
+        );
         sec.query(lo, hi, &mut |_, tri| {
             let mut tlo = [f32::MAX; 2];
             let mut thi = [f32::MIN; 2];
@@ -228,10 +323,18 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
                 thi[0] = thi[0].max(v.x);
                 thi[1] = thi[1].max(v.z);
             }
-            let x0 = (((f64::from(tlo[0]) + sec.origin[0]) - origin_xz[0]) / step_m).floor().max(0.0) as usize;
-            let x1 = (((f64::from(thi[0]) + sec.origin[0]) - origin_xz[0]) / step_m).ceil().min((n - 1) as f64) as usize;
-            let z0 = (((f64::from(tlo[1]) + sec.origin[2]) - origin_xz[1]) / step_m).floor().max(0.0) as usize;
-            let z1 = (((f64::from(thi[1]) + sec.origin[2]) - origin_xz[1]) / step_m).ceil().min((n - 1) as f64) as usize;
+            let x0 = (((f64::from(tlo[0]) + sec.origin[0]) - origin_xz[0]) / step_m)
+                .floor()
+                .max(0.0) as usize;
+            let x1 = (((f64::from(thi[0]) + sec.origin[0]) - origin_xz[0]) / step_m)
+                .ceil()
+                .min((n - 1) as f64) as usize;
+            let z0 = (((f64::from(tlo[1]) + sec.origin[2]) - origin_xz[1]) / step_m)
+                .floor()
+                .max(0.0) as usize;
+            let z1 = (((f64::from(thi[1]) + sec.origin[2]) - origin_xz[1]) / step_m)
+                .ceil()
+                .min((n - 1) as f64) as usize;
             for gz in z0..=z1 {
                 for gx in x0..=x1 {
                     blocked[gz * n + gx] = true;
@@ -297,7 +400,11 @@ pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: u
 
 /// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
 #[allow(dead_code)]
-pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
+pub fn yard_grid(
+    center: [f64; 3],
+    half_m: f64,
+    step_m: f64,
+) -> Option<wts_freight::yard::YardGrid> {
     let obs = OBSTACLES.get()?.view_complete(center);
     Some(sample_yard_grid(&obs, center, half_m, step_m))
 }
@@ -305,17 +412,31 @@ pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freig
 /// Like [`yard_grid`], with a cell marked only where a triangle passes through it (points on the
 /// triangle closer together than a cell) instead of everywhere under the triangle's box: a fence
 /// running at a slant stays as thin as it is. For cells finer than a fence panel is long.
-pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
+pub fn yard_grid_fine(
+    center: [f64; 3],
+    half_m: f64,
+    step_m: f64,
+) -> Option<wts_freight::yard::YardGrid> {
     let obs = OBSTACLES.get()?.view_complete(center);
     let n = ((half_m * 2.0) / step_m).ceil().max(1.0) as usize;
     let origin_xz = [center[0] - half_m, center[2] - half_m];
     let mut blocked = vec![false; n * n];
     for sec in obs.sectors() {
-        let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
-        let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
+        let lo = Vec3::new(
+            (origin_xz[0] - sec.origin[0]) as f32,
+            (center[1] + 0.5 - sec.origin[1]) as f32,
+            (origin_xz[1] - sec.origin[2]) as f32,
+        );
+        let hi = Vec3::new(
+            (center[0] + half_m - sec.origin[0]) as f32,
+            (center[1] + 4.0 - sec.origin[1]) as f32,
+            (center[2] + half_m - sec.origin[2]) as f32,
+        );
         sec.query(lo, hi, &mut |_, tri| {
             let (a, b, c) = (tri[0], tri[1], tri[2]);
-            let m = ((f64::from((b - a).length().max((c - a).length())) / (step_m * 0.5)).ceil() as usize).clamp(1, 256);
+            let m = ((f64::from((b - a).length().max((c - a).length())) / (step_m * 0.5)).ceil()
+                as usize)
+                .clamp(1, 256);
             for i in 0..=m {
                 for j in 0..=(m - i) {
                     let p = a + (b - a) * (i as f32 / m as f32) + (c - a) * (j as f32 / m as f32);
@@ -328,5 +449,7 @@ pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_
             }
         });
     }
-    Some(wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked))
+    Some(wts_freight::yard::YardGrid::new(
+        origin_xz, step_m, n, blocked,
+    ))
 }

@@ -20,15 +20,29 @@ use super::truck_model::triple;
 /// editions) come after plain ones; within each group the first file by name wins.
 /// `ots play --preview-paint`: paint the truck as the game's preview truck is, the one the
 /// stock comparison pictures show (`wts-baseline` starts the game in preview mode).
-pub(super) static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static PREVIEW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The paint job file and base colour of the game's preview truck
 /// (`def/initial_save/preview/<truck>.sui`, its `vehicle_paint_job_accessory` unit).
 fn preview(vfs: &Vfs, truck: &str) -> Option<(String, Vec3)> {
-    let text = String::from_utf8_lossy(&vfs.read(&format!("def/initial_save/preview/{}.sui", truck.replace('.', "_"))).ok()?).into_owned();
+    let text = String::from_utf8_lossy(
+        &vfs.read(&format!(
+            "def/initial_save/preview/{}.sui",
+            truck.replace('.', "_")
+        ))
+        .ok()?,
+    )
+    .into_owned();
     let unit = &text[text.find("vehicle_paint_job_accessory")?..];
-    let job = unit[unit.find("data_path:")? + 10..].split('"').nth(1)?.to_string();
-    let c = units(vfs, job.trim_start_matches('/')).iter().find(|u| u.kind == "accessory_paint_job_data").and_then(|u| u.get("base_color").and_then(triple))?;
+    let job = unit[unit.find("data_path:")? + 10..]
+        .split('"')
+        .nth(1)?
+        .to_string();
+    let c = units(vfs, job.trim_start_matches('/'))
+        .iter()
+        .find(|u| u.kind == "accessory_paint_job_data")
+        .and_then(|u| u.get("base_color").and_then(triple))?;
     Some((job, c))
 }
 
@@ -40,7 +54,10 @@ pub(super) fn dealer(vfs: &Vfs, truck: &str, chassis_file: &str) -> Option<(Stri
     }
     let data = format!("/def/vehicle/truck/{truck}/data.sii");
     let chassis = format!("/def/vehicle/truck/{truck}/chassis/{chassis_file}");
-    let path = |u: &Unit| u.get("data_path").map(|p| p.trim().trim_matches('"').to_string());
+    let path = |u: &Unit| {
+        u.get("data_path")
+            .map(|p| p.trim().trim_matches('"').to_string())
+    };
     let (_, mut brands) = vfs.list("def/vehicle/truck_dealer");
     brands.sort();
     let mut special = None;
@@ -49,15 +66,22 @@ pub(super) fn dealer(vfs: &Vfs, truck: &str, chassis_file: &str) -> Option<(Stri
         files.sort();
         for f in files.iter().filter(|f| f.ends_with(".sii")) {
             let us = units(vfs, &format!("def/vehicle/truck_dealer/{brand}/{f}"));
-            if !us.iter().any(|u| path(u).as_deref() == Some(&data)) || !us.iter().any(|u| path(u).as_deref() == Some(&chassis)) {
+            if !us.iter().any(|u| path(u).as_deref() == Some(&data))
+                || !us.iter().any(|u| path(u).as_deref() == Some(&chassis))
+            {
                 continue;
             }
-            let Some(p) = us.iter().find(|u| u.kind == "vehicle_paint_job_accessory") else { continue };
+            let Some(p) = us.iter().find(|u| u.kind == "vehicle_paint_job_accessory") else {
+                continue;
+            };
             let Some(job) = path(p) else { continue };
             match p.get("base_color").and_then(triple) {
                 Some(c) => special = special.or(Some((job, c))),
                 None => {
-                    let of_job = units(vfs, job.trim_start_matches('/')).iter().find(|u| u.kind == "accessory_paint_job_data").and_then(|u| u.get("base_color").and_then(triple));
+                    let of_job = units(vfs, job.trim_start_matches('/'))
+                        .iter()
+                        .find(|u| u.kind == "accessory_paint_job_data")
+                        .and_then(|u| u.get("base_color").and_then(triple));
                     if let Some(c) = of_job {
                         return Some((job, c));
                     }
@@ -70,7 +94,8 @@ pub(super) fn dealer(vfs: &Vfs, truck: &str, chassis_file: &str) -> Option<(Stri
 
 /// `ots play --preview-truck`: start in the truck the game's preview mode starts in, with its
 /// parts and paint, so pictures of ours pair with stock pictures taken through `wts-baseline`.
-pub(super) static PREVIEW_TRUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static PREVIEW_TRUCK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The preview save's truck: `def/initial_save/preview/vehicle.sui` includes one truck file that
 /// is not commented out (`@include "peterbilt_389.sui"`), a list of accessory units. Gives the
@@ -84,12 +109,25 @@ pub(super) fn preview_truck(vfs: &Vfs) -> Option<(String, String)> {
     let dir = "def/initial_save/preview";
     // game.sii includes vehicle.sui, which includes the truck's file; commented includes start with '#'.
     let includes = |f: &str| -> Vec<String> {
-        let text = vfs.read(&format!("{dir}/{f}")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        text.lines().filter_map(|l| l.trim().strip_prefix("@include")).filter_map(|l| l.split('"').nth(1)).map(str::to_string).collect()
+        let text = vfs
+            .read(&format!("{dir}/{f}"))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix("@include"))
+            .filter_map(|l| l.split('"').nth(1))
+            .map(str::to_string)
+            .collect()
     };
-    let file = includes("game.sii").into_iter().chain(includes("vehicle.sui")).find(|f| f != "vehicle.sui")?;
+    let file = includes("game.sii")
+        .into_iter()
+        .chain(includes("vehicle.sui"))
+        .find(|f| f != "vehicle.sui")?;
     let list = String::from_utf8_lossy(&vfs.read(&format!("{dir}/{file}")).ok()?).into_owned();
-    let truck = list.split("/def/vehicle/truck/").skip(1).find_map(|s| s.split_once("/data.sii\"").map(|(name, _)| name.to_string()))?;
+    let truck = list.split("/def/vehicle/truck/").skip(1).find_map(|s| {
+        s.split_once("/data.sii\"")
+            .map(|(name, _)| name.to_string())
+    })?;
     println!("preview truck: {truck}, parts from {dir}/{file}");
     Some((truck, format!("{dir}/{file}")))
 }

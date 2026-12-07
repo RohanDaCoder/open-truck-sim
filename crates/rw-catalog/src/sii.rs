@@ -27,7 +27,9 @@ impl Unit {
     /// The part of the unit name after its first dot: `prefab.us_18` gives
     /// `us_18`.
     pub fn short_name(&self) -> &str {
-        self.name.split_once('.').map_or(&self.name, |(_, rest)| rest)
+        self.name
+            .split_once('.')
+            .map_or(&self.name, |(_, rest)| rest)
     }
 }
 

@@ -28,33 +28,69 @@ struct Tick {
 
 /// The scripted run of `tone_engine`: idle, 30 s of full throttle, coast, half throttle, brake to a stop.
 fn drive(vfs: &Vfs, truck_name: &str) -> Result<Vec<Tick>> {
-    let spec = TruckSpec::load(vfs, &TruckChoice { truck: truck_name, ..TruckChoice::default() })?;
+    let spec = TruckSpec::load(
+        vfs,
+        &TruckChoice {
+            truck: truck_name,
+            ..TruckChoice::default()
+        },
+    )?;
     let (pad_x, pad_z) = (200, 195..=200);
-    let corners = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [4000.0, 0.0, 0.0],
+        [4000.0, 0.0, 4000.0],
+        [0.0, 0.0, 4000.0],
+    ];
     let mut world = CollisionWorld::new();
     world.set_known(pad_z.clone().map(|z| SectorId::new(pad_x, z)));
     for z in pad_z {
         let origin = [f64::from(pad_x) * 4000.0, 0.0, f64::from(z) * 4000.0];
-        world.insert(SectorCollision::from_triangles(SectorId::new(pad_x, z), origin, &corners, &[[0, 2, 1], [0, 3, 2]]));
+        world.insert(SectorCollision::from_triangles(
+            SectorId::new(pad_x, z),
+            origin,
+            &corners,
+            &[[0, 2, 1], [0, 3, 2]],
+        ));
     }
     let start = [802_000.0, 0.02, 803_500.0];
     let mut truck = Truck::new(spec, Tuning::default(), start, [0.0, -1.0]);
     let hz = u64::from(TICK_HZ);
     let mut ticks = Vec::new();
-    let mut state = TruckState { position: start, ..TruckState::default() };
+    let mut state = TruckState {
+        position: start,
+        ..TruckState::default()
+    };
     let mut stopped_at = None;
     loop {
         let t = state.tick;
         let c = match t / hz {
-            0..3 => Controls { brake: 1.0, ..Controls::default() },
-            3..33 => Controls { throttle: 1.0, ..Controls::default() },
+            0..3 => Controls {
+                brake: 1.0,
+                ..Controls::default()
+            },
+            3..33 => Controls {
+                throttle: 1.0,
+                ..Controls::default()
+            },
             33..37 => Controls::default(),
-            37..41 => Controls { throttle: 0.5, ..Controls::default() },
-            _ => Controls { brake: 0.7, ..Controls::default() },
+            37..41 => Controls {
+                throttle: 0.5,
+                ..Controls::default()
+            },
+            _ => Controls {
+                brake: 0.7,
+                ..Controls::default()
+            },
         };
-        let view = world.view(truck.position()).context("the truck left the strip")?;
+        let view = world
+            .view(truck.position())
+            .context("the truck left the strip")?;
         state = truck.tick(c, &view);
-        ticks.push(Tick { rpm: state.rpm, throttle: state.throttle });
+        ticks.push(Tick {
+            rpm: state.rpm,
+            throttle: state.throttle,
+        });
         if t / hz >= 41 && state.speed.abs() < 0.05 && stopped_at.is_none() {
             stopped_at = Some(t);
         }
@@ -103,15 +139,26 @@ struct Heard {
 }
 
 /// Renders the event with `feed` setting the parameters before each tick. Returns left-channel-plus-right mono and the per-tick state.
-fn render(inst: &mut EventInstance, ticks: usize, mut feed: impl FnMut(usize, &mut EventInstance)) -> (Vec<f32>, Vec<Heard>, usize) {
-    let (mut audio, mut mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+fn render(
+    inst: &mut EventInstance,
+    ticks: usize,
+    mut feed: impl FnMut(usize, &mut EventInstance),
+) -> (Vec<f32>, Vec<Heard>, usize) {
+    let (mut audio, mut mix) = mixer::new(Config {
+        rate: RATE,
+        ..Config::default()
+    });
     let per_tick = (RATE / TICK_HZ) as usize;
     let mut pcm = vec![0.0f32; ticks * per_tick * 2];
     let mut heard = Vec::with_capacity(ticks);
     for i in 0..ticks {
         feed(i, inst);
         inst.advance(1.0 / TICK_HZ as f32);
-        inst.apply(&mut audio, &|gain, pitch| VoiceParams { gain: gain * 0.5, pitch, ..VoiceParams::default() });
+        inst.apply(&mut audio, &|gain, pitch| VoiceParams {
+            gain: gain * 0.5,
+            pitch,
+            ..VoiceParams::default()
+        });
         let mut h = Heard::default();
         let mut top = 0.0f32;
         for s in inst.sounding() {
@@ -132,7 +179,14 @@ fn render(inst: &mut EventInstance, ticks: usize, mut feed: impl FnMut(usize, &m
 
 /// Level of `pcm` (interleaved stereo) in blocks of `block` frames, in dB.
 fn levels(pcm: &[f32], block: usize) -> Vec<f64> {
-    pcm.chunks_exact(block * 2).map(|c| db((c.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / c.len() as f64).sqrt())).collect()
+    pcm.chunks_exact(block * 2)
+        .map(|c| {
+            db(
+                (c.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / c.len() as f64)
+                    .sqrt(),
+            )
+        })
+        .collect()
 }
 
 fn main() -> Result<()> {
@@ -143,20 +197,36 @@ fn main() -> Result<()> {
         args.drain(i..(i + 2).min(args.len()));
         v
     };
-    let game = take("--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take("--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let truck = take("--truck").unwrap_or_else(|| "kenworth.w900".into());
     let bank_path = take("--bank").unwrap_or_else(|| "sound/truck/kenworth_w900.bank".into());
     let event = take("--event").unwrap_or_else(|| "event:/engine/engine".into());
-    let out = take("--out").map_or_else(|| std::env::temp_dir().join("ots_fev_engine.wav"), PathBuf::from);
+    let out = take("--out").map_or_else(
+        || std::env::temp_dir().join("ots_fev_engine.wav"),
+        PathBuf::from,
+    );
 
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     let bytes = vfs.read(&bank_path)?;
     let guids = String::from_utf8_lossy(&vfs.read(&format!("{bank_path}.guids"))?).into_owned();
     let (bank, mut inst) = fev_play::load_event(&bytes, &guids, &event)?;
-    let image = wts_audio::fsb5::bank_fsb5(&bytes)?.into_iter().next().context("the bank has no samples")?;
+    let image = wts_audio::fsb5::bank_fsb5(&bytes)?
+        .into_iter()
+        .next()
+        .context("the bank has no samples")?;
     let fsb = wts_audio::fsb5::Fsb5::parse(&bytes[image.clone()])?;
-    let name = |i: u32| fsb.samples.get(i as usize).and_then(|s| s.name.clone()).unwrap_or_else(|| format!("#{i}"));
-    println!("{bank_path} {event}: {} layout problems in the bank", bank.problems.len());
+    let name = |i: u32| {
+        fsb.samples
+            .get(i as usize)
+            .and_then(|s| s.name.clone())
+            .unwrap_or_else(|| format!("#{i}"))
+    };
+    println!(
+        "{bank_path} {event}: {} layout problems in the bank",
+        bank.problems.len()
+    );
     for (n, lo, hi, v) in inst.parameters() {
         println!("  parameter {n}: {lo}..{hi}, starts at {v}");
     }
@@ -172,26 +242,52 @@ fn main() -> Result<()> {
         inst.set_parameter("load", load);
         inst.set_parameter("play", 1.0);
     });
-    std::fs::write(&out, wts_audio::decode::wav_bytes(RATE, 2, &pcm)).with_context(|| out.display().to_string())?;
+    std::fs::write(&out, wts_audio::decode::wav_bytes(RATE, 2, &pcm))
+        .with_context(|| out.display().to_string())?;
     let back = wts_audio::decode::wav(&std::fs::read(&out)?)?;
     let peak = back.data.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    let rms = (back.data.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / back.data.len() as f64).sqrt();
-    println!("\nwrote {}: {:.2} s, {} Hz, {} channels; peak {:.1} dBFS, rms {:.1} dBFS", out.display(), back.seconds(), back.rate, back.channels, db(f64::from(peak)), db(rms));
+    let rms = (back
+        .data
+        .iter()
+        .map(|s| f64::from(*s) * f64::from(*s))
+        .sum::<f64>()
+        / back.data.len() as f64)
+        .sqrt();
+    println!(
+        "\nwrote {}: {:.2} s, {} Hz, {} channels; peak {:.1} dBFS, rms {:.1} dBFS",
+        out.display(),
+        back.seconds(),
+        back.rate,
+        back.channels,
+        db(f64::from(peak)),
+        db(rms)
+    );
 
     // Each sample's own strongest low frequency, measured from the decoded sample.
     let mut own: std::collections::BTreeMap<u32, f32> = std::collections::BTreeMap::new();
     let mut own_hz = |i: u32| -> f32 {
         *own.entry(i).or_insert_with(|| {
-            let Ok(s) = wts_audio::decode::fsb5_sample(&bytes[image.clone()], &fsb, i as usize) else { return 0.0 };
+            let Ok(s) = wts_audio::decode::fsb5_sample(&bytes[image.clone()], &fsb, i as usize)
+            else {
+                return 0.0;
+            };
             let ch = s.channels as usize;
             let n = (s.frames() as usize).min(32_768);
-            let mono: Vec<f32> = (0..n).map(|k| (0..ch).map(|c| s.data[k * ch + c]).sum::<f32>() / ch as f32).collect();
+            let mono: Vec<f32> = (0..n)
+                .map(|k| (0..ch).map(|c| s.data[k * ch + c]).sum::<f32>() / ch as f32)
+                .collect();
             strongest(&mono, s.rate, 20.0, 400.0)
         })
     };
 
-    println!("\n time  rev/min  pedal  voices  loudest sample    its pitch  predicted Hz  heard Hz  off      rev/min/20");
-    let mono: Vec<f32> = back.data.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect();
+    println!(
+        "\n time  rev/min  pedal  voices  loudest sample    its pitch  predicted Hz  heard Hz  off      rev/min/20"
+    );
+    let mono: Vec<f32> = back
+        .data
+        .chunks_exact(2)
+        .map(|f| (f[0] + f[1]) * 0.5)
+        .collect();
     let window = 16_384usize;
     let per_tick = (RATE / TICK_HZ) as usize;
     let (mut rows, mut steady_rows, mut within, mut worst) = (0, 0, 0, 0.0f32);
@@ -231,7 +327,9 @@ fn main() -> Result<()> {
         pairs.push((mean, strongest(x, RATE, 20.0, 400.0)));
         at += 0.5;
     }
-    println!("\n{rows} windows, {steady_rows} steady (rev/min within 25, one loudest sample): heard pitch within 1 % of the predicted pitch in {within}; largest difference {worst:.1} %");
+    println!(
+        "\n{rows} windows, {steady_rows} steady (rev/min within 25, one loudest sample): heard pitch within 1 % of the predicted pitch in {within}; largest difference {worst:.1} %"
+    );
     // Does the pitch rise with the engine speed? Rank correlation of heard pitch against rev/min over all windows.
     let rank = |v: Vec<f32>| -> Vec<f32> {
         let mut idx: Vec<usize> = (0..v.len()).collect();
@@ -242,27 +340,49 @@ fn main() -> Result<()> {
         }
         r
     };
-    let (ra, rb) = (rank(pairs.iter().map(|p| p.0).collect()), rank(pairs.iter().map(|p| p.1).collect()));
+    let (ra, rb) = (
+        rank(pairs.iter().map(|p| p.0).collect()),
+        rank(pairs.iter().map(|p| p.1).collect()),
+    );
     let n = ra.len() as f32;
     let (ma, mb) = (ra.iter().sum::<f32>() / n, rb.iter().sum::<f32>() / n);
     let cov: f32 = ra.iter().zip(&rb).map(|(a, b)| (a - ma) * (b - mb)).sum();
-    let (va, vb): (f32, f32) = (ra.iter().map(|a| (a - ma).powi(2)).sum(), rb.iter().map(|b| (b - mb).powi(2)).sum());
-    println!("rank correlation of the strongest 20-400 Hz frequency with rev/min over all windows: {:.2}", cov / (va * vb).sqrt().max(1e-9));
+    let (va, vb): (f32, f32) = (
+        ra.iter().map(|a| (a - ma).powi(2)).sum(),
+        rb.iter().map(|b| (b - mb).powi(2)).sum(),
+    );
+    println!(
+        "rank correlation of the strongest 20-400 Hz frequency with rev/min over all windows: {:.2}",
+        cov / (va * vb).sqrt().max(1e-9)
+    );
 
     // Gaps in the run: ticks with the engine running and nothing sounding, and the quietest 50 ms block.
-    let silent_ticks = heard.iter().skip(TICK_HZ as usize).filter(|h| h.voices == 0 || h.power <= 0.0).count();
+    let silent_ticks = heard
+        .iter()
+        .skip(TICK_HZ as usize)
+        .filter(|h| h.voices == 0 || h.power <= 0.0)
+        .count();
     let lv = levels(&pcm, RATE as usize / 20);
     let body = &lv[20..lv.len().saturating_sub(2)];
     let mut sorted = body.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let median = sorted[sorted.len() / 2];
-    let step = body.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f64, f64::max);
-    println!("run: {silent_ticks} ticks with nothing sounding after the first second; 50 ms blocks: median {median:.1} dBFS, quietest {:.1} dBFS, largest block-to-block change {step:.2} dB", sorted[0]);
+    let step = body
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f64, f64::max);
+    println!(
+        "run: {silent_ticks} ticks with nothing sounding after the first second; 50 ms blocks: median {median:.1} dBFS, quietest {:.1} dBFS, largest block-to-block change {step:.2} dB",
+        sorted[0]
+    );
 
     // 2. Crossfades alone: slow sweeps of rev/min across the whole range at a fixed load.
     for (label, fixed_load) in [("load 1", 1.0f32), ("load 0", 0.0)] {
         let (_, mut inst) = fev_play::load_event(&bytes, &guids, &event)?;
-        let (lo, hi) = inst.parameters().find(|p| p.0 == "rpm").map_or((350.0, 3000.0), |p| (p.1, p.2));
+        let (lo, hi) = inst
+            .parameters()
+            .find(|p| p.0 == "rpm")
+            .map_or((350.0, 3000.0), |p| (p.1, p.2));
         let lead = 4 * TICK_HZ as usize; // let the start sound pass
         let sweep = 40 * TICK_HZ as usize;
         let (pcm, heard, _) = render(&mut inst, lead + sweep, |i, inst| {
@@ -273,12 +393,23 @@ fn main() -> Result<()> {
         });
         let lv = levels(&pcm, RATE as usize / 20);
         let body = &lv[lead * 20 / TICK_HZ as usize + 2..lv.len() - 2];
-        let step = body.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f64, f64::max);
-        let (min, max) = body.iter().fold((f64::MAX, f64::MIN), |m, v| (m.0.min(*v), m.1.max(*v)));
+        let step = body
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f64, f64::max);
+        let (min, max) = body
+            .iter()
+            .fold((f64::MAX, f64::MIN), |m, v| (m.0.min(*v), m.1.max(*v)));
         // The player's own numbers: summed power of the gains, tick to tick.
         let hs = &heard[lead..];
-        let gain_step = hs.windows(2).map(|w| (db(f64::from(w[1].power.sqrt())) - db(f64::from(w[0].power.sqrt()))).abs()).fold(0.0f64, f64::max);
-        let none = hs.iter().filter(|h| h.voices == 0 || h.power <= 0.0).count();
+        let gain_step = hs
+            .windows(2)
+            .map(|w| (db(f64::from(w[1].power.sqrt())) - db(f64::from(w[0].power.sqrt()))).abs())
+            .fold(0.0f64, f64::max);
+        let none = hs
+            .iter()
+            .filter(|h| h.voices == 0 || h.power <= 0.0)
+            .count();
         let mut order: Vec<u32> = Vec::new();
         for h in hs {
             if order.last() != Some(&h.sample) {
@@ -288,12 +419,19 @@ fn main() -> Result<()> {
         let handovers = order.len().saturating_sub(1);
         println!(
             "sweep {lo:.0}..{hi:.0} rev/min in 40 s at {label}: {handovers} handovers ({}); ticks with nothing sounding {none}; 50 ms blocks {min:.1}..{max:.1} dBFS, largest block-to-block change {step:.2} dB; largest tick-to-tick change of the summed gain {gain_step:.2} dB",
-            order.iter().map(|i| name(*i)).collect::<Vec<_>>().join(" > ")
+            order
+                .iter()
+                .map(|i| name(*i))
+                .collect::<Vec<_>>()
+                .join(" > ")
         );
         // The same over 250 ms blocks, which hold several firings even at idle.
         let lv4 = levels(&pcm, RATE as usize / 4);
         let body4 = &lv4[lead * 4 / TICK_HZ as usize + 1..lv4.len() - 1];
-        let step4 = body4.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f64, f64::max);
+        let step4 = body4
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f64, f64::max);
         println!("  250 ms blocks: largest block-to-block change {step4:.2} dB");
     }
     Ok(())

@@ -111,7 +111,10 @@ fn oct_decode(n: u32) -> Vec3 {
     let (x, y) = (s(n & 0xffff), s(n >> 16));
     let mut v = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
     if v.z < 0.0 {
-        let (sx, sy) = (if v.x >= 0.0 { 1.0 } else { -1.0 }, if v.y >= 0.0 { 1.0 } else { -1.0 });
+        let (sx, sy) = (
+            if v.x >= 0.0 { 1.0 } else { -1.0 },
+            if v.y >= 0.0 { 1.0 } else { -1.0 },
+        );
         (v.x, v.y) = ((1.0 - y.abs()) * sx, (1.0 - x.abs()) * sy);
     }
     v.normalize()
@@ -120,16 +123,27 @@ fn oct_decode(n: u32) -> Vec3 {
 /// `bent_bounds` of `common.glsl`: the sphere (relative to the mesh centre) the
 /// task stage gives copies `k0..=k1` of a straight meshlet with bounds `sphere`.
 fn bent_bounds(c: &GpuCurve, k0: u32, k1: u32, sphere: [f32; 4]) -> (Vec3, f32) {
-    let (q0, d, m0, m1) = (Vec3::from(c.q0), Vec3::from(c.d), Vec3::from(c.m0), Vec3::from(c.m1));
+    let (q0, d, m0, m1) = (
+        Vec3::from(c.q0),
+        Vec3::from(c.d),
+        Vec3::from(c.m0),
+        Vec3::from(c.m1),
+    );
     let copies = c.copies as f32;
     let (ta, tb) = (k0 as f32 / copies, ((k1 + 1) as f32 / copies).min(1.0));
     let t = 0.5 * (ta + tb);
     let (t2, t3) = (t * t, t * t * t);
     let p = q0 + (3.0 * t2 - 2.0 * t3) * d + (t3 - 2.0 * t2 + t) * m0 + (t3 - t2) * m1;
-    let top = m0.length().max(m1.length()).max((3.0 * d - m0 - m1).length());
+    let top = m0
+        .length()
+        .max(m1.length())
+        .max((3.0 * d - m0 - m1).length());
     let mut e = Vec2::new(sphere[0].abs(), sphere[1].abs()) + sphere[3];
     if c.kind == KIND_CURVE {
-        e = e * c.scale.abs() + Vec2::from(c.start_off).abs().max(Vec2::from(c.end_off).abs());
+        e = e * c.scale.abs()
+            + Vec2::from(c.start_off)
+                .abs()
+                .max(Vec2::from(c.end_off).abs());
     } else {
         e.x += c.offset.abs();
     }
@@ -140,7 +154,10 @@ impl SectorPackage {
     /// Compares the GPU bend of this package with the CPU bend (see the module
     /// text). Bends every vertex several times: a measuring tool, not a load step.
     pub fn audit_gpu_bent(&self) -> (BendAudit, Vec<GroupRecord>) {
-        let mut a = BendAudit { packages: 1, ..Default::default() };
+        let mut a = BendAudit {
+            packages: 1,
+            ..Default::default()
+        };
         let mut records = Vec::new();
         let gb = self.gpu_bent();
         if gb.draws.is_empty() {
@@ -153,12 +170,19 @@ impl SectorPackage {
         let (mut g, mut next_draw) = (0usize, 0usize);
         // The same walk as `gpu_bent`: one group per draw of a recipe submesh.
         for d in &self.draws {
-            let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else { continue };
-            let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else { continue };
+            let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else {
+                continue;
+            };
+            let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else {
+                continue;
+            };
             if !gb.on_gpu[mi] {
                 continue;
             }
-            let first: usize = b.submeshes[..d.submesh as usize].iter().map(|n| *n as usize).sum();
+            let first: usize = b.submeshes[..d.submesh as usize]
+                .iter()
+                .map(|n| *n as usize)
+                .sum();
             let segs = &b.segments[first..first + b.submeshes[d.submesh as usize] as usize];
             if segs.is_empty() {
                 continue;
@@ -183,16 +207,26 @@ impl SectorPackage {
 
             // The draw sphere and the LOD table.
             let cpu_at = Vec3::from(inst.local) + Vec3::from(sub.center);
-            if group.center.map(f32::to_bits) != cpu_at.to_array().map(f32::to_bits) || group.radius.to_bits() != sub.radius.to_bits() {
+            if group.center.map(f32::to_bits) != cpu_at.to_array().map(f32::to_bits)
+                || group.radius.to_bits() != sub.radius.to_bits()
+            {
                 a.sphere_differs += 1;
             }
             let mut same = gdraws.iter().all(|x| x.lod_count == sub.lod_count);
             for l in 0..sub.lod_count as usize {
-                same &= gdraws.iter().all(|x| x.lods[l].error.to_bits() == sub.lods[l].error.to_bits());
-                same &= gdraws.iter().map(|x| u64::from(x.lods[l].index_count) * u64::from(x.copies)).sum::<u64>() == u64::from(sub.lods[l].index_count);
+                same &= gdraws
+                    .iter()
+                    .all(|x| x.lods[l].error.to_bits() == sub.lods[l].error.to_bits());
+                same &= gdraws
+                    .iter()
+                    .map(|x| u64::from(x.lods[l].index_count) * u64::from(x.copies))
+                    .sum::<u64>()
+                    == u64::from(sub.lods[l].index_count);
             }
             a.lods_differ += u64::from(!same);
-            let errors = |lods: &[wts_cook::Lod]| [lods[0].error, lods[1].error, lods[2].error, lods[3].error];
+            let errors = |lods: &[wts_cook::Lod]| {
+                [lods[0].error, lods[1].error, lods[2].error, lods[3].error]
+            };
             records.push(GroupRecord {
                 origin: self.origin,
                 cpu_instance: inst.local,
@@ -211,14 +245,23 @@ impl SectorPackage {
             let sphere_at = origin + Vec3::from(group.center).as_dvec3();
             let mut vi = sub.vertex_base as usize;
             for s in segs {
-                let (p, piece, c) = (&b.params[s.params as usize], &self.pieces[s.piece as usize], &curves[s.params as usize]);
+                let (p, piece, c) = (
+                    &b.params[s.params as usize],
+                    &self.pieces[s.piece as usize],
+                    &curves[s.params as usize],
+                );
                 for i in 0..piece.pos.len() {
                     let v = cpu.vertices[vi];
                     vi += 1;
                     let cpu_w = cpu_base + Vec3::from(v.pos).as_dvec3();
                     let truth = p.bend(s.k, piece.pos[i], piece.nrm[i]).0;
                     // The vertex stage reads the straight normal from its 2x16-bit form.
-                    let (gp, gn) = bend_f32(c, s.k, piece.pos[i], oct_decode(oct_encode(piece.nrm[i])).to_array());
+                    let (gp, gn) = bend_f32(
+                        c,
+                        s.k,
+                        piece.pos[i],
+                        oct_decode(oct_encode(piece.nrm[i])).to_array(),
+                    );
                     let gpu_w = gpu_base + gp.as_dvec3();
                     let apart = gpu_w.distance(cpu_w);
                     a.pos_gpu_cpu = a.pos_gpu_cpu.max(apart);
@@ -242,27 +285,49 @@ impl SectorPackage {
             // The task stage's spheres: one per meshlet and group of copies, per LOD.
             for gd in gdraws {
                 let psub = gb.pieces.submeshes[gd.piece as usize];
-                let list = &gb.pieces.meshlet_vertices[gd.first_copy as usize..][..gd.copies as usize];
+                let list =
+                    &gb.pieces.meshlet_vertices[gd.first_copy as usize..][..gd.copies as usize];
                 let batch = gd.batch.clamp(1, 31) as usize;
                 for lod in &gd.lods[..gd.lod_count as usize] {
-                    for m in &gb.pieces.meshlets[lod.first_meshlet as usize..][..lod.meshlet_count as usize] {
+                    for m in &gb.pieces.meshlets[lod.first_meshlet as usize..]
+                        [..lod.meshlet_count as usize]
+                    {
                         let nv = (m.counts & 0xff) as usize;
-                        let straight = |j: usize| gb.pieces.vertices[psub.vertex_base as usize + gb.pieces.meshlet_vertices[m.vertex_offset as usize + j] as usize];
+                        let straight = |j: usize| {
+                            gb.pieces.vertices[psub.vertex_base as usize
+                                + gb.pieces.meshlet_vertices[m.vertex_offset as usize + j] as usize]
+                        };
                         let sphere = [m.center[0], m.center[1], m.center[2], m.radius];
                         for run in list.chunks(batch) {
                             let (e0, e1) = (run[0], run[run.len() - 1]);
                             let one = e0 >> 12 == e1 >> 12;
                             // One sphere for the run when it stays on one curve, else one per copy.
-                            let spans: Vec<&[u32]> = if one { vec![run] } else { run.chunks(1).collect() };
+                            let spans: Vec<&[u32]> = if one {
+                                vec![run]
+                            } else {
+                                run.chunks(1).collect()
+                            };
                             for span in spans {
                                 let c = &curves[(span[0] >> 12) as usize];
-                                let (at, radius) = bent_bounds(c, span[0] & 0xfff, span[span.len() - 1] & 0xfff, sphere);
-                                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                                let (at, radius) = bent_bounds(
+                                    c,
+                                    span[0] & 0xfff,
+                                    span[span.len() - 1] & 0xfff,
+                                    sphere,
+                                );
+                                let (mut lo, mut hi) =
+                                    (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
                                 for e in span {
                                     let c = &curves[(e >> 12) as usize];
                                     for j in 0..nv {
                                         let v = straight(j);
-                                        let p = bend_f32(c, e & 0xfff, v.pos, oct_decode(v.normal).to_array()).0;
+                                        let p = bend_f32(
+                                            c,
+                                            e & 0xfff,
+                                            v.pos,
+                                            oct_decode(v.normal).to_array(),
+                                        )
+                                        .0;
                                         lo = lo.min(p);
                                         hi = hi.max(p);
                                         let out = f64::from(p.distance(at) - radius);
@@ -274,7 +339,8 @@ impl SectorPackage {
                                 }
                                 a.task_spheres += 1;
                                 a.task_vertices += (nv * span.len()) as u64;
-                                a.task_radius_ratio += f64::from(radius / (0.5 * (hi - lo).length()).max(1e-3));
+                                a.task_radius_ratio +=
+                                    f64::from(radius / (0.5 * (hi - lo).length()).max(1e-3));
                             }
                         }
                     }
@@ -324,7 +390,15 @@ pub struct Replay {
 
 /// LOD and visibility of one draw, as `cull.comp` decides them. `c` is the sphere
 /// centre relative to the camera; `pad` widens the frustum test only.
-fn cull(c: Vec3, r: f32, pad: f32, lods: u32, errors: &[f32; 4], planes: &[[f32; 4]; 5], p: &CullParams) -> (u32, bool) {
+fn cull(
+    c: Vec3,
+    r: f32,
+    pad: f32,
+    lods: u32,
+    errors: &[f32; 4],
+    planes: &[[f32; 4]; 5],
+    p: &CullParams,
+) -> (u32, bool) {
     let dist = (c.length() - r).max(0.05);
     let mut lod = 0;
     for l in 1..lods {
@@ -333,7 +407,9 @@ fn cull(c: Vec3, r: f32, pad: f32, lods: u32, errors: &[f32; 4], planes: &[[f32;
         }
     }
     let near_enough = dist < p.object_m && r * p.proj_scale >= p.min_pixels * dist;
-    let seen = planes.iter().all(|pl| Vec3::new(pl[0], pl[1], pl[2]).dot(c) + pl[3] >= -(r + pad));
+    let seen = planes
+        .iter()
+        .all(|pl| Vec3::new(pl[0], pl[1], pl[2]).dot(c) + pl[3] >= -(r + pad));
     (lod, near_enough && seen)
 }
 
@@ -346,25 +422,54 @@ pub fn replay(records: &[GroupRecord], poses: &[Pose], p: &CullParams, gpu_pad: 
     // Last LOD of each piece on each path (u32::MAX: was not in reach).
     let mut last = vec![(u32::MAX, u32::MAX); records.len()];
     // Pieces by 1 km cell, to skip the far ones.
-    let mut cells: std::collections::HashMap<(i32, i32), Vec<u32>> = std::collections::HashMap::new();
+    let mut cells: std::collections::HashMap<(i32, i32), Vec<u32>> =
+        std::collections::HashMap::new();
     for (i, r) in records.iter().enumerate() {
         let at = DVec3::from(r.origin) + Vec3::from(r.gpu_center).as_dvec3();
-        cells.entry(((at.x / 1000.0).floor() as i32, (at.z / 1000.0).floor() as i32)).or_default().push(i as u32);
+        cells
+            .entry((
+                (at.x / 1000.0).floor() as i32,
+                (at.z / 1000.0).floor() as i32,
+            ))
+            .or_default()
+            .push(i as u32);
     }
     let reach = (f64::from(p.object_m) / 1000.0).ceil() as i32 + 3;
     for pose in poses {
         let eye = DVec3::from(pose.eye);
-        let (cx, cz) = ((eye.x / 1000.0).floor() as i32, (eye.z / 1000.0).floor() as i32);
+        let (cx, cz) = (
+            (eye.x / 1000.0).floor() as i32,
+            (eye.z / 1000.0).floor() as i32,
+        );
         for x in cx - reach..=cx + reach {
             for z in cz - reach..=cz + reach {
-                let Some(cell) = cells.get(&(x, z)) else { continue };
+                let Some(cell) = cells.get(&(x, z)) else {
+                    continue;
+                };
                 for &i in cell {
                     let r = &records[i as usize];
                     let off = (DVec3::from(r.origin) - eye).as_vec3();
-                    let cpu_c = (off + Vec3::from(r.cpu_instance)) + Vec3::new(r.cpu_sphere[0], r.cpu_sphere[1], r.cpu_sphere[2]);
+                    let cpu_c = (off + Vec3::from(r.cpu_instance))
+                        + Vec3::new(r.cpu_sphere[0], r.cpu_sphere[1], r.cpu_sphere[2]);
                     let gpu_c = off + Vec3::from(r.gpu_center);
-                    let (cl, cs) = cull(cpu_c, r.cpu_sphere[3], 0.0, r.cpu_lods, &r.cpu_errors, &pose.planes, p);
-                    let (gl, gs) = cull(gpu_c, r.gpu_radius, gpu_pad, r.gpu_lods, &r.gpu_errors, &pose.planes, p);
+                    let (cl, cs) = cull(
+                        cpu_c,
+                        r.cpu_sphere[3],
+                        0.0,
+                        r.cpu_lods,
+                        &r.cpu_errors,
+                        &pose.planes,
+                        p,
+                    );
+                    let (gl, gs) = cull(
+                        gpu_c,
+                        r.gpu_radius,
+                        gpu_pad,
+                        r.gpu_lods,
+                        &r.gpu_errors,
+                        &pose.planes,
+                        p,
+                    );
                     out.pairs += 1;
                     out.drawn += u64::from(cs || gs);
                     out.missing += u64::from(cs && !gs);

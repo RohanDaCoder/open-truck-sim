@@ -104,11 +104,15 @@ pub struct Fsb5 {
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32> {
-    let s = b.get(at..at + 4).ok_or_else(|| anyhow::anyhow!("FSB5 cut short at {at:#x}"))?;
+    let s = b
+        .get(at..at + 4)
+        .ok_or_else(|| anyhow::anyhow!("FSB5 cut short at {at:#x}"))?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-const RATES: [u32; 11] = [4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000];
+const RATES: [u32; 11] = [
+    4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000,
+];
 
 impl Fsb5 {
     /// Reads the sample table of an FSB5 image that starts at `b[0]`.
@@ -127,8 +131,16 @@ impl Fsb5 {
         };
         let names_at = base + headers_size;
         let data_at = names_at + names_size;
-        ensure!(data_at + data_size <= b.len(), "FSB5 sizes run past the end ({} + {data_size} > {})", data_at, b.len());
-        ensure!(count <= headers_size / 8, "FSB5 sample count {count} does not fit its headers");
+        ensure!(
+            data_at + data_size <= b.len(),
+            "FSB5 sizes run past the end ({} + {data_size} > {})",
+            data_at,
+            b.len()
+        );
+        ensure!(
+            count <= headers_size / 8,
+            "FSB5 sample count {count} does not fit its headers"
+        );
 
         let mut samples = Vec::with_capacity(count);
         let mut starts = Vec::with_capacity(count);
@@ -137,7 +149,10 @@ impl Fsb5 {
             let word = u64::from(u32_at(b, at)?) | u64::from(u32_at(b, at + 4)?) << 32;
             at += 8;
             let mut more = word & 1 != 0;
-            let mut rate = RATES.get(((word >> 1) & 0xf) as usize).copied().unwrap_or(0);
+            let mut rate = RATES
+                .get(((word >> 1) & 0xf) as usize)
+                .copied()
+                .unwrap_or(0);
             let mut channels = match (word >> 5) & 3 {
                 0 => 1,
                 1 => 2,
@@ -153,7 +168,10 @@ impl Fsb5 {
                 at += 4;
                 more = c & 1 != 0;
                 let size = ((c >> 1) & 0xff_ffff) as usize;
-                ensure!(at + size <= names_at, "FSB5 extra chunk runs past the headers");
+                ensure!(
+                    at + size <= names_at,
+                    "FSB5 extra chunk runs past the headers"
+                );
                 match c >> 25 {
                     1 if size >= 1 => channels = u32::from(b[at]),
                     2 if size >= 4 => rate = u32_at(b, at)?,
@@ -164,11 +182,24 @@ impl Fsb5 {
                 at += size;
             }
             starts.push(start);
-            samples.push(Sample { name: None, rate, channels, frames, data: 0..0, loop_frames, vorbis_setup_crc });
+            samples.push(Sample {
+                name: None,
+                rate,
+                channels,
+                frames,
+                data: 0..0,
+                loop_frames,
+                vorbis_setup_crc,
+            });
         }
         // A sample's bytes run to the next sample's start (they are stored in order).
         for i in 0..count {
-            let end = starts.iter().copied().filter(|&s| s > starts[i]).min().unwrap_or(data_size);
+            let end = starts
+                .iter()
+                .copied()
+                .filter(|&s| s > starts[i])
+                .min()
+                .unwrap_or(data_size);
             ensure!(end <= data_size, "FSB5 sample {i} starts past the data");
             samples[i].data = data_at + starts[i]..data_at + end.max(starts[i]);
         }
@@ -182,7 +213,11 @@ impl Fsb5 {
                 }
             }
         }
-        Ok(Fsb5 { version, codec, samples })
+        Ok(Fsb5 {
+            version,
+            codec,
+            samples,
+        })
     }
 }
 
@@ -205,7 +240,10 @@ pub fn riff_chunks(b: &[u8]) -> Result<Vec<([u8; 4], Range<usize>)>> {
 /// Finds the FSB5 images inside a `.bank` file: the `SND ` chunk's data after
 /// its alignment padding. Returns the byte range of each image.
 pub fn bank_fsb5(bank: &[u8]) -> Result<Vec<Range<usize>>> {
-    ensure!(bank.len() >= 12 && &bank[0..4] == b"RIFF" && &bank[8..12] == b"FEV ", "not an FMOD Studio bank (RIFF FEV)");
+    ensure!(
+        bank.len() >= 12 && &bank[0..4] == b"RIFF" && &bank[8..12] == b"FEV ",
+        "not an FMOD Studio bank (RIFF FEV)"
+    );
     let mut out = Vec::new();
     for (id, range) in riff_chunks(bank)? {
         if &id != b"SND " {

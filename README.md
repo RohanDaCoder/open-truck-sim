@@ -75,7 +75,7 @@ You can drive the stock truck around the stock ATS map today and take a first ca
 | | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; all 20 scripted test jobs deliver |
 | | Economy | Not started |
 | | Saves | Not started |
-| | Mod loading | Not started |
+| | Mod loading | Partly: mod `.scs` archives (HashFS v1 packs, ZIP packs) mount above the stock game via `--mod-scs DIR` / `OTS_MOD_SCS`; no in-game manager yet |
 | | Two-player sessions | Not started |
 | **M5** | ETS2 content | Partly: 13 of 14 scripted drives pass; Berlin lane-follow fails on a map-data case |
 | | ATS and ETS2 in one world | Not started |
@@ -146,6 +146,16 @@ The order of work is parity first: the same picture at the same spot and the sam
 
 ## Build and run
 
+### Prebuilt binaries
+
+Every tag `v<version>` (the version from the root `Cargo.toml`) builds `ots` for Windows and Linux on GitHub Actions and publishes it on the [Releases page](https://github.com/RohanDaCoder/open-truck-sim/releases) with the license files and this README. From a clean tree, cut a release with `.github/scripts/tag-release.sh`, or tag and push by hand:
+
+```
+git tag -a v0.0.1 -m "ots v0.0.1" && git push origin v0.0.1
+```
+
+Every push and pull request runs rustfmt, clippy and the test suite on CI first.
+
 Requirements:
 - Windows 11 and a recent stable Rust toolchain (edition 2024).
 - The Vulkan SDK, for `glslc`. Set `VULKAN_SDK`, or set `GLSLC` to the path of `glslc`.
@@ -157,6 +167,8 @@ cargo build --release -p wts-app
 target/release/ots probe --game "C:/path/to/American Truck Simulator"
 target/release/ots play --spot barstow
 target/release/ots play --city las_vegas --trailer --traffic
+# ETS2 mods (HashFS v1 or ZIP `.scs`) mounted above the stock game, folder or single file:
+target/release/ots play --game "C:/path/to/Euro Truck Simulator 2" --map europe --mod-scs "C:/path/to/mod folder"
 ```
 
 The first run cooks the game's assets into a cache, which takes a while. Later runs read the cache.

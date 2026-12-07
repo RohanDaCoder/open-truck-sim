@@ -12,7 +12,9 @@ fn fetch64(s: &[u8], pos: usize) -> u64 {
 }
 
 fn fetch32(s: &[u8], pos: usize) -> u64 {
-    u64::from(u32::from_le_bytes(s[pos..pos + 4].try_into().expect("4 bytes")))
+    u64::from(u32::from_le_bytes(
+        s[pos..pos + 4].try_into().expect("4 bytes"),
+    ))
 }
 
 fn rotate(val: u64, shift: u32) -> u64 {

@@ -31,7 +31,9 @@ fn u32_at(b: &[u8], at: usize) -> Result<usize> {
 }
 
 fn f32_at(b: &[u8], at: usize) -> Result<f32> {
-    Ok(f32::from_le_bytes(b.get(at..at + 4).context("pmg cut short")?.try_into()?))
+    Ok(f32::from_le_bytes(
+        b.get(at..at + 4).context("pmg cut short")?.try_into()?,
+    ))
 }
 
 /// Every locator of a `.pmg`, in file order.
@@ -50,16 +52,27 @@ pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     let mut out = Vec::with_capacity(count);
     for (i, &part) in owner.iter().enumerate() {
         let o = off + i * LOCATOR;
-        let name = crate::token_text(u64::from_le_bytes(pmg.get(o..o + 8).context("pmg cut short")?.try_into()?));
+        let name = crate::token_text(u64::from_le_bytes(
+            pmg.get(o..o + 8).context("pmg cut short")?.try_into()?,
+        ));
         let f = |k: usize| f32_at(pmg, o + 8 + 4 * k);
-        out.push(Locator { name, position: [f(0)?, f(1)?, f(2)?], scale: f(3)?, rotation: [f(5)?, f(6)?, f(7)?, f(4)?], part });
+        out.push(Locator {
+            name,
+            position: [f(0)?, f(1)?, f(2)?],
+            scale: f(3)?,
+            rotation: [f(5)?, f(6)?, f(7)?, f(4)?],
+            part,
+        });
     }
     Ok(out)
 }
 
 /// Locators of the model at `pmd` (the `.pmg` next to it).
 pub fn load(vfs: &Vfs, pmd: &str) -> Result<Vec<Locator>> {
-    let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
+    let pmg = format!(
+        "{}.pmg",
+        pmd.trim_start_matches('/').trim_end_matches(".pmd")
+    );
     parse(&vfs.read(&pmg).with_context(|| pmg.clone())?).with_context(|| pmg.clone())
 }
 
@@ -76,7 +89,13 @@ pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
     (0..count)
         .map(|i| {
             let at = u32_at(pmg, off + i * LOCATOR + 40)?;
-            Ok(pool.get(at..).map(|s| String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned()).filter(|s| !s.is_empty()))
+            Ok(pool
+                .get(at..)
+                .map(|s| {
+                    String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())])
+                        .into_owned()
+                })
+                .filter(|s| !s.is_empty()))
         })
         .collect()
 }

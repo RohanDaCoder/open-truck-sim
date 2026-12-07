@@ -55,7 +55,10 @@ impl SparseBuf {
     }
 
     pub fn committed_bytes(&self) -> u64 {
-        (0..self.pages.len()).filter(|&p| self.has(p)).map(|p| self.page_bytes(p)).sum()
+        (0..self.pages.len())
+            .filter(|&p| self.has(p))
+            .map(|p| self.page_bytes(p))
+            .sum()
     }
 
     pub fn peak_bytes(&self) -> u64 {
@@ -96,14 +99,26 @@ impl Spare {
 }
 
 /// The page thread: keeps [`SPARE_PAGES`] (or [`SPARE_BURST`]) pages ready per memory type until told to quit.
-fn spare_pages(device: ash::Device, spare: std::sync::Arc<Spare>, us: std::sync::Arc<std::sync::atomic::AtomicU64>) {
+fn spare_pages(
+    device: ash::Device,
+    spare: std::sync::Arc<Spare>,
+    us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
     let mut s = spare.lock();
     while !s.quit {
-        let short = s.types.iter().copied().find(|t| s.ready.iter().filter(|r| r.0 == *t).count() < s.keep.max(SPARE_PAGES));
+        let short = s
+            .types
+            .iter()
+            .copied()
+            .find(|t| s.ready.iter().filter(|r| r.0 == *t).count() < s.keep.max(SPARE_PAGES));
         let Some(mem_type) = short else {
             // More than wanted (a burst is over): one page goes back, then look again.
             let keep = s.keep.max(SPARE_PAGES);
-            let over = s.types.iter().copied().find(|t| s.ready.iter().filter(|r| r.0 == *t).count() > keep);
+            let over = s
+                .types
+                .iter()
+                .copied()
+                .find(|t| s.ready.iter().filter(|r| r.0 == *t).count() > keep);
             if let Some(i) = over.and_then(|t| s.ready.iter().position(|r| r.0 == t)) {
                 let (_, m) = s.ready.swap_remove(i);
                 drop(s);
@@ -118,8 +133,18 @@ fn spare_pages(device: ash::Device, spare: std::sync::Arc<Spare>, us: std::sync:
         drop(s);
         let started = std::time::Instant::now();
         // Allocating needs no lock on the device; the page is bound later by the frame thread.
-        let made = unsafe { device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(SPARSE_PAGE).memory_type_index(mem_type), None) };
-        us.fetch_add(started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        let made = unsafe {
+            device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(SPARSE_PAGE)
+                    .memory_type_index(mem_type),
+                None,
+            )
+        };
+        us.fetch_add(
+            started.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         s = spare.lock();
         match made {
             Ok(m) => s.ready.push((mem_type, m)),
@@ -150,7 +175,10 @@ pub struct SparseQueue {
     dead_submitted: Vec<vk::DeviceMemory>,
     /// Thread that calls `vkFreeMemory` on pages that are safe to free. The call took 1.2 ms a
     /// page on average and up to 59 ms on a shared GPU, so it stays off the main thread.
-    freer: Option<(std::sync::mpsc::Sender<vk::DeviceMemory>, std::thread::JoinHandle<()>)>,
+    freer: Option<(
+        std::sync::mpsc::Sender<vk::DeviceMemory>,
+        std::thread::JoinHandle<()>,
+    )>,
     /// Microseconds that thread has spent in `vkFreeMemory`.
     pub free_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The spare pages and the thread that makes them.
@@ -188,10 +216,22 @@ impl SparseQueue {
             }
         }
         unsafe {
-            for s in self.signal.take().into_iter().chain(self.sem_flushed.drain(..)).chain(self.sem_submitted.drain(..)).chain(self.sem_free.drain(..)) {
+            for s in self
+                .signal
+                .take()
+                .into_iter()
+                .chain(self.sem_flushed.drain(..))
+                .chain(self.sem_submitted.drain(..))
+                .chain(self.sem_free.drain(..))
+            {
                 device.destroy_semaphore(s, None);
             }
-            for m in self.dead_pending.drain(..).chain(self.dead_flushed.drain(..)).chain(self.dead_submitted.drain(..)) {
+            for m in self
+                .dead_pending
+                .drain(..)
+                .chain(self.dead_flushed.drain(..))
+                .chain(self.dead_submitted.drain(..))
+            {
                 device.free_memory(m, None);
             }
         }
@@ -200,22 +240,42 @@ impl SparseQueue {
 
 impl Ctx {
     /// A sparse buffer of `size` bytes with no memory yet. Only when `self.sparse`.
-    pub fn sparse_buffer(&mut self, size: u64, usage: vk::BufferUsageFlags, name: &str) -> Result<SparseBuf> {
+    pub fn sparse_buffer(
+        &mut self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        name: &str,
+    ) -> Result<SparseBuf> {
         if !self.sparse {
             bail!("{}: no sparse buffers", self.name);
         }
-        let info = vk::BufferCreateInfo::default().size(size).usage(usage).flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY);
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage)
+            .flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY);
         let buf = unsafe { self.device.create_buffer(&info, None)? };
         let req = unsafe { self.device.get_buffer_memory_requirements(buf) };
-        let mem = unsafe { self.instance.get_physical_device_memory_properties(self.pdev) };
+        let mem = unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.pdev)
+        };
         let fits = |i: u32, avoid: vk::MemoryPropertyFlags| {
             let f = mem.memory_types[i as usize].property_flags;
-            req.memory_type_bits & (1 << i) != 0 && f.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) && !f.intersects(avoid)
+            req.memory_type_bits & (1 << i) != 0
+                && f.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                && !f.intersects(avoid)
         };
-        let mem_type = (0..mem.memory_type_count).find(|&i| fits(i, vk::MemoryPropertyFlags::HOST_VISIBLE)).or_else(|| (0..mem.memory_type_count).find(|&i| fits(i, vk::MemoryPropertyFlags::empty())));
+        let mem_type = (0..mem.memory_type_count)
+            .find(|&i| fits(i, vk::MemoryPropertyFlags::HOST_VISIBLE))
+            .or_else(|| {
+                (0..mem.memory_type_count).find(|&i| fits(i, vk::MemoryPropertyFlags::empty()))
+            });
         let Some(mem_type) = mem_type.filter(|_| SPARSE_PAGE % req.alignment.max(1) == 0) else {
             unsafe { self.device.destroy_buffer(buf, None) };
-            bail!("{name}: no device memory type for a sparse buffer (alignment {})", req.alignment);
+            bail!(
+                "{name}: no device memory type for a sparse buffer (alignment {})",
+                req.alignment
+            );
         };
         let pages = req.size.div_ceil(SPARSE_PAGE) as usize;
         let tag = self.tag_index(name);
@@ -244,7 +304,12 @@ impl Ctx {
         if q.spare.is_none() {
             let spare = std::sync::Arc::new(Spare::default());
             let (device, shared, us) = (self.device.clone(), spare.clone(), q.spare_us.clone());
-            let Ok(thread) = std::thread::Builder::new().name("sparse page alloc".into()).spawn(move || spare_pages(device, shared, us)) else { return };
+            let Ok(thread) = std::thread::Builder::new()
+                .name("sparse page alloc".into())
+                .spawn(move || spare_pages(device, shared, us))
+            else {
+                return;
+            };
             q.spare = Some((spare, thread));
         }
         if let Some((spare, _)) = &q.spare {
@@ -273,7 +338,11 @@ impl Ctx {
         let q = &mut self.sparse_q;
         let (spare, _) = q.spare.as_ref()?;
         let mut s = spare.lock();
-        let taken = s.ready.iter().position(|r| r.0 == mem_type).map(|i| s.ready.swap_remove(i).1);
+        let taken = s
+            .ready
+            .iter()
+            .position(|r| r.0 == mem_type)
+            .map(|i| s.ready.swap_remove(i).1);
         drop(s);
         match taken {
             Some(_) => {
@@ -293,8 +362,14 @@ impl Ctx {
 
     /// Brings the memory report in line with the spare pages held now.
     fn spare_count(&mut self) {
-        let Some((spare, _)) = &self.sparse_q.spare else { return };
-        if self.sparse_q.spare_missed.is_some_and(|t| t.elapsed().as_secs_f32() > SPARE_CALM) {
+        let Some((spare, _)) = &self.sparse_q.spare else {
+            return;
+        };
+        if self
+            .sparse_q
+            .spare_missed
+            .is_some_and(|t| t.elapsed().as_secs_f32() > SPARE_CALM)
+        {
             self.sparse_q.spare_missed = None;
             self.sparse_q.spare_burst = false;
             spare.lock().keep = SPARE_PAGES;
@@ -323,9 +398,17 @@ impl Ctx {
         if bytes == 0 {
             return Ok(());
         }
-        let (first, last) = ((offset / SPARSE_PAGE) as usize, ((offset + bytes - 1) / SPARSE_PAGE) as usize);
+        let (first, last) = (
+            (offset / SPARSE_PAGE) as usize,
+            ((offset + bytes - 1) / SPARSE_PAGE) as usize,
+        );
         if last >= b.pages.len() {
-            bail!("{}: bytes {offset}..{} are past the sparse buffer's {}", b.name, offset + bytes, b.size);
+            bail!(
+                "{}: bytes {offset}..{} are past the sparse buffer's {}",
+                b.name,
+                offset + bytes,
+                b.size
+            );
         }
         b.idle[first..=last].fill(false);
         if (first..=last).all(|p| b.has(p)) {
@@ -339,19 +422,39 @@ impl Ctx {
                 continue;
             }
             let size = b.page_bytes(p);
-            let ready = if size == SPARSE_PAGE { self.spare_take(b.mem_type) } else { None };
+            let ready = if size == SPARSE_PAGE {
+                self.spare_take(b.mem_type)
+            } else {
+                None
+            };
             let made = match ready {
                 Some(m) => Ok(m),
-                None => unsafe { self.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(b.mem_type), None) },
+                None => unsafe {
+                    self.device.allocate_memory(
+                        &vk::MemoryAllocateInfo::default()
+                            .allocation_size(size)
+                            .memory_type_index(b.mem_type),
+                        None,
+                    )
+                },
             };
             match made {
-                Ok(memory) => self.sparse_q.pending.push((b.buf, vk::SparseMemoryBind::default().resource_offset(p as u64 * SPARSE_PAGE).size(size).memory(memory))),
+                Ok(memory) => self.sparse_q.pending.push((
+                    b.buf,
+                    vk::SparseMemoryBind::default()
+                        .resource_offset(p as u64 * SPARSE_PAGE)
+                        .size(size)
+                        .memory(memory),
+                )),
                 Err(e) => {
                     // Hand back what this call took; the pages stay as they were.
                     for (_, bind) in self.sparse_q.pending.drain(queued..) {
                         unsafe { self.device.free_memory(bind.memory, None) };
                     }
-                    return Err(anyhow!("{}: {size} bytes of video memory for page {p}: {e}", b.name));
+                    return Err(anyhow!(
+                        "{}: {size} bytes of video memory for page {p}: {e}",
+                        b.name
+                    ));
                 }
             }
         }
@@ -377,7 +480,12 @@ impl Ctx {
     /// still points into it; the first `keep` such pages stay for the next
     /// arrivals. Call [`Ctx::sparse_flush`] before the next commit. Returns the
     /// bytes handed back.
-    pub fn sparse_trim(&mut self, b: &mut SparseBuf, keep: usize, unused: impl Fn(u64, u64) -> bool) -> u64 {
+    pub fn sparse_trim(
+        &mut self,
+        b: &mut SparseBuf,
+        keep: usize,
+        unused: impl Fn(u64, u64) -> bool,
+    ) -> u64 {
         let (mut spare, mut bytes) = (0usize, 0u64);
         for p in 0..b.pages.len() {
             if !b.has(p) {
@@ -388,7 +496,12 @@ impl Ctx {
             if is_unused && b.idle[p] {
                 spare += 1;
                 if spare > keep {
-                    self.sparse_q.pending.push((b.buf, vk::SparseMemoryBind::default().resource_offset(p as u64 * SPARSE_PAGE).size(size)));
+                    self.sparse_q.pending.push((
+                        b.buf,
+                        vk::SparseMemoryBind::default()
+                            .resource_offset(p as u64 * SPARSE_PAGE)
+                            .size(size),
+                    ));
                     self.sparse_q.dead_pending.push(b.pages[p]);
                     b.pages[p] = vk::DeviceMemory::null();
                     b.idle[p] = false;
@@ -425,22 +538,35 @@ impl Ctx {
             let buf = q.pending[i].0;
             let run = q.pending[i..].iter().take_while(|(b, _)| *b == buf).count();
             if n == infos.len() {
-                bail!("sparse binds for more than {} buffers in one call", infos.len());
+                bail!(
+                    "sparse binds for more than {} buffers in one call",
+                    infos.len()
+                );
             }
-            infos[n] = vk::SparseBufferMemoryBindInfo::default().buffer(buf).binds(&q.scratch[i..i + run]);
+            infos[n] = vk::SparseBufferMemoryBindInfo::default()
+                .buffer(buf)
+                .binds(&q.scratch[i..i + run]);
             n += 1;
             i += run;
         }
         let signal = match q.sem_free.pop() {
             Some(s) => s,
-            None => unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? },
+            None => unsafe {
+                self.device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+            },
         };
         let (wait, signals) = (q.signal, [signal]);
-        let mut info = vk::BindSparseInfo::default().buffer_binds(&infos[..n]).signal_semaphores(&signals);
+        let mut info = vk::BindSparseInfo::default()
+            .buffer_binds(&infos[..n])
+            .signal_semaphores(&signals);
         if let Some(w) = wait.as_ref() {
             info = info.wait_semaphores(std::slice::from_ref(w));
         }
-        if let Err(e) = unsafe { self.device.queue_bind_sparse(self.queue, &[info], vk::Fence::null()) } {
+        if let Err(e) = unsafe {
+            self.device
+                .queue_bind_sparse(self.queue, &[info], vk::Fence::null())
+        } {
             q.sem_free.push(signal);
             bail!("vkQueueBindSparse: {e}");
         }
@@ -477,14 +603,19 @@ impl Ctx {
         if q.freer.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<vk::DeviceMemory>();
             let (device, us) = (self.device.clone(), q.free_us.clone());
-            let thread = std::thread::Builder::new().name("sparse page free".into()).spawn(move || {
-                for m in rx {
-                    let t = std::time::Instant::now();
-                    // No other thread holds this memory: it is unbound and the submit after the unbind is done.
-                    unsafe { device.free_memory(m, None) };
-                    us.fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
+            let thread = std::thread::Builder::new()
+                .name("sparse page free".into())
+                .spawn(move || {
+                    for m in rx {
+                        let t = std::time::Instant::now();
+                        // No other thread holds this memory: it is unbound and the submit after the unbind is done.
+                        unsafe { device.free_memory(m, None) };
+                        us.fetch_add(
+                            t.elapsed().as_micros() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                });
             match thread {
                 Ok(thread) => q.freer = Some((tx, thread)),
                 Err(_) => {

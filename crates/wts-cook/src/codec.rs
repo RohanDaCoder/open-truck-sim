@@ -46,8 +46,14 @@ fn end(s: Sec, size: usize) -> usize {
 
 /// The section layout this filter understands, read from a blob's first bytes.
 fn layout(head: &[u8], raw_len: usize) -> Option<Layout> {
-    let h: MeshHeader = bytemuck::try_pod_read_unaligned(head.get(..size_of::<MeshHeader>())?).ok()?;
-    let (v, i, m, t) = (h.vertices, h.indices, h.meshlet_vertices, h.meshlet_triangles.offset as usize);
+    let h: MeshHeader =
+        bytemuck::try_pod_read_unaligned(head.get(..size_of::<MeshHeader>())?).ok()?;
+    let (v, i, m, t) = (
+        h.vertices,
+        h.indices,
+        h.meshlet_vertices,
+        h.meshlet_triangles.offset as usize,
+    );
     let ok = h.magic == MESH_MAGIC
         && v.offset as usize >= size_of::<MeshHeader>()
         && end(v, size_of::<Vertex>()) == i.offset as usize
@@ -59,7 +65,9 @@ fn layout(head: &[u8], raw_len: usize) -> Option<Layout> {
 }
 
 fn words(b: &[u8]) -> Vec<u32> {
-    b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b.chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 /// The filtered stream of a mesh blob; None when the bytes are not a mesh
@@ -90,23 +98,34 @@ pub fn mesh_pack_with(blob: &[u8], mask: u32) -> Option<Vec<u8>> {
         if vn > 0 && mask & 1 != 0 {
             let bound = ffi::meshopt_encodeVertexBufferBound(vn, vs);
             enc[0] = vec![0; bound];
-            let n = ffi::meshopt_encodeVertexBuffer(enc[0].as_mut_ptr(), bound, vertices.as_ptr().cast(), vn, vs);
+            let n = ffi::meshopt_encodeVertexBuffer(
+                enc[0].as_mut_ptr(),
+                bound,
+                vertices.as_ptr().cast(),
+                vn,
+                vs,
+            );
             enc[0].truncate(n);
         }
         if inn > 0 && mask & 2 != 0 {
             let bound = ffi::meshopt_encodeIndexBufferBound(inn, vn.max(1));
             enc[1] = vec![0; bound];
-            let n = ffi::meshopt_encodeIndexBuffer(enc[1].as_mut_ptr(), bound, indices.as_ptr(), inn);
+            let n =
+                ffi::meshopt_encodeIndexBuffer(enc[1].as_mut_ptr(), bound, indices.as_ptr(), inn);
             enc[1].truncate(n);
         }
         if mn > 0 && mask & 4 != 0 {
             let bound = ffi::meshopt_encodeIndexSequenceBound(mn, vn.max(1));
             enc[2] = vec![0; bound];
-            let n = ffi::meshopt_encodeIndexSequence(enc[2].as_mut_ptr(), bound, meshlet.as_ptr(), mn);
+            let n =
+                ffi::meshopt_encodeIndexSequence(enc[2].as_mut_ptr(), bound, meshlet.as_ptr(), mn);
             enc[2].truncate(n);
         }
     }
-    if (vn > 0 && mask & 1 != 0 && enc[0].is_empty()) || (inn > 0 && mask & 2 != 0 && enc[1].is_empty()) || (mn > 0 && mask & 4 != 0 && enc[2].is_empty()) {
+    if (vn > 0 && mask & 1 != 0 && enc[0].is_empty())
+        || (inn > 0 && mask & 2 != 0 && enc[1].is_empty())
+        || (mn > 0 && mask & 4 != 0 && enc[2].is_empty())
+    {
         return None;
     }
     if mask & 1 == 0 {
@@ -120,7 +139,9 @@ pub fn mesh_pack_with(blob: &[u8], mask: u32) -> Option<Vec<u8>> {
     }
     let head = &blob[..l.v.offset as usize];
     let tail = &blob[l.tail..];
-    let mut out = Vec::with_capacity(PREFIX + head.len() + enc.iter().map(Vec::len).sum::<usize>() + tail.len());
+    let mut out = Vec::with_capacity(
+        PREFIX + head.len() + enc.iter().map(Vec::len).sum::<usize>() + tail.len(),
+    );
     for e in &enc {
         out.extend_from_slice(&(e.len() as u32).to_le_bytes());
     }
@@ -136,18 +157,31 @@ pub fn mesh_pack_with(blob: &[u8], mask: u32) -> Option<Vec<u8>> {
 /// Rebuilds the flat blob from a [`mesh_pack`] stream. `out` is the whole
 /// blob (its length comes from the index) and must be 4-byte aligned.
 pub fn mesh_unpack(stream: &[u8], out: &mut [u8]) -> Result<()> {
-    ensure!(stream.len() >= PREFIX + size_of::<MeshHeader>() && out.as_ptr() as usize % 4 == 0, "mesh stream cut short or output not aligned");
-    let u = |at: usize| u32::from_le_bytes([stream[at], stream[at + 1], stream[at + 2], stream[at + 3]]) as usize;
+    ensure!(
+        stream.len() >= PREFIX + size_of::<MeshHeader>() && out.as_ptr() as usize % 4 == 0,
+        "mesh stream cut short or output not aligned"
+    );
+    let u = |at: usize| {
+        u32::from_le_bytes([stream[at], stream[at + 1], stream[at + 2], stream[at + 3]]) as usize
+    };
     let lens = [u(0), u(4), u(8)];
     let mask = u(12);
-    let l = layout(&stream[PREFIX..], out.len()).ok_or_else(|| anyhow::anyhow!("mesh stream header is not a mesh blob"))?;
+    let l = layout(&stream[PREFIX..], out.len())
+        .ok_or_else(|| anyhow::anyhow!("mesh stream header is not a mesh blob"))?;
     let head = l.v.offset as usize;
     let tail_len = out.len() - l.tail;
-    ensure!(stream.len() == PREFIX + head + lens[0] + lens[1] + lens[2] + tail_len, "mesh stream length does not match its header");
+    ensure!(
+        stream.len() == PREFIX + head + lens[0] + lens[1] + lens[2] + tail_len,
+        "mesh stream length does not match its header"
+    );
     out[..head].copy_from_slice(&stream[PREFIX..PREFIX + head]);
     let mut at = PREFIX + head;
     let vs = size_of::<Vertex>();
-    let parts = [(l.v, vs, l.i.offset as usize), (l.i, 4, l.m.offset as usize), (l.m, 4, l.tail)];
+    let parts = [
+        (l.v, vs, l.i.offset as usize),
+        (l.i, 4, l.m.offset as usize),
+        (l.m, 4, l.tail),
+    ];
     for (k, (sec, size, next)) in parts.into_iter().enumerate() {
         let (from, n) = (sec.offset as usize, sec.count as usize);
         let src = &stream[at..at + lens[k]];
@@ -157,7 +191,10 @@ pub fn mesh_unpack(stream: &[u8], out: &mut [u8]) -> Result<()> {
             continue;
         }
         if mask & (1 << k) == 0 {
-            ensure!(src.len() == n * size, "mesh stream section {k} has the wrong length");
+            ensure!(
+                src.len() == n * size,
+                "mesh stream section {k} has the wrong length"
+            );
             out[from..from + n * size].copy_from_slice(src);
             continue;
         }
@@ -187,7 +224,9 @@ pub fn aligned(len: usize) -> Vec<u128> {
 /// the way the index codec stores them. Blobs the filter does not take come
 /// back unchanged.
 pub fn canonical_mesh(blob: Vec<u8>) -> Vec<u8> {
-    let Some(stream) = mesh_pack(&blob) else { return blob };
+    let Some(stream) = mesh_pack(&blob) else {
+        return blob;
+    };
     let mut buf = aligned(blob.len());
     let out = &mut bytemuck::cast_slice_mut::<u128, u8>(&mut buf)[..blob.len()];
     match mesh_unpack(&stream, out) {
@@ -216,8 +255,12 @@ fn block_fields(format: u32) -> Option<(usize, &'static [(usize, usize)])> {
 /// The mip byte ranges of a texture blob that hold whole blocks, with the
 /// block layout; None when the blob is not a block-compressed texture this
 /// filter knows.
-fn tex_layout(head: &[u8], len: usize) -> Option<(usize, &'static [(usize, usize)], Vec<(usize, usize)>)> {
-    let h: TextureHeader = bytemuck::try_pod_read_unaligned(head.get(..size_of::<TextureHeader>())?).ok()?;
+fn tex_layout(
+    head: &[u8],
+    len: usize,
+) -> Option<(usize, &'static [(usize, usize)], Vec<(usize, usize)>)> {
+    let h: TextureHeader =
+        bytemuck::try_pod_read_unaligned(head.get(..size_of::<TextureHeader>())?).ok()?;
     if h.magic != TEXTURE_MAGIC {
         return None;
     }
@@ -264,8 +307,13 @@ pub fn tex_shuffle(blob: &[u8]) -> Option<Vec<u8>> {
 
 /// Undoes [`tex_shuffle`]: `stream` is the shuffled blob, `out` gets the blob.
 pub fn tex_unshuffle(stream: &[u8], out: &mut [u8]) -> Result<()> {
-    ensure!(stream.len() == out.len(), "texture stream length does not match the index");
-    let (block, fields, mips) = tex_layout(stream, stream.len()).ok_or_else(|| anyhow::anyhow!("texture stream header is not a block-compressed texture"))?;
+    ensure!(
+        stream.len() == out.len(),
+        "texture stream length does not match the index"
+    );
+    let (block, fields, mips) = tex_layout(stream, stream.len()).ok_or_else(|| {
+        anyhow::anyhow!("texture stream header is not a block-compressed texture")
+    })?;
     // Everything outside the regrouped levels is copied; each regrouped
     // level is written once, block by block, from its field streams.
     let mut done = 0;
@@ -295,14 +343,24 @@ fn ungroup(block: usize, fields: &[(usize, usize)], src: &[u8], dst: &mut [u8]) 
     match (block, fields) {
         // BC1 and BC4: two endpoints of `e` bytes, then the index bits.
         (8, &[(0, e), _, _]) if e == 2 => {
-            for (((d, a), b), c) in dst.chunks_exact_mut(8).zip(s(0).chunks_exact(2)).zip(s(1).chunks_exact(2)).zip(s(2).chunks_exact(4)) {
+            for (((d, a), b), c) in dst
+                .chunks_exact_mut(8)
+                .zip(s(0).chunks_exact(2))
+                .zip(s(1).chunks_exact(2))
+                .zip(s(2).chunks_exact(4))
+            {
                 d[0..2].copy_from_slice(a);
                 d[2..4].copy_from_slice(b);
                 d[4..8].copy_from_slice(c);
             }
         }
         (8, &[(0, 1), _, _]) => {
-            for (((d, a), b), c) in dst.chunks_exact_mut(8).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)) {
+            for (((d, a), b), c) in dst
+                .chunks_exact_mut(8)
+                .zip(s(0))
+                .zip(s(1))
+                .zip(s(2).chunks_exact(6))
+            {
                 d[0] = *a;
                 d[1] = *b;
                 d[2..8].copy_from_slice(c);
@@ -310,7 +368,14 @@ fn ungroup(block: usize, fields: &[(usize, usize)], src: &[u8], dst: &mut [u8]) 
         }
         // BC3: a BC4 half, then a BC1 half.
         (16, &[(0, 1), _, _, (8, 2), _, _]) => {
-            let it = dst.chunks_exact_mut(16).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)).zip(s(3).chunks_exact(2)).zip(s(4).chunks_exact(2)).zip(s(5).chunks_exact(4));
+            let it = dst
+                .chunks_exact_mut(16)
+                .zip(s(0))
+                .zip(s(1))
+                .zip(s(2).chunks_exact(6))
+                .zip(s(3).chunks_exact(2))
+                .zip(s(4).chunks_exact(2))
+                .zip(s(5).chunks_exact(4));
             for ((((((d, a), b), c), e), f), g) in it {
                 d[0] = *a;
                 d[1] = *b;
@@ -322,7 +387,14 @@ fn ungroup(block: usize, fields: &[(usize, usize)], src: &[u8], dst: &mut [u8]) 
         }
         // BC5: two BC4 halves.
         (16, &[(0, 1), _, _, (8, 1), _, _]) => {
-            let it = dst.chunks_exact_mut(16).zip(s(0)).zip(s(1)).zip(s(2).chunks_exact(6)).zip(s(3)).zip(s(4)).zip(s(5).chunks_exact(6));
+            let it = dst
+                .chunks_exact_mut(16)
+                .zip(s(0))
+                .zip(s(1))
+                .zip(s(2).chunks_exact(6))
+                .zip(s(3))
+                .zip(s(4))
+                .zip(s(5).chunks_exact(6));
             for ((((((d, a), b), c), e), f), g) in it {
                 d[0] = *a;
                 d[1] = *b;
@@ -345,7 +417,6 @@ fn ungroup(block: usize, fields: &[(usize, usize)], src: &[u8], dst: &mut [u8]) 
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,18 +428,42 @@ mod tests {
     #[test]
     fn mesh_filter_round_trip() {
         let n = 24usize;
-        let p: Vec<[f32; 3]> = (0..n * n).map(|i| [(i % n) as f32, ((i * 7) % 5) as f32 * 0.1, (i / n) as f32]).collect();
+        let p: Vec<[f32; 3]> = (0..n * n)
+            .map(|i| [(i % n) as f32, ((i * 7) % 5) as f32 * 0.1, (i / n) as f32])
+            .collect();
         let nrm = vec![[0.0, 1.0, 0.0]; n * n];
-        let uv: Vec<[f32; 2]> = (0..n * n).map(|i| [(i % n) as f32 / n as f32, (i / n) as f32 / n as f32]).collect();
+        let uv: Vec<[f32; 2]> = (0..n * n)
+            .map(|i| [(i % n) as f32 / n as f32, (i / n) as f32 / n as f32])
+            .collect();
         let mut idx = Vec::new();
         for z in 0..n - 1 {
             for x in 0..n - 1 {
                 let a = (z * n + x) as u32;
-                idx.extend([a + 1, a, a + n as u32, a + 1, a + n as u32, a + n as u32 + 1]);
+                idx.extend([
+                    a + 1,
+                    a,
+                    a + n as u32,
+                    a + 1,
+                    a + n as u32,
+                    a + n as u32 + 1,
+                ]);
             }
         }
-        let mesh = cook_mesh(&[MeshInput { material: 0, part: 0, positions: &p, normals: &nrm, uvs: &uv, indices: &idx }]);
-        let meta = ModelMeta { looks: vec![1], variants: vec![2], part_names: vec![3], visible: vec![vec![true]], materials: vec![vec!["/a/b.mat".into()]] };
+        let mesh = cook_mesh(&[MeshInput {
+            material: 0,
+            part: 0,
+            positions: &p,
+            normals: &nrm,
+            uvs: &uv,
+            indices: &idx,
+        }]);
+        let meta = ModelMeta {
+            looks: vec![1],
+            variants: vec![2],
+            part_names: vec![3],
+            visible: vec![vec![true]],
+            materials: vec![vec!["/a/b.mat".into()]],
+        };
         let canon = canonical_mesh(mesh_blob(&mesh, &meta));
         for mask in 0..8 {
             let stream = mesh_pack_with(&canon, mask).expect("layout");
@@ -387,17 +482,44 @@ mod tests {
     fn texture_shuffle_round_trip() {
         use crate::texture::CookedTexture;
         use wts_formats::texture::Format;
-        for format in [Format::Bc1, Format::Bc2, Format::Bc3, Format::Bc4, Format::Bc5] {
+        for format in [
+            Format::Bc1,
+            Format::Bc2,
+            Format::Bc3,
+            Format::Bc4,
+            Format::Bc5,
+        ] {
             let bb = format.block_bytes();
-            let mips: Vec<Vec<u8>> = [16usize, 8, 4].iter().map(|s| (0..(s / 4) * (s / 4) * bb).map(|i| (i * 31 % 251) as u8).collect()).collect();
-            let blob = crate::blob::texture_blob(&CookedTexture { width: 16, height: 16, format, srgb: false, repeat: [true, true], mips });
+            let mips: Vec<Vec<u8>> = [16usize, 8, 4]
+                .iter()
+                .map(|s| {
+                    (0..(s / 4) * (s / 4) * bb)
+                        .map(|i| (i * 31 % 251) as u8)
+                        .collect()
+                })
+                .collect();
+            let blob = crate::blob::texture_blob(&CookedTexture {
+                width: 16,
+                height: 16,
+                format,
+                srgb: false,
+                repeat: [true, true],
+                mips,
+            });
             let stream = tex_shuffle(&blob).expect("layout");
             assert!(stream != blob, "{format:?} was not regrouped");
             let mut out = vec![0u8; blob.len()];
             tex_unshuffle(&stream, &mut out).expect("unshuffle");
             assert!(out == blob, "{format:?} did not come back");
         }
-        let plain = crate::blob::texture_blob(&CookedTexture { width: 4, height: 4, format: Format::Rgba8, srgb: false, repeat: [true, true], mips: vec![vec![7; 64]] });
+        let plain = crate::blob::texture_blob(&CookedTexture {
+            width: 4,
+            height: 4,
+            format: Format::Rgba8,
+            srgb: false,
+            repeat: [true, true],
+            mips: vec![vec![7; 64]],
+        });
         assert!(tex_shuffle(&plain).is_none());
     }
 }

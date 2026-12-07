@@ -271,7 +271,11 @@ impl Graph {
         let e = &self.edges[edge as usize];
         let o = self.origin(e.sector);
         let p = self.points[e.first_point as usize + i];
-        [o[0] + f64::from(p[0]), f64::from(p[1]), o[1] + f64::from(p[2])]
+        [
+            o[0] + f64::from(p[0]),
+            f64::from(p[1]),
+            o[1] + f64::from(p[2]),
+        ]
     }
 
     /// Packed successor entries of an edge ([`link`]).
@@ -288,6 +292,14 @@ impl Graph {
     /// Bytes held by the arrays.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as sz;
-        sz(&self.sectors[..]) + sz(&self.edges[..]) + sz(&self.succ[..]) + sz(&self.points[..]) + sz(&self.items[..]) + sz(&self.looks[..]) + sz(&self.cells[..]) + sz(&self.segs[..]) + sz(&self.alt[..])
+        sz(&self.sectors[..])
+            + sz(&self.edges[..])
+            + sz(&self.succ[..])
+            + sz(&self.points[..])
+            + sz(&self.items[..])
+            + sz(&self.looks[..])
+            + sz(&self.cells[..])
+            + sz(&self.segs[..])
+            + sz(&self.alt[..])
     }
 }

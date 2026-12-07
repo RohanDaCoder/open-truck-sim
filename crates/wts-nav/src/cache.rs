@@ -31,8 +31,16 @@ pub fn path_for(game: &Path) -> Result<PathBuf> {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "scs") {
             let meta = entry.metadata()?;
-            let time = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            stamps.push(format!("{}:{}:{time}", entry.file_name().to_string_lossy(), meta.len()));
+            let time = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            stamps.push(format!(
+                "{}:{}:{time}",
+                entry.file_name().to_string_lossy(),
+                meta.len()
+            ));
         }
     }
     ensure!(!stamps.is_empty(), "no .scs archives in {}", game.display());
@@ -41,14 +49,21 @@ pub fn path_for(game: &Path) -> Result<PathBuf> {
     // A map mod (docs/testmap.md) gets its own graph: its map name and its root file as written.
     if let (Ok(map), Some(dir)) = (std::env::var("OTS_MAP"), std::env::var_os("OTS_MOD")) {
         let mbd = Path::new(&dir).join("map").join(format!("{map}.mbd"));
-        let time = std::fs::metadata(&mbd).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        let time = std::fs::metadata(&mbd)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
         text.push_str(&format!("mod {map} {time}\n"));
     }
     for s in &stamps {
         text.push_str(s);
         text.push('\n');
     }
-    Ok(dir().join(format!("{:016x}.nav", xxhash_rust::xxh3::xxh3_64(text.as_bytes()))))
+    Ok(dir().join(format!(
+        "{:016x}.nav",
+        xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+    )))
 }
 
 fn put<T: Pod>(w: &mut impl Write, data: &[T]) -> Result<()> {
@@ -75,7 +90,10 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
     }
     let part = path.with_extension("nav.part");
     {
-        let mut w = BufWriter::with_capacity(1 << 20, File::create(&part).with_context(|| part.display().to_string())?);
+        let mut w = BufWriter::with_capacity(
+            1 << 20,
+            File::create(&part).with_context(|| part.display().to_string())?,
+        );
         w.write_all(MAGIC)?;
         w.write_all(&FORMAT_VERSION.to_le_bytes())?;
         put(&mut w, graph.map.as_bytes())?;
@@ -101,11 +119,27 @@ pub fn load(path: &Path) -> Result<Graph> {
     let mut head = [0u8; 12];
     r.read_exact(&mut head)?;
     if &head[..8] != MAGIC || head[8..] != FORMAT_VERSION.to_le_bytes() {
-        bail!("{}: not a wts-nav version {FORMAT_VERSION} file", path.display());
+        bail!(
+            "{}: not a wts-nav version {FORMAT_VERSION} file",
+            path.display()
+        );
     }
     let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
     let map = text(get(&mut r)?);
     let names = text(get(&mut r)?).split('\n').map(str::to_string).collect();
     let report = text(get(&mut r)?);
-    Ok(Graph { map, names, report, sectors: get(&mut r)?, edges: get(&mut r)?, succ: get(&mut r)?, points: get(&mut r)?, items: get(&mut r)?, looks: get(&mut r)?, cells: get(&mut r)?, segs: get(&mut r)?, alt: get(&mut r)? })
+    Ok(Graph {
+        map,
+        names,
+        report,
+        sectors: get(&mut r)?,
+        edges: get(&mut r)?,
+        succ: get(&mut r)?,
+        points: get(&mut r)?,
+        items: get(&mut r)?,
+        looks: get(&mut r)?,
+        cells: get(&mut r)?,
+        segs: get(&mut r)?,
+        alt: get(&mut r)?,
+    })
 }

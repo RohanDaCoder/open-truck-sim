@@ -93,13 +93,20 @@ pub struct AxisShape {
 
 impl Default for AxisShape {
     fn default() -> Self {
-        AxisShape { dead_zone: 0.0, non_linearity: 0.0, sensitivity: 1.0 }
+        AxisShape {
+            dead_zone: 0.0,
+            non_linearity: 0.0,
+            sensitivity: 1.0,
+        }
     }
 }
 
 impl AxisShape {
     pub fn apply(&self, v: f32) -> f32 {
-        sensitivity(non_linearity(dead_zone(v, self.dead_zone), self.non_linearity), self.sensitivity)
+        sensitivity(
+            non_linearity(dead_zone(v, self.dead_zone), self.non_linearity),
+            self.sensitivity,
+        )
     }
 }
 
@@ -201,7 +208,11 @@ mod tests {
 
     #[test]
     fn the_chain_runs_dead_zone_then_curve_then_gain() {
-        let s = AxisShape { dead_zone: 0.1, non_linearity: 2.0, sensitivity: 2.0 };
+        let s = AxisShape {
+            dead_zone: 0.1,
+            non_linearity: 2.0,
+            sensitivity: 2.0,
+        };
         // 0.55 -> 0.5 (dead zone) -> 0.25 (square) -> 0.5 (gain).
         assert!(near(s.apply(0.55), 0.5));
         assert!(near(s.apply(-0.55), -0.5));

@@ -37,7 +37,11 @@ impl Verdict {
 
     pub fn table(&self) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "{:<16} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9}", "system (ms)", "mean", "p50", "p95", "p99", "max", "worst_fr", "map_mile");
+        let _ = writeln!(
+            s,
+            "{:<16} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9}",
+            "system (ms)", "mean", "p50", "p95", "p99", "max", "worst_fr", "map_mile"
+        );
         for r in &self.rows {
             let _ = writeln!(
                 s,
@@ -61,16 +65,27 @@ fn percentile(sorted: &[f32], p: f64) -> f64 {
 fn stats(name: &str, ms: &[f32], log: &FrameLog) -> Stats {
     let mut sorted = ms.to_vec();
     sorted.sort_by(f32::total_cmp);
-    let worst_frame = ms.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i);
+    let worst_frame = ms
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(i, _)| i);
     Stats {
         name: name.to_string(),
-        mean: if ms.is_empty() { 0.0 } else { ms.iter().map(|&v| f64::from(v)).sum::<f64>() / ms.len() as f64 },
+        mean: if ms.is_empty() {
+            0.0
+        } else {
+            ms.iter().map(|&v| f64::from(v)).sum::<f64>() / ms.len() as f64
+        },
         p50: percentile(&sorted, 50.0),
         p95: percentile(&sorted, 95.0),
         p99: percentile(&sorted, 99.0),
         max: sorted.last().map_or(0.0, |&v| f64::from(v)),
         worst_frame,
-        worst_mile: log.route_m.get(worst_frame).map_or(0.0, |&m| f64::from(m) * log.miles_per_m),
+        worst_mile: log
+            .route_m
+            .get(worst_frame)
+            .map_or(0.0, |&m| f64::from(m) * log.miles_per_m),
     }
 }
 
@@ -89,7 +104,11 @@ pub fn gate(log: &FrameLog, baseline: Option<&FrameLog>) -> Verdict {
     if log.dropped > 0 {
         failures.push(format!("{} frames were not recorded", log.dropped));
     }
-    let over = log.total_ms.iter().filter(|&&ms| f64::from(ms) > FRAME_LIMIT_MS).count();
+    let over = log
+        .total_ms
+        .iter()
+        .filter(|&&ms| f64::from(ms) > FRAME_LIMIT_MS)
+        .count();
     if over > 0 {
         let t = &rows[0];
         failures.push(format!(
@@ -100,13 +119,23 @@ pub fn gate(log: &FrameLog, baseline: Option<&FrameLog>) -> Verdict {
     if let Some(base) = baseline {
         for b in self::rows(base) {
             let Some(r) = rows.iter().find(|r| r.name == b.name) else {
-                failures.push(format!("system '{}' is in the baseline but not in this log", b.name));
+                failures.push(format!(
+                    "system '{}' is in the baseline but not in this log",
+                    b.name
+                ));
                 continue;
             };
             for (what, now, was) in [("mean", r.mean, b.mean), ("p95", r.p95, b.p95)] {
                 if now > was * REGRESSION_LIMIT {
-                    let pct = if was > 0.0 { (now / was - 1.0) * 100.0 } else { f64::INFINITY };
-                    failures.push(format!("{} {what} {now:.3} ms is {pct:.1}% slower than baseline {was:.3} ms", r.name));
+                    let pct = if was > 0.0 {
+                        (now / was - 1.0) * 100.0
+                    } else {
+                        f64::INFINITY
+                    };
+                    failures.push(format!(
+                        "{} {what} {now:.3} ms is {pct:.1}% slower than baseline {was:.3} ms",
+                        r.name
+                    ));
                 }
             }
         }
@@ -134,8 +163,14 @@ mod tests {
             total_ms: (0..n).map(|i| wobble(i, 10.0)).collect(),
             route_m: (0..n).map(|i| i as f32 * 0.5).collect(),
             systems: vec![
-                SystemLog { name: "stream".into(), ms: (0..n).map(|i| wobble(i, 2.0)).collect() },
-                SystemLog { name: "render".into(), ms: (0..n).map(|i| wobble(i, 6.0)).collect() },
+                SystemLog {
+                    name: "stream".into(),
+                    ms: (0..n).map(|i| wobble(i, 2.0)).collect(),
+                },
+                SystemLog {
+                    name: "render".into(),
+                    ms: (0..n).map(|i| wobble(i, 6.0)).collect(),
+                },
             ],
         }
     }
@@ -169,7 +204,10 @@ mod tests {
         let base = synthetic(5000, 1.0);
         let v = gate(&synthetic(5000, 1.06), Some(&base));
         assert!(!v.passed());
-        assert!(v.failures.iter().any(|f| f.contains("mean")) && v.failures.iter().any(|f| f.contains("p95")));
+        assert!(
+            v.failures.iter().any(|f| f.contains("mean"))
+                && v.failures.iter().any(|f| f.contains("p95"))
+        );
         assert!(gate(&synthetic(5000, 1.04), Some(&base)).passed());
     }
 

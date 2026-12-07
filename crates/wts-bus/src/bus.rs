@@ -66,11 +66,25 @@ pub struct ChannelDesc {
 impl ChannelDesc {
     /// A state channel with 256 publishes of history (4.2 s at 60 Hz).
     pub fn state(name: &str, version: u32) -> Self {
-        ChannelDesc { name: name.into(), version, kind: Kind::State, history: 256, replaceable: false, provider: "engine".into() }
+        ChannelDesc {
+            name: name.into(),
+            version,
+            kind: Kind::State,
+            history: 256,
+            replaceable: false,
+            provider: "engine".into(),
+        }
     }
     /// An event channel with a ring of 1024 events.
     pub fn events(name: &str, version: u32) -> Self {
-        ChannelDesc { name: name.into(), version, kind: Kind::Event, history: 1024, replaceable: false, provider: "engine".into() }
+        ChannelDesc {
+            name: name.into(),
+            version,
+            kind: Kind::Event,
+            history: 1024,
+            replaceable: false,
+            provider: "engine".into(),
+        }
     }
     pub fn history(mut self, publishes: usize) -> Self {
         self.history = publishes;
@@ -170,7 +184,10 @@ impl Core {
         if slot[0].load(Ordering::Acquire) != want {
             return Err(ReadMiss::Overwritten);
         }
-        let stamp = Stamp { tick: slot[1].load(Ordering::Acquire), time_ns: slot[2].load(Ordering::Acquire) };
+        let stamp = Stamp {
+            tick: slot[1].load(Ordering::Acquire),
+            time_ns: slot[2].load(Ordering::Acquire),
+        };
         for w in 0..self.words {
             sink(w, slot[HEADER + w].load(Ordering::Acquire));
         }
@@ -214,7 +231,9 @@ impl<T: Record> Publisher<T> {
             let len = (size - off).min(8);
             let mut word = 0u64;
             // SAFETY: `T: Record` has no padding, and off + len <= size_of::<T>().
-            unsafe { std::ptr::copy_nonoverlapping(src.add(off), &mut word as *mut u64 as *mut u8, len) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(src.add(off), &mut word as *mut u64 as *mut u8, len)
+            };
             cell.store(word, Ordering::Release);
         }
         slot[0].store(2 * (seq + 1), Ordering::Release);
@@ -229,7 +248,9 @@ impl<T: Record> Publisher<T> {
     }
 
     pub fn channel(&self) -> ChannelRef {
-        ChannelRef { core: self.core.clone() }
+        ChannelRef {
+            core: self.core.clone(),
+        }
     }
 }
 
@@ -242,7 +263,10 @@ pub struct Reader<T: Record> {
 
 impl<T: Record> Clone for Reader<T> {
     fn clone(&self) -> Self {
-        Reader { core: self.core.clone(), _t: PhantomData }
+        Reader {
+            core: self.core.clone(),
+            _t: PhantomData,
+        }
     }
 }
 
@@ -261,10 +285,16 @@ impl<T: Record> Reader<T> {
             let off = w * 8;
             let len = (size - off).min(8);
             // SAFETY: off + len <= size_of::<T>().
-            unsafe { std::ptr::copy_nonoverlapping(&word as *const u64 as *const u8, dst.add(off), len) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(&word as *const u64 as *const u8, dst.add(off), len)
+            };
         })?;
         // SAFETY: every byte was written, and a Record is valid for any bits.
-        Ok(Sample { seq, stamp, value: unsafe { value.assume_init() } })
+        Ok(Sample {
+            seq,
+            stamp,
+            value: unsafe { value.assume_init() },
+        })
     }
 
     /// A consistent copy of the newest value, or `None` before the first
@@ -405,12 +435,21 @@ impl Bus {
             head: Padded(AtomicU64::new(0)),
         });
         channels.push(core.clone());
-        Ok(Publisher { core, generation: 0, next: 0, _t: PhantomData })
+        Ok(Publisher {
+            core,
+            generation: 0,
+            next: 0,
+            _t: PhantomData,
+        })
     }
 
     fn find(&self, name: &str) -> Result<Arc<Core>, BusError> {
         let channels = self.inner.channels.read().unwrap();
-        channels.iter().find(|c| c.name == name).cloned().ok_or_else(|| BusError::Unknown(name.into()))
+        channels
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or_else(|| BusError::Unknown(name.into()))
     }
 
     fn find_typed<T: Record>(&self, name: &str) -> Result<Arc<Core>, BusError> {
@@ -425,7 +464,11 @@ impl Bus {
     /// publisher's next `publish` returns [`BusError::Replaced`]. Call this at
     /// a tick boundary (from a command handler), so the channel has exactly
     /// one value per tick and every peer switches at the same tick.
-    pub fn take_over<T: Record>(&self, name: &str, provider: &str) -> Result<Publisher<T>, BusError> {
+    pub fn take_over<T: Record>(
+        &self,
+        name: &str,
+        provider: &str,
+    ) -> Result<Publisher<T>, BusError> {
         let core = self.find_typed::<T>(name)?;
         if !core.replaceable {
             return Err(BusError::NotReplaceable(name.into()));
@@ -435,12 +478,20 @@ impl Bus {
         let generation = core.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let next = core.head.0.load(Ordering::Acquire);
         drop(current);
-        Ok(Publisher { core, generation, next, _t: PhantomData })
+        Ok(Publisher {
+            core,
+            generation,
+            next,
+            _t: PhantomData,
+        })
     }
 
     /// A typed reader for a channel.
     pub fn reader<T: Record>(&self, name: &str) -> Result<Reader<T>, BusError> {
-        Ok(Reader { core: self.find_typed::<T>(name)?, _t: PhantomData })
+        Ok(Reader {
+            core: self.find_typed::<T>(name)?,
+            _t: PhantomData,
+        })
     }
 
     /// An untyped handle to one channel.
@@ -450,7 +501,13 @@ impl Bus {
 
     /// Every channel, in registration order.
     pub fn channels(&self) -> Vec<ChannelRef> {
-        self.inner.channels.read().unwrap().iter().map(|core| ChannelRef { core: core.clone() }).collect()
+        self.inner
+            .channels
+            .read()
+            .unwrap()
+            .iter()
+            .map(|core| ChannelRef { core: core.clone() })
+            .collect()
     }
 
     /// The command side of the bus.
@@ -487,14 +544,33 @@ mod tests {
     #[test]
     fn ring_keeps_history_and_reports_overwrites() {
         let bus = Bus::new();
-        let mut p = bus.register::<FrameStats>(ChannelDesc::state("f", 1).history(4)).unwrap();
+        let mut p = bus
+            .register::<FrameStats>(ChannelDesc::state("f", 1).history(4))
+            .unwrap();
         let r = bus.reader::<FrameStats>("f").unwrap();
         assert!(r.latest().is_none());
         for i in 0..10u64 {
-            p.publish(Stamp { tick: i, time_ns: i * 7 }, &FrameStats { frame: i, cpu_frame_ns: 1, gpu_frame_ns: 2 }).unwrap();
+            p.publish(
+                Stamp {
+                    tick: i,
+                    time_ns: i * 7,
+                },
+                &FrameStats {
+                    frame: i,
+                    cpu_frame_ns: 1,
+                    gpu_frame_ns: 2,
+                },
+            )
+            .unwrap();
         }
         assert_eq!(r.latest().unwrap().value.frame, 9);
-        assert_eq!(r.read(6).unwrap().stamp, Stamp { tick: 6, time_ns: 42 });
+        assert_eq!(
+            r.read(6).unwrap().stamp,
+            Stamp {
+                tick: 6,
+                time_ns: 42
+            }
+        );
         assert_eq!(r.read(5), Err(ReadMiss::Overwritten));
         assert_eq!(r.read(10), Err(ReadMiss::NotYet));
     }
@@ -502,11 +578,22 @@ mod tests {
     #[test]
     fn take_over_retires_the_old_publisher() {
         let bus = Bus::new();
-        let v = FrameStats { frame: 1, cpu_frame_ns: 1, gpu_frame_ns: 1 };
-        let mut fixed = bus.register::<FrameStats>(ChannelDesc::state("fixed", 1)).unwrap();
-        assert_eq!(bus.take_over::<FrameStats>("fixed", "mod").err(), Some(BusError::NotReplaceable("fixed".into())));
+        let v = FrameStats {
+            frame: 1,
+            cpu_frame_ns: 1,
+            gpu_frame_ns: 1,
+        };
+        let mut fixed = bus
+            .register::<FrameStats>(ChannelDesc::state("fixed", 1))
+            .unwrap();
+        assert_eq!(
+            bus.take_over::<FrameStats>("fixed", "mod").err(),
+            Some(BusError::NotReplaceable("fixed".into()))
+        );
         fixed.publish(Stamp::default(), &v).unwrap();
-        let mut old = bus.register::<FrameStats>(ChannelDesc::state("open", 1).replaceable()).unwrap();
+        let mut old = bus
+            .register::<FrameStats>(ChannelDesc::state("open", 1).replaceable())
+            .unwrap();
         old.publish(Stamp::default(), &v).unwrap();
         let mut new = bus.take_over::<FrameStats>("open", "my_mod").unwrap();
         assert_eq!(old.publish(Stamp::default(), &v), Err(BusError::Replaced));

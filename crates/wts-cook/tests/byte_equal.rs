@@ -15,18 +15,30 @@ use wts_formats::vfs::Vfs;
 
 #[test]
 fn cached_mesh_equals_fresh_cook() {
-    let game = std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"), PathBuf::from);
+    let game = std::env::var_os("WTS_GAME").map_or_else(
+        || PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"),
+        PathBuf::from,
+    );
     let Ok(vfs) = Vfs::open(&game) else {
         eprintln!("no game install at {}: test skipped", game.display());
         return;
     };
-    let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("byte-equal-{}", std::process::id()));
+    let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("byte-equal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache);
-    let opts = Options { cache: cache.clone(), budget: Duration::from_secs(120), ..Options::default() };
+    let opts = Options {
+        cache: cache.clone(),
+        budget: Duration::from_secs(120),
+        ..Options::default()
+    };
 
     // Every 97th model the definitions name: a spread over the content.
     let named = enumerate_defs(&vfs, "def/world");
-    assert!(named.models.len() > 1000, "the stock map names thousands of models, found {}", named.models.len());
+    assert!(
+        named.models.len() > 1000,
+        "the stock map names thousands of models, found {}",
+        named.models.len()
+    );
     let picks: Vec<&String> = named.models.iter().step_by(97).take(40).collect();
 
     let mut cooked = Vec::new();
@@ -38,22 +50,47 @@ fn cached_mesh_equals_fresh_cook() {
             if matches!(outcome, Outcome::Cooked { .. } | Outcome::Reused) {
                 cooked.push(p.as_str());
                 if one_material.is_none() {
-                    one_material = materials.into_iter().find(|m| matches!(cooker.material(m).0, Outcome::Cooked { .. }));
+                    one_material = materials
+                        .into_iter()
+                        .find(|m| matches!(cooker.material(m).0, Outcome::Cooked { .. }));
                 }
             }
         }
         cooker.finish(true).unwrap();
     }
-    assert!(cooked.len() >= 20, "only {} of {} picked models cooked", cooked.len(), picks.len());
+    assert!(
+        cooked.len() >= 20,
+        "only {} of {} picked models cooked",
+        cooked.len(),
+        picks.len()
+    );
 
     {
         let store = store::open(&store::index_path(&cache)).unwrap();
         let mut dec = Decoder::new().unwrap();
         for p in &cooked {
             let pmg = format!("{}.pmg", p.trim_end_matches(".pmd"));
-            let fresh = cook_model_blob(p, &vfs.read(p).unwrap(), &vfs.read(&pmg).unwrap(), None, &|m| wts_formats::material::Material::load(&vfs, &wts_cook::blob::resolve_material(p, m)).is_ok_and(|m| wts_cook::billboard::is_leaf_effect(&m.effect))).unwrap();
-            let cached = store.mesh(p, &mut dec).unwrap_or_else(|| panic!("{p}: not in the cache"));
-            assert!(cached == &fresh[..], "{p}: cached bytes differ from a fresh cook");
+            let fresh = cook_model_blob(
+                p,
+                &vfs.read(p).unwrap(),
+                &vfs.read(&pmg).unwrap(),
+                None,
+                &|m| {
+                    wts_formats::material::Material::load(
+                        &vfs,
+                        &wts_cook::blob::resolve_material(p, m),
+                    )
+                    .is_ok_and(|m| wts_cook::billboard::is_leaf_effect(&m.effect))
+                },
+            )
+            .unwrap();
+            let cached = store
+                .mesh(p, &mut dec)
+                .unwrap_or_else(|| panic!("{p}: not in the cache"));
+            assert!(
+                cached == &fresh[..],
+                "{p}: cached bytes differ from a fresh cook"
+            );
             let view = MeshView::new(cached).expect("casts in place");
             assert_eq!(view.vertices().len() as u32, view.header.vertices.count);
         }

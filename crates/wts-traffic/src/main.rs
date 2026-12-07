@@ -29,13 +29,19 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 }
 
 fn flag(args: &mut Vec<String>, name: &str) -> bool {
-    let Some(i) = args.iter().position(|a| a == name) else { return false };
+    let Some(i) = args.iter().position(|a| a == name) else {
+        return false;
+    };
     args.remove(i);
     true
 }
 
 fn floats(text: &str, n: usize) -> Result<Vec<f64>> {
-    let v: Vec<f64> = text.split(',').map(|s| s.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| text.to_string())?;
+    let v: Vec<f64> = text
+        .split(',')
+        .map(|s| s.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .with_context(|| text.to_string())?;
     if v.len() != n {
         bail!("{text}: {n} numbers wanted");
     }
@@ -44,9 +50,16 @@ fn floats(text: &str, n: usize) -> Result<Vec<f64>> {
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game: PathBuf = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()).into();
+    let game: PathBuf = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into())
+        .into();
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let command = if args.is_empty() { String::new() } else { args.remove(0) };
+    let command = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
     let vfs = Vfs::open(&game).with_context(|| game.display().to_string())?;
     let jobs = Jobs::new(0);
     match command.as_str() {
@@ -56,12 +69,22 @@ fn main() -> Result<()> {
             let defs = WorldDefs::load(&vfs);
             let t0 = Instant::now();
             let set = SignalSet::build(&vfs, &defs, &jobs, &map, [at[0], at[1]], radius)?;
-            println!("{} signals, {} lenses, {} lens groups left out (not a column of three), built in {:.2} s", set.signals.len(), set.lenses.len(), set.odd_groups, t0.elapsed().as_secs_f64());
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
+            println!(
+                "{} signals, {} lenses, {} lens groups left out (not a column of three), built in {:.2} s",
+                set.signals.len(),
+                set.lenses.len(),
+                set.odd_groups,
+                t0.elapsed().as_secs_f64()
+            );
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+                .context("lane graph cache (run ots play or wts-nav build once)")?;
             let mut guarded: HashMap<(u64, i8), Vec<u32>> = HashMap::new();
             for (i, e) in graph.edges.iter().enumerate() {
                 if e.kind == wts_nav::kind::PREFAB && e.semaphore >= 0 {
-                    guarded.entry((graph.items[e.item as usize].uid, e.semaphore)).or_default().push(i as u32);
+                    guarded
+                        .entry((graph.items[e.item as usize].uid, e.semaphore))
+                        .or_default()
+                        .push(i as u32);
                 }
             }
             for s in &set.signals {
@@ -83,56 +106,96 @@ fn main() -> Result<()> {
                     p.offset,
                     p.total(),
                     s.lens_count,
-                    if s.model.is_empty() { "-" } else { s.model.rsplit('/').next().unwrap_or("") }
+                    if s.model.is_empty() {
+                        "-"
+                    } else {
+                        s.model.rsplit('/').next().unwrap_or("")
+                    }
                 );
             }
             // The plan of each junction, a letter per 2 s: which slots are open together.
             let mut items: Vec<u64> = set.signals.iter().map(|s| s.item).collect();
             items.dedup();
             for item in items {
-                println!("item {item:016x}, one letter per 2 s (G green, y yellow, . red, r red-yellow):");
+                println!(
+                    "item {item:016x}, one letter per 2 s (G green, y yellow, . red, r red-yellow):"
+                );
                 print_lanes(&graph, item);
                 for s in set.signals.iter().filter(|s| s.item == item) {
-                    let line: String = (0..(s.program.total() / 2.0).ceil() as usize).map(|k| match s.program.lamp(k as f64 * 2.0 + 0.5) {
-                        wts_traffic::signals::Lamp::Green => 'G',
-                        wts_traffic::signals::Lamp::Yellow => 'y',
-                        wts_traffic::signals::Lamp::Red => '.',
-                        wts_traffic::signals::Lamp::RedYellow => 'r',
-                    }).collect();
+                    let line: String = (0..(s.program.total() / 2.0).ceil() as usize)
+                        .map(|k| match s.program.lamp(k as f64 * 2.0 + 0.5) {
+                            wts_traffic::signals::Lamp::Green => 'G',
+                            wts_traffic::signals::Lamp::Yellow => 'y',
+                            wts_traffic::signals::Lamp::Red => '.',
+                            wts_traffic::signals::Lamp::RedYellow => 'r',
+                        })
+                        .collect();
                     println!("  slot {} id {:2} {line}", s.slot, s.id);
                 }
             }
         }
         "vehicles" => {
-            for (file, truck) in [("def/vehicle/traffic_storage_car.sii", false), ("def/vehicle/traffic_storage_truck.kenworth_t680.sii", true), ("def/vehicle/traffic_storage_truck.peterbilt_579.sii", true)] {
+            for (file, truck) in [
+                ("def/vehicle/traffic_storage_car.sii", false),
+                ("def/vehicle/traffic_storage_truck.kenworth_t680.sii", true),
+                ("def/vehicle/traffic_storage_truck.peterbilt_579.sii", true),
+            ] {
                 let defs = vehicles::load(&vfs, file, truck);
                 println!("{file}: {} vehicles", defs.len());
                 for d in defs {
-                    println!("  {:<28} {:3.0} km/h  {} colours  chassis {}  front wheel {}  rear wheels {:?}", d.name, d.max_speed_kph, d.colors.len(), d.chassis, d.front_wheel.as_deref().unwrap_or("-"), d.rear_wheels);
+                    println!(
+                        "  {:<28} {:3.0} km/h  {} colours  chassis {}  front wheel {}  rear wheels {:?}",
+                        d.name,
+                        d.max_speed_kph,
+                        d.colors.len(),
+                        d.chassis,
+                        d.front_wheel.as_deref().unwrap_or("-"),
+                        d.rear_wheels
+                    );
                 }
             }
-            println!("stop rule: {:?} (seconds to stand, standing speed m/s)", vehicles::stop_rule_params(&vfs));
+            println!(
+                "stop rule: {:?} (seconds to stand, standing speed m/s)",
+                vehicles::stop_rule_params(&vfs)
+            );
         }
         "run" => {
             let at = floats(&take(&mut args, "--at").context("--at X,Y,Z")?, 3)?;
             let seconds: f64 = take(&mut args, "--seconds").map_or(Ok(120.0), |r| r.parse())?;
             let count: usize = take(&mut args, "--count").map_or(Ok(24), |r| r.parse())?;
             let defs = WorldDefs::load(&vfs);
-            let signals = Arc::new(SignalSet::build(&vfs, &defs, &jobs, &map, [at[0], at[2]], 1500.0)?);
-            let graph = Arc::new(wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?);
+            let signals = Arc::new(SignalSet::build(
+                &vfs,
+                &defs,
+                &jobs,
+                &map,
+                [at[0], at[2]],
+                1500.0,
+            )?);
+            let graph = Arc::new(
+                wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+                    .context("lane graph cache (run ots play or wts-nav build once)")?,
+            );
             let snap = flag(&mut args, "--snap");
             let real_kinds = flag(&mut args, "--real");
             let queued_report = flag(&mut args, "--queued");
             let held_report = flag(&mut args, "--held");
-            let car_hw: f32 = take(&mut args, "--car-half-width").map_or(Ok(0.95), |r| r.parse())?;
+            let car_hw: f32 =
+                take(&mut args, "--car-half-width").map_or(Ok(0.95), |r| r.parse())?;
             let kinds: Vec<Kind> = if real_kinds {
                 let mut cars = vehicles::load(&vfs, "def/vehicle/traffic_storage_car.sii", false);
                 let mut trucks = Vec::new();
                 let (files, _) = vfs.list("def/vehicle");
-                let mut truck_files: Vec<&String> = files.iter().filter(|f| f.starts_with("traffic_storage_truck") && f.ends_with(".sii")).collect();
+                let mut truck_files: Vec<&String> = files
+                    .iter()
+                    .filter(|f| f.starts_with("traffic_storage_truck") && f.ends_with(".sii"))
+                    .collect();
                 truck_files.sort();
                 for f in truck_files {
-                    if let Some(d) = vehicles::load(&vfs, &format!("def/vehicle/{f}"), true).into_iter().next() {
+                    if let Some(d) = vehicles::load(&vfs, &format!("def/vehicle/{f}"), true)
+                        .into_iter()
+                        .next()
+                    {
                         trucks.push(d);
                     }
                 }
@@ -155,22 +218,76 @@ fn main() -> Result<()> {
                         }
                     }
                     let hw = mx[0].max(-mn[0]).clamp(0.7, 1.4);
-                    println!("real kind {}: front={:.2} back={:.2} hw={:.2} (max_kph={:.0})", d.name, -mn[2], mx[2], hw, d.max_speed_kph);
-                    Kind { front: (-mn[2]).max(1.0), back: mx[2].max(1.0), half_width: hw, truck: d.truck, max_speed: (d.max_speed_kph / 3.6).max(8.0), accel: if d.truck { 0.8 } else { 1.5 } }
+                    println!(
+                        "real kind {}: front={:.2} back={:.2} hw={:.2} (max_kph={:.0})",
+                        d.name, -mn[2], mx[2], hw, d.max_speed_kph
+                    );
+                    Kind {
+                        front: (-mn[2]).max(1.0),
+                        back: mx[2].max(1.0),
+                        half_width: hw,
+                        truck: d.truck,
+                        max_speed: (d.max_speed_kph / 3.6).max(8.0),
+                        accel: if d.truck { 0.8 } else { 1.5 },
+                    }
                 };
                 let car_k: Vec<Kind> = car_defs.iter().map(measure).collect();
                 let truck_k: Vec<Kind> = truck_defs.iter().map(measure).collect();
-                (0..MAX_VEHICLES).map(|slot| if slot % 5 == 4 && !truck_k.is_empty() { truck_k[(slot / 5) % truck_k.len()] } else { car_k[slot % car_k.len()] }).collect()
+                (0..MAX_VEHICLES)
+                    .map(|slot| {
+                        if slot % 5 == 4 && !truck_k.is_empty() {
+                            truck_k[(slot / 5) % truck_k.len()]
+                        } else {
+                            car_k[slot % car_k.len()]
+                        }
+                    })
+                    .collect()
             } else {
-                (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind { front: 1.5, back: 7.0, half_width: 1.25, truck: true, max_speed: 30.5, accel: 0.8 } } else { Kind { front: 2.4, back: 2.4, half_width: car_hw, truck: false, max_speed: 44.0, accel: 1.5 } }).collect()
+                (0..MAX_VEHICLES)
+                    .map(|i| {
+                        if i % 6 == 5 {
+                            Kind {
+                                front: 1.5,
+                                back: 7.0,
+                                half_width: 1.25,
+                                truck: true,
+                                max_speed: 30.5,
+                                accel: 0.8,
+                            }
+                        } else {
+                            Kind {
+                                front: 2.4,
+                                back: 2.4,
+                                half_width: car_hw,
+                                truck: false,
+                                max_speed: 44.0,
+                                accel: 1.5,
+                            }
+                        }
+                    })
+                    .collect()
             };
-            let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
+            let mut sim = Sim::new(
+                graph.clone(),
+                signals.clone(),
+                kinds,
+                count,
+                vehicles::stop_rule_params(&vfs),
+            );
             // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
             let heading_arg = take(&mut args, "--heading");
             let (base_pos, f) = if snap || heading_arg.is_none() {
-                if let Some(hit) = graph.nearest_with([at[0], at[1], at[2]], 1.0, wts_nav::eflag::MAIN) {
+                if let Some(hit) =
+                    graph.nearest_with([at[0], at[1], at[2]], 1.0, wts_nav::eflag::MAIN)
+                {
                     let mut pts = [wts_nav::query::LanePoint::default(); 8];
-                    let n = graph.ahead(hit.edge, hit.s, 6.0, &mut |g, e| g.first_continuation(e), &mut pts);
+                    let n = graph.ahead(
+                        hit.edge,
+                        hit.s,
+                        6.0,
+                        &mut |g, e| g.first_continuation(e),
+                        &mut pts,
+                    );
                     let mut dir = [0.0f32, -1.0];
                     if n >= 2 {
                         let dx = (pts[n - 1].position[0] - pts[0].position[0]) as f32;
@@ -180,19 +297,37 @@ fn main() -> Result<()> {
                             dir = [dx / l, dz / l];
                         }
                     }
-                    println!("snapped player to {:.1},{:.1},{:.1} edge {} dir ({:.3},{:.3})", hit.position[0], hit.position[1], hit.position[2], hit.edge, dir[0], dir[1]);
+                    println!(
+                        "snapped player to {:.1},{:.1},{:.1} edge {} dir ({:.3},{:.3})",
+                        hit.position[0], hit.position[1], hit.position[2], hit.edge, dir[0], dir[1]
+                    );
                     (hit.position, dir)
                 } else {
                     let h: f64 = heading_arg.map_or(Ok(0.0), |r| r.parse())?;
-                    ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                    (
+                        [at[0], at[1], at[2]],
+                        [h.to_radians().sin() as f32, -h.to_radians().cos() as f32],
+                    )
                 }
             } else {
                 let h: f64 = heading_arg.unwrap().parse()?;
-                ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                (
+                    [at[0], at[1], at[2]],
+                    [h.to_radians().sin() as f32, -h.to_radians().cos() as f32],
+                )
             };
-            let tractor = Part { position: base_pos, forward: f, front: 2.0, back: 6.5, half_width: 1.3 };
+            let tractor = Part {
+                position: base_pos,
+                forward: f,
+                front: 2.0,
+                back: 6.5,
+                half_width: 1.3,
+            };
             let mut tf = f;
-            if let Some(hit) = graph.nearest_with(base_pos, 1.0, wts_nav::eflag::MAIN).filter(|h| h.distance < 2.0) {
+            if let Some(hit) = graph
+                .nearest_with(base_pos, 1.0, wts_nav::eflag::MAIN)
+                .filter(|h| h.distance < 2.0)
+            {
                 let mut edge = hit.edge;
                 let mut cur_s = hit.s;
                 let mut rem = 13.75f32;
@@ -208,7 +343,10 @@ fn main() -> Result<()> {
                             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                             if len > 1e-5 && left <= len {
                                 let t = left / len;
-                                rear = Some([o[0] + f64::from(w[0][0] + d[0] * t), o[1] + f64::from(w[0][2] + d[2] * t)]);
+                                rear = Some([
+                                    o[0] + f64::from(w[0][0] + d[0] * t),
+                                    o[1] + f64::from(w[0][2] + d[2] * t),
+                                ]);
                                 break;
                             }
                             left -= len;
@@ -217,9 +355,18 @@ fn main() -> Result<()> {
                     }
                     rem -= cur_s;
                     let cs = &graph.sectors[graph.edges[edge as usize].sector as usize];
-                    let prev = graph.sectors.iter().filter(|s| (s.x - cs.x).abs() <= 1 && (s.z - cs.z).abs() <= 1).flat_map(|s| s.edge_start..s.edge_start + s.edge_count).find(|&p| {
-                        graph.edges[p as usize].flags & wts_nav::eflag::MAIN != 0 && graph.successors(p).iter().any(|&v| wts_nav::link::kind(v) == wts_nav::link::CONTINUE && wts_nav::link::edge(v) == edge)
-                    });
+                    let prev = graph
+                        .sectors
+                        .iter()
+                        .filter(|s| (s.x - cs.x).abs() <= 1 && (s.z - cs.z).abs() <= 1)
+                        .flat_map(|s| s.edge_start..s.edge_start + s.edge_count)
+                        .find(|&p| {
+                            graph.edges[p as usize].flags & wts_nav::eflag::MAIN != 0
+                                && graph.successors(p).iter().any(|&v| {
+                                    wts_nav::link::kind(v) == wts_nav::link::CONTINUE
+                                        && wts_nav::link::edge(v) == edge
+                                })
+                        });
                     let Some(p) = prev else { break };
                     edge = p;
                     cur_s = graph.edges[p as usize].length;
@@ -234,8 +381,23 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            let trailer = Part { position: [base_pos[0] - f64::from(f[0]) * 3.25 - f64::from(tf[0]) * 6.85, base_pos[1], base_pos[2] - f64::from(f[1]) * 3.25 - f64::from(tf[1]) * 6.85], forward: tf, front: 8.1, back: 8.2, half_width: 1.3 };
-            let player = Player { position: base_pos, speed: 0.0, parts: [tractor, trailer], count: 2 };
+            let trailer = Part {
+                position: [
+                    base_pos[0] - f64::from(f[0]) * 3.25 - f64::from(tf[0]) * 6.85,
+                    base_pos[1],
+                    base_pos[2] - f64::from(f[1]) * 3.25 - f64::from(tf[1]) * 6.85,
+                ],
+                forward: tf,
+                front: 8.1,
+                back: 8.2,
+                half_width: 1.3,
+            };
+            let player = Player {
+                position: base_pos,
+                speed: 0.0,
+                parts: [tractor, trailer],
+                count: 2,
+            };
             let mut poses = [Pose::default(); MAX_VEHICLES];
             let steps = (seconds / STEP) as u64;
             let (mut worst, mut sum) = (0u128, 0u128);
@@ -253,7 +415,11 @@ fn main() -> Result<()> {
                     }
                 }
                 if held_report && step % (2.0 / STEP) as u64 == 0 {
-                    for (i, p) in poses.iter().enumerate().filter(|(_, p)| p.alive && p.held && p.speed < 0.05) {
+                    for (i, p) in poses
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.alive && p.held && p.speed < 0.05)
+                    {
                         // How much the lane turns under the body: its direction 2.4 m ahead of the origin against 2.4 m behind (within this lane piece).
                         let e = &graph.edges[p.edge as usize];
                         let dir = |s: f32| {
@@ -274,34 +440,107 @@ fn main() -> Result<()> {
                             d
                         };
                         let (a, b) = (dir(p.s - 2.4), dir(p.s + 2.4));
-                        let turn = (a[0] * b[1] - a[1] * b[0]).clamp(-1.0, 1.0).asin().to_degrees();
-                        println!("held: t {:5.1} slot {i:2} at {:9.1} {:9.1} edge {} kind {} item {} semaphore {} lane {} s {:.1} of {:.1}  body {:+.1} deg from the lane", sim.time(), p.position[0], p.position[2], p.edge, e.kind, e.item, e.semaphore, e.lane, p.s, e.length, turn);
+                        let turn = (a[0] * b[1] - a[1] * b[0])
+                            .clamp(-1.0, 1.0)
+                            .asin()
+                            .to_degrees();
+                        println!(
+                            "held: t {:5.1} slot {i:2} at {:9.1} {:9.1} edge {} kind {} item {} semaphore {} lane {} s {:.1} of {:.1}  body {:+.1} deg from the lane",
+                            sim.time(),
+                            p.position[0],
+                            p.position[2],
+                            p.edge,
+                            e.kind,
+                            e.item,
+                            e.semaphore,
+                            e.lane,
+                            p.s,
+                            e.length,
+                            turn
+                        );
                     }
                 }
                 if step % (10.0 / STEP) as u64 == 0 {
                     let s = sim.stats;
-                    println!("t {:5.1} s: {} alive, {} standing at a signal, speeds {}", sim.time(), s.alive, s.at_red, poses.iter().filter(|p| p.alive).map(|p| format!("{:.0}", p.speed * 2.237)).collect::<Vec<_>>().join(" "));
+                    println!(
+                        "t {:5.1} s: {} alive, {} standing at a signal, speeds {}",
+                        sim.time(),
+                        s.alive,
+                        s.at_red,
+                        poses
+                            .iter()
+                            .filter(|p| p.alive)
+                            .map(|p| format!("{:.0}", p.speed * 2.237))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
                 }
             }
             let s = sim.stats;
-            println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
-            println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates);
-            println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
+            println!(
+                "{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step",
+                STEP * 1e3,
+                sum as f64 / steps.max(1) as f64 / 1e3,
+                worst as f64 / 1e3
+            );
+            println!(
+                "spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}",
+                s.spawned,
+                s.despawned_far,
+                s.despawned_end,
+                s.despawned_stuck,
+                s.peak_alive,
+                s.peak_at_red,
+                s.stop_rules_served,
+                s.min_gap,
+                s.candidates
+            );
+            println!(
+                "player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}",
+                s.peak_queued,
+                s.min_player_gap,
+                s.drove_into_player,
+                s.drove_into_at[0],
+                s.drove_into_at[2],
+                s.touches
+            );
         }
         "lane" => {
             // The centre line of one lane of the graph, and the lanes that continue it.
             let edge: u32 = args.first().context("lane EDGE")?.parse()?;
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+                .context("lane graph cache (run ots play or wts-nav build once)")?;
             let e = graph.edges.get(edge as usize).context("no such lane")?;
-            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore);
+            println!(
+                "lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}",
+                e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore
+            );
             for k in 0..e.point_count as usize {
                 let p = graph.point(edge, k);
                 println!("  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);
             }
-            println!("continued by {:?}", graph.successors(edge).iter().map(|&v| wts_nav::link::edge(v)).collect::<Vec<_>>());
-            println!("continues {:?}", (0..graph.edges.len() as u32).filter(|&o| graph.successors(o).iter().any(|&v| wts_nav::link::edge(v) == edge && wts_nav::link::kind(v) == wts_nav::link::CONTINUE)).collect::<Vec<_>>());
+            println!(
+                "continued by {:?}",
+                graph
+                    .successors(edge)
+                    .iter()
+                    .map(|&v| wts_nav::link::edge(v))
+                    .collect::<Vec<_>>()
+            );
+            println!(
+                "continues {:?}",
+                (0..graph.edges.len() as u32)
+                    .filter(|&o| graph
+                        .successors(o)
+                        .iter()
+                        .any(|&v| wts_nav::link::edge(v) == edge
+                            && wts_nav::link::kind(v) == wts_nav::link::CONTINUE))
+                    .collect::<Vec<_>>()
+            );
         }
-        _ => bail!("wts-traffic signals --at X,Z | vehicles | run --at X,Y,Z | lane EDGE   (see the top of crates/wts-traffic/src/main.rs)"),
+        _ => bail!(
+            "wts-traffic signals --at X,Z | vehicles | run --at X,Y,Z | lane EDGE   (see the top of crates/wts-traffic/src/main.rs)"
+        ),
     }
     jobs.shutdown();
     Ok(())
@@ -310,9 +549,25 @@ fn main() -> Result<()> {
 /// For `signals --lanes`: every guarded lane of an item with where it starts and ends.
 pub fn print_lanes(graph: &wts_nav::Graph, item: u64) {
     for (i, e) in graph.edges.iter().enumerate() {
-        if e.kind == wts_nav::kind::PREFAB && e.semaphore >= 0 && graph.items[e.item as usize].uid == item {
-            let (a, b) = (graph.point(i as u32, 0), graph.point(i as u32, e.point_count as usize - 1));
-            println!("  lane {i} curve {:2} names signal {} from {:9.1} {:9.1} to {:9.1} {:9.1} length {:5.1} blinker {:2}", e.lane, e.semaphore, a[0], a[2], b[0], b[2], e.length, e.blinker());
+        if e.kind == wts_nav::kind::PREFAB
+            && e.semaphore >= 0
+            && graph.items[e.item as usize].uid == item
+        {
+            let (a, b) = (
+                graph.point(i as u32, 0),
+                graph.point(i as u32, e.point_count as usize - 1),
+            );
+            println!(
+                "  lane {i} curve {:2} names signal {} from {:9.1} {:9.1} to {:9.1} {:9.1} length {:5.1} blinker {:2}",
+                e.lane,
+                e.semaphore,
+                a[0],
+                a[2],
+                b[0],
+                b[2],
+                e.length,
+                e.blinker()
+            );
         }
     }
 }

@@ -60,9 +60,16 @@ const MAX_CHUNKS: usize = 4_000_000;
 /// Every chunk of a bank, depth first. Fails on anything that is not a
 /// well-formed `RIFF`/`FEV ` tree; never panics.
 pub fn chunks(b: &[u8]) -> Result<Vec<Chunk>> {
-    ensure!(b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"FEV ", "not an FMOD Studio bank (RIFF FEV)");
+    ensure!(
+        b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"FEV ",
+        "not an FMOD Studio bank (RIFF FEV)"
+    );
     let size = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
-    ensure!(size >= 4 && size - 4 <= b.len() - 12, "RIFF size {size} runs past the file ({} bytes)", b.len());
+    ensure!(
+        size >= 4 && size - 4 <= b.len() - 12,
+        "RIFF size {size} runs past the file ({} bytes)",
+        b.len()
+    );
     let mut out = Vec::new();
     walk(b, 12, 8 + size, 0, &mut out)?;
     Ok(out)
@@ -71,19 +78,37 @@ pub fn chunks(b: &[u8]) -> Result<Vec<Chunk>> {
 fn walk(b: &[u8], mut at: usize, end: usize, depth: usize, out: &mut Vec<Chunk>) -> Result<()> {
     ensure!(depth < MAX_DEPTH, "chunk tree deeper than {MAX_DEPTH}");
     while at < end {
-        ensure!(end - at >= 8, "{} stray bytes at {at:#x} where a chunk header should be", end - at);
+        ensure!(
+            end - at >= 8,
+            "{} stray bytes at {at:#x} where a chunk header should be",
+            end - at
+        );
         ensure!(out.len() < MAX_CHUNKS, "more than {MAX_CHUNKS} chunks");
         let id = [b[at], b[at + 1], b[at + 2], b[at + 3]];
         let size = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
-        ensure!(size <= end - at - 8, "chunk {:?} at {at:#x} ({size} bytes) runs past its parent", String::from_utf8_lossy(&id));
+        ensure!(
+            size <= end - at - 8,
+            "chunk {:?} at {at:#x} ({size} bytes) runs past its parent",
+            String::from_utf8_lossy(&id)
+        );
         let stop = at + 8 + size;
         if &id == b"LIST" {
             ensure!(size >= 4, "LIST at {at:#x} has no type");
             let kind = [b[at + 8], b[at + 9], b[at + 10], b[at + 11]];
-            out.push(Chunk { id: kind, list: true, depth, data: at + 12..stop });
+            out.push(Chunk {
+                id: kind,
+                list: true,
+                depth,
+                data: at + 12..stop,
+            });
             walk(b, at + 12, stop, depth + 1, out)?;
         } else {
-            out.push(Chunk { id, list: false, depth, data: at + 8..stop });
+            out.push(Chunk {
+                id,
+                list: false,
+                depth,
+                data: at + 8..stop,
+            });
         }
         // Chunks are padded to an even offset; the pad byte may be missing at the very end.
         at = (stop + (size & 1)).min(end.max(stop));
@@ -101,7 +126,9 @@ pub struct Guid(pub [u8; 16]);
 impl Guid {
     /// Parses `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` (braces optional).
     pub fn parse(s: &str) -> Option<Guid> {
-        if s.bytes().any(|c| !(c.is_ascii_hexdigit() || matches!(c, b'{' | b'}' | b'-'))) {
+        if s.bytes()
+            .any(|c| !(c.is_ascii_hexdigit() || matches!(c, b'{' | b'}' | b'-')))
+        {
             return None;
         }
         let h: Vec<u8> = s.bytes().filter(|c| c.is_ascii_hexdigit()).collect();
@@ -112,7 +139,10 @@ impl Guid {
         for (i, p) in h.chunks(2).enumerate() {
             t[i] = u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()?;
         }
-        Some(Guid([t[3], t[2], t[1], t[0], t[5], t[4], t[7], t[6], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]]))
+        Some(Guid([
+            t[3], t[2], t[1], t[0], t[5], t[4], t[7], t[6], t[8], t[9], t[10], t[11], t[12], t[13],
+            t[14], t[15],
+        ]))
     }
     pub fn is_zero(&self) -> bool {
         self.0 == [0; 16]
@@ -122,7 +152,11 @@ impl Guid {
 impl std::fmt::Display for Guid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let b = &self.0;
-        write!(f, "{{{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-", b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9])?;
+        write!(
+            f,
+            "{{{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-",
+            b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9]
+        )?;
         for x in &b[10..] {
             write!(f, "{x:02x}")?;
         }
@@ -151,7 +185,12 @@ impl<'a> R<'a> {
         self.b.len() - self.at
     }
     fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        ensure!(n <= self.left(), "cut short: wanted {n} bytes at {:#x}, {} left", self.at, self.left());
+        ensure!(
+            n <= self.left(),
+            "cut short: wanted {n} bytes at {:#x}, {} left",
+            self.at,
+            self.left()
+        );
         let s = &self.b[self.at..self.at + n];
         self.at += n;
         Ok(s)
@@ -195,7 +234,10 @@ impl<'a> R<'a> {
         if v & 1 == 1 {
             if n > 0 {
                 let size = self.u16()? as usize;
-                ensure!(size > 0 && n * size <= self.left(), "array of {n} x {size} bytes runs past the chunk");
+                ensure!(
+                    size > 0 && n * size <= self.left(),
+                    "array of {n} x {size} bytes runs past the chunk"
+                );
                 for _ in 0..n {
                     out.push(R::new(self.bytes(size)?));
                 }
@@ -208,7 +250,16 @@ impl<'a> R<'a> {
         Ok(out)
     }
     fn guid_array(&mut self) -> Result<Vec<Guid>> {
-        self.array()?.into_iter().map(|mut e| if e.left() == 16 { e.guid() } else { Err(anyhow!("GUID array with {}-byte elements", e.left())) }).collect()
+        self.array()?
+            .into_iter()
+            .map(|mut e| {
+                if e.left() == 16 {
+                    e.guid()
+                } else {
+                    Err(anyhow!("GUID array with {}-byte elements", e.left()))
+                }
+            })
+            .collect()
     }
     /// A string: u16 byte count, then the bytes (no terminator).
     fn string(&mut self) -> Result<String> {
@@ -216,7 +267,12 @@ impl<'a> R<'a> {
         Ok(String::from_utf8_lossy(self.bytes(n)?).into_owned())
     }
     fn done(&self, what: &str) -> Result<()> {
-        ensure!(self.left() == 0, "{what}: {} bytes left over at {:#x}", self.left(), self.at);
+        ensure!(
+            self.left() == 0,
+            "{what}: {} bytes left over at {:#x}",
+            self.left(),
+            self.at
+        );
         Ok(())
     }
 }
@@ -337,7 +393,10 @@ pub enum InstrumentKind {
     /// `WAIB`: plays one sample.
     Wave { wave: Guid },
     /// `MUIB` + `PLST`: picks one of its entries each time it starts.
-    Multi { mode: u32, entries: Vec<(Guid, f32)> },
+    Multi {
+        mode: u32,
+        entries: Vec<(Guid, f32)>,
+    },
     /// `CMDB`: a command (kind 0 targets the event itself in every case seen).
     Command { kind: u32, target: Guid },
     /// `EVIB`: plays another event.
@@ -518,7 +577,13 @@ fn conditions(r: &mut R) -> Result<Vec<Condition>> {
     let mut out = Vec::new();
     while blk.left() > 0 {
         match blk.u32()? {
-            0x11 => out.push(Condition { kind: 0x11, parameter: blk.guid()?, flags: blk.u32()?, min: blk.f32()?, max: blk.f32()? }),
+            0x11 => out.push(Condition {
+                kind: 0x11,
+                parameter: blk.guid()?,
+                flags: blk.u32()?,
+                min: blk.f32()?,
+                max: blk.f32()?,
+            }),
             0x1002 | 0x30 => {}
             kind => bail!("condition token {kind:#x} not known"),
         }
@@ -528,14 +593,20 @@ fn conditions(r: &mut R) -> Result<Vec<Condition>> {
 
 fn routing(r: &mut R) -> Result<Routing> {
     let mut s = r.sized()?;
-    let out = Routing { output: s.guid()?, unknown: [s.u32()?, s.u32()?] };
+    let out = Routing {
+        output: s.guid()?,
+        unknown: [s.u32()?, s.u32()?],
+    };
     s.done("routing")?;
     Ok(out)
 }
 
 fn event(d: &[u8]) -> Result<Event> {
     let mut r = R::new(d);
-    let mut e = Event { guid: r.guid()?, ..Event::default() };
+    let mut e = Event {
+        guid: r.guid()?,
+        ..Event::default()
+    };
     let zero = r.guid()?;
     e.timeline = r.guid()?;
     e.input_bus = r.guid()?;
@@ -555,19 +626,41 @@ fn event(d: &[u8]) -> Result<Event> {
         e.max_distance = r.f32()?;
     }
     let rest = r.rest();
-    e.unknown = [&zero.0[..], &cap.to_le_bytes(), head, fixed, &(hashes.len() as u32).to_le_bytes(), &(tail.len() as u32).to_le_bytes(), &rest].concat();
+    e.unknown = [
+        &zero.0[..],
+        &cap.to_le_bytes(),
+        head,
+        fixed,
+        &(hashes.len() as u32).to_le_bytes(),
+        &(tail.len() as u32).to_le_bytes(),
+        &rest,
+    ]
+    .concat();
     Ok(e)
 }
 
 fn timeline(d: &[u8]) -> Result<Timeline> {
     let mut r = R::new(d);
-    let mut t = Timeline { guid: r.guid()?, ..Timeline::default() };
+    let mut t = Timeline {
+        guid: r.guid()?,
+        ..Timeline::default()
+    };
     let mut index = 0u8;
     while r.left() > 0 {
         for mut e in r.array()? {
             match e.left() {
-                24 => t.boxes.push(TimelineBox { instrument: e.guid()?, start: e.u32()?, length: e.u32()?, array: index }),
-                26 => t.regions.push(Region { guid: e.guid()?, start: e.u32()?, unknown: e.u16()?, length: e.u32()? }),
+                24 => t.boxes.push(TimelineBox {
+                    instrument: e.guid()?,
+                    start: e.u32()?,
+                    length: e.u32()?,
+                    array: index,
+                }),
+                26 => t.regions.push(Region {
+                    guid: e.guid()?,
+                    start: e.u32()?,
+                    unknown: e.u16()?,
+                    length: e.u32()?,
+                }),
                 _ => t.unknown_elems += 1,
             }
         }
@@ -578,17 +671,38 @@ fn timeline(d: &[u8]) -> Result<Timeline> {
 
 fn transition(d: &[u8]) -> Result<Transition> {
     let mut r = R::new(d);
-    Ok(Transition { guid: r.guid()?, region: r.guid()?, destination: [r.u32()?, r.u32()?], conditions: conditions(&mut r)?, unknown: r.rest() })
+    Ok(Transition {
+        guid: r.guid()?,
+        region: r.guid()?,
+        destination: [r.u32()?, r.u32()?],
+        conditions: conditions(&mut r)?,
+        unknown: r.rest(),
+    })
 }
 
 fn layout(d: &[u8]) -> Result<Layout> {
     let mut r = R::new(d);
-    Ok(Layout { guid: r.guid()?, parameter: r.guid()?, instruments: r.guid_array()?, controllers: Vec::new(), unknown: r.rest() })
+    Ok(Layout {
+        guid: r.guid()?,
+        parameter: r.guid()?,
+        instruments: r.guid_array()?,
+        controllers: Vec::new(),
+        unknown: r.rest(),
+    })
 }
 
 fn parameter(d: &[u8]) -> Result<Parameter> {
     let mut r = R::new(d);
-    Ok(Parameter { guid: r.guid()?, kind: r.u32()?, flags: r.u32()?, name: r.string()?, min: r.f32()?, max: r.f32()?, default: r.f32()?, unknown: r.rest() })
+    Ok(Parameter {
+        guid: r.guid()?,
+        kind: r.u32()?,
+        flags: r.u32()?,
+        name: r.string()?,
+        min: r.f32()?,
+        max: r.f32()?,
+        default: r.f32()?,
+        unknown: r.rest(),
+    })
 }
 
 fn instrument_body(d: &[u8]) -> Result<InstrumentBody> {
@@ -619,15 +733,30 @@ fn instrument_body(d: &[u8]) -> Result<InstrumentBody> {
 
 fn property(d: &[u8]) -> Result<Property> {
     let mut r = R::new(d);
-    Ok(Property { id: r.u32()?, kind: r.u32()?, mapping: r.guid()?, controllers: r.guid_array()?, unknown: r.rest() })
+    Ok(Property {
+        id: r.u32()?,
+        kind: r.u32()?,
+        mapping: r.guid()?,
+        controllers: r.guid_array()?,
+        unknown: r.rest(),
+    })
 }
 
 fn curve(d: &[u8]) -> Result<Curve> {
     let mut r = R::new(d);
-    let mut c = Curve { guid: r.guid()?, owner: r.guid()?, ..Curve::default() };
+    let mut c = Curve {
+        guid: r.guid()?,
+        owner: r.guid()?,
+        ..Curve::default()
+    };
     for mut e in r.array()? {
         ensure!(e.left() == 16, "curve point of {} bytes", e.left());
-        c.points.push(CurvePoint { x_bits: e.u32()?, y: e.f32()?, shape: e.f32()?, kind: e.u32()? });
+        c.points.push(CurvePoint {
+            x_bits: e.u32()?,
+            y: e.f32()?,
+            shape: e.f32()?,
+            kind: e.u32()?,
+        });
     }
     r.done("CURV")?;
     Ok(c)
@@ -638,7 +767,18 @@ fn bus(kind: BusKind, head: &[u8], body: Option<&[u8]>) -> Result<Bus> {
     let guid = r.guid()?;
     let routing = routing(&mut r)?;
     r.done("bus head")?;
-    let mut b = Bus { guid, kind, routing, volume_db: 0.0, unknown_f: 0.0, unknown_head: [0; 2], unknown: Vec::new(), properties: Vec::new(), pre_effects: Vec::new(), effect_chain: Vec::new() };
+    let mut b = Bus {
+        guid,
+        kind,
+        routing,
+        volume_db: 0.0,
+        unknown_f: 0.0,
+        unknown_head: [0; 2],
+        unknown: Vec::new(),
+        properties: Vec::new(),
+        pre_effects: Vec::new(),
+        effect_chain: Vec::new(),
+    };
     if let Some(body) = body {
         let mut r = R::new(body);
         b.unknown_head = [r.u32()?, r.u32()?];
@@ -678,7 +818,10 @@ impl Bank {
             }
             let d = &b[c.data.clone()];
             let id = &c.id;
-            let note = |bank: &mut Bank, e: anyhow::Error| bank.problems.push((String::from_utf8_lossy(id).into_owned(), format!("{e:#}")));
+            let note = |bank: &mut Bank, e: anyhow::Error| {
+                bank.problems
+                    .push((String::from_utf8_lossy(id).into_owned(), format!("{e:#}")))
+            };
             let lead = (d.len() >= 16).then(|| Guid(d[..16].try_into().unwrap()));
             match id {
                 b"FMT " if c.depth == 0 => bank.version = R::new(d).u32().unwrap_or(0),
@@ -689,8 +832,16 @@ impl Bank {
                         // Keep the event so it is counted, with what the fixed head gives.
                         let mut r = R::new(d);
                         let mut ev = Event::default();
-                        if let (Ok(g), Ok(_), Ok(t), Ok(ib), Ok(mb)) = (r.guid(), r.guid(), r.guid(), r.guid(), r.guid()) {
-                            ev = Event { guid: g, timeline: t, input_bus: ib, master_bus: mb, ..Event::default() };
+                        if let (Ok(g), Ok(_), Ok(t), Ok(ib), Ok(mb)) =
+                            (r.guid(), r.guid(), r.guid(), r.guid(), r.guid())
+                        {
+                            ev = Event {
+                                guid: g,
+                                timeline: t,
+                                input_bus: ib,
+                                master_bus: mb,
+                                ..Event::default()
+                            };
                         }
                         ev.unknown = d.to_vec();
                         bank.events.push(ev);
@@ -732,7 +883,9 @@ impl Bank {
                     Ok(v) => {
                         if let Some(l) = last_layout.and_then(|g| bank.layouts.get_mut(&g)) {
                             l.controllers = v;
-                        } else if let Some(t) = last_timeline.and_then(|g| bank.timelines.get_mut(&g)) {
+                        } else if let Some(t) =
+                            last_timeline.and_then(|g| bank.timelines.get_mut(&g))
+                        {
                             t.controllers = v;
                         }
                     }
@@ -748,7 +901,12 @@ impl Bank {
                 b"CTRL" => {
                     let mut r = R::new(d);
                     match (|| -> Result<Controller> {
-                        let c = Controller { guid: r.guid()?, target: r.guid()?, curve: r.guid()?, property: r.u32()? };
+                        let c = Controller {
+                            guid: r.guid()?,
+                            target: r.guid()?,
+                            curve: r.guid()?,
+                            property: r.u32()?,
+                        };
                         r.done("CTRL")?;
                         Ok(c)
                     })() {
@@ -767,7 +925,10 @@ impl Bank {
                 b"MAP " => {
                     let mut r = R::new(d);
                     match (|| -> Result<Mapping> {
-                        let mut m = Mapping { guid: r.guid()?, points: Vec::new() };
+                        let mut m = Mapping {
+                            guid: r.guid()?,
+                            points: Vec::new(),
+                        };
                         for mut e in r.array()? {
                             ensure!(e.left() == 8, "mapping point of {} bytes", e.left());
                             m.points.push((e.f32()?, e.f32()?));
@@ -786,8 +947,15 @@ impl Bank {
                     match (|| -> Result<Wave> {
                         let guid = r.guid()?;
                         let mut s = r.sized()?;
-                        let w = Wave { guid, unknown: [s.u32()?, 0], sample: s.u32()? };
-                        let w = Wave { unknown: [w.unknown[0], s.u32()?], ..w };
+                        let w = Wave {
+                            guid,
+                            unknown: [s.u32()?, 0],
+                            sample: s.u32()?,
+                        };
+                        let w = Wave {
+                            unknown: [w.unknown[0], s.u32()?],
+                            ..w
+                        };
                         s.done("WAV block")?;
                         r.done("WAV")?;
                         Ok(w)
@@ -816,7 +984,13 @@ impl Bank {
                     if let Some(g) = lead.filter(|_| d.len() == 16) {
                         owner_at[c.depth] = Some(g);
                         pending_multi = Some(g);
-                        pending_inst = Some((g, InstrumentKind::Multi { mode: 0, entries: Vec::new() }));
+                        pending_inst = Some((
+                            g,
+                            InstrumentKind::Multi {
+                                mode: 0,
+                                entries: Vec::new(),
+                            },
+                        ));
                     } else {
                         note(&mut bank, anyhow!("MUIB of {} bytes", d.len()));
                     }
@@ -835,7 +1009,9 @@ impl Bank {
                         Ok((mode, v))
                     })();
                     match (parsed, &mut pending_inst) {
-                        (Ok((m, v)), Some((g, InstrumentKind::Multi { mode, entries }))) if Some(*g) == pending_multi => {
+                        (Ok((m, v)), Some((g, InstrumentKind::Multi { mode, entries })))
+                            if Some(*g) == pending_multi =>
+                        {
                             *mode = m;
                             *entries = v;
                         }
@@ -874,11 +1050,30 @@ impl Bank {
                 }
                 b"INST" => match (instrument_body(d), pending_inst.take()) {
                     (Ok(body), Some((guid, kind))) => {
-                        bank.instruments.insert(guid, Instrument { guid, kind, body, properties: Vec::new() });
+                        bank.instruments.insert(
+                            guid,
+                            Instrument {
+                                guid,
+                                kind,
+                                body,
+                                properties: Vec::new(),
+                            },
+                        );
                     }
                     (Err(e), Some((guid, kind))) => {
                         // Known to exist, body unreadable: keep it so events that use it are marked.
-                        bank.instruments.insert(guid, Instrument { guid, kind: InstrumentKind::Other { chunk: *b"INST", raw: Vec::new() }, body: InstrumentBody::default(), properties: Vec::new() });
+                        bank.instruments.insert(
+                            guid,
+                            Instrument {
+                                guid,
+                                kind: InstrumentKind::Other {
+                                    chunk: *b"INST",
+                                    raw: Vec::new(),
+                                },
+                                body: InstrumentBody::default(),
+                                properties: Vec::new(),
+                            },
+                        );
                         let _ = kind;
                         note(&mut bank, e);
                     }
@@ -956,7 +1151,11 @@ impl Bank {
     /// The event with this path (`event:/engine/engine` or just `engine/engine`), after [`Bank::apply_guids`].
     pub fn event_by_path(&self, path: &str) -> Option<&Event> {
         let want = path.trim_start_matches("event:/");
-        self.events.iter().find(|e| self.names.get(&e.guid).is_some_and(|n| n.strip_prefix("event:/") == Some(want)))
+        self.events.iter().find(|e| {
+            self.names
+                .get(&e.guid)
+                .is_some_and(|n| n.strip_prefix("event:/") == Some(want))
+        })
     }
 
     /// Every instrument an event can start: those on its timeline and its
@@ -973,7 +1172,11 @@ impl Bank {
         }
         let mut i = 0;
         while i < out.len() && out.len() < 100_000 {
-            if let Some(Instrument { kind: InstrumentKind::Multi { entries, .. }, .. }) = self.instruments.get(&out[i]) {
+            if let Some(Instrument {
+                kind: InstrumentKind::Multi { entries, .. },
+                ..
+            }) = self.instruments.get(&out[i])
+            {
                 for (g, _) in entries {
                     if !out.contains(g) {
                         out.push(*g);
@@ -1013,7 +1216,9 @@ impl Bank {
             if parent.is_zero() {
                 break;
             }
-            let Some(next) = self.buses.get(&parent) else { break };
+            let Some(next) = self.buses.get(&parent) else {
+                break;
+            };
             if next.guid == cur.guid {
                 break;
             }
@@ -1045,15 +1250,27 @@ impl Bank {
 /// straight lines between points. The per-point `shape` is not applied (its
 /// formula is unknown), so bent segments are approximated by straight ones.
 pub fn eval_curve(c: &Curve, x: f32, x_is_samples: bool) -> f32 {
-    let px = |p: &CurvePoint| if x_is_samples { p.x_bits as f32 } else { f32::from_bits(p.x_bits) };
-    let Some(first) = c.points.first() else { return 0.0 };
+    let px = |p: &CurvePoint| {
+        if x_is_samples {
+            p.x_bits as f32
+        } else {
+            f32::from_bits(p.x_bits)
+        }
+    };
+    let Some(first) = c.points.first() else {
+        return 0.0;
+    };
     if x <= px(first) {
         return first.y;
     }
     for w in c.points.windows(2) {
         let (a, b) = (px(&w[0]), px(&w[1]));
         if x <= b {
-            return if b > a { w[0].y + (w[1].y - w[0].y) * (x - a) / (b - a) } else { w[1].y };
+            return if b > a {
+                w[0].y + (w[1].y - w[0].y) * (x - a) / (b - a)
+            } else {
+                w[1].y
+            };
         }
     }
     c.points.last().unwrap().y
@@ -1113,8 +1330,16 @@ impl Bank {
                 v.push(s.to_string());
             }
         };
-        if e.tracks.is_empty() && e.layouts.is_empty() && e.min_distance == 0.0 && e.max_distance == 0.0 && e.unknown.len() > 200 {
-            add(&mut blocks, "event block (EVTB) does not match the known layout");
+        if e.tracks.is_empty()
+            && e.layouts.is_empty()
+            && e.min_distance == 0.0
+            && e.max_distance == 0.0
+            && e.unknown.len() > 200
+        {
+            add(
+                &mut blocks,
+                "event block (EVTB) does not match the known layout",
+            );
         }
         let Some(tl) = self.timelines.get(&e.timeline) else {
             add(&mut blocks, "timeline missing or unreadable");
@@ -1124,11 +1349,17 @@ impl Bank {
             add(&mut softens, "timeline entries of an unknown kind");
         }
         if !tl.transitions.is_empty() {
-            add(&mut softens, "timeline transitions (decoded, rules for following them unconfirmed)");
+            add(
+                &mut softens,
+                "timeline transitions (decoded, rules for following them unconfirmed)",
+            );
         }
         let all = self.event_instruments(e);
         if all.is_empty() {
-            add(&mut blocks, "no instruments found (snapshot or empty event)");
+            add(
+                &mut blocks,
+                "no instruments found (snapshot or empty event)",
+            );
         }
         let mut sounding = 0;
         for g in &all {
@@ -1143,24 +1374,45 @@ impl Bank {
                 },
                 InstrumentKind::Multi { entries, mode } => {
                     if entries.is_empty() {
-                        add(&mut blocks, "multi instrument with an empty or unreadable playlist");
+                        add(
+                            &mut blocks,
+                            "multi instrument with an empty or unreadable playlist",
+                        );
                     }
                     if *mode != 0 && *mode != 1 && *mode != 2 {
-                        add(&mut softens, "playlist mode not seen often enough to decode");
+                        add(
+                            &mut softens,
+                            "playlist mode not seen often enough to decode",
+                        );
                     }
                 }
                 InstrumentKind::Command { .. } => {}
                 InstrumentKind::Silence { .. } => {}
-                InstrumentKind::Event { .. } => add(&mut blocks, "event instrument (plays another event; link not decoded)"),
-                InstrumentKind::Other { chunk, .. } => add(&mut blocks, &format!("instrument kind {} not decoded", String::from_utf8_lossy(chunk).trim())),
+                InstrumentKind::Event { .. } => add(
+                    &mut blocks,
+                    "event instrument (plays another event; link not decoded)",
+                ),
+                InstrumentKind::Other { chunk, .. } => add(
+                    &mut blocks,
+                    &format!(
+                        "instrument kind {} not decoded",
+                        String::from_utf8_lossy(chunk).trim()
+                    ),
+                ),
             }
             for p in &ins.properties {
                 if !matches!(p.id, 0 | 1 | 4) {
-                    add(&mut softens, "automation of an instrument property other than volume, pitch or crossfade");
+                    add(
+                        &mut softens,
+                        "automation of an instrument property other than volume, pitch or crossfade",
+                    );
                 }
             }
             if ins.body.conditions.len() > 1 {
-                add(&mut softens, "instrument with several conditions (read; how they combine is unconfirmed)");
+                add(
+                    &mut softens,
+                    "instrument with several conditions (read; how they combine is unconfirmed)",
+                );
             }
             if !ins.body.unknown_28.is_zero() || ins.body.unknown_20 != 0 {
                 add(&mut softens, "instrument fields of unknown meaning are set");
@@ -1173,8 +1425,17 @@ impl Bank {
             add(&mut blocks, "no wave instrument reachable");
         }
         // Modulators name their owner inside an undecoded block: search the raw bytes.
-        let mine: Vec<Guid> = all.iter().copied().chain(e.tracks.iter().copied()).chain([e.master_bus, e.guid]).collect();
-        if self.modulators.iter().any(|m| mine.iter().any(|g| m.raw.windows(16).any(|w| w == g.0))) {
+        let mine: Vec<Guid> = all
+            .iter()
+            .copied()
+            .chain(e.tracks.iter().copied())
+            .chain([e.master_bus, e.guid])
+            .collect();
+        if self
+            .modulators
+            .iter()
+            .any(|m| mine.iter().any(|g| m.raw.windows(16).any(|w| w == g.0)))
+        {
             add(&mut softens, "modulators (random, envelope) not decoded");
         }
         for g in e.tracks.iter().chain([&e.master_bus]) {
@@ -1182,13 +1443,25 @@ impl Bank {
                 for fx in bu.pre_effects.iter().chain(&bu.effect_chain) {
                     match self.effects.get(fx) {
                         Some(&EFFECT_SPATIALIZER) => {}
-                        Some(&EFFECT_THREE_EQ) => add(&mut softens, "three-band EQ on the event (decoded as a kind, not applied)"),
-                        Some(k) => add(&mut softens, &format!("effect kind {k} on the event's tracks not decoded")),
-                        None => add(&mut softens, "effect on the event's tracks not found in the bank"),
+                        Some(&EFFECT_THREE_EQ) => add(
+                            &mut softens,
+                            "three-band EQ on the event (decoded as a kind, not applied)",
+                        ),
+                        Some(k) => add(
+                            &mut softens,
+                            &format!("effect kind {k} on the event's tracks not decoded"),
+                        ),
+                        None => add(
+                            &mut softens,
+                            "effect on the event's tracks not found in the bank",
+                        ),
                     }
                 }
                 if bu.properties.iter().any(|p| !matches!(p.id, 0 | 1)) {
-                    add(&mut softens, "automation of a track property other than volume or pitch");
+                    add(
+                        &mut softens,
+                        "automation of a track property other than volume or pitch",
+                    );
                 }
             }
         }
@@ -1207,7 +1480,11 @@ impl Bank {
             } else {
                 c.full += 1;
             }
-            for r in blocks.iter().map(|s| format!("blocks: {s}")).chain(softens.iter().map(|s| format!("softens: {s}"))) {
+            for r in blocks
+                .iter()
+                .map(|s| format!("blocks: {s}"))
+                .chain(softens.iter().map(|s| format!("softens: {s}")))
+            {
                 *c.reasons.entry(r).or_default() += 1;
             }
         }
@@ -1217,26 +1494,74 @@ impl Bank {
     /// A text listing of everything recovered, for `bank_dump --events`.
     pub fn describe(&self, sample_names: &[String]) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "format version {}, bank {}, {} events, {} instruments, {} waves, {} parameters, {} curves", self.version, self.name(&self.guid), self.events.len(), self.instruments.len(), self.waves.len(), self.parameters.len(), self.curves.len());
+        let _ = writeln!(
+            s,
+            "format version {}, bank {}, {} events, {} instruments, {} waves, {} parameters, {} curves",
+            self.version,
+            self.name(&self.guid),
+            self.events.len(),
+            self.instruments.len(),
+            self.waves.len(),
+            self.parameters.len(),
+            self.curves.len()
+        );
         for p in self.parameters.values() {
-            let _ = writeln!(s, "parameter {:28} kind {:2} flags {} range {}..{} default {}  ({})", p.name, p.kind, p.flags, p.min, p.max, p.default, self.name(&p.guid));
+            let _ = writeln!(
+                s,
+                "parameter {:28} kind {:2} flags {} range {}..{} default {}  ({})",
+                p.name,
+                p.kind,
+                p.flags,
+                p.min,
+                p.max,
+                p.default,
+                self.name(&p.guid)
+            );
         }
         let sample = |g: &Guid| -> String {
             match self.sample_of(g) {
-                Some(i) => format!("sample {i} {}", sample_names.get(i as usize).map(String::as_str).unwrap_or("?")),
+                Some(i) => format!(
+                    "sample {i} {}",
+                    sample_names
+                        .get(i as usize)
+                        .map(String::as_str)
+                        .unwrap_or("?")
+                ),
                 None => String::new(),
             }
         };
-        let pname = |g: &Guid| self.parameters.get(g).map(|p| p.name.clone()).unwrap_or_else(|| g.to_string());
+        let pname = |g: &Guid| {
+            self.parameters
+                .get(g)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| g.to_string())
+        };
         for e in &self.events {
             let (blocks, softens) = self.event_gaps(e);
-            let _ = writeln!(s, "\nevent {}  distance {}..{}  flags {:#x}  tracks {}  [{}]", self.name(&e.guid), e.min_distance, e.max_distance, e.flags, e.tracks.len(), if !blocks.is_empty() { "not playable" } else if !softens.is_empty() { "partly" } else { "full" });
+            let _ = writeln!(
+                s,
+                "\nevent {}  distance {}..{}  flags {:#x}  tracks {}  [{}]",
+                self.name(&e.guid),
+                e.min_distance,
+                e.max_distance,
+                e.flags,
+                e.tracks.len(),
+                if !blocks.is_empty() {
+                    "not playable"
+                } else if !softens.is_empty() {
+                    "partly"
+                } else {
+                    "full"
+                }
+            );
             for r in blocks.iter().chain(&softens) {
                 let _ = writeln!(s, "  gap: {r}");
             }
             let ctrl = |s: &mut String, list: &[Guid], samples: bool| {
                 for g in list {
-                    let Some(c) = self.controllers.get(g) else { continue };
+                    let Some(c) = self.controllers.get(g) else {
+                        continue;
+                    };
                     let what = if self.instruments.contains_key(&c.target) {
                         format!("instrument {}", sample(&c.target))
                     } else if let Some(b) = self.buses.get(&c.target) {
@@ -1244,8 +1569,34 @@ impl Bank {
                     } else {
                         format!("target {}", c.target)
                     };
-                    let pts: Vec<String> = self.curves.get(&c.curve).map(|cv| cv.points.iter().map(|p| format!("({}, {}; shape {} kind {})", if samples { p.x_bits as f32 } else { f32::from_bits(p.x_bits) }, p.y, p.shape, p.kind)).collect()).unwrap_or_default();
-                    let _ = writeln!(s, "      curve on property {} of {what}: {}", c.property, pts.join(" "));
+                    let pts: Vec<String> = self
+                        .curves
+                        .get(&c.curve)
+                        .map(|cv| {
+                            cv.points
+                                .iter()
+                                .map(|p| {
+                                    format!(
+                                        "({}, {}; shape {} kind {})",
+                                        if samples {
+                                            p.x_bits as f32
+                                        } else {
+                                            f32::from_bits(p.x_bits)
+                                        },
+                                        p.y,
+                                        p.shape,
+                                        p.kind
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        s,
+                        "      curve on property {} of {what}: {}",
+                        c.property,
+                        pts.join(" ")
+                    );
                 }
             };
             let inst = |s: &mut String, g: &Guid, indent: &str| {
@@ -1256,36 +1607,101 @@ impl Bank {
                 let b = &i.body;
                 let kind = match &i.kind {
                     InstrumentKind::Wave { .. } => format!("wave {}", sample(g)),
-                    InstrumentKind::Multi { mode, entries } => format!("multi mode {mode}: {}", entries.iter().map(|(g, w)| format!("{} (weight {w})", sample(g))).collect::<Vec<_>>().join(", ")),
-                    InstrumentKind::Command { kind, target } => format!("command {kind} on {}", self.name(target)),
+                    InstrumentKind::Multi { mode, entries } => format!(
+                        "multi mode {mode}: {}",
+                        entries
+                            .iter()
+                            .map(|(g, w)| format!("{} (weight {w})", sample(g)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    InstrumentKind::Command { kind, target } => {
+                        format!("command {kind} on {}", self.name(target))
+                    }
                     InstrumentKind::Event { .. } => "event instrument".into(),
                     InstrumentKind::Silence { .. } => "silence".into(),
-                    InstrumentKind::Other { chunk, .. } => format!("undecoded {}", String::from_utf8_lossy(chunk)),
+                    InstrumentKind::Other { chunk, .. } => {
+                        format!("undecoded {}", String::from_utf8_lossy(chunk))
+                    }
                 };
-                let _ = write!(s, "{indent}{kind}  vol {} dB pitch {} st loop {}/{}", b.volume_db, b.pitch_semitones, b.loop_count, b.loop_flag);
+                let _ = write!(
+                    s,
+                    "{indent}{kind}  vol {} dB pitch {} st loop {}/{}",
+                    b.volume_db, b.pitch_semitones, b.loop_count, b.loop_flag
+                );
                 if !b.autopitch_parameter.is_zero() {
-                    let _ = write!(s, "  autopitch {} root {} at-min {}", pname(&b.autopitch_parameter), b.autopitch_root, b.autopitch_at_min);
+                    let _ = write!(
+                        s,
+                        "  autopitch {} root {} at-min {}",
+                        pname(&b.autopitch_parameter),
+                        b.autopitch_root,
+                        b.autopitch_at_min
+                    );
                 }
                 for c in &b.conditions {
-                    let _ = write!(s, "  when {} in {}..{} (flags {:#x})", pname(&c.parameter), c.min, c.max, c.flags);
+                    let _ = write!(
+                        s,
+                        "  when {} in {}..{} (flags {:#x})",
+                        pname(&c.parameter),
+                        c.min,
+                        c.max,
+                        c.flags
+                    );
                 }
-                let _ = writeln!(s, "  -> track {}", e.tracks.iter().position(|t| *t == b.routing.output).map(|i| i.to_string()).unwrap_or_else(|| "?".into()));
+                let _ = writeln!(
+                    s,
+                    "  -> track {}",
+                    e.tracks
+                        .iter()
+                        .position(|t| *t == b.routing.output)
+                        .map(|i| i.to_string())
+                        .unwrap_or_else(|| "?".into())
+                );
             };
             if let Some(t) = self.timelines.get(&e.timeline) {
                 for b in &t.boxes {
-                    let _ = writeln!(s, "  timeline {}..{} (array {}):", b.start, b.start + b.length, b.array);
+                    let _ = writeln!(
+                        s,
+                        "  timeline {}..{} (array {}):",
+                        b.start,
+                        b.start + b.length,
+                        b.array
+                    );
                     inst(&mut s, &b.instrument, "    ");
                 }
                 for r in &t.regions {
-                    let _ = writeln!(s, "  region {}..{} (unknown {})", r.start, r.start + r.length, r.unknown);
+                    let _ = writeln!(
+                        s,
+                        "  region {}..{} (unknown {})",
+                        r.start,
+                        r.start + r.length,
+                        r.unknown
+                    );
                 }
                 for tr in &t.transitions {
-                    let _ = writeln!(s, "  transition to {:?} when {}", tr.destination, tr.conditions.iter().map(|c| format!("{} in {}..{} (flags {:#x})", pname(&c.parameter), c.min, c.max, c.flags)).collect::<Vec<_>>().join(" and "));
+                    let _ = writeln!(
+                        s,
+                        "  transition to {:?} when {}",
+                        tr.destination,
+                        tr.conditions
+                            .iter()
+                            .map(|c| format!(
+                                "{} in {}..{} (flags {:#x})",
+                                pname(&c.parameter),
+                                c.min,
+                                c.max,
+                                c.flags
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" and ")
+                    );
                 }
                 ctrl(&mut s, &t.controllers, true);
             }
             for l in &e.layouts {
-                let Some(l) = self.layouts.get(l) else { continue };
+                let Some(l) = self.layouts.get(l) else {
+                    continue;
+                };
                 let _ = writeln!(s, "  sheet on {}:", pname(&l.parameter));
                 for g in &l.instruments {
                     inst(&mut s, g, "    ");
@@ -1294,18 +1710,33 @@ impl Bank {
             }
             for (i, t) in e.tracks.iter().enumerate() {
                 if let Some(b) = self.buses.get(t) {
-                    let _ = writeln!(s, "  track {i}: vol {} dB, {} effects, {} automated properties", b.volume_db, b.pre_effects.len() + b.effect_chain.len(), b.properties.len());
+                    let _ = writeln!(
+                        s,
+                        "  track {i}: vol {} dB, {} effects, {} automated properties",
+                        b.volume_db,
+                        b.pre_effects.len() + b.effect_chain.len(),
+                        b.properties.len()
+                    );
                 }
             }
             if let Some(b) = self.buses.get(&e.master_bus) {
-                let _ = writeln!(s, "  master track: vol {} dB, {} effects", b.volume_db, b.pre_effects.len() + b.effect_chain.len());
+                let _ = writeln!(
+                    s,
+                    "  master track: vol {} dB, {} effects",
+                    b.volume_db,
+                    b.pre_effects.len() + b.effect_chain.len()
+                );
             }
             if let Some(b) = self.buses.get(&e.input_bus) {
                 let _ = writeln!(s, "  routed to {}", self.name(&b.routing.output));
             }
         }
         if !self.problems.is_empty() {
-            let _ = writeln!(s, "\n{} chunks did not match the known layout:", self.problems.len());
+            let _ = writeln!(
+                s,
+                "\n{} chunks did not match the known layout:",
+                self.problems.len()
+            );
             for (id, m) in self.problems.iter().take(20) {
                 let _ = writeln!(s, "  {id}: {m}");
             }
@@ -1335,5 +1766,9 @@ pub const EFFECT_THREE_EQ: u32 = 28;
 /// was tested against the samples (format doc, "Auto-pitch").
 pub fn autopitch_factor(root: f32, at_min: f32, parameter_min: f32, v: f32) -> f32 {
     let span = root - parameter_min;
-    if span.abs() < 1e-9 { 1.0 } else { at_min + (1.0 - at_min) * (v - parameter_min) / span }
+    if span.abs() < 1e-9 {
+        1.0
+    } else {
+        at_min + (1.0 - at_min) * (v - parameter_min) / span
+    }
 }

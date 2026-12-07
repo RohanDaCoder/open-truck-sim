@@ -53,7 +53,10 @@ fn updates_do_not_allocate_and_the_note_follows_the_engine() {
     // Setup: this may allocate.
     let bank = Arc::new(SynthBank::new(6));
     let mut truck = SynthTruck::new(bank, Arc::new(OnceLock::<RealSamples>::new()));
-    let (mut audio, mut mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+    let (mut audio, mut mix) = mixer::new(Config {
+        rate: RATE,
+        ..Config::default()
+    });
     let (hz, seconds) = (240usize, 20usize);
     let per = RATE as usize / hz;
     let mut pcm = vec![0.0f32; hz * seconds * per * 2];
@@ -77,16 +80,31 @@ fn updates_do_not_allocate_and_the_note_follows_the_engine() {
             engine_brake: if t > 17.0 { 1.0 } else { 0.0 },
             speed: t * 1.5,
             gear: (t / 3.0) as i32,
-            brake: if (1.0..2.0).contains(&t) || (16.0..16.5).contains(&t) { 0.8 } else { 0.0 },
+            brake: if (1.0..2.0).contains(&t) || (16.0..16.5).contains(&t) {
+                0.8
+            } else {
+                0.0
+            },
             parking_brake: t < 3.0,
             air_release: i == 700,
-            turn_signal: if (5.0..8.0).contains(&t) { TurnSignal::Left } else { TurnSignal::Off },
+            turn_signal: if (5.0..8.0).contains(&t) {
+                TurnSignal::Left
+            } else {
+                TurnSignal::Off
+            },
             horn: (10.0..10.5).contains(&t),
-            surface: if t > 18.0 { Surface::Gravel } else { Surface::Asphalt },
+            surface: if t > 18.0 {
+                Surface::Gravel
+            } else {
+                Surface::Asphalt
+            },
             in_cab: (6.0..12.0).contains(&t),
             ..TruckSoundState::default()
         };
-        rpm_log.push(RpmPoint { frame: (i * per) as u64, rpm });
+        rpm_log.push(RpmPoint {
+            frame: (i * per) as u64,
+            rpm,
+        });
         let before = heap_calls();
         truck.update(&mut audio, &state, 1.0 / hz as f32);
         audio.collect();
@@ -94,11 +112,27 @@ fn updates_do_not_allocate_and_the_note_follows_the_engine() {
         mix.render(&mut pcm[i * per * 2..(i + 1) * per * 2]);
     }
     assert_eq!(in_updates, 0, "heap calls inside {} updates", hz * seconds);
-    assert!(truck.shots.synth >= 8, "gear changes, both brakes and the air release played: {:?}", truck.shots);
+    assert!(
+        truck.shots.synth >= 8,
+        "gear changes, both brakes and the air release played: {:?}",
+        truck.shots
+    );
 
-    let report = measure::analyze(&pcm, RATE, &rpm_log, SynthBank::firings_per_turn(6), mix.latency_frames(), 5);
+    let report = measure::analyze(
+        &pcm,
+        RATE,
+        &rpm_log,
+        SynthBank::firings_per_turn(6),
+        mix.latency_frames(),
+        5,
+    );
     println!("{report}");
     assert!(report.pass(), "{report}");
     assert_eq!(report.pitch.len(), 5);
-    assert!(report.rms > 0.02 && report.peak < 0.99, "level: peak {} rms {}", report.peak, report.rms);
+    assert!(
+        report.rms > 0.02 && report.peak < 0.99,
+        "level: peak {} rms {}",
+        report.peak,
+        report.rms
+    );
 }
