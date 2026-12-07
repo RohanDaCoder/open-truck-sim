@@ -136,3 +136,4 @@ Letters of the ranked list seen at each pose (`now/<id>.jpg`).
 - 42 poses have no full-size stock picture any more, so they are read by eye, not scored.
 - Parts marked **not traced** have a surface and no cause.
 - Which of the three clear sky entries stock picks at a given moment (row 2) is not known; entry 0 is a fit.
+- The route advisor (money and damage rows, rest indicator, tilted mini-map) has its own defect list by position: `docs/ui.md`, "Route advisor against stock, pass of 2026-12-06 (tilted map, money, damage, rest)".
