@@ -468,6 +468,63 @@ Previews, stock, washed out, now: `A:/dev/wts-parity/look2-previews/`
   as shares per second and were not compared with stock video.
 - ETS2.
 
+## Far models and house walls (2026-12-06, branch `claude/ots-look3`)
+
+Three look defects left open by the exposure pass. Pictures: `A:/dev/wts-parity/look3b`
+(twelve day spots), `look3-night` (Los Angeles houses at 23:00), `look3-previews` (stock left,
+ours right).
+
+**Far models stood on the road (`farmland`, `main_street`).** A far-model map item has one node
+more than it has models: node 0 is the item's own centre (the middle of the rectangle the
+models are meant to be seen from), model `i` stands at node `i + 1`. We placed model `i` at
+node `i`, so the first backdrop mountain of every item stood on the centre, over the road, and
+shadowed the scene; the last one was never placed. Fixed in `wts-world/src/items.rs`.
+
+| Spot | dE before | dE after | stops before | stops after |
+|---|---|---|---|---|
+| `farmland` | 43.2 | 25.4 | -1.38 | -0.18 |
+| `main_street` | 39.2 | 16.6 | -2.07 | -0.22 |
+| mean of 12 | 20.3 | 16.9 | | |
+
+Other spots moved 0.3 or less, except `tunnel` 19.3 to 19.7 (next paragraph).
+After batch 5 was merged (2026-12-06): mean 16.2, `farmland` 18.0, `main_street` 16.7, `tunnel` 19.6.
+
+**House rows had no wall paint (Los Angeles, night and day).** Rows of houses are curve models
+(`/model/building/house/ne_suburb_house_curve_mid.pmd`). Their walls use
+`eut2.dif.spec.mult.dif.iamod.dif.add.env.tsnmap`: a near-white base times a paint texture on
+the second UV set. Bent pieces kept only UV set 0, so the shader drew the base alone: flat pale
+walls. Curve-model pieces now keep colour and UV sets 1 and 2 (`bent.rs`, `SourcePiece.ext`, from
+branch `claude/ots-meshattrs`, which found the same cause; this branch's own copy was dropped in
+the merge). Road templates do not (`PieceMemo::get_plain`): with the streams the road effects'
+layers came out too bright (mean 19.0). The concrete barrier at `tunnel` has the
+same effect family and is now darkened by its vertex colour (0.32); stock's barrier there is
+rust red, which neither version draws, so the spot reads 0.4 worse with no visible change.
+
+Still wrong at the houses, by position (night picture):
+- Windows of every house: dark. Stock lights two upper windows of the house at the right and
+  one or two per house ahead. The window quads (`eut2.lightmap.night`, 10 to 16 triangles per
+  house) are in our mesh 5 cm in front of the wall (`ots pick` names them) and the culling pass
+  lets them through at night, but nothing shows. The cause is in the draw (shader or pass), not
+  in the world data.
+- Whole picture 2 stops darker than stock (stock's sky glow and street light pools).
+
+**Barstow cab view: pale ground.** Not a material and not a highlight (`WTS_DEBUG=14` is black
+on the road; the diffuse view carries the brightness). It is exposure. Road ahead, sRGB:
+
+| | chase view | cab view |
+|---|---|---|
+| stock | 127 | 81 |
+| ours | 137 | 154 |
+
+Stock shows the outside 1.3 stops darker from the cab than from behind the truck; ours gets
+brighter, because the meter counts the dark cab. With the exposure pinned to the climate file's
+lower bound (`WTS_EXPOSURE=0.110`) our road is still 131. Two changes are needed, neither done
+here: read the meter grid before the cab is drawn, and refit the meter and its bounds with
+cab-view pairs (the file's `min_scale` does not hold stock's cab view).
+
+Not done: the far model's visibility rectangle (`half_size`), far-model items with child items
+(flag 0x2), the blue strip and green placeholder block at `farmland`.
+
 ## Defects per spot
 
 Ours against stock, most visible first. Positions are in the picture (left, right, top, bottom,
