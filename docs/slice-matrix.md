@@ -41,7 +41,20 @@ The flag word is now read by the spec (`Spot::difficulty`, `is_load`, `is_unload
 still lead to the medium places, the only ones read as unloading places before; the same 14 rows end exactly as
 above. Pick-ups still start on the first easy unloading place: a rig put on a load point stands 0.5 to 1.4 m deep in
 something and cannot leave (rows 1:1, 1:3, 2:2, 34:45), so where a load point's node lies on a waiting trailer is an open
-question. Rows 3:35 and 3:36 traded numbers; re_train is now 3:36.
+question. Row numbers are as before (re_train Bakersfield is still 3:35).
+
+Pull-up (`backing.rs` `Phase::PullUp`): when the tail reaches the node with the trailer more than 2 degrees off the
+axis or the tail more than 0.9 m beside it, the scripted driver pulls forward along the axis (at least 14 m, until the
+rig is straight, at most 36 m) and backs in again, up to three times. All 13 rows deliver again on this build (main
+739b01a plus the pull-up): 1:3 1:10 2:38 end at 0.02 m and 0.1 degrees, 2:10 at 0.13 m and 2.2 degrees, 1:34 at 0.14 m and
+2.9 degrees; the other eight end as before (0.3 to 0.64 m, 1.1 to 2.3 degrees). On the flat strip (`reverse_test`, 21
+starts) the two starts that ended 2.4 and 3.7 degrees off now end at 0.1. Still failing: re_train Bakersfield 3:35 never
+reaches the node. There is no room to straighten on the axis (the rig stops 17 m out, 17 m beside it), so it backs in
+at about 45 degrees and the trailer's rear corner meets the building beside the dock 2 m out and 5.8 m beside the axis;
+unfold and back again repeat the same pose until the time runs out (5.8 m, 36 degrees). A shunt (pull up along the axis
+when blocked near the node) was tried and dropped: it ended 13.7 m out. Getting in there needs a planned approach
+(another staging side or turn direction). Row 1:39 (re_train Los Angeles) stops on the road this time, 17.2 km into a
+13.3 km route (searched twice), before any backing.
 
 ## Routes end at the yard's gate (2026-12-07)
 
@@ -95,6 +108,7 @@ The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 
 | 12 | delivered | | | 1:1 1:2 1:3 1:10 1:34 2:2 2:10 2:12 2:26 2:38 3:25 3:34 |
 | 10 | -102682.8, 12.1, 16708.2 (bridge pillar toward Los Angeles) | Road | ground | 1:4 1:12 1:35 1:39 2:11 2:35 3:3 3:4 3:28 3:47 |
 | 4 | -102541.0, 8.0, 17360.9 and -102551.3, 8.9, 17353.9 (street over the water canal; seed:job 1:4 1:35, run as `4:1` and `35:1`) | road | Not an obstacle (0 contacts, throttle 1.0, 0 mph). The drive ground took every generated mesh as ground, Item meshes too: the canal's concrete bank (`/model/railing/water_canal_curve.pmd`, curve `0i004`, scale 1.5, no collision file) crests at 10.14 m across the street's 8.0 m, a 45 degree ledge the truck and its 25 t trailer climbed and stuck on. Stock draws no such ledge (parity pictures at -102541, 17361 and -102560, 17346). Item and Decor meshes are no drive ground now (`wts-drive/src/collision.rs`); they stay obstacles in `collide.rs`. All 12 delivering rows still deliver. The two rows now stop at -102344.0, 8.0, 17486.3 (re_train gate, contacts 8: guard rail and plastic barrier posts 1.4 to 1.8 m beside the lane) with the old job 11 seed 2 stop. Left: our canal rim still shows 2 m above the street (renderer, scale on height), see the picture pair A:/dev/wts-targets/ground4/jn/out/j1.side.png. | ground, yards |
+| 4 | re_train yard gate (-102344.0, 8.0, 17486.3) and the gate props at -102306, 17527 (2026-12-07, ground6) | obstacle + ground | Obstacles now come only from models with a `.pmc` (spec item-collision-and-curves 1.1): rails and barriers at the gate no longer stop the truck, 1:4 and 1:35 pass it. Job 4 seed 1 then stood at -102301.7, 9.2, 17538.4: `/prefab/tollgate/tx_entrance_yard_gate.pmd` bases (1.2 m over the lane) were drive ground and launched it; tollgate props are no ground now and both rows deliver (0.1 m, 0.2 degrees; 0.1 m, 2.5 degrees). The 10 earlier delivering rows still deliver. Open: our canal bank still crests across the street (a flag-0 curve; forcing the mirror on it moves the bank off the street, see docs/process.md). | ground, yards |
 | 8 | -98993.0, 27.0, 9687.4 (Chemso curve item) | Leave | ground | 1:17 1:18 1:19 1:20 2:18 2:19 2:20 3:20 |
 | 6 | -95657.7, 26.9, 13136.7 (sg_whs kerb corner) | Leave | ground | 1:46 1:47 2:45 2:47 2:48 3:45 |
 | 4 | -104120 to -103985, about 0, 6260 to 6284 (Bakersfield road) | Road | ground | 1:13 2:4 2:28 3:27 |
