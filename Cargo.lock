@@ -3228,6 +3228,7 @@ dependencies = [
  "wts-jobs",
  "wts-nav",
  "wts-render",
+ "wts-save",
  "wts-stream",
  "wts-trace",
  "wts-traffic",

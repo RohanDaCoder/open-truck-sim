@@ -317,6 +317,26 @@ impl GameSave {
         }
         Ok(())
     }
+
+    /// Sets the stored pose of the first trailer (for an uncoupled trailer that stayed put
+    /// while the truck moved, or a trailer whose pose the simulation knows exactly).
+    pub fn set_trailer(&mut self, to: Placement, attached: bool) -> Result<(), Error> {
+        let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
+        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
+            if let Some(first) = a.first_mut() {
+                *first = bsii::encode_placement(to.pos, to.rot);
+                self.set(pv, "stored_trailer_placements", Value::PlaceArr(a))?;
+                self.set(pv, "stored_trailer_attached", Value::Bool(attached as u8))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets `economy.game_time` (minutes since the career start).
+    pub fn set_game_time(&mut self, minutes: u32) -> Result<(), Error> {
+        let econ = self.first("economy")?;
+        self.set(econ, "game_time", Value::U32(minutes))
+    }
 }
 
 fn qconj(q: [f32; 4]) -> [f32; 4] {
