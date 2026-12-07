@@ -1298,10 +1298,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
-            // Parts the road look adds to its template on top of the variant's own (`add_parts_right[]`,
-            // `add_parts_left[]` in `def/world/road_look*.sii`): the rumble strips `rmbl` of `us_tmpl12`,
-            // reflectors. Collision parts are never drawn.
-            let add = ["add_parts_right", "add_parts_left"].map(|k| look.all(k).map(|p| wts_formats::token(p.trim())).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect::<Vec<u64>>());
+            // Parts the road item switches on for each side on top of the variant's own: the rumble strips
+            // `rmbl` and reflectors `refl_*` of a freeway. The item's `.data` payload lists them
+            // (`right_additional_parts`, `left_additional_parts`; SCS modding wiki map format, as parsed by
+            // `rw_scsmap`). The look's `add_parts_right[]` in `def/world/road_look*.sii` is only the menu
+            // the item picks from: drawing the whole menu put every reflector kind on every road and rumble
+            // strips on roads that have none. Collision parts are never drawn.
+            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| v.iter().map(|t| t.0).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect()));
             let mut half = [0.0f32; 2];
             // Inner edges of the two carriageways, for the ground between them (standin.rs).
             let mut inner = [f32::MAX; 2];

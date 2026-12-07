@@ -208,7 +208,7 @@ impl Material {
             || e.contains("light.tex")
             || e.contains("window.night")
             || e.contains("lightmap.night")
-            || e.contains("flare")
+            || e.contains("flare") || e.contains("awhite.decal.mult") // grime overlay: its multiply blend is not built, an alpha blend washes the board under it to white (docs/signs.md, Coastline Mining sign)
             || e.contains("sky")
             || (self.base_texture().is_none() && !e.contains("dif"));
         if hidden {
