@@ -23,7 +23,22 @@ impl Locale {
         for path in ["/locale/common.sui", "/locale/en_us/localization.sui", "/locale/en_us/local.sii", "/locale/en_us/local.override.sii", "/locale/en_us/academy.sui", "/locale/en_us/tutorial_hints.sui", "/locale/en_us/local.steam.sii"] {
             let Ok(bytes) = vfs.read(path) else { continue };
             let text = String::from_utf8_lossy(&bytes);
-            let quoted = |line: &str| line.split_once(':').and_then(|(_, v)| v.trim().strip_prefix('"').and_then(|v| v.rsplit_once('"')).map(|(v, _)| v.to_string()));
+            let quoted = |line: &str| {
+                let v = line.split_once(':')?.1.trim().strip_prefix('"')?;
+                let mut end = None;
+                let mut esc = false;
+                for (i, ch) in v.char_indices() {
+                    if esc {
+                        esc = false;
+                    } else if ch == '\\' {
+                        esc = true;
+                    } else if ch == '"' {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                end.map(|e| v[..e].to_string())
+            };
             let mut key: Option<String> = None;
             for line in text.lines() {
                 let line = line.trim();
@@ -202,6 +217,16 @@ impl Screen {
         }
         items.sort_by_key(|i| i.layer);
         Ok(Screen { items })
+    }
+
+    /// Adds a button the script does not have (a row the game's code makes), drawn with the look template `template`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
+        let base = templates.buttons.get(template).cloned().unwrap_or_default();
+        let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m));
+        let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
+        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Button { looks, values: [locale.expand(value), String::new()] } });
+        self.items.sort_by_key(|i| i.layer);
     }
 
     pub fn item_mut(&mut self, id: i32) -> Option<&mut Item> {

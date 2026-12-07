@@ -179,6 +179,19 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
     let mut fe = FrontEnd::new(&vfs, &mut o, &mut r)?;
     let window = (size.0 as f32, size.1 as f32);
+    if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
+        // The in-game pause menu over black, row `row` highlighted (ui/menu_pause.rs): a picture without the world.
+        let pause = super::menu_pause::Pause::new(&vfs, &mut o, &mut r)?;
+        clear_frame(&mut r)?;
+        o.begin(size.0 as f32, size.1 as f32);
+        o.rect(0.0, 0.0, size.0 as f32, size.1 as f32, [40, 60, 90, 255]);
+        pause.draw(&mut o, (size.0, size.1), row.parse().unwrap_or(0));
+        o.draw_on_frame(&mut r)?;
+        let rgba = r.read_rgba()?;
+        crate::shot::write_png(std::path::Path::new(path), size.0, size.1, &rgba)?;
+        println!("ots menu: wrote {path}");
+        return Ok(Outcome::Quit);
+    }
     if let Some(path) = shot {
         // A picture: the scripted clicks (`click:ID`, `hover:ID`), then one frame with the overlay on it.
         let mut input = Input::default();
