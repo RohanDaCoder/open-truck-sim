@@ -195,6 +195,12 @@ void main() {
         // At night the road under the truck is lit by street lamps, and the stock cube map shows it.
         // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
         if ((ek & ENV_VEHICLE) != 0u) env += vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
+        // The stock vehicle cube is a low-range capture: each channel stops at 1 in scene units. By day
+        // the sky is about 6 there (exposure 0.15), so paint and chrome mirror a white sky at a sixth of
+        // its true strength; lit ground and every night scene stay below 1 and are kept. Measured on the
+        // Peterbilt hood from the seat (docs/slice-defects.md, cab pairs): stock adds about 0.05 to 0.08
+        // over the paint where ours added 0.3 to 0.7. Glass keeps the full sky (fitted on its own).
+        if ((ek & ENV_VEHICLE) != 0u && M.k.x != FX_GLASS) env = min(env, vec3(1.0));
         shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
     }
     if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M);
