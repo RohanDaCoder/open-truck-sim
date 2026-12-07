@@ -61,7 +61,7 @@ use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
 use wts_render::scene::{MaterialInfo, material_info_of};
 use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
-use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
+use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, RouteConfig, StreamConfig, Streamer, WorldPos};
 use wts_world::bent_audit::{BendAudit, CullParams, GroupRecord, Pose};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
@@ -755,6 +755,9 @@ struct Prepared {
     chunk: SharedChunk,
 }
 
+/// Chunks the renderer may hold unfinished at once while paced (one uploading, one behind it).
+const HAND_OVER_AT_ONCE: usize = 2;
+
 enum Tracked {
     /// The package is with a job, being turned into a chunk.
     Preparing(u32),
@@ -786,6 +789,16 @@ struct Flight {
     garbage: Vec<Garbage>,
     need: Vec<SectorId>,
     worst_update_ms: f64,
+    /// Per sector, the streamer clock when its package arrived, when its chunk went to the renderer, when the
+    /// chunk was first seen drawn, and when the sector first came inside the load radius (NaN until it happens).
+    stages: HashMap<SectorId, [f64; 4]>,
+    /// While driving (`ots play`'s frame loop): prepared chunks go to the renderer nearest-first, a few at
+    /// a time, so a far sector's upload never stands in front of a needed one. False while loading.
+    pub(crate) paced: bool,
+    /// The frame loop has begun: sectors coming into the load radius are timed (`head_start_line`).
+    pub(crate) driving: bool,
+    /// `ui::route::set_count` at the last [`Self::follow_shown_route`].
+    route_seen: u64,
     /// Worst main-thread milliseconds of each part of `stream`: streamer update, new sectors and
     /// sectors that left, finished chunks, plant ring. Printed by `ots play` to name a late frame.
     pub(crate) stream_worst: [f64; 4],
@@ -806,6 +819,13 @@ impl Flight {
                 let id = SectorId::new(x, z);
                 if self.index.contains(id) && id.ground_distance(cam) <= self.cfg.load_radius {
                     self.need.push(id);
+                    if self.driving {
+                        let now = self.streamer.now();
+                        let stage = self.stages.entry(id).or_insert([f64::NAN; 4]);
+                        if stage[3].is_nan() {
+                            stage[3] = now;
+                        }
+                    }
                 }
             }
         }
@@ -829,8 +849,35 @@ impl Flight {
                 None => "not asked for",
             };
             s += &format!(" ({}, {}) {state}, {:.0} m inside the radius;", id.x, id.z, self.cfg.load_radius - id.ground_distance(cam));
+            // Where the time went (streamer clock, seconds): queued, load began, package back, chunk handed to the renderer.
+            let st = self.streamer.stamps(*id).unwrap_or([f64::NAN; 4]);
+            let sg = self.stages.get(id).copied().unwrap_or([f64::NAN; 4]);
+            let now = self.streamer.now();
+            s += &format!(
+                " [queued {:.2} s ago at {:.0} m from the camera, waited {:.2} s for a load slot, load {:.2} s, prepare {:.2} s, upload so far {:.2} s; {} loads in flight, {} queued, {:.1} MiB waiting for upload]",
+                now - st[0], st[3], st[1] - st[0], st[2] - st[1], sg[1] - sg[0], now - sg[1], self.streamer.in_flight(), self.streamer.queued_count(), self.renderer.pending_upload_bytes() as f64 / 1048576.0
+            );
         }
         s
+    }
+
+    /// The line of the run's summary about head start: for every sector that came inside the load radius
+    /// while driving, the seconds between its chunk being drawn and the sector being needed (negative:
+    /// late), with the smallest few and the median.
+    pub(crate) fn head_start_line(&self) -> String {
+        // The sectors drawn in the very first frame were loaded before the drive began: they have no head start to measure.
+        let first = self.stages.values().map(|s| s[2]).filter(|t| t.is_finite()).fold(f64::INFINITY, f64::min);
+        let at_start = self.stages.values().filter(|s| s[2].is_finite() && s[2] <= first + 1e-9).count();
+        let mut v: Vec<(f64, SectorId)> = self.stages.iter().filter(|(_, s)| s[3].is_finite() && s[2] > first + 1e-9).map(|(id, s)| (s[3] - s[2], *id)).collect();
+        let waiting = self.stages.values().filter(|s| s[3].is_finite() && s[2].is_nan()).count();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let low: Vec<String> = v.iter().take(3).map(|(h, id)| format!("({}, {}) {h:.1} s", id.x, id.z)).collect();
+        format!(
+            "head start of {} sectors that arrived after the first frame ({at_start} were drawn in it) (seconds drawn before needed, negative is late): smallest {}; median {:.1} s; {waiting} needed and never drawn",
+            v.len(),
+            low.join(", "),
+            v.get(v.len() / 2).map_or(f64::NAN, |x| x.0)
+        )
     }
 
     /// How many of the sectors of the last [`Self::not_drawn`] the renderer has set aside
@@ -874,6 +921,7 @@ impl Flight {
             self.generation += 1;
             let generation = self.generation;
             self.tracked.insert(id, Tracked::Preparing(generation));
+            self.stages.insert(id, [self.streamer.now(), f64::NAN, f64::NAN, f64::NAN]);
             if self.early.as_ref().is_some_and(|e| e.claim(id, generation)) {
                 continue;
             }
@@ -900,16 +948,60 @@ impl Flight {
         lap(1, &mut self.stream_worst);
         // Chunks the jobs finished.
         if let Ok(mut list) = self.prepared.list.try_lock() {
-            std::mem::swap(&mut *list, &mut self.arrived);
+            self.arrived.append(&mut list);
         }
         let mut stale = false;
-        for p in self.arrived.drain(..) {
-            if matches!(self.tracked.get(&p.id), Some(Tracked::Preparing(g)) if *g == p.generation) {
+        {
+            wts_trace::span!("fly hand-over");
+            // Chunks the renderer still has to upload. While paced, only a few are in its queue at once and
+            // the nearest waiting one goes next: the renderer takes them in the order they come, so a
+            // burst of sectors (a grid corner) would otherwise upload in arrival order, a needed one last.
+            let mut in_renderer = if self.paced {
+                self.tracked.values().filter(|t| matches!(t, Tracked::Chunk(c) if !self.renderer.chunk_ready(*c) && !self.renderer.chunk_failed(*c))).count()
+            } else {
+                0
+            };
+            loop {
+                let mut best: Option<(usize, f64)> = None;
+                let mut i = 0;
+                while i < self.arrived.len() {
+                    let (id, generation) = (self.arrived[i].id, self.arrived[i].generation);
+                    if !matches!(self.tracked.get(&id), Some(Tracked::Preparing(g)) if *g == generation) {
+                        let p = self.arrived.remove(i);
+                        if let Ok(mut t) = self.trash.list.lock() {
+                            t.push(Trash::Chunk(p.chunk));
+                            stale = true;
+                        }
+                        continue;
+                    }
+                    let d = id.ground_distance(cam);
+                    if !self.paced || best.is_none_or(|(_, b)| d < b) {
+                        best = Some((i, d));
+                        if !self.paced {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                let Some((i, _)) = best else { break };
+                if self.paced && in_renderer >= HAND_OVER_AT_ONCE {
+                    break;
+                }
+                let p = self.arrived.remove(i);
                 let chunk = self.renderer.add_chunk_shared(p.id, p.chunk)?;
                 self.tracked.insert(p.id, Tracked::Chunk(chunk));
-            } else if let Ok(mut t) = self.trash.list.lock() {
-                t.push(Trash::Chunk(p.chunk));
-                stale = true;
+                self.stages.entry(p.id).or_insert([f64::NAN; 4])[1] = self.streamer.now();
+                in_renderer += 1;
+            }
+            let now = self.streamer.now();
+            for (id, t) in &self.tracked {
+                if let Tracked::Chunk(c) = t
+                    && let Some(s) = self.stages.get_mut(id)
+                    && s[2].is_nan()
+                    && self.renderer.chunk_ready(*c)
+                {
+                    s[2] = now;
+                }
             }
         }
         if stale {
@@ -922,6 +1014,30 @@ impl Flight {
     }
 
     /// Spent payloads go to the thread that frees them.
+    /// The streamer plans along the route the maps show (the job's, or the player's): sectors on the next
+    /// few km of it are requested long before the truck's heading would ask for them, so a turn in the
+    /// road does not leave a sector to be built and uploaded in the last seconds. Cheap when the route
+    /// has not changed; a new route is copied once (a few hundred points).
+    pub(crate) fn follow_shown_route(&mut self) {
+        let count = crate::ui::route::set_count();
+        if count == self.route_seen {
+            return;
+        }
+        wts_trace::span!("fly follow route");
+        self.route_seen = count;
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        crate::ui::route::with_line(&mut |line, _, _| pts.extend(line.iter().map(|p| [f64::from(p[0]), f64::from(p[1])])));
+        // The reach must keep every loaded sector within f32 render offsets of the camera (see `Streamer::set_route_config`).
+        let fixed = RouteConfig::default();
+        let room = wts_stream::pos::MAX_RENDER_OFFSET - fixed.corridor_m - self.cfg.load_radius - fixed.keep_margin_m - SECTOR_SIZE;
+        if pts.len() < 2 || room < 1000.0 {
+            self.streamer.clear_route();
+            return;
+        }
+        self.streamer.set_route_config(RouteConfig { ahead_m: fixed.ahead_m.min(room), behind_m: fixed.behind_m.min(room), ..fixed });
+        self.streamer.set_route(&pts);
+    }
+
     fn empty_garbage(&mut self) {
         self.renderer.take_garbage(&mut self.garbage);
         if self.garbage.is_empty() {
@@ -1136,6 +1252,10 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        stages: HashMap::with_capacity(1024),
+        paced: false,
+        driving: false,
+        route_seen: 0,
         stream_worst: [0.0; 4],
         ring: detail_ring::Ring::new(),
         early: None,
