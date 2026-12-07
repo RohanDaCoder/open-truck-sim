@@ -109,7 +109,8 @@ mod enabled {
             println!("ALLOC GUARD PASS: no allocator calls in guarded frames or simulation ticks");
             Ok(())
         } else {
-            anyhow::bail!("ALLOC GUARD FAIL: {n} allocator calls; unique backtraces are listed above")
+            eprintln!("ALLOC GUARD FAIL: {n} allocator calls; unique backtraces are listed above");
+            anyhow::bail!("allocation guard failed")
         }
     }
 }
