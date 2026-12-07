@@ -118,7 +118,7 @@ Before calling any render or screenshot good:
   Push only when the owner asks.
 - Commits use the `finalpantasy` handle and its noreply email, already set in this repo's
   git config.
-- Never put the owner's real name, email or `C:\Users\...` paths in files or commits.
+- Never put the owner's real name, email or user-profile paths in files or commits.
 
 ## Shaders
 
@@ -127,6 +127,7 @@ Before calling any render or screenshot good:
 
 ## Worker chats (coordinator 2026-12-05; briefs point here and do not repeat it)
 
+- A job stops being delivered and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED` bisects in a throwaway worktree (no window, about 10 min per step with a cold build) and prints the first bad commit and the stage the job ended in.
 - Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
   Delete that folder's test output before reporting.
 - GPU and `ots` runs go through the queue (owner 2026-12-05): `spira-tool heavy --gpu -n <name>-run -t 580 -- <ots command>`
