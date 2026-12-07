@@ -249,7 +249,7 @@ impl Backing {
     fn enter(&mut self, phase: Phase, note: &str, i: &Input) {
         if self.phase != phase {
             let (u, v) = self.uv(i.tail);
-            self.log = Some(format!("backing: {:?} -> {:?} ({note}); tail {u:.1} m out, {v:+.1} m right of the axis", self.phase, phase));
+            self.log = Some(format!("backing: {:?} -> {:?} ({note}); tail {u:.1} m out, {v:+.1} m right of the axis, trailer {:+.0} degrees off it", self.phase, phase, self.ang(i.nose).to_degrees()));
             self.phase = phase;
             self.since = 0.0;
             self.travelled = 0.0;

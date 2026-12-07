@@ -499,8 +499,16 @@ its turn-side check, it delivers at 40, 45, 50, 55, 60 and 65 mph. `just land-se
   that lies across the axis 40 to 43 m out, with a row of parked cars behind it. The gap beside that car is
   2.5 m wide.
 
-What to do next: give the delivery yard its ground steps (a hook like the pick-up's), and stop the pull-out
-short of anything that stands on the axis.
+Since then (f790be1) the delivery yard takes the drive ground's steps the way the pick-up does: at the route's
+end the job samples the yard, stands while `give_ground` casts the steps, and adds them to the grid (975 cells at
+the airport). That had a cost: with the raised edges in the grid, every staging point on the truck's side fails its turn check,
+so staging falls back to the other side of the axis, short of the first thing on it (24 m out, 14.7 m left).
+The rig now reaches the node, but 18 to 31 degrees off. The "parked car across the axis" is two parked cars
+from the stock map (an Enclave and a Mustang 41 m out, 3.4 m either side of the axis) in front of a parking row
+behind a hedge. That leaves 39 m of axis for a 22 m rig. After the turn the trailer is 120 degrees off, and every
+pull-up stops after 12 to 18 m at those cars, with the trailer parallel to the axis but 4 to 14 m beside it.
+Backing 4 m sideways and arriving square takes about 25 m. More pull-ups gain about 3 degrees a pass and then
+stick at 18. Until the backing learns a short-lot manoeuvre, 3:3 is a known row; that manoeuvre is next.
 
 ### Barstow Bitumen: the truck falls through the yard (2026-12-07)
 
