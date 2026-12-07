@@ -119,7 +119,7 @@ const A_DRAW: usize = 5;
 const A_INST: usize = 6;
 const A_MAT: usize = 7;
 /// Bytes per element.
-const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 64];
+const ELEM: [u64; 8] = [24, 4, 48, 4, 4, 128, 80, 80];
 /// Vertices in one page of the vertex array: the most one storage buffer binding spans, held
 /// to whole 64 KiB (4 GiB - 64 KiB at 24 bytes each). `VERT_PAGE` in `shaders/common.glsl`
 /// is the same number.
