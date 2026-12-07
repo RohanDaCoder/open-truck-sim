@@ -25,6 +25,7 @@ pub mod blob;
 pub mod cache;
 pub mod codec;
 pub mod mesh;
+pub mod posed;
 pub mod store;
 pub mod texture;
 
