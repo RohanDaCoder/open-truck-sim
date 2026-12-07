@@ -141,7 +141,7 @@ post units set `dynamic: true` with a mass, which stock treats as a free body th
 (world-content-2.md 12.2 and 22.3). Such posts are now drawn but get no fixed collision shape
 (`SectorPackage::free`). Where along the item the first post stands is still open (run/lanes/re-questions.md).
 
-With that fix and coll floors as wheel ground (item-collision-and-curves.md 10), 17 of the 19 matrix rows deliver.
+With that fix and coll floors as wheel ground (item-collision-and-curves.md 10), 16 of the 19 matrix rows deliver.
 12:2, 26:2, 25:3, 34:3 and 3:3 deliver again, and 3:4 and 3:6 are back to their known Back-leg failure at
 -102026.9, 17616.7. 35:3 stops in its Road leg at -102415.1, 14.5, 15655.5:
 
