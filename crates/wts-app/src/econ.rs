@@ -31,7 +31,10 @@ pub fn econ(c: &Common, args: Vec<String>) -> Result<()> {
     let freight = wts_freight::defs::Defs::load(&vfs);
     let lvl = wts_economy::level::level(&econ.level_xp, st.xp);
     let Skills { long_distance, valuable, fragile, urgent, adr } = st.skills;
-    println!("bank {} | xp {} level {lvl} | skills long {long_distance} valuable {valuable} fragile {fragile} urgent {urgent} adr {adr} | loans {} | game time {} min", st.money, st.xp, st.loan_units, st.game_time_min);
+    println!("bank {} | xp {} level {lvl} | skills long {long_distance} valuable {valuable} fragile {fragile} urgent {urgent} adr {adr} | loans {} | game time {} min", st.money, st.xp, st.loans.len(), st.game_time_min);
+    for l in &st.loans {
+        println!("  loan {} of {} at {:.1}% for {} weeks, taken at game minute {}", l.amount, l.original_amount, l.interest_rate * 100.0, l.duration_weeks, l.time_stamp);
+    }
     let show = |kind, cargo: &str, units, km, urgency, ferry| match cargo_pay(&freight, cargo) {
         Some(cp) => {
             let p = pay(&econ, &JobInputs { kind, units, distance_km: km, urgency, ferry_price: ferry, cargo: cp }, lvl, &st.skills);

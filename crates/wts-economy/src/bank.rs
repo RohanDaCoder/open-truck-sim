@@ -30,13 +30,24 @@ pub struct Loan {
     pub weeks: u32,
     /// Principal still owed (`B`).
     pub remaining: i64,
-    /// Game minute of the last daily payment (or of taking the loan).
-    pub last_payment_min: u32,
+    /// Game minute the loan was taken; never changes (spec 7.5).
+    pub time_stamp: u32,
 }
 
 impl Loan {
     pub fn new(offer: &LoanOffer, now_min: u32) -> Self {
-        Loan { principal: offer.amount, interest_rate: offer.interest_rate, weeks: offer.duration_weeks, remaining: offer.amount, last_payment_min: now_min }
+        Loan { principal: offer.amount, interest_rate: offer.interest_rate, weeks: offer.duration_weeks, remaining: offer.amount, time_stamp: now_min }
+    }
+
+    /// A loan read from a save (spec 7.6).
+    pub fn from_saved(l: &crate::save::SavedLoan) -> Self {
+        Loan {
+            principal: l.original_amount,
+            interest_rate: l.interest_rate,
+            weeks: l.duration_weeks,
+            remaining: l.amount,
+            time_stamp: l.time_stamp,
+        }
     }
 
     fn principal_week(&self) -> f32 {
@@ -86,11 +97,20 @@ pub struct Bank {
     pub balance: i64,
     pub loans: Vec<Loan>,
     pub history: Vec<Entry>,
+    /// Game minute of the next noon payment run (`game_time` + `payment_timer`, spec 7.5);
+    /// `None` until a loan is taken or a save sets it.
+    pub next_run_min: Option<u32>,
+}
+
+/// The next minute 720 of a day (12:00, `G` = 0 with stock data) after `now_min` (spec 7.5).
+pub fn next_noon(now_min: u32) -> u32 {
+    let day = now_min - now_min % DAY_MIN;
+    if now_min % DAY_MIN < 720 { day + 720 } else { day + DAY_MIN + 720 }
 }
 
 impl Bank {
     pub fn new(balance: i64) -> Self {
-        Bank { balance, loans: Vec::new(), history: Vec::with_capacity(256) }
+        Bank { balance, loans: Vec::new(), history: Vec::with_capacity(256), next_run_min: None }
     }
 
     pub fn book(&mut self, game_min: u32, amount: i64, reason: Reason) {
@@ -113,26 +133,26 @@ impl Bank {
         let offer = d.loans.get(i)?;
         self.loans.push(Loan::new(offer, now_min));
         self.book(now_min, offer.amount, Reason::LoanTaken);
+        self.next_run_min.get_or_insert(next_noon(now_min));
         self.loans.last()
     }
 
-    /// Daily loan payments for every full game day since each loan's last payment; the day's
-    /// total goes in as one history line.
+    /// Runs every noon payment run up to `now_min` (spec 7.5): in each, every loan at least
+    /// 1440 minutes old pays one day (section 5); the run's total is one history line.
     pub fn advance(&mut self, now_min: u32) {
-        loop {
+        let Some(mut t) = self.next_run_min else { return };
+        while t <= now_min {
             let mut paid = 0;
-            let mut when = None;
             for l in &mut self.loans {
-                if l.remaining > 0 && now_min.saturating_sub(l.last_payment_min) >= DAY_MIN {
-                    l.last_payment_min += DAY_MIN;
+                if t > l.time_stamp && t - l.time_stamp >= DAY_MIN {
                     paid += l.pay_day().unwrap_or(0);
-                    when = Some(when.map_or(l.last_payment_min, |w: u32| w.max(l.last_payment_min)));
                 }
             }
-            let Some(when) = when else { break };
-            self.book(when, -paid, Reason::LoanPayment);
+            self.book(t, -paid, Reason::LoanPayment);
+            self.loans.retain(|l| l.remaining > 0);
+            t += DAY_MIN;
         }
-        self.loans.retain(|l| l.remaining > 0);
+        self.next_run_min = Some(t);
     }
 }
 
@@ -142,29 +162,41 @@ mod tests {
     use crate::defs::fixture::defs;
 
     /// Spec 5 example: 10000 at 0.23 for 4 weeks: W 2528, Q 362, Qp 358; 27 full days, then 337.
+    /// Taken at 10:00, so the first noon (120 min old) skips and day n pays at noon of day n.
     #[test]
     fn spec_loan_example() {
         let d = defs();
         let mut b = Bank::new(0);
-        let l = *b.take_loan(&d, 0, 0).unwrap();
+        let l = *b.take_loan(&d, 0, 600).unwrap();
         assert_eq!((l.weekly(), l.daily(), l.daily_principal()), (2528, 362, 358));
         assert_eq!(b.balance, 10000);
-        b.advance(27 * DAY_MIN);
+        b.advance(720 + 27 * DAY_MIN);
         assert_eq!(b.balance, 10000 - 27 * 362);
         assert_eq!(b.loans[0].remaining, 334);
-        b.advance(28 * DAY_MIN);
+        b.advance(720 + 28 * DAY_MIN);
         assert_eq!(b.balance, 10000 - 27 * 362 - 337);
         assert!(b.loans.is_empty());
         assert_eq!(b.history.iter().filter(|e| e.reason == Reason::LoanPayment).count(), 28);
     }
 
+    /// Spec 7.5: taken at 10:03 pays first at noon the next day; taken at 12:30 skips the next
+    /// noon (1410 min old) and pays the noon after.
     #[test]
-    fn partial_day_pays_nothing() {
+    fn first_payment_waits_a_full_day() {
         let d = defs();
         let mut b = Bank::new(0);
-        b.take_loan(&d, 0, 100);
-        b.advance(100 + DAY_MIN - 1);
+        b.take_loan(&d, 0, 603);
+        b.advance(720 + DAY_MIN - 1);
         assert_eq!(b.balance, 10000);
+        b.advance(720 + DAY_MIN);
+        assert_eq!(b.balance, 10000 - 362);
+
+        let mut b = Bank::new(0);
+        b.take_loan(&d, 0, 750);
+        b.advance(720 + DAY_MIN);
+        assert_eq!(b.balance, 10000);
+        b.advance(720 + 2 * DAY_MIN);
+        assert_eq!(b.balance, 10000 - 362);
     }
 
     #[test]
