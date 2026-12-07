@@ -59,6 +59,7 @@ Rules:
 | `../perf-la-colour.md` | Colour passes at Los Angeles: night-light quads left out by day and an opaque shader with no discard (kept, 4 to 5% of GPU time); near-first halves and cone culling (parked, with numbers). | 2026-12-06 |
 | `../weather.md` | Rain and wet roads (`ots play --weather rain`): what game files are read, what changed, stock Barstow rain parity, and open gaps. | 2026-12-06 |
 | `../saves.md` | Play state save and load (`--save`, `--load`, `F6`): v2 JSON schema, physics resume (`speed`/`gear`/`engine`), weather, active job/destination, and `F6` HUD help strip. | 2026-12-06 |
+| `../jobs.md` "The list on screen" | The job flow for a person in `ots play`: J opens the list, a taken job's trailer stands at the pick-up, prompts for each step, delivered panel, `--menu-script N` plays it by key presses (job 9 seed 1: PLAY PASS). The trailer swap's frame cost is not timed yet. | 2026-12-06 |
 | `../wipers.md` | Windshield rain droplets and animated exterior/interior wipers (`--weather rain`, `V` key): W900 `.pmd`/`.pma` animations, `blobs_rain.tobj` quad pass, and swept-arc clearing. | 2026-12-06 |
 | `night-lighting-cost.md` | Night lighting cost breakdown (Perf Round 1, item 7): per-pixel 64-light loop, cascade invalidation on `--time`, mirror light loop, and proposed fixes. | 2026-12-06 |
 | `../tech-plan.md` | The engine's technical plan. | 2026-12-05 |
