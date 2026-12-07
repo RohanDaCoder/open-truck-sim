@@ -1,4 +1,4 @@
-# Windshield rain droplets and animated wipers (`--weather rain`, `V`)
+# Windshield rain droplets and animated wipers (`--weather rain`, `P`)
 
 Added 2026-12-06 on `gemini/wipers` (branched from `gemini/weather`). Renders animated exterior and interior wipers plus windshield rain droplets that are wiped clean along each blade's swept arc in `ots play --weather rain` (or whenever wipers are cycled manually). Default clear weather draws zero droplets and leaves dry-weather runs unchanged.
 
@@ -10,7 +10,7 @@ ots play --spot barstow --weather rain --orbit 180 --script --seconds 11 --shots
 ```
 
 - `--weather rain` automatically starts wipers in mode 2 (slow continuous sweep).
-- `V` cycles wiper modes: `off -> intermittent (2.0 s sweep, 2.0 s pause) -> slow (2.0 s) -> fast (1.0 s) -> off` (finishing any in-progress sweep back to the parked rest pose). `P` remains `parking_brake`.
+- `P` cycles wiper modes: `off -> intermittent (2.0 s sweep, 2.0 s pause) -> slow (2.0 s) -> fast (1.0 s) -> off` (finishing any in-progress sweep back to the parked rest pose). Space is the parking brake.
 
 ## Code
 
