@@ -548,3 +548,25 @@ fn kind_map_env() -> anyhow::Result<()> {
     jobs.shutdown();
     Ok(())
 }
+
+/// `OTS_SIM_SEEDS="1,2,3"`: the Barstow offer list of each seed, one line an offer, for the matrix in
+/// `docs/slice-matrix.md`. Rows with the same yards, trailer and cargo drive the same way.
+#[test]
+#[ignore]
+fn offer_list_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load(&nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    for seed in std::env::var("OTS_SIM_SEEDS").unwrap_or_else(|_| "1".into()).split(',').filter_map(|s| s.trim().parse::<u64>().ok()) {
+        for (i, o) in offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0).iter().enumerate() {
+            let (s, d) = (&fsites[o.source], &fsites[o.dest]);
+            println!("OFFER|{seed}|{}|{}@{}|{}@{}|{}|{}|{:.1}|{}|{}|{}", i + 1, s.company, s.city, d.company, d.city, o.cargo, fdefs.trailers[o.trailer].name, o.road_m / 1000.0, o.drawn, o.source, o.dest);
+        }
+    }
+    jobs.shutdown();
+    Ok(())
+}
