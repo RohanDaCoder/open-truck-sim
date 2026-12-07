@@ -143,7 +143,7 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     }
     // Lit signal lamps at the stills' delay after the teleport (parity_signals.rs); `WTS_NO_SIGNALS` leaves them out.
     if std::env::var_os("WTS_NO_SIGNALS").is_none() {
-        match crate::fly::play::parity_signals::add(world, &mut r, &c.map, glam::DVec3::from_array(cam.position), crate::fly::play::parity_signals::SIGNAL_TIME_S) {
+        match crate::fly::play::parity_signals::add(world, &mut r, &c.map, glam::DVec3::from_array(cam.position)) {
             Ok(n) => println!("  signals: {n} lit lamps"),
             Err(e) => eprintln!("  signals not read: {e:#}"),
         }

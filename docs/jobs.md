@@ -499,8 +499,27 @@ its turn-side check, it delivers at 40, 45, 50, 55, 60 and 65 mph. `just land-se
   that lies across the axis 40 to 43 m out, with a row of parked cars behind it. The gap beside that car is
   2.5 m wide.
 
-What to do next: give the delivery yard its ground steps (a hook like the pick-up's), and stop the pull-out
-short of anything that stands on the axis.
+Since then (f790be1) the delivery yard takes the drive ground's steps the way the pick-up does: at the route's
+end the job samples the yard, stands while `give_ground` casts the steps, and adds them to the grid (975 cells at
+the airport). That had a cost: with the raised edges in the grid, every staging point on the truck's side fails its turn check,
+so staging falls back to the other side of the axis, short of the first thing on it (24 m out, 14.7 m left).
+The rig now reaches the node, but 18 to 31 degrees off. The "parked car across the axis" is two parked cars
+from the stock map (an Enclave and a Mustang 41 m out, 3.4 m either side of the axis) in front of a parking row
+behind a hedge. That leaves 39 m of axis for a 22 m rig. After the turn the trailer is 120 degrees off, and every
+pull-up stops after 12 to 18 m at those cars, with the trailer parallel to the axis but 4 to 14 m beside it.
+Backing 4 m sideways and arriving square takes about 25 m. More pull-ups gain about 3 degrees a pass and then
+stick at 18.
+
+The short-lot back-in (2026-12-07) gets 3:3 delivering. When the axis is blocked within 40 m past the staging
+point and the yard has no gate or lane, the yard driver looks for a line through the place that leans 20, 30, 40
+or 50 degrees off the axis, crosses it 18 m out and has 34 m of clear yard beyond the crossing. It then builds the
+backing on that leaning line and gives it the true axis as a bend. The backing follows one tail path: the lean
+line out to the crossing, a curve into the true axis, then the true axis in. The path's slope 4 m behind the tail
+feeds the reverse steering, and every squareness check (Align, PullUp, the stop) measures against the path. At
+the airport the line leans 40 degrees to the right, clear of the parked cars. 3:3 delivers at 40, 50, 55, 60 and
+65 mph, 0.50 m beside the axis, 0.53 m along it, 1.5 degrees off. At 45 mph it does not: the route hands over at
+7.7 mph on full lock, the cab clips something 5 m ahead, and four forward stalls use up the unstick budget before
+the turn. The other 19 matrix rows still deliver; none of them meets the bend's condition.
 
 ### Barstow Bitumen: the truck falls through the yard (2026-12-07)
 

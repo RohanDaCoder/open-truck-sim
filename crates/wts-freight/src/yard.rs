@@ -305,6 +305,8 @@ pub struct YardDriver {
 }
 
 const APPROACH_SPEED: f64 = 4.0;
+/// A short lot's leaning line crosses the place's axis this far out, metres.
+const KNEE_M: f64 = 18.0;
 const UNSTICK_SPEED: f64 = 1.6;
 const STALL_SPEED: f32 = 0.35;
 const STALL_TRIGGER_S: f64 = 1.8;
@@ -315,6 +317,11 @@ impl YardDriver {
     /// Creates a driver from the truck's arrival position (`truck_pos`) to the
     /// unloading place (`origin`, `axis` pointing out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], truck_pos: [f64; 2], params: Params, grid: Option<YardGrid>) -> Self {
+        Self::build(origin, axis, truck_pos, params, grid, None)
+    }
+
+    /// `true_axis`: a short lot's place axis, when `axis` is the line leaning off it that the rig straightens on.
+    fn build(origin: [f64; 2], axis: [f64; 2], truck_pos: [f64; 2], params: Params, grid: Option<YardGrid>, true_axis: Option<[f64; 2]>) -> Self {
         let backing = Backing::new(origin, axis, params);
         let (u, v) = backing.uv(truck_pos);
         let need_approach = v.abs() > 14.0 || u > 45.0;
@@ -322,7 +329,9 @@ impl YardDriver {
         let r = params.wheelbase / (params.max_steer * 0.95).tan().max(0.2) + 1.0;
         let (stage_pt, lead) = Self::pick_stage_point(origin, axis, &backing, grid.as_ref(), u, truck_pos, r);
         let mut backing = backing;
-        if let Some(g) = &grid {
+        if let Some(t) = true_axis {
+            backing.set_bend(t, KNEE_M);
+        } else if let Some(g) = &grid {
             // After its turn the rig needs about 40 m to pull straight. Where the axis is not free
             // that far out, it straightens on a line beside the axis, on the side it turned on,
             // and the backing takes out the rest.
@@ -358,6 +367,26 @@ impl YardDriver {
                 }
                 if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                     println!("yard: something stands within 1.5 m of the axis {u_near:.1} m out; {}", gate.map_or("no line beside it within 2 m is clear".into(), |c| format!("the rig backs through on a line {c:+.2} m beside it")));
+                }
+            }
+            if lane.is_none() && backing.gate_line().is_none() && !g.clear_line(at(16.0, 0.0), at(su + 40.0, 0.0), 1.5) {
+                // A short lot: nothing straight out from the place leaves the rig room to straighten (Angel
+                // City Airport, job 3 seed 3: parked cars on the axis 39 m out, a 22 m rig). Lean the line the
+                // rig straightens on off the axis, into the open, crossing it `KNEE_M` out; the backing bends
+                // back onto the axis round the crossing.
+                let knee = at(KNEE_M, 0.0);
+                let lean = [20.0f64, 30.0, 40.0, 50.0].into_iter().flat_map(|d| [d, -d]).find(|&deg| {
+                    let (s, c) = deg.to_radians().sin_cos();
+                    let a = [axis[0] * c + right[0] * s, axis[1] * c + right[1] * s];
+                    g.clear_line(at(4.0, 0.0), knee, 1.5) && g.clear_line(knee, [knee[0] + a[0] * 34.0, knee[1] + a[1] * 34.0], 2.0)
+                });
+                if let Some(deg) = lean {
+                    let (s, c) = deg.to_radians().sin_cos();
+                    let a = [axis[0] * c + right[0] * s, axis[1] * c + right[1] * s];
+                    if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                        println!("yard: the axis leaves no room to straighten; the rig straightens on a line {deg:+.0} degrees off it, crossing it {KNEE_M:.0} m out");
+                    }
+                    return Self::build(origin, a, truck_pos, params, grid, Some(axis));
                 }
             }
         }
@@ -405,7 +434,7 @@ impl YardDriver {
         let (g, trace) = (self.grid.as_ref()?, self.trace.as_ref()?);
         let mut marks = trace.clone();
         marks.push(("P", [0.0, 0.0]));
-        Some(g.text_uv(self.origin, self.axis, (-4.0, 70.0), 40.0, &marks))
+        Some(g.text_uv(self.origin, self.axis, (-4.0, 70.0), 70.0, &marks))
     }
 
     fn pick_stage_point(origin: [f64; 2], axis: [f64; 2], backing: &Backing, grid: Option<&YardGrid>, u_start: f64, truck: [f64; 2], r: f64) -> ([f64; 2], Option<[f64; 2]>) {
@@ -432,9 +461,25 @@ impl YardDriver {
         // Where the lot is too narrow for that, the turn may end up to 4 m short of the axis: lining
         // up and backing take that out. The truck is led to the point through one 10 m before it,
         // so that it comes the way the turn was laid out for.
-        let mut second: Option<([f64; 2], Option<[f64; 2]>)> = None;
+        // Where something stands on the axis (within 1.5 m) nearest the place, from 16 m out.
+        let mut u_block = 16.0;
+        while u_block < 90.0 && g.clear_line(at(u_block, 0.0), at(u_block + 0.5, 0.0), 1.5) {
+            u_block += 0.5;
+        }
+        let mut second: Option<([f64; 2], Option<[f64; 2]>, f64)> = None;
+        // The truck's own side first. A turn on it that stages past something standing on the axis
+        // would back the rig through that, so then the other side gets a look short of it (Angel City
+        // Airport, job 3 seed 3: raised kerbs beside the truck's side, a parked car across the axis 40 m out).
+        let other = [-sides[0]];
+        for (pass, side_set) in [sides, &other[..]].into_iter().enumerate() {
+            if pass == 1 && (sides.len() > 1 || second.is_some_and(|s| s.2 < u_block)) {
+                break;
+            }
         for &(u, short) in &[(18.0, 0.0), (24.0, 0.0), (24.0, 2.0), (24.0, 4.0), (30.0, 0.0), (30.0, 2.0), (30.0, 4.0), (36.0, 0.0), (36.0, 2.0), (36.0, 4.0), (44.0, 0.0), (52.0, 0.0), (60.0, 0.0), (70.0, 0.0), (80.0, 0.0)] {
-            for &side in sides {
+            if pass == 1 && u + 4.0 > u_block {
+                break;
+            }
+            for &side in side_set {
                 let mut p = at(u, 0.0);
                 let (mut h, mut turn) = (axis, 1.0);
                 for _ in 0..3 {
@@ -470,13 +515,20 @@ impl YardDriver {
                 }
                 let lead = [p[0] - h[0] * 10.0, p[1] - h[1] * 10.0];
                 let lead = (!g.is_blocked(lead, g.cells(2.5)) && g.clear_line(lead, p, 2.0)).then_some(lead);
-                if g.clear_line(at(16.0, 0.0), at(u + r + 16.0, 0.0), 1.5) {
+                if pass == 0 && g.clear_line(at(16.0, 0.0), at(u + r + 16.0, 0.0), 1.5) {
                     return (p, lead);
                 }
-                second.get_or_insert((p, lead));
+                if pass == 1 {
+                    if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                        println!("yard: something stands on the axis {u_block:.1} m out; staging on the other side, {u:.0} m out");
+                    }
+                    return (p, lead);
+                }
+                second.get_or_insert((p, lead, u));
             }
         }
-        second.unwrap_or((at(default_u, 0.0), None))
+        }
+        second.map_or((at(default_u, 0.0), None), |(p, lead, _)| (p, lead))
     }
     pub fn done(&self) -> bool {
         self.backing.done()
@@ -607,6 +659,11 @@ impl YardDriver {
                 } else if self.backing.phase == Phase::Align && self.obstacle_ahead(i, 10.0) {
                     let _ = self.backing.try_reverse_early(i);
                 } else if self.backing.phase == Phase::PullUp && self.obstacle_ahead(i, 7.0) {
+                    if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                        let (u, v) = self.backing.uv(i.truck);
+                        let (hu, hv) = (i.heading[0] * self.axis[0] + i.heading[1] * self.axis[1], -i.heading[0] * self.axis[1] + i.heading[1] * self.axis[0]);
+                        println!("yard: pull-up blocked ahead: truck {u:.1} out, {v:+.1} beside, heading ({hu:+.2} out, {hv:+.2} right)");
+                    }
                     self.backing.end_pull_up(i);
                 }
                 if self.backing.turn_open() && let Some(g) = &self.grid {

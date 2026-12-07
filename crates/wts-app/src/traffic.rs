@@ -481,10 +481,10 @@ impl TrafficDraw {
         let from_center = DVec2::new(pos.x - self.signals.center[0], pos.z - self.signals.center[1]).length();
         if from_center > SIGNAL_RADIUS - SIGNAL_MARGIN && !self.reading.swap(true, Ordering::AcqRel) {
             let (vfs, defs, map, out, reading, inner) = (self.vfs.clone(), self.defs.clone(), self.map.clone(), self.incoming.clone(), self.reading.clone(), jobs.clone());
-            let center = [pos.x, pos.z];
+            let (center, prev, now) = ([pos.x, pos.z], self.signals.clone(), self.traffic.time());
             jobs.spawn_at(Priority::Background, "traffic signals", move || {
                 match SignalSet::build(&vfs, &defs, &inner, &map, center, SIGNAL_RADIUS) {
-                    Ok(set) => *out.lock().unwrap() = Some(set),
+                    Ok(set) => *out.lock().unwrap() = Some(set.continued(&prev, now)),
                     Err(e) => eprintln!("traffic: signals not read ({e:#})"),
                 }
                 reading.store(false, Ordering::Release);
