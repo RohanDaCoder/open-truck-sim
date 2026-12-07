@@ -1110,7 +1110,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         missing.extend(it.missing);
         stats.drawn = it.counts;
         // Parked vehicles and models at hookups (see content.rs).
-        wants.extend(crate::content::collect(vfs, map, region, &wants, sizes).wants);
+        wants.extend(crate::content::collect(vfs, defs, map, region, &wants, sizes).wants);
         it.builds
     };
     clock.mark(&mut stage_ms, "items");
