@@ -145,6 +145,9 @@ pub struct Streamer {
     d_seg: Vec<f64>,
     last_unload: Vec<f64>,
     retry_at: Vec<f64>,
+    /// Per slot, the streamer clock when it was queued, when its load began, when it came back, and its
+    /// distance from the camera when queued (NaN until it happens). For the late-frame lines of `ots play`.
+    stamp: Vec<[f64; 4]>,
     active_pos: Vec<u32>,
     /// Slots that are not Unloaded.
     active: Vec<u32>,
@@ -230,6 +233,7 @@ impl Streamer {
             d_seg: vec![0.0; n],
             last_unload: vec![f64::NEG_INFINITY; n],
             retry_at: vec![f64::NEG_INFINITY; n],
+            stamp: vec![[f64::NAN; 4]; n],
             active_pos: vec![NOT_ACTIVE; n],
             active: Vec::with_capacity(n),
             now: 0.0,
@@ -270,6 +274,17 @@ impl Streamer {
     /// The state of a sector; `None` when the map has no such sector.
     pub fn state(&self, id: SectorId) -> Option<SectorState> {
         self.index.slot(id).map(|s| self.state[s as usize])
+    }
+
+    /// When the sector was last queued, when its load began and when it came back (streamer clock, seconds;
+    /// NaN for what has not happened), and its distance from the camera when queued, metres.
+    pub fn stamps(&self, id: SectorId) -> Option<[f64; 4]> {
+        self.index.slot(id).map(|s| self.stamp[s as usize])
+    }
+
+    /// Sectors waiting for a load slot or for memory.
+    pub fn queued_count(&self) -> usize {
+        self.active.iter().filter(|&&s| self.state[s as usize] == SectorState::Queued).count()
     }
 
     pub fn is_ready(&self, id: SectorId) -> bool {
@@ -511,6 +526,7 @@ impl Streamer {
                             self.d_cam[s] = d_cam;
                             self.d_seg[s] = segment_distance(id, a, b);
                             self.state[s] = SectorState::Queued;
+                            self.stamp[s] = [self.now, f64::NAN, f64::NAN, d_cam];
                             self.active_pos[s] = self.active.len() as u32;
                             self.active.push(slot);
                         }
@@ -564,6 +580,7 @@ impl Streamer {
                     self.d_seg[s] = d;
                     self.d_cam[s] = id.ground_distance(camera);
                     self.state[s] = SectorState::Queued;
+                    self.stamp[s] = [self.now, f64::NAN, f64::NAN, self.d_cam[s]];
                     self.active_pos[s] = self.active.len() as u32;
                     self.active.push(slot);
                 }
@@ -659,6 +676,7 @@ impl Streamer {
                 break;
             }
             self.state[s] = SectorState::Loading;
+            self.stamp[s][1] = self.now;
             self.bytes[s] = hint;
             self.used += hint;
             self.in_flight += 1;
@@ -688,6 +706,7 @@ impl Streamer {
                 self.used = self.used - self.bytes[s] + bytes;
                 self.bytes[s] = bytes;
                 self.state[s] = SectorState::Ready;
+                self.stamp[s][2] = self.now;
                 self.in_flight -= 1;
                 self.ready += 1;
                 self.stats.loaded += 1;

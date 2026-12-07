@@ -549,6 +549,86 @@ fn kind_map_env() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `OTS_SIM_YARDS="hms_con_svc@bakersfield,..."`: each unloading place of the yard, the lane `offers::arrive`
+/// would end a route on, and the nearest lane to points behind, at and in front of the place, with the map item
+/// (road or prefab curve) the lane belongs to; then every prefab-curve lane within 60 m of the place.
+#[test]
+#[ignore]
+fn arrive_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load(&nav_path)?;
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let lane = |e: u32| {
+        let ed = &graph.edges[e as usize];
+        format!("edge {e} item {:#x} {} flags {:#x}", graph.items[ed.item as usize].uid, if ed.curve_flags != 0 { "prefab curve" } else { "road" }, ed.flags)
+    };
+    for want in std::env::var("OTS_SIM_YARDS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        let (company, city) = want.split_once('@').unwrap_or((want, ""));
+        for site in fsites.iter().filter(|s| s.company == company && (city.is_empty() || s.city == city)) {
+            println!("\n=== {}@{} item node at {:.1}, {:.1}, {:.1}", site.company, site.city, site.position[0], site.position[1], site.position[2]);
+            // The company item's prefab and that prefab's nodes: where a road joins it is the yard's gate.
+            let index = wts_world::map::MapIndex::open(&vfs, "usa");
+            let (sx, sz) = ((site.position[0] / 4000.0).floor() as i32, (site.position[2] / 4000.0).floor() as i32);
+            let near: Vec<&wts_world::map::SectorName> = index.sectors.iter().filter(|s| (s.x - sx).abs() <= 1 && (s.z - sz).abs() <= 1).collect();
+            let loaded = wts_world::map::load(&vfs, &jobs, "usa", &near)?;
+            for item in &loaded.items {
+                let wts_formats::map::ItemData::Company(c) = &item.data else { continue };
+                let Some(cp) = loaded.node_pos(c.node_uid) else { continue };
+                if c.company.to_string() != site.company || (cp[0] - site.position[0]).hypot(cp[2] - site.position[2]) > 1.0 {
+                    continue;
+                }
+                let Some(pf) = loaded.items.iter().find(|i| i.header.uid == c.prefab_uid) else {
+                    println!("  prefab {:#x} not in the loaded sectors", c.prefab_uid);
+                    continue;
+                };
+                let wts_formats::map::ItemData::Prefab(p) = &pf.data else { continue };
+                println!("  prefab {:#x} model {} with {} nodes", c.prefab_uid, p.head.model, p.head.node_uids.len());
+                for (k, uid) in p.head.node_uids.iter().enumerate() {
+                    let Some(n) = loaded.node(*uid) else { continue };
+                    let at = wts_formats::map::kdop::node_position(n);
+                    let other = if n.forward_item_uid == c.prefab_uid { n.backward_item_uid } else { n.forward_item_uid };
+                    let hit = graph.nearest_with(at, 1.0, wts_nav::eflag::FROM_MAIN);
+                    println!(
+                        "    node {k} at {:.1}, {:.1}, {:.1}: joins item {other:#x}; nearest lane {}",
+                        at[0],
+                        at[1],
+                        at[2],
+                        hit.map_or("none".into(), |h| format!("at {:.1}, {:.1}, {:.1} m off, {}", h.position[0], h.position[2], h.distance, lane(h.edge)))
+                    );
+                }
+            }
+            if let Some((hit, i)) = offers::arrive(&graph, site) {
+                println!("  arrive: place {i:?}, lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", hit.position[0], hit.position[1], hit.position[2], hit.distance, lane(hit.edge));
+            }
+            for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| offers::is_unload(s)) {
+                println!("  place {i} kind {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.kind(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
+                for m in [-offers::APPROACH_M, 0.0, offers::APPROACH_M] {
+                    let p = [s.position[0] + s.axis()[0] * m, s.position[1], s.position[2] + s.axis()[1] * m];
+                    if let Some(h) = graph.nearest_with(p, 1.0, wts_nav::eflag::FROM_MAIN) {
+                        println!("    {m:+5.0} m on the axis: lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", h.position[0], h.position[1], h.position[2], h.distance, lane(h.edge));
+                    }
+                }
+                for e in 0..graph.edges.len() as u32 {
+                    if graph.edges[e as usize].curve_flags == 0 {
+                        continue;
+                    }
+                    let n = graph.edges[e as usize].point_count as usize;
+                    let near = (0..n).map(|k| graph.point(e, k)).map(|q| (q[0] - s.position[0]).hypot(q[2] - s.position[2])).fold(f64::INFINITY, f64::min);
+                    if near < 60.0 {
+                        let (a, b) = (graph.point(e, 0), graph.point(e, n - 1));
+                        println!("    curve within {near:4.1} m: {:.1}, {:.1} -> {:.1}, {:.1}; {}", a[0], a[2], b[0], b[2], lane(e));
+                    }
+                }
+            }
+        }
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
 /// `OTS_SIM_SEEDS="1,2,3"`: the Barstow offer list of each seed, one line an offer, for the matrix in
 /// `docs/slice-matrix.md`. Rows with the same yards, trailer and cargo drive the same way.
 #[test]
