@@ -302,6 +302,15 @@ grass at the board's foot in the first try). A prefab none of whose nodes is pai
 green pieces: there is no ground to take. Which node's ground the game takes is our guess.
 `BUILDER_VERSION` went from 17 to 20 so cached sectors are rebuilt.
 
+After the merge of `coord-batch5` (2026-12-06): that batch fixed the same green pieces for the
+prefab's own model (`standin::prefab_ground`, `ModelWant::hide`), so this branch's
+`ground_swap` and `sidewalk::stand_in_ground` were dropped and the batch's code kept. The batch
+does not cover the corner models, and `green390` showed the green strips again with it alone
+(score 17.3). `standin::corner_model_ground` adds that case on the batch's code: a corner
+model's stand-in pieces take the ground of its node, or of any painted node of the prefab
+(score 16.1, no green left in the picture). `BUILDER_VERSION` is 34. Pictures:
+`A:/dev/wts-parity/signs3/merged`.
+
 `green390`, stock against ours after the change:
 - Foot of the board (left of centre): pale sand in both. Before: flat bright green.
 - Right kerb, lower right: pink gravel with a dark seam where two ground materials meet. The
