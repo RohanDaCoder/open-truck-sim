@@ -141,6 +141,13 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     if let Some(p) = cube_at {
         r.set_vehicle_cube(Some([p[0], p[1] + 3.5, p[2]]))?;
     }
+    // Lit signal lamps at the stills' delay after the teleport (parity_signals.rs); `WTS_NO_SIGNALS` leaves them out.
+    if std::env::var_os("WTS_NO_SIGNALS").is_none() {
+        match crate::fly::play::parity_signals::add(world, &mut r, &c.map, glam::DVec3::from_array(cam.position), crate::fly::play::parity_signals::SIGNAL_TIME_S) {
+            Ok(n) => println!("  signals: {n} lit lamps"),
+            Err(e) => eprintln!("  signals not read: {e:#}"),
+        }
+    }
     // The preview truck, at the pose the game reported (parity_truck.rs); the pictures wait for its chunk.
     let truck_chunk = truck.map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt)).transpose()?;
     // The first frame warms the pipelines and drains pending skybox uploads.
