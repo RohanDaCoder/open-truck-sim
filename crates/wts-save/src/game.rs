@@ -1,0 +1,365 @@
+//! Typed view of a `game.sii` over the lossless [`bsii::Document`]. Units we use are read into
+//! structs; every other unit stays raw in the document, so writing back loses nothing.
+//!
+//! Field meanings (unit kind / field name) are read from game-written saves and checked
+//! against leonlarsson/truck-save-editor's schema notes:
+//! - money: `bank.money_account`
+//! - truck pose: `player.assigned_vehicles` -> `player_vehicles.stored_vehicle_placement`
+//! - trailer pose: `player_vehicles.stored_trailer_placements[0]`, `stored_trailer_attached`
+//! - job: `player.current_job` -> `player_job` (cargo, source/target company, planned km)
+//! - clock: `economy.game_time` (minutes since the start of the career)
+//! - garages: `garage` units, `status` (0 = not owned)
+//! - truck model: `vehicle.accessories` -> `vehicle_accessory.data_path` under `/def/vehicle/truck/`
+
+use std::collections::HashMap;
+
+use crate::bsii::{self, Block, Document, Id, Value};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("no `{0}` unit in the save")]
+    NoUnit(&'static str),
+    #[error("unit `{0}` has no field `{1}`")]
+    NoField(String, &'static str),
+    #[error("`{0}.{1}` has an unexpected type")]
+    Type(String, &'static str),
+    #[error("unit {0} referenced but not found")]
+    Dangling(Id),
+}
+
+/// A position and rotation (w, x, y, z) as the save stores them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub pos: [f64; 3],
+    pub rot: [f32; 4],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobInfo {
+    pub cargo: String,
+    pub source_company: String,
+    pub target_company: String,
+    pub planned_km: u32,
+    pub cargo_mass_kg: f32,
+    pub target: Placement,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Garage {
+    pub city: String,
+    pub status: u32,
+    pub vehicles: usize,
+    pub drivers: usize,
+}
+
+/// The parts of a save `ots` starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub money: i64,
+    pub xp: u32,
+    pub game_time_min: u32,
+    pub truck: Option<Placement>,
+    pub truck_def: Option<String>,
+    pub trailer: Option<Placement>,
+    pub trailer_attached: bool,
+    pub trailer_def: Option<String>,
+    pub job: Option<JobInfo>,
+    pub hq_city: String,
+    pub garages_owned: Vec<Garage>,
+}
+
+/// A game save: the lossless document plus an index from unit id to block.
+pub struct GameSave {
+    pub doc: Document,
+    by_id: HashMap<Id, usize>,
+    /// Structure name -> structure id.
+    struct_ids: HashMap<String, u32>,
+}
+
+impl GameSave {
+    pub fn new(doc: Document) -> Self {
+        let mut by_id = HashMap::new();
+        let mut struct_ids = HashMap::new();
+        for (i, b) in doc.blocks.iter().enumerate() {
+            match b {
+                Block::Unit(u) => {
+                    by_id.insert(u.id.clone(), i);
+                }
+                Block::Struct(s) => {
+                    struct_ids.insert(s.name.clone(), s.id);
+                }
+            }
+        }
+        GameSave { doc, by_id, struct_ids }
+    }
+
+    fn field_index(&self, struct_id: u32, name: &str) -> Option<usize> {
+        let s = self.doc.structs().find(|s| s.id == struct_id)?;
+        s.fields.iter().position(|f| f.name == name)
+    }
+
+    fn kind_name(&self, struct_id: u32) -> String {
+        self.doc.structs().find(|s| s.id == struct_id).map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    /// Block index of the first unit of this kind.
+    pub fn first(&self, kind: &'static str) -> Result<usize, Error> {
+        let sid = *self.struct_ids.get(kind).ok_or(Error::NoUnit(kind))?;
+        self.doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(u) if u.struct_id == sid))
+            .ok_or(Error::NoUnit(kind))
+    }
+
+    /// Block indices of every unit of this kind.
+    pub fn all(&self, kind: &str) -> Vec<usize> {
+        let Some(&sid) = self.struct_ids.get(kind) else { return vec![] };
+        (0..self.doc.blocks.len())
+            .filter(|&i| matches!(&self.doc.blocks[i], Block::Unit(u) if u.struct_id == sid))
+            .collect()
+    }
+
+    pub fn block_of(&self, id: &Id) -> Result<usize, Error> {
+        self.by_id.get(id).copied().ok_or_else(|| Error::Dangling(id.clone()))
+    }
+
+    pub fn get(&self, block: usize, field: &'static str) -> Result<&Value, Error> {
+        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!("unit index") };
+        let i = self
+            .field_index(u.struct_id, field)
+            .ok_or_else(|| Error::NoField(self.kind_name(u.struct_id), field))?;
+        Ok(&u.values[i])
+    }
+
+    pub fn set(&mut self, block: usize, field: &'static str, v: Value) -> Result<(), Error> {
+        let sid = match &self.doc.blocks[block] {
+            Block::Unit(u) => u.struct_id,
+            _ => unreachable!("unit index"),
+        };
+        let i = self.field_index(sid, field).ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
+        let Block::Unit(u) = &mut self.doc.blocks[block] else { unreachable!() };
+        if std::mem::discriminant(&u.values[i]) != std::mem::discriminant(&v) {
+            return Err(Error::Type(self.kind_name(sid), field));
+        }
+        u.values[i] = v;
+        Ok(())
+    }
+
+    fn id(&self, block: usize, field: &'static str) -> Result<Option<Id>, Error> {
+        match self.get(block, field)? {
+            Value::Id(id) if id.is_null() => Ok(None),
+            Value::Id(id) => Ok(Some(id.clone())),
+            _ => Err(Error::Type(String::new(), field)),
+        }
+    }
+
+    fn ids(&self, block: usize, field: &'static str) -> Result<Vec<Id>, Error> {
+        match self.get(block, field)? {
+            Value::IdArr(a) => Ok(a.clone()),
+            _ => Err(Error::Type(String::new(), field)),
+        }
+    }
+
+    fn int(&self, block: usize, field: &'static str) -> Result<i64, Error> {
+        Ok(match self.get(block, field)? {
+            Value::I32(x) => *x as i64,
+            Value::U32(x) => *x as i64,
+            Value::I64(x) => *x,
+            Value::U64(x) => *x as i64,
+            Value::U16(x) => *x as i64,
+            _ => return Err(Error::Type(String::new(), field)),
+        })
+    }
+
+    fn text(&self, block: usize, field: &'static str) -> Result<String, Error> {
+        Ok(match self.get(block, field)? {
+            Value::Str(s) => s.clone(),
+            Value::Token(t) => bsii::token_to_string(*t),
+            Value::Id(id) => id.to_string(),
+            _ => return Err(Error::Type(String::new(), field)),
+        })
+    }
+
+    fn place(&self, block: usize, field: &'static str) -> Result<Placement, Error> {
+        match self.get(block, field)? {
+            Value::Place(p) => {
+                let (pos, rot) = bsii::placement(p);
+                Ok(Placement { pos, rot })
+            }
+            _ => Err(Error::Type(String::new(), field)),
+        }
+    }
+
+    /// The `player_vehicles` unit the player drives now.
+    fn assigned(&self) -> Result<Option<usize>, Error> {
+        let player = self.first("player")?;
+        match self.id(player, "assigned_vehicles")? {
+            Some(id) => Ok(Some(self.block_of(&id)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn bank(&self) -> Result<usize, Error> {
+        self.first("bank")
+    }
+
+    pub fn summary(&self) -> Result<Summary, Error> {
+        let econ = self.first("economy")?;
+        let player = self.first("player")?;
+        let bank = self.bank()?;
+        let pv = self.assigned()?;
+        let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) = (None, None, false, None, None);
+        if let Some(pv) = pv {
+            truck = Some(self.place(pv, "stored_vehicle_placement")?);
+            if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")? {
+                trailer = a.first().map(|p| {
+                    let (pos, rot) = bsii::placement(p);
+                    Placement { pos, rot }
+                });
+            }
+            attached = matches!(self.get(pv, "stored_trailer_attached")?, Value::Bool(b) if *b != 0);
+            if let Some(v) = self.id(pv, "vehicle")? {
+                truck_def = self.truck_def(self.block_of(&v)?)?;
+            }
+            if let Some(t) = self.id(pv, "trailer")? {
+                trailer_def = Some(self.text(self.block_of(&t)?, "trailer_definition")?);
+            }
+        }
+        let job = match self.id(player, "current_job")? {
+            Some(j) => {
+                let j = self.block_of(&j)?;
+                let mass = match self.id(j, "company_trailer")? {
+                    Some(t) => match self.get(self.block_of(&t)?, "cargo_mass")? {
+                        Value::F32(b) => f32::from_bits(*b),
+                        _ => 0.0,
+                    },
+                    None => 0.0,
+                };
+                Some(JobInfo {
+                    cargo: self.text(j, "cargo")?,
+                    source_company: self.text(j, "source_company")?,
+                    target_company: self.text(j, "target_company")?,
+                    planned_km: self.int(j, "planned_distance_km")? as u32,
+                    cargo_mass_kg: mass,
+                    target: self.place(j, "target_placement")?,
+                })
+            }
+            None => None,
+        };
+        let mut garages_owned = Vec::new();
+        for g in self.all("garage") {
+            let status = self.int(g, "status")? as u32;
+            if status != 0 {
+                let Block::Unit(u) = &self.doc.blocks[g] else { unreachable!() };
+                let city = u.id.to_string().trim_start_matches("garage.").to_string();
+                let n = |f| self.ids(g, f).map(|v| v.iter().filter(|x| !x.is_null()).count());
+                garages_owned.push(Garage { city, status, vehicles: n("vehicles")?, drivers: n("drivers")? });
+            }
+        }
+        Ok(Summary {
+            money: self.int(bank, "money_account")?,
+            xp: self.int(econ, "experience_points")? as u32,
+            game_time_min: self.int(econ, "game_time")? as u32,
+            truck,
+            truck_def,
+            trailer,
+            trailer_attached: attached,
+            trailer_def,
+            job,
+            hq_city: self.text(player, "hq_city")?,
+            garages_owned,
+        })
+    }
+
+    /// `/def/vehicle/truck/<brand.model>/data.sii` from the vehicle's accessories.
+    fn truck_def(&self, vehicle: usize) -> Result<Option<String>, Error> {
+        for a in self.ids(vehicle, "accessories")? {
+            let Ok(b) = self.block_of(&a) else { continue };
+            if let Ok(p) = self.text(b, "data_path") {
+                if p.starts_with("/def/vehicle/truck/") && p.ends_with("/data.sii") {
+                    return Ok(Some(p));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_money(&mut self, money: i64) -> Result<(), Error> {
+        let bank = self.bank()?;
+        let v = match self.get(bank, "money_account")? {
+            Value::I64(_) => Value::I64(money),
+            Value::I32(_) => Value::I32(money as i32),
+            Value::U32(_) => Value::U32(money as u32),
+            _ => return Err(Error::Type("bank".into(), "money_account")),
+        };
+        self.set(bank, "money_account", v)
+    }
+
+    /// Moves the assigned truck; a stored trailer moves by the same offset and turn.
+    pub fn move_truck(&mut self, to: Placement) -> Result<(), Error> {
+        let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
+        let from = self.place(pv, "stored_vehicle_placement")?;
+        self.set(pv, "stored_vehicle_placement", Value::Place(bsii::encode_placement(to.pos, to.rot)))?;
+        if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")?.clone() {
+            let turn = qmul(to.rot, qconj(from.rot));
+            let moved = a
+                .iter()
+                .map(|p| {
+                    let (pos, rot) = bsii::placement(p);
+                    let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
+                    let r = qrot(turn, rel);
+                    let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
+                    bsii::encode_placement(np, qmul(turn, rot))
+                })
+                .collect();
+            self.set(pv, "stored_trailer_placements", Value::PlaceArr(moved))?;
+        }
+        Ok(())
+    }
+
+    /// Sets the stored pose of the first trailer (for an uncoupled trailer that stayed put
+    /// while the truck moved, or a trailer whose pose the simulation knows exactly).
+    pub fn set_trailer(&mut self, to: Placement, attached: bool) -> Result<(), Error> {
+        let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
+        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
+            if let Some(first) = a.first_mut() {
+                *first = bsii::encode_placement(to.pos, to.rot);
+                self.set(pv, "stored_trailer_placements", Value::PlaceArr(a))?;
+                self.set(pv, "stored_trailer_attached", Value::Bool(attached as u8))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets `economy.game_time` (minutes since the career start).
+    pub fn set_game_time(&mut self, minutes: u32) -> Result<(), Error> {
+        let econ = self.first("economy")?;
+        self.set(econ, "game_time", Value::U32(minutes))
+    }
+}
+
+fn qconj(q: [f32; 4]) -> [f32; 4] {
+    [q[0], -q[1], -q[2], -q[3]]
+}
+
+fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn qrot(q: [f32; 4], v: [f64; 3]) -> [f64; 3] {
+    let p = [0.0, v[0] as f32, v[1] as f32, v[2] as f32];
+    let r = qmul(qmul(q, p), qconj(q));
+    [r[1] as f64, r[2] as f64, r[3] as f64]
+}
+
+/// Yaw (radians, about +Y) as a (w, x, y, z) quaternion.
+pub fn yaw_quat(yaw: f32) -> [f32; 4] {
+    let (s, c) = (yaw * 0.5).sin_cos();
+    [c, 0.0, s, 0.0]
+}
