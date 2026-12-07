@@ -1320,6 +1320,24 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
+    // Width of each road edge model (def `width`, else the model's reach along x), for the terrain start.
+    let edge_widths: HashMap<u64, f32> = {
+        let mut toks = HashSet::new();
+        for (r, ..) in &roads {
+            toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
+        }
+        toks.into_iter()
+            .filter_map(|t| {
+                let u = ground.edges.get(&t.to_string())?;
+                let w = u.get("width").and_then(|w| w.trim().parse::<f32>().ok()).or_else(|| {
+                    let m = Model::load(vfs, u.get("model")?).ok()?;
+                    let hi = m.pieces.iter().flat_map(|p| &p.positions).map(|v| v[0]).fold(0.0f32, f32::max);
+                    Some(hi)
+                })?;
+                Some((t.0, w))
+            })
+            .collect()
+    };
     let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
@@ -1400,7 +1418,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
             }
             if let Some(d) = data {
-                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, if solid[0] > 0.5 { solid[0] } else { half[0] }, r.right_profile, r.right_profile_coef), (Side::Left, &d.left, if solid[1] > 0.5 { solid[1] } else { half[1] }, r.left_profile, r.left_profile_coef)] {
+                // Spec terrain-edges 1: the grid starts at the template's outer edge plus the width of that side's road edge model.
+                let has = [right.is_some(), left.is_some()];
+                let edge_tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
+                let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).copied().unwrap_or(0.0));
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, (if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, (if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
