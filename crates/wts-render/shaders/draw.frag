@@ -408,19 +408,17 @@ void main() {
         float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
         vec3 refl = tonemap(shine);
         float own = tint_a;
-        if ((M.k.y & ENV_VEHICLE) != 0u) {
-            // Vehicle glass: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
+        {
+            // Vehicle and world glass alike: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
             // 60% through and adds nothing of its own); `tint_opacity` is how much of the pane is
             // the lit tint colour instead. BT's preview rule above paints the pane with its lit
             // tint, which turned pale-tinted windshields white. The game's own blend is not
             // public; this one is ours.
             own = clamp(tint.a * va2, 0.0, 1.0);
             // The pane's vertex colour darkens it as the tint does (BT: Cd = diffuse * tint * vc2).
-            // VEHICLE_GLASS is fitted, not read: in the stock picture from the W900's cab at Barstow the road
-            // through the windshield is 0.63 as bright (linear) as the same road in the mirror widget, and
-            // the file's tint (0.933) with the pane's vertex colour (0.76 to 1) does not reach that.
-            const float VEHICLE_GLASS = 0.675;
-            tint_a = 1.0 - dot(tint.rgb * min(vc2, vec3(1.0)), vec3(0.2126, 0.7152, 0.0722)) * VEHICLE_GLASS * (1.0 - own);
+            // Eight stock cab and chase pairs on the Barstow job routes (docs/parity-set.md, "Cab view")
+            // put the windshield at about 0.75 of the road's light; the file values give 0.7 to 0.93.
+            tint_a = 1.0 - dot(tint.rgb * min(vc2, vec3(1.0)), vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
         }
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
         col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));

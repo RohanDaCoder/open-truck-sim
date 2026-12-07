@@ -354,6 +354,9 @@ pub(crate) struct RoadIndex {
     cells: HashMap<(i32, i32), Vec<[f64; 4]>>,
     /// Same samples with the number of the road they belong to, for [`RoadIndex::uncover`].
     owners: HashMap<(i32, i32), Vec<([f64; 4], usize)>>,
+    /// Centre-line samples with the road's direction and its reach to the right and left: x, z,
+    /// height, direction x and z, reach right, reach left.
+    sides: HashMap<(i32, i32), Vec<[f64; 7]>>,
 }
 
 impl RoadIndex {
@@ -449,18 +452,91 @@ impl RoadIndex {
     /// terrain item's far columns comes out a few decimetres above it (the
     /// rest area on CA-190 at -95630, 3833), and what makes the stock ground
     /// lower there is not known. Ground more than 1.5 m above the road stays.
+    ///
+    /// Only the corners of triangles that reach over a carriageway are pressed (2026-12-06). Before,
+    /// every vertex within 24 m of a road went down to the lowest road height in reach, which put
+    /// a verge 0.4 m below the road's own strip and the junction's corner ground on a sloping road
+    /// (Barstow, -95830, 12531) and showed the sky through the step.
     pub(crate) fn press(&self, mesh: &mut Built) {
         if self.cells.is_empty() {
             return;
         }
         let anchor = mesh.anchor;
+        let key = |p: &[f32; 3]| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+        // Positions of corners of triangles that cross a road, by their exact stored value, so
+        // every copy of a shared corner moves and the mesh stays closed.
+        let mut pressed: HashSet<[u32; 3]> = HashSet::new();
+        for b in mesh.batches.values() {
+            let at = |i: u32| anchor + DVec3::from(b.pos[i as usize].map(f64::from));
+            for t in b.idx.chunks_exact(3) {
+                let (p, q, r) = (at(t[0]), at(t[1]), at(t[2]));
+                let longest = p.distance(q).max(q.distance(r)).max(r.distance(p));
+                if ![p, q, r].into_iter().any(|w| self.near(w, longest)) {
+                    continue;
+                }
+                // Points about every 3 m across the triangle.
+                let n = ((longest / 3.0).ceil() as usize).clamp(2, 24);
+                let over = (0..=n).any(|i| {
+                    (0..=n - i).any(|j| {
+                        let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                        self.over(p * (1.0 - u - v) + q * u + r * v)
+                    })
+                });
+                if over {
+                    pressed.extend(t.iter().map(|i| key(&b.pos[*i as usize])));
+                }
+            }
+        }
+        if pressed.is_empty() {
+            return;
+        }
         for b in mesh.batches.values_mut() {
             for p in &mut b.pos {
+                if !pressed.contains(&key(p)) {
+                    continue;
+                }
                 let w = anchor + DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
                 if let Some(y) = self.limit(w) {
                     p[1] = (y - anchor.y) as f32;
                 }
             }
+        }
+    }
+
+    /// Whether a road sample lies within `r` metres of `w` past the road's edge.
+    fn near(&self, w: DVec3, r: f64) -> bool {
+        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let span = ((r + 16.0) / Self::CELL).ceil() as i32;
+        (-span..=span).any(|dx| (-span..=span).any(|dz| self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + r).powi(2)))))
+    }
+
+    /// Whether `w` lies over a carriageway, above its surface and up to [`BAND`](Self::BAND) above it.
+    fn over(&self, w: DVec3) -> bool {
+        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dz| {
+                self.sides.get(&(cx + dx, cz + dz)).is_some_and(|v| {
+                    v.iter().any(|s| {
+                        let top = s[2] - GROUND_DROP;
+                        let (ox, oz) = (w.x - s[0], w.z - s[1]);
+                        // Along the road within half a sample step; across it within the reach of that side.
+                        let (along, across) = (ox * s[3] + oz * s[4], oz * s[3] - ox * s[4]);
+                        along.abs() < 2.5 && across < s[5] && -across < s[6] && w.y > top && w.y < top + Self::BAND
+                    })
+                })
+            })
+        })
+    }
+
+    /// Adds a road's centre line with how far its surface reaches to the right and to the left
+    /// (an asymmetric template reaches 10 m one way and 6 m the other), for [`RoadIndex::press`].
+    pub(crate) fn add_sides(&mut self, a: &Node, b: &Node, length: f64, reach: [f64; 2]) {
+        let n = (length / 4.0).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let (p, d) = hermite(a, b, i as f64 / n as f64);
+            let f = DVec3::new(d.x, 0.0, d.z).normalize_or_zero();
+            let cell = ((p.x / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32);
+            self.sides.entry(cell).or_default().push([p.x, p.z, p.y, f.x, f.z, reach[0], reach[1]]);
         }
     }
 }
@@ -546,11 +622,11 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
+pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part)).collect();
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
     // One copy is as long as the pieces shown (the model box can be longer).
     let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
     for p in shown.iter().flat_map(|p| &p.positions) {
@@ -595,11 +671,11 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
 /// [`bend_template`] as a recipe: the same copies of the same pieces, kept as
 /// segments in `out.bent` instead of as vertices.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: StandIn<'_>, memo: &PieceMemo, out: &mut Built) {
+pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, memo: &PieceMemo, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part)).collect();
+    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
     let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
     for p in shown.iter().flat_map(|i| &template.pieces[*i].positions) {
         z_lo = z_lo.min(p[2]);
@@ -716,7 +792,7 @@ pub(crate) struct Section<'a> {
 /// the computed position. Material per cell is the majority of the cell's
 /// corner values in `quads` (see `terrain::cell_materials`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], out: &mut Built) {
+pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], own_edge: bool, out: &mut Built) {
     if size <= 0.1 || mats.is_empty() {
         return;
     }
@@ -754,7 +830,10 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                     }
                 }
             }
-            if c > 0 {
+            // The inner row stays up only where it is the edge of the strip's own road. A terrain
+            // item's inner row lies on other ground (a road strip's lowered outer row at Barstow,
+            // -95835, 12537), and left up it showed the sky through a 3 cm step.
+            if c > 0 || !own_edge {
                 w.y -= GROUND_DROP;
             }
             pts.push(w);
@@ -1159,7 +1238,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         missing.extend(it.missing);
         stats.drawn = it.counts;
         // Parked vehicles and models at hookups (see content.rs).
-        wants.extend(crate::content::collect(vfs, map, region, &wants, sizes).wants);
+        wants.extend(crate::content::collect(vfs, defs, map, region, &wants, sizes).wants);
         it.builds
     };
     clock.mark(&mut stage_ms, "items");
@@ -1204,7 +1283,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
-    let road_builds: Vec<Option<((Built, Built, f32), Built)>> = {
+    let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
@@ -1218,6 +1297,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
+            // Parts the road look adds to its template on top of the variant's own (`add_parts_right[]`,
+            // `add_parts_left[]` in `def/world/road_look*.sii`): the rumble strips `rmbl` of `us_tmpl12`,
+            // reflectors. Collision parts are never drawn.
+            let add = ["add_parts_right", "add_parts_left"].map(|k| look.all(k).map(|p| wts_formats::token(p.trim())).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect::<Vec<u64>>());
             let mut half = [0.0f32; 2];
             // Inner edges of the two carriageways, for the ground between them (standin.rs).
             let mut inner = [f32::MAX; 2];
@@ -1226,15 +1309,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let is = |m: &str| is_stand_in(vfs, m);
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
             if let Some(t) = right {
-                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), memo, &mut out);
+                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), &mut side_terrain);
+                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), memo, &mut out);
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
             }
             if let Some(t) = left {
-                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), memo, &mut out);
+                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), &mut side_terrain);
+                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), memo, &mut out);
                 inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
@@ -1276,19 +1359,21 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let from = before.map(|(_, c)| (before_profile.as_ref(), c));
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                     let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, &mut side_terrain);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, true, &mut side_terrain);
                 }
             }
-            Some(((out, side_terrain, half[0].max(half[1])), rails))
+            Some(((out, side_terrain, half), rails))
         })
     };
-    let (road_builds, rail_builds): (Vec<Option<(Built, Built, f32)>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
+    let (road_builds, rail_builds): (Vec<Option<(Built, Built, [f32; 2])>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
     for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
-        if let Some((.., half)) = built {
-            let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
+        if let Some((.., sides)) = built {
+            let half = sides[0].max(sides[1]);
+            let half = if half > 0.5 { f64::from(half) } else { 6.0 };
             road_index.add(a, b, dpos(a).distance(dpos(b)), half, road);
+            road_index.add_sides(a, b, dpos(a).distance(dpos(b)), sides.map(|s| if half > 6.0 || s > 0.5 { f64::from(s).max(0.0) } else { 6.0 }));
         }
     }
     // A neighbor's road presses and uncovers this sector's ground too, with the same width
@@ -1331,7 +1416,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let mats = terrain::keyed(&mats, &q.colors);
                 let before = (ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef)).then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
                 let from = before.as_ref().map(|p| (p.as_ref(), ts.previous_profile_coef));
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, &mut out);
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, false, &mut out);
             }
             out
         });

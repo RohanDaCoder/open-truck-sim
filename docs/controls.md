@@ -24,20 +24,20 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Parking brake | Space | install file | Space | P | Match |
 | Engine start, stop | E | install file | none | none | Missing: the engine always runs. |
 | Lights (off, parking, low beam) | L | install file | L (off, on) | L | Key matches; one step, not two. |
-| High beam | K | install file | none | none | Missing |
+| High beam | K | install file | K | K | Matches the key. State and the dash lamp only (lit with the light switch on); the beams on the road and the lens do not change: the renderer has no high-beam lamp. |
 | Light horn | J | install file | none (J opens the job list) | none | Missing; J is taken by the job list, which stock opens from its menus. |
 | Beacon | O | install file | none | none | Missing |
 | Wipers | P | install file | P | V | Match |
-| Left, right indicator | [ , ] | install file | none | none | Missing: no indicator lamps or stalk state. |
-| Hazard lights | F | install file | none | none | Missing |
-| Horn, air horn | H, N | install file | none | none | Missing: no horn sound event wired. |
+| Left, right indicator | [ , ] | install file | [ , ] | [ , ] | Matches the keys. Dash arrows flash, the cab tick plays, and the signal cancels when the wheel goes past 30% toward its side and comes back under 8% (both shares and the flash rate are not measured against stock). The lenses on the truck do not flash: the renderer has no turn-signal lamp. |
+| Hazard lights | F | install file | F | F | Matches the key. Both arrows and the hazard lamp flash, the tick plays. Lenses as above. |
+| Horn, air horn | H, N | install file | H, N | H, N | Both keys sound the one horn sample while held. No separate air horn. |
 | Couple or drop the trailer | T | install file | T | H | Match |
-| Cruise control | C | install file | none | C was the camera | Missing |
+| Cruise control | C | install file | C | C | Matches the key. Holds the speed the truck has at the press, from 30 km/h up; C again or the brake lets go. It only adds throttle, so the truck runs over the set speed downhill. A line above the speed dial shows the set speed in both units; the route advisor's own cruise items (2311, 2312) stay hidden. Stock has no default keys for faster, slower and resume; none here. The 30 km/h floor and the pull back to the set speed are not measured against stock. |
 | Engine brake, retarder up and down | B, ; and ' | install file | none | none | Missing |
 | Differential lock, lift axle | V, U | install file | none | none | Missing |
 | Camera 1, cab | 1 | install file | 1 | C switched | Match |
 | Camera 2, behind the truck | 2 | manual | 2 | C switched | Match |
-| Cameras 3 to 8 (top, roof, window, bumper, wheel, drive-by) | 3 to 8 | manual (3 is in the install file) | none | none | Missing: only two cameras exist. |
+| Cameras 3 to 8 (top, roof, window, bumper, wheel, drive-by) | 3 to 8 | manual (3 is in the install file) | 3 to 8 | none | Matches the keys. Heights, offsets, default look and fields of view come from the camera units in `/def/camera/units` (`cameras.rs`). Estimated, not measured against stock: which way is up in camera 3, the roof spot of camera 4, the roadside spot of camera 8, and what camera 6 measures its offset from. None of them rolls, shakes, turns with the mouse or zooms. 9 still switches only between cameras 1 and 2. |
 | Next camera | 9 | install file | 9 (the other of the two) | C | Match for what exists |
 | Look around in the cab | mouse | manual | mouse, raw motion | none | New. Sensitivity (0.08 degrees per count) and limits (150 degrees each side, 35 up, 50 down) are ours, not measured. |
 | Zoom the cab view | middle mouse button | install file | none | none | Missing |
@@ -86,16 +86,16 @@ with a simulated device.
 | LB held + right stick up, down | Shift up, down | Same |
 | D-pad up: short, long | Next camera, cab camera | Same |
 | D-pad down: short, long | Wipers, parking brake | Same |
-| D-pad left, right: short | Indicators | Missing |
+| D-pad left, right: short | Indicators | Same |
 | D-pad left: long | Couple or drop the trailer | Same |
 | D-pad right: long | Engine | Missing |
 | A | Activate | Takes the pause menu row; nothing else yet (job menu) |
-| B: short, long | Reset the camera, cruise control | Missing |
-| X: short, long | Lights, high beam | Lights; high beam missing |
+| B: short, long | Reset the camera, cruise control | Long press: cruise control. No camera reset. |
+| X: short, long | Lights, high beam | Same |
 | Y: short | Route advisor zoom | Same |
-| Left stick press | Horn | Missing |
+| Left stick press | Horn | Same |
 | Right stick press | Zoom the cab view | Missing |
-| Back: short, long | Map, hazard lights | Map; hazards missing |
+| Back: short, long | Map, hazard lights | Same |
 | Start: short, long | Menu, route advisor | Short opens and closes the pause menu; d-pad up/down move, A takes the row. No long press. |
 
 A long press is 0.4 s or more. Stock's own limit is not public and was not measured.
@@ -108,6 +108,9 @@ A long press is 0.4 s or more. Stock's own limit is not public and was not measu
 OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape,48:ArrowDown,49:ArrowDown,50:Enter" ots play --spot barstow --trailer --hidden --mute
 ```
 Pause menu run of 2026-12-06 (14 presses, no trailer): Esc stopped the run clock at 6.004 s and Resume restarted itat 6.004 s six seconds later; the Job list row opened the job list; the Quit row ended the run. The picture key workswhile paused. The scripted keys keep their own time through a pause.
+Lights run of 2026-12-06 (20 presses): left signal on and off with [; right signal on with ], cancelled 0.2 s aftera 1.5 s right turn came back to the middle; hazards on and off with F (both arrows and the hazard lamp lit in thepicture); high beam lamp lit with K once L had the lights on; horn on for the 1.5 s H was held. The run was muted:the tick and the horn were not listened to. The left arrow alone is not in a picture (its two pictures fell in thedark half of the flash).
+Cruise run of 2026-12-06: C at a standstill was refused; C at 21.9 mph held it, and 5 s later with the pedal up thetruck did 22.5 mph (it peaked at 24.1 mph just after the press); C let go; C again took 22.4 mph and the brake let go.
+Camera run of 2026-12-06 at Barstow with a trailer (pictures of each): 3 shows truck and trailer from above, noseup; 4 the road over the hood; 5 looks back along the driver's side, with the air cleaner filling the left third ofthe picture; 6 was black on the W900 (the file's offset from the truck's origin is inside the hood) until it waskept 1.6 m ahead of the front axle, and now shows the road with no truck in it; 7 shows the front left wheel andthe road from behind the wheel; 8 stands 60 m ahead by the road and shows the truck small, with no zoom.
 
 Each item is `seconds:Key[:seconds held]`. Run of 2026-12-06 at Barstow with a trailer, 37 presses: lights on;
 wipers to mode 1; cab camera on with 1, off with 2, on and off with 9; parking brake on and off with Space;
@@ -123,7 +126,7 @@ Defects seen in that run:
 ## Not done
 
 - Stock keyboard steering ramp (needs the measurement above).
-- Cameras 3 to 8, indicators, hazards, horn, high beam, engine key, cruise control: the features
+- Engine key: the features
   do not exist yet; the keys are free for them.
 - Mouse look also turns the head while the world map is open.
 - A real gamepad.

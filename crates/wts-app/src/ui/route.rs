@@ -12,8 +12,9 @@ use wts_freight::route::Line;
 use wts_render::overlay::{LineView, Overlay, TextBuf};
 
 /// The route's color. The game's files have no entry for it (`/def/map_data.sii`
-/// colors roads only); stock draws its route line red.
-pub const COLOR: [u8; 4] = [226, 48, 40, 255];
+/// colors roads only); measured on a stock 1920x1080 frame with a navigation route
+/// (Barstow, mini-map band at 1734,968): 255 188 32.
+pub const COLOR: [u8; 4] = [255, 188, 32, 255];
 /// Line pieces drawn at most in one map.
 const MAX_PIECES: usize = 2400;
 
@@ -58,7 +59,7 @@ pub fn progress(segment: usize, hours: f64, distance: f64, unit: &str, name: &st
         s.segment = segment;
         s.row.clear();
         let minutes = (hours * 60.0).round().max(0.0) as u64;
-        let _ = write!(s.row, "{}h {:02}min   {distance:.1} {unit}   {name}", minutes / 60, minutes % 60);
+        let _ = write!(s.row, " {}h {:02}min   {distance:.1} {unit}   {name}", minutes / 60, minutes % 60);
     }
 }
 
@@ -153,7 +154,8 @@ fn pieces(pts: &[[f32; 2]], first: usize, to_px: &dyn Fn(f32, f32) -> [f32; 2], 
 
 /// Draws the route from the truck on, over a map drawn with `view`, `half`
 /// pixels to each side of its middle, and the destination's mark.
-pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
+/// `half` is the band's half width in pixels, `mark` the destination mark's.
+pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
     let Ok(g) = SHOWN.try_lock() else { return };
     let Some(s) = g.as_ref() else { return };
     let pts = &s.line.pts;
@@ -177,7 +179,7 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32) {
     }
     // The destination: a white square with a dark rim, when it is inside the map.
     let t = to_px(s.target[0] as f32, s.target[1] as f32);
-    let d = half * 1.6;
+    let d = mark * 1.6;
     if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
         o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
         o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);

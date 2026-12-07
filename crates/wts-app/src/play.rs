@@ -148,7 +148,7 @@ Keyboard                         Gamepad
   C             camera             A / cross       parking brake
   P             parking brake
   R             reset: back on the nearest lane
-  H             couple / uncouple the trailer (--trailer; stopped, fifth wheel over the kingpin)
+  T             couple / uncouple the trailer (--trailer; stopped, fifth wheel over the kingpin)
   F2            go to the next city of the list
   F12           save a picture to the shots folder
   T / G         clock forward / back 30 minutes     Y  clock runs / stops
@@ -165,12 +165,13 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --preview-paint   paints the truck as the game's preview truck (the one in the stock comparison pictures), not the dealer's.
+--preview-truck   starts in the truck of the game's preview mode (def/initial_save/preview), with its parts and paint.
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
 --job N    takes offer N of `ots jobs --city NAME [--seed S]` (default city barstow): starts at the source
            company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
-           the destination's unloading place and uncoupled (H). With --script it drives itself. docs/jobs.md
+           the destination's unloading place and uncoupled (T). With --script it drives itself. docs/jobs.md
 ";
 
 // ---- the truck's shape ----------------------------------------------------
@@ -421,6 +422,9 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             if i > 0 {
                 (c.gear_up, c.gear_down) = (false, false);
             }
+            if let Some(h) = hitch.as_mut() {
+                h.hold(&mut c); // trailer hook: the truck stands after an uncouple
+            }
             let t = Instant::now();
             let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
@@ -545,6 +549,8 @@ impl App {
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
             Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
+            Act::Signal(k) => crate::truck_lights::key(k),
+            Act::Cruise => crate::cruise::key(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -552,6 +558,7 @@ impl App {
     /// A scripted key (OTS_KEYS): the same path as a key of the keyboard.
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
+        crate::controls::held(code, down);
         if down && !job_menu::key(code) {
             crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
@@ -578,6 +585,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => self.resized = true,
             WindowEvent::KeyboardInput { event, .. } => {
                 self.mapper.key_event(&event);
+                if let PhysicalKey::Code(k) = event.physical_key {
+                    crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
+                }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
                         // job menu hook 3 of 9: J, and the list's own keys while it is up
@@ -920,6 +930,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // For tests: what F2 does, every so many seconds of a scripted run.
     let teleport_every: Option<f64> = take(&mut args, "--teleport-every").map(|s| s.parse()).transpose().context("--teleport-every")?;
     truck_paint::PREVIEW.store(flag(&mut args, "--preview-paint"), std::sync::atomic::Ordering::Relaxed); // preview paint hook (truck_paint.rs)
+    truck_paint::PREVIEW_TRUCK.store(flag(&mut args, "--preview-truck"), std::sync::atomic::Ordering::Relaxed);
     if route_follow && !script {
         bail!("--route-follow goes with --script");
     }
@@ -1075,6 +1086,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("sector index, stores");
 
     // ---- the truck's data and the lanes
+    // preview truck hook (truck_paint.rs): --preview-truck starts in the game's preview-mode truck
+    let truck_name = match truck_paint::preview_truck(&vfs) {
+        Some((name, list)) => {
+            teaser.preset = Some(list);
+            name
+        }
+        None => truck_name,
+    };
     let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
     let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
     let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };
@@ -1217,7 +1236,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // Every stock truck engine is a six; the cylinder count is not in the game's data.
     let mut sound = {
         let vfs = vfs.clone();
-        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
+        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
     let peak_torque = spec.engine.torque_nm.max(1.0);
 
@@ -1509,6 +1528,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     crate::spikes::start();
     crate::controls::script_start(); // controls hook: OTS_KEYS check run
+    crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
         let frame_start = Instant::now();
@@ -1539,6 +1559,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.mapper.sample(dt as f32)
         };
         crate::controls::pad_gears(&mut controls);
+        controls.throttle = crate::cruise::frame(dt as f32, last.speed, controls.throttle, controls.brake); // cruise hook (cruise.rs)
         if std::mem::take(&mut app.parking_toggle) {
             controls.parking_brake = !controls.parking_brake;
             app.mapper.set_parking_brake(controls.parking_brake);
@@ -1675,6 +1696,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         top_speed = top_speed.max(cur.speed);
 
         crate::spikes::section("play: sound state");
+        let signal_lights = crate::truck_lights::frame(dt as f32, controls.steer, app.lights); // lights hook (truck_lights.rs): signals, hazards, high beam, horn
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
@@ -1687,6 +1709,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 brake: cur.brake,
                 parking_brake: cur.flags & 2 != 0,
                 in_cab: view_mode == View::Interior,
+                turn_signal: signal_lights.signal,
+                horn: signal_lights.horn,
                 trailer_coupled: coupled,
                 ..Default::default()
             },
@@ -1786,6 +1810,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
         };
+        let cam = crate::cameras::pose(pos, rot, eye, 8.0 + trailer_view as f32, wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.

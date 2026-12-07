@@ -56,10 +56,26 @@ texture named by those files are absent from the archives. The durable fix is to
 
 ## Needs another owner
 
-- `crates/wts-world/src/items.rs:187` (`bend_curve`) and `CurveDef::parts`: the Los Angeles prop curves
-  are laid (the CURVE debug line prints both) and nothing shows. Likely the part or variation pick
-  for `mix2` or the bend of a plane model; not traced further.
-- `crates/wts-cook/src/all.rs:217`: add the roots above.
+- Los Angeles curb props (bins, mailboxes, hydrant): two `Curve` items of `curve.0602i`
+  (`/model/props/planes/suburb_props_plane_curve.pmd`, variation `mix2`, fixed step 28 m, 299 m and 325 m)
+  pass the `los_angeles` spot and draw nothing. Traced 2026-12-06, two causes, both outside my files:
+  1. Every part of that model is a card collapsed to a line: `center32` has the box
+     x -0.09..-0.09, z 79.77..79.77, y 0.01..1.18. The material effect is
+     `eut2.billboard.tsnmapcalc.shadow.asafew` and the second texture set holds the half width in x
+     (-0.38..+0.38) with 32768 in y. Nothing in the repo handles `eut2.billboard`, so the triangles have
+     no area. Fix in the renderer: for that effect move each vertex by `uv1.x` along the camera's
+     horizontal right vector in the vertex shader. Stopgap in `wts-world/src/items.rs` `bend_curve`:
+     move each vertex of such a piece by `uv1.x` along model x before bending (the card then faces along
+     the street).
+  2. The parts sit one after another along z in the file (`center7` at 4.1 m, `center32` at 79.8 m,
+     `center38` at 111.5 m). `part_extent` (`items.rs`, inside `bend_curve`) returns nothing for a part
+     of zero length (`lo < hi`), so `singles` is empty, `apart` is false and one copy is measured as
+     the whole 108 m spread; each chosen part is then drawn at its own offset inside that copy. Fix:
+     let `part_extent` return zero-length parts (`lo <= hi`), treat the model as `apart` when the
+     chosen parts do not overlap in z, and subtract the chosen part's own least z (not the
+     variation's) when the copy is laid, so every copy puts its card at the copy's start.
+  Not tested: neither change was built, the file belongs to the ground worker.
+- `crates/wts-cook/src/billboard.rs:41` (`expand`): leaf-card expansion hits vehicle models; see "Parked trailers" below.
 - Lamp state in stills: `ots parity` and `ots shot` have no signal state; `wts-app/src/traffic.rs`
   owns it.
 
@@ -72,10 +88,60 @@ texture named by those files are absent from the archives. The durable fix is to
 3. Walkers: an area and a count of people; pick points inside, walk between them.
 4. Cars and trucks: `wts-traffic` already spawns and drives them in `ots play --traffic`; parity
    stills would need a seeded spawn at the picture's hour.
-5. Parked trailers: `parked_trailer` units name trailer definitions (`def/vehicle/trailer*`); the
-   trailer builder in `wts-app` would have to move to a place `wts-world` can call.
-6. Cutscene props: find where `wy_rail_con` is defined (not under `/def` or `/unit`; possibly in the
-   map's own folder), then place its models.
+5. Standing people in their idle clip: they are placed now, in the bind pose (see below).
+
+## Scenes, standing people and parked trailers (second pass, 2026-12-06)
+
+### Scenes (yard props: silos, pipes, pallets, drums, cable reels)
+
+- A `cutscene_instance` hookup unit names its scene file by its own unit name:
+  `cutscene.instance.wy.railroad.construction` is `/map/scenes/prefab/wy_railroad_construction.sbd`.
+  The `cutscene_names[]` value in the unit (`wy_rail_con`) appears in no scene file and is not used.
+  This was read off the two listings (unit names and file names). In a streamed drive from the yard
+  3 hookups found their file and 6 did not (not traced: likely garage scenes kept in another folder).
+- Scene file layout, decoded from the files themselves with the sector item reader:
+  16-byte map header, 52 bytes of bounds (3 integers, 10 floats), node count, item count, the items
+  in sector item form, the nodes (56 bytes each), 12 closing bytes. `read_scenes` in
+  `crates/wts-world/src/content.rs` rebuilds the bytes in sector order and parses them.
+- Every scene has one `CameraPoint`; its node is the scene origin. Each `Model` item is placed at its
+  offset from that node, turned by the hookup's rotation. `Compound` items are flattened.
+- 111 of the 170 scene files parse. The rest are an older map version (896) or hold item kinds the
+  reader does not know. Scenes can also hold `Hookup`, `Mover` and `Sign` items; only `Model` items
+  are placed.
+- Checked at `yard`: 71 models placed, and the silos, pipes, pallets, cable reels, cabin and loader
+  attachments sit where the stock picture has them.
+
+### Standing people
+
+- A `Mover` item with one node and speed 0 names a `mover_model_group` unit (`mover.work_idle`). The
+  group lists `desc_tags[]`; every `mover_desc` unit whose `group_tags[]` hold all of them fits. One
+  body and one of its `variants[]` are picked from the item's position.
+- They are drawn in the model's bind pose: arms held out from the body. Stock plays the idle clip
+  named by the group's `anim_tags[]` through `mover_anim` units. That needs a skinned draw for world
+  models, which belongs to the renderer.
+- Flags (`flagus*` movers) have no unit of that name in `def/world/mover*.sii` and are left out.
+- `WTS_NO_STANDING_MOVERS=1` leaves people out.
+
+### Parked trailers
+
+- `parked_trailer` hookups are read (`allowed_trailer[]`, `rear_align`, `probability_day`) and matched
+  to `traffic_trailer` units in `def/vehicle/traffic_storage_trailer*.sii`. A trailer backs up to the
+  hookup with its rear at the locator when `rear_align` is set, else centred.
+- They are off unless `WTS_PARKED_TRAILERS=1`, for two reasons:
+  1. The cook spreads thin triangles of any model with a second texture set into leaf cards
+     (`crates/wts-cook/src/billboard.rs:41`, `expand`), so trailers and the yard forklift draw with
+     shards and their cooked boxes are tens of meters too big. The fix is to expand only pieces whose
+     material effect contains `leaves` (the test `wts-formats/src/material.rs` already uses), at the
+     two callers in `cache.rs` and `blob.rs`, and raise `billboard::REV`.
+  2. Trailer chassis models are not in the cooked store; `def/vehicle/trailer` has to join
+     `MAP_ROOTS` in `crates/wts-cook/src/all.rs`.
+- The trailer's own length comes from its model file (`Registry::ends`), not the cooked box.
+- Not built: landing gear down, company paint (`company_look`).
+
+### Seen and not mine
+
+- The two cement silos at `yard` draw black. Their body material is
+  `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv`, which the renderer does not shade.
 
 ## Results
 

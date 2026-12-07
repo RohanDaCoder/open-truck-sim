@@ -47,7 +47,7 @@ use super::WheelDraw;
 use super::truck_model::{Cooked, Finished, Materials, cook, frame, triple};
 
 /// The fifth wheel has to be this close to the kingpin to couple, metres (ours).
-const COUPLE_REACH: f32 = 0.6;
+const COUPLE_REACH: f32 = 1.0;
 /// Coupling and uncoupling wait for the truck to be slower than this, m/s (ours).
 const COUPLE_SPEED: f32 = 1.5;
 
@@ -59,6 +59,12 @@ enum Place {
     Locator(String),
     /// Every wheel.
     Wheels,
+    /// On the body's loading area of this number (its `larea_s_<n>` and `larea_e_<n>` locators),
+    /// this many metres along it from its start, in the middle of its width.
+    Area(usize, f32),
+    /// The locator of this name on a model placed earlier, moved and turned by this much in the
+    /// locator's own frame.
+    At(String, Vec3, Quat),
 }
 
 struct Part {
@@ -95,6 +101,74 @@ pub(super) struct TrailerDraw {
     spin: [f32; MAX_WHEELS],
     /// How far behind the truck's origin the trailer's tail is, metres.
     pub reach: f32,
+}
+
+/// The cargo the next trailer loaded carries on its deck: the cargo's name in `/def/cargo` and how
+/// many units of it. The job sets it before the trailer is loaded.
+pub(super) static CARGO: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// The cargo's models on the body's loading areas. From the game's files: the body states
+/// `cargo_areas[]` (width, length) and its model has their corners as `larea_s_<n>` and
+/// `larea_e_<n>`; `/def/vehicle/cargo/<name>/` has `cargo_model_match` units with the model's
+/// `dimensions` and the `accessory_cargo_data` file of the model. How many are put where is ours:
+/// as many as the job counts and fit end to end, the first area first, each row in the middle of
+/// its area.
+fn cargo_parts(vfs: &Vfs, body: &Unit, name: &str, count: u32) -> Result<Vec<Part>> {
+    let areas: Vec<(f32, f32)> = body
+        .all("cargo_areas")
+        .filter_map(|t| {
+            let mut it = t.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
+            Some((it.next()?.ok()?, it.next()?.ok()?))
+        })
+        .collect();
+    if areas.is_empty() {
+        bail!("the body states no cargo_areas");
+    }
+    let dir = format!("def/vehicle/cargo/{name}");
+    let (mut files, _) = vfs.list(&dir);
+    files.sort();
+    for f in files {
+        let path = format!("{dir}/{f}");
+        let Some(m) = units(vfs, &path).into_iter().find(|u| u.kind == "cargo_model_match") else { continue };
+        let Some(data) = m.all("data_path").next().map(|d| d.trim().trim_matches('"').trim_start_matches('/').to_string()) else { continue };
+        let Some(acc) = units(vfs, &data).into_iter().find(|u| u.kind == "accessory_cargo_data") else { continue };
+        let Some(pmd) = text(&acc, "model") else { continue };
+        // The `custom` method: the body's `cargo_custom_loads_path` folder has a
+        // `cargo_custom_load_data` unit for this cargo with its `offset` (metres) and `rotation`
+        // (degrees about X, Y, Z) from the body model's `cargo` locator.
+        if word(&m, "loading_method", "") == "custom" && body.all("cargo_loading_methods").any(|v| v.trim() == "custom") {
+            let loads = text(body, "cargo_custom_loads_path").unwrap_or_default();
+            let load = vfs.list(&loads).0.iter().flat_map(|f| units(vfs, &format!("{loads}/{f}"))).find(|u| u.kind == "cargo_custom_load_data" && word(u, "cargo_token", "") == name);
+            if let Some(load) = load {
+                let offset = load.get("offset").and_then(triple).unwrap_or(Vec3::ZERO);
+                let deg = load.get("rotation").and_then(triple).unwrap_or(Vec3::ZERO);
+                let turn = Quat::from_euler(glam::EulerRot::YXZ, deg.y.to_radians(), deg.x.to_radians(), deg.z.to_radians());
+                println!("trailer model: cargo {name}: {pmd} on the body's cargo locator, offset {offset:?}, rotation {deg:?} degrees ({loads})");
+                return Ok(vec![Part { source: path.clone(), pmd, variant: word(&acc, "variant", "default"), look: word(&acc, "look", "default"), place: Place::At("cargo".into(), offset, turn), brace: false }]);
+            }
+        }
+        let Some(dim) = m.get("dimensions").and_then(triple) else { continue };
+        let mut out = Vec::new();
+        let mut left = count.max(1);
+        for (i, &(width, len)) in areas.iter().enumerate() {
+            if dim.x > width + 0.05 || dim.z < 0.1 {
+                continue;
+            }
+            let n = (((len + 0.01) / dim.z).floor() as u32).min(left);
+            let first = (len - n as f32 * dim.z) * 0.5;
+            for k in 0..n {
+                out.push(Part { source: path.clone(), pmd: pmd.clone(), variant: word(&acc, "variant", "default"), look: word(&acc, "look", "default"), place: Place::Area(i, first + (k as f32 + 0.5) * dim.z), brace: false });
+            }
+            left -= n;
+            if left == 0 {
+                break;
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    bail!("no cargo_model_match in /{dir} fits the body's cargo areas")
 }
 
 fn unit_of(vfs: &Vfs, path: &str, kind: &str) -> Result<Unit> {
@@ -147,6 +221,25 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         match text(&u, "exterior_model") {
             Some(m) => parts.push(Part { source: path.into(), pmd: m, variant: word(&u, "variant", "default"), look: word(&u, "look", "default"), place: Place::Locator(slot), brace: false }),
             None => notes.push(format!("{path}: no exterior_model")),
+        }
+    }
+    // ---- the cargo on the deck
+    if let Some((name, count)) = CARGO.lock().ok().and_then(|g| g.clone()) {
+        match cargo_parts(vfs, &body, &name, count) {
+            Ok(list) => {
+                notes.push(format!("cargo {name}: {} model(s) on the deck from {}", list.len(), list[0].source));
+                parts.extend(list);
+            }
+            Err(e) => notes.push(format!("cargo {name}: not drawn ({e:#})")),
+        }
+    }
+    // ---- the rear plate: the chassis locator whose hookup is `license.plate_rear`, with the truck's
+    // plate quad and a picture of the state's `trailer` plate type (plates.rs)
+    if super::plates::enabled() {
+        let hook = vfs.read(&format!("{}.pmg", chassis_pmd.trim_end_matches(".pmd"))).ok().and_then(|b| wts_formats::locator::hookups(&b).ok()).and_then(|h| h.iter().position(|n| n.as_deref() == Some("license.plate_rear")));
+        match hook.and_then(|i| wts_formats::locator::load(vfs, &chassis_pmd).ok()?.get(i).map(|l| l.name.clone())) {
+            Some(name) => parts.push(Part { source: "plate:trailer".into(), pmd: "vehicle/truck/share/lp_proxy.pmd".into(), variant: "default".into(), look: "default".into(), place: Place::Locator(name), brace: false }),
+            None => notes.push(format!("{chassis_pmd}: no locator with the hookup license.plate_rear; no rear plate")),
         }
     }
     for file in spec.wheel_parts.iter().map(String::as_str) {
@@ -225,12 +318,21 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             }
             let at = match &part.place {
                 Place::Locator(name) => locators.get(name).copied(),
+                Place::At(name, by, turn) => locators.get(name).map(|&(p, r)| (p + r * *by, (r * *turn).normalize())),
+                Place::Area(i, along) => match (locators.get(&format!("larea_s_{i}")), locators.get(&format!("larea_e_{i}"))) {
+                    (Some(&(s, r)), Some(&(e, _))) => Some((Vec3::new((s.x + e.x) * 0.5, s.y, s.z + along * (e.z - s.z).signum()), r)),
+                    _ => None,
+                },
                 _ => Some((Vec3::ZERO, Quat::IDENTITY)),
             };
-            let Some((pos, rot)) = at else {
+            let Some((mut pos, rot)) = at else {
                 next.push(part);
                 continue;
             };
+            let plate = part.source.starts_with("plate:");
+            if plate {
+                pos += rot * Vec3::new(0.0, 0.0, super::plates::lift()); // off what is behind it, as on the truck
+            }
             for l in &c.locators {
                 let (lp, lr) = frame(l);
                 locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
@@ -243,7 +345,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
                 continue;
             }
             lamp_parts.push(crate::flares::LampPart { pmd: part.pmd.clone(), variant: part.variant.clone(), pos, rot, outside: false }); // flares hook
-            placed.push(Placed { mesh, extras: c.extras, pos, rot, draws: draws_of(&part.variant, None, &mut material), wheel: None, legs: None });
+            // A plate's material carries its side after a `#`: same file, its own picture (truck_model.rs).
+            let draws = if plate { draws_of(&part.variant, None, &mut |p: &str| material(&format!("{p}#{}", part.source))) } else { draws_of(&part.variant, None, &mut material) };
+            placed.push(Placed { mesh, extras: c.extras, pos, rot, draws, wheel: None, legs: None });
             triangles += c.triangles;
             if part.pmd == chassis_pmd {
                 for (name, down) in [("brace_on", true), ("brace_off", false)] {
@@ -261,8 +365,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         }
     }
     for part in &waiting {
-        if let Place::Locator(n) = &part.place {
+        if let Place::Locator(n) | Place::At(n, ..) = &part.place {
             notes.push(format!("{}: {} not drawn (no locator '{n}' on the placed models)", part.source, part.pmd));
+        }
+        if let Place::Area(i, _) = &part.place {
+            notes.push(format!("{}: {} not drawn (the body model has no larea_s_{i} and larea_e_{i} locators)", part.source, part.pmd));
         }
     }
     drop(material);
@@ -350,11 +457,13 @@ pub(super) struct Hitch {
     coupled: bool,
     parked: TrailerState,
     saved: Option<(bool, [f64; 3], [f32; 4])>,
+    /// Set by an uncouple: the truck is held until the driver touches a pedal or the gear keys.
+    hold: bool,
 }
 
 impl Hitch {
     pub fn new(spec: TrailerSpec, cargo_kg: f32) -> Hitch {
-        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None }
+        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None, hold: false }
     }
 
     /// Sets the starting world orientation (xyzw quaternion) for road starts so a
@@ -398,6 +507,20 @@ impl Hitch {
         (self.parked, true)
     }
 
+    /// Before a step. After an uncouple the truck stands in neutral with no brake and rolled off on
+    /// any slope (0.8 m/s at the drop at the Barstow spot, 1.8 m from the kingpin 2 s later), so
+    /// a second press could not couple again. The hold keeps the parking brake on until the
+    /// driver presses a pedal or a gear key.
+    pub fn hold(&mut self, c: &mut wts_input::Controls) {
+        if self.hold {
+            if c.throttle > 0.05 || c.brake > 0.05 || c.gear_up || c.gear_down {
+                self.hold = false;
+            } else {
+                c.parking_brake = true;
+            }
+        }
+    }
+
     /// After a step. `toggle` asks to couple or uncouple. Returns the
     /// trailer as it is and whether it is coupled.
     pub fn tick(&mut self, truck: &mut Truck, state: &TruckState, toggle: bool) -> (TrailerState, bool) {
@@ -406,13 +529,15 @@ impl Hitch {
         }
         if toggle && state.speed.abs() > COUPLE_SPEED {
             println!("ots play: the trailer coupling waits for the truck to stop ({:.1} m/s)", state.speed);
+            crate::hud::notice("Stop the truck to couple or uncouple the trailer");
         } else if toggle && self.coupled {
             truck.detach_trailer();
+            self.hold = true;
             self.coupled = false;
             self.parked.velocity = [0.0; 3];
             self.parked.angular_velocity = [0.0; 3];
             self.parked.wheel_speed = [0.0; MAX_WHEELS];
-            println!("ots play: trailer uncoupled at {:.1}, {:.1}, {:.1}", self.parked.position[0], self.parked.position[1], self.parked.position[2]);
+            println!("ots play: trailer uncoupled at {:.1}, {:.1}, {:.1} (truck {:.2} m/s, gear {}, brake {:.2}, throttle {:.2})", self.parked.position[0], self.parked.position[1], self.parked.position[2], state.speed, state.gear, state.brake, state.throttle);
         } else if toggle {
             let rot = Quat::from_array(state.orientation);
             let fifth = DVec3::from(state.position) + (rot * Vec3::from(truck.spec().fifth_wheel)).as_dvec3();
@@ -427,7 +552,12 @@ impl Hitch {
                 self.parked = truck.trailer_state().unwrap_or(self.parked);
                 println!("ots play: trailer coupled (the fifth wheel was {level:.2} m from the kingpin)");
             } else {
-                println!("ots play: not coupled: the fifth wheel is {level:.2} m from the kingpin ({:.2} m up), within {COUPLE_REACH} m couples{}", gap.y, if facing > 0.0 { "" } else { "; the truck faces the trailer's tail" });
+                println!("ots play: not coupled: the fifth wheel is {level:.2} m from the kingpin ({:.2} m up), within {COUPLE_REACH} m couples{}; truck {:.2} m/s, gear {}, throttle {:.2}", gap.y, if facing > 0.0 { "" } else { "; the truck faces the trailer's tail" }, state.speed, state.gear, state.throttle);
+                if facing > 0.0 {
+                    crate::hud::notice_fmt(format_args!("Not coupled: the fifth wheel is {:.1} ft from the kingpin; back under the trailer", level * 3.280_84));
+                } else {
+                    crate::hud::notice("Not coupled: the truck faces the trailer; back under it");
+                }
             }
         }
         (self.parked, self.coupled)
