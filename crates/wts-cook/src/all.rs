@@ -215,11 +215,13 @@ fn quoted(text: &str, mut each: impl FnMut(&str)) {
 /// boards' atlases, frames and fonts (`wts-world/src/signs.rs` draws them, and
 /// no model names their materials); and what `wts-world/src/content.rs` places
 /// at hookups: hookup models, parked AI vehicles and their wheels.
-pub const MAP_ROOTS: [&str; 9] = [
+pub const MAP_ROOTS: [&str; 10] = [
     "def/world",
     "def/sign",
     "font/sign",
     "unit/hookup",
+    // Chassis of the trailers parked at docks (`parked_trailer` hookups).
+    "def/vehicle/trailer",
     "def/vehicle/ai",
     "def/vehicle/ai_wheel",
     "def/vehicle/f_wheel",
@@ -586,7 +588,7 @@ impl<'a> Cooker<'a> {
         // The model's own path is part of the key: material paths in the blob
         // are resolved against it.
         let key = key_of(KIND_MESH, crate::billboard::REV, &[pmd_path.as_bytes(), &pmd, &pmg]);
-        (self.put(pmd_path, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg)), materials)
+        (self.put(pmd_path, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
     }
 
     /// One material. Also returns the textures it uses.
