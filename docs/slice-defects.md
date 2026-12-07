@@ -122,6 +122,15 @@ Row numbers are those of the ranked list above. Status here wins over the Status
 
 Rows 1, 2, 4, 10 and the cab rows were not re-read in this pass.
 
+### Traces added 2026-12-07 (ours halves, `ots pick` at the pixel named)
+
+| Defect | Pose, pixel | What the ray hits | Likely cause | File |
+|---|---|---|---|---|
+| Row 3 curved dark skid bands | `b35` 450,600; `b36` 900,600 | model mesh 230 submesh 10, `/automat/60/60bec8969712f8b5.mat`, effect `eut2.dif.spec.decal.over.rfx`, base `/material/special/decal_ground_01.tobj`, over submesh 15 (`asphalt_granulated_lgt.tobj`, effect `...weight.weight.dif.spec.weight.tsnmapcalc.rfx`) | The skid bands are the `decal_ground_01` strip drawn at full strength. It is the same material that the seam row (mesh 716 submesh 2, `b24`) and `b04` (mesh 1099 submesh 2) hit, so rows 3, 10 and 12 probably share one cause: the decal.over class and double coverage of this decal | `crates/wts-render/src/lib.rs` (decal.over class), `build.rs` (strip placement) |
+| Row 3 streaks at `b42` | 780,600 | model mesh 194 submesh 25, `/automat/3e/3e62cba26298fe07.mat`, `eut2.dif.spec.weight.tsnmapcalc.rfx`, base `asphalt_concrete.tobj`, then generated mesh 852 submesh 0 (`nm_sand_far_height.mat`). No decal on the ray | Not a decal here: the streaks come from the concrete road piece's own texture or weight layer. Not narrowed further | road piece texture, `build.rs` |
+| Row 3 diagonal mark at `b04` | 600,430 | Three terrain layers in the same spot: generated mesh 2041 submesh 1, mesh 1103 submesh 2, mesh 1151 submesh 3, all `/umatlib/legacy/terrain/ca_sand_height.mat` (`eut2.dif.spec.weight.tsnmapcalc.tg0.heightmap.rfx`, `ca_sand.tobj`) | The mark sits on the sand beside the road, not on the road. Three overlapping sand terrain layers draw there; the dark diagonal is likely one layer's weight edge. Not tested | `crates/wts-world/src/terrain.rs` |
+| Row 9 green patch at `b43` | 1185,270 | model meshes 103 and 95 (`dirt_decal_04_big.tobj`, decal.over), generated mesh 653 submesh 0 (`generic_chalky_soil_dry_gravel_01_01_w_tg0_height.mat`), generated mesh 1301 submesh 15, `/automat/78/78bc7e76008f874e.mat`, effect `eut2.dif.spec.weight.tsnmapcalc.tg0.rfx`, base `/material/ground/ter_trans_placeholder.tobj` | The green is most likely the `ter_trans_placeholder` terrain-transition texture drawn instead of the ground it blends into (mesh 1301 submesh 15). `b43` 960,324 also hits mesh 374 submesh 1 with `/material/road_template/ter_trans_placeholder.tobj`. The texture colour was not read, so this is a guess | `crates/wts-world/src/terrain.rs` (transition layers) |
+
 ## Brightness
 
 All pictures are at 1:00 pm, so nothing here says whether it changes with the hour.
