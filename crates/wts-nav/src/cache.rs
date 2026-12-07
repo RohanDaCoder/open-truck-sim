@@ -38,6 +38,12 @@ pub fn path_for(game: &Path) -> Result<PathBuf> {
     ensure!(!stamps.is_empty(), "no .scs archives in {}", game.display());
     stamps.sort();
     let mut text = format!("wts-nav {FORMAT_VERSION}\n");
+    // A map mod (docs/testmap.md) gets its own graph: its map name and its root file as written.
+    if let (Ok(map), Some(dir)) = (std::env::var("OTS_MAP"), std::env::var_os("OTS_MOD")) {
+        let mbd = Path::new(&dir).join("map").join(format!("{map}.mbd"));
+        let time = std::fs::metadata(&mbd).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        text.push_str(&format!("mod {map} {time}\n"));
+    }
     for s in &stamps {
         text.push_str(s);
         text.push('\n');

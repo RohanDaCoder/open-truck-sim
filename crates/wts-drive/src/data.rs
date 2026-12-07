@@ -224,6 +224,9 @@ pub struct TruckSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrailerSpec {
     pub chassis: String,
+    /// The definition files of what is drawn at every wheel: the tire, then
+    /// the disc, hub and nuts the install has for this trailer.
+    pub wheel_parts: Vec<String>,
     /// `chassis_mass` plus `body_mass` of the `trailer_def`, kg.
     pub mass_kg: f32,
     /// `gross_trailer_weight_limit`, kg: trailer plus cargo.
@@ -679,22 +682,43 @@ pub struct TrailerChoice<'a> {
     pub chassis: &'a str,
     /// The `trailer_def` file.
     pub definition: &'a str,
-    /// The `accessory_wheel_data` file of its tires.
-    pub tire: &'a str,
+    /// The `accessory_wheel_data` file of its tires; `None` takes the one the
+    /// install has for the chassis ([`trailer_wheel_part`]).
+    pub tire: Option<&'a str>,
     /// The `accessory_trailer_body_data` file.
     pub body: &'a str,
 }
 
-impl Default for TrailerChoice<'_> {
-    /// The stock 53 ft dry van (ATS).
-    fn default() -> Self {
-        TrailerChoice {
-            chassis: "def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii",
-            definition: "def/vehicle/trailer_defs/scs.box.single_53.dryvan.sii",
-            tire: "def/vehicle/trailer_wheel/r_tire/1.sii",
-            body: "def/vehicle/trailer_owned/scs.box/body/dryvan_53.sii",
-        }
-    }
+impl TrailerChoice<'static> {
+    /// The stock 53 ft dry van of ATS, for the physics examples that are
+    /// tied to that game. `ots` asks `wts_freight::assets::stock` instead,
+    /// which picks by what the install has.
+    pub const ATS_DRY_VAN: TrailerChoice<'static> = TrailerChoice {
+        chassis: "def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii",
+        definition: "def/vehicle/trailer_defs/scs.box.single_53.dryvan.sii",
+        tire: None,
+        body: "def/vehicle/trailer_owned/scs.box/body/dryvan_53.sii",
+    };
+}
+
+/// The definition file of one wheel part of a trailer: `slot` is a folder of
+/// `/def/vehicle/trailer_wheel/` (`r_tire`, `d_disc`, ...). The part is the one
+/// the trailer family's own `data.sii` names in a `fallback[]: "<slot>|<file>"`
+/// line (ETS2's box trailers and the ATS dropdeck have them), else the first
+/// file of the folder by name. `chassis` is the chassis file, which sits in
+/// `/def/vehicle/trailer_owned/<family>/chassis/`.
+///
+/// Source: the install's own files; `accessory_trailer_data` is listed on the
+/// SCS modding wiki's units page.
+pub fn trailer_wheel_part(vfs: &Vfs, chassis: &str, slot: &str) -> Option<String> {
+    let folder = format!("def/vehicle/trailer_wheel/{slot}");
+    let (files, _) = vfs.list(&folder);
+    let family = chassis.trim_start_matches('/').rsplitn(3, '/').nth(2);
+    let named = family.and_then(|f| units(vfs, &format!("{f}/data.sii")).into_iter().find(|u| u.kind == "accessory_trailer_data")).and_then(|u| {
+        u.all("fallback").filter_map(|v| v.trim().trim_matches('"').split_once('|').map(|(s, f)| (s.to_string(), f.to_string()))).find(|(s, f)| s == slot && files.contains(f)).map(|(_, f)| f)
+    });
+    let file = named.or_else(|| files.iter().find(|f| f.ends_with(".sii")).cloned())?;
+    Some(format!("{folder}/{file}"))
 }
 
 impl TrailerSpec {
@@ -710,21 +734,45 @@ impl TrailerSpec {
         let chassis = unit(vfs, choice.chassis, "accessory_chassis_data")?;
         let model = chassis.get("model").with_context(|| format!("{}: no model", choice.chassis))?;
         let variant = chassis.get("variant").unwrap_or("default");
-        let (body_min, body_max) = model_box(vfs, model)?;
-        let tire = unit(vfs, choice.tire, "accessory_wheel_data")?;
-        let (radius, width) = tire_size(vfs, tire.get("model").with_context(|| format!("{}: no model", choice.tire))?)?;
-
-        // Wheels: `wheel_r_<n>` locators of the chassis model, and those of
-        // each `axle_model[]` hung on the chassis model's `axle_<i>` locator.
+        let (mut body_min, mut body_max) = model_box(vfs, model)?;
+        // The box in the file's header is wider than the frame on the flatbed
+        // family (z -8.0 to 10.6 m around a frame of -6.4 to 8.2 m): the ground
+        // points then hang 2.6 m ahead of the kingpin and 2.4 m behind the
+        // tail. Where the header is over a metre off, the vertices' own extent
+        // along the trailer is taken.
+        if let Ok(m) = wts_formats::model::Model::load(vfs, model.trim_start_matches('/')) {
+            let (lo, hi) = m.pieces.iter().flat_map(|p| p.positions.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+            if lo < hi && (lo - body_min[2] > 1.0 || body_max[2] - hi > 1.0) {
+                notes.push(format!("chassis box along the trailer {:.2} .. {:.2} m taken from its vertices (the file's header says {:.2} .. {:.2})", lo, hi, body_min[2], body_max[2]));
+                (body_min[2], body_max[2]) = (lo, hi);
+            }
+        }
+        // Wheels: `wheel_r_<n>` locators of the chassis model (`wheel_d_<n>` on a
+        // drop deck, whose smaller wheels are the `d_*` wheel parts), and those
+        // of each `axle_model[]` hung on the chassis model's `axle_<i>` locator.
         let own = locators(vfs, model, variant)?;
-        let mut wheels: Vec<[f32; 3]> = own.iter().filter(|l| l.name.starts_with("wheel_r_")).map(|l| l.pos).collect();
+        let is_wheel = |l: &&Locator| l.name.starts_with("wheel_r_") || l.name.starts_with("wheel_d_");
+        let mut wheels: Vec<[f32; 3]> = own.iter().filter(is_wheel).map(|l| l.pos).collect();
+        let mut any_r = own.iter().any(|l| l.name.starts_with("wheel_r_"));
         for (i, axle_model) in chassis.all("axle_model").enumerate() {
             let name = format!("axle_{i}");
             let at = own.iter().find(|l| l.name == name).with_context(|| format!("{model}: no {name} locator"))?.pos;
-            for l in locators(vfs, axle_model.trim().trim_matches('"'), "default")?.iter().filter(|l| l.name.starts_with("wheel_r_")) {
+            let on_axle = locators(vfs, axle_model.trim().trim_matches('"'), "default")?;
+            any_r |= on_axle.iter().any(|l| l.name.starts_with("wheel_r_"));
+            for l in on_axle.iter().filter(is_wheel) {
                 wheels.push([at[0] + l.pos[0], at[1] + l.pos[1], at[2] + l.pos[2]]);
             }
         }
+        // The wheel parts: the chosen tire or the install's own for the chassis, then disc, hub and nuts.
+        let class = if any_r { 'r' } else { 'd' };
+        let part = |kind: &str| trailer_wheel_part(vfs, choice.chassis, &format!("{class}_{kind}"));
+        let tire_file = match choice.tire {
+            Some(t) => t.to_string(),
+            None => part("tire").with_context(|| format!("no trailer tire in def/vehicle/trailer_wheel/{class}_tire"))?,
+        };
+        let tire = unit(vfs, &tire_file, "accessory_wheel_data")?;
+        let (radius, width) = tire_size(vfs, tire.get("model").with_context(|| format!("{tire_file}: no model"))?)?;
+        let wheel_parts: Vec<String> = std::iter::once(tire_file).chain(["disc", "hub", "nuts"].into_iter().filter_map(part)).collect();
         if chassis.get("axle_model_sliding_limits").is_some() {
             notes.push("sliding axle group left where the model puts it".into());
         }
@@ -777,6 +825,7 @@ impl TrailerSpec {
             cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
             joint_limits: [limit("joint_yaw_limit"), limit("joint_pitch_limit"), limit("joint_roll_limit")],
             suspension_class: suspension_class(&chassis),
+            wheel_parts,
             body_min,
             body_max,
             notes,

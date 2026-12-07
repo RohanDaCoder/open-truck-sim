@@ -81,13 +81,22 @@ pub fn is_unload(s: &Spot) -> bool {
 }
 
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
-/// places, the one with a lane nearest to a point [`APPROACH_M`] along its
-/// axis, in front of it or behind it, which is where a truck turns off the road to it.
+/// places, the one with a lane nearest to it or to a point [`APPROACH_M`] along
+/// its axis, in front of it or behind it, which is where a truck turns off the road to it.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
+    // A yard's second unloading place carries a number in bits 16 to 18 of its
+    // flag word (`Spot::group`; 672 of the 2186 ATS yards have such places).
+    // What the number means is not in a public source. At Barstow those places
+    // lie apart from the yard's own lot (Bitumen's is behind its fence, on
+    // another street), and taking them by lane distance sent every job to
+    // such a yard to the wrong place. So the places with the lowest number
+    // (0: none) are the ones a route leads to.
+    let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
     let mut best: Option<(Hit, Option<usize>)> = None;
-    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s)) {
+    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group) {
         // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
-        for m in [-APPROACH_M, APPROACH_M] {
+        // The place itself as well: where a yard's gate lane passes nearer to the place than to either end of its axis (Barstow's Bitumen: 46 m against 54 m to a street behind the fence), the gate lane is the way in.
+        for m in [-APPROACH_M, 0.0, APPROACH_M] {
             if let Some(hit) = graph.nearest_with(before(s, m), 1.0, eflag::FROM_MAIN)
                 && best.is_none_or(|b| hit.distance < b.0.distance)
             {

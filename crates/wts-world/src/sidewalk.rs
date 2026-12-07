@@ -436,50 +436,6 @@ fn listed_corner<'a>(def: &wts_formats::sii::Unit, node: usize, variant: u64, lo
     })
 }
 
-/// The ground material at each prefab node (descriptor node order): the one most cells of
-/// the node's painted ground carry, `None` where the item paints none.
-pub(crate) fn prefab_grounds(defs: &WorldDefs, data: &wts_formats::map::items::PrefabData) -> Vec<Option<String>> {
-    // A node with no painted grid still lists one material (token 0): that is not its ground.
-    data.quads.iter().map(|q| if q.size_x > 0 && q.size_y > 0 { crate::build::inner_ground(defs, q) } else { None }).collect()
-}
-
-/// The ground stand-in pieces of a prefab model (see `build::StandIn`), as ground: each
-/// triangle takes the ground material of the nearest prefab node that has one, with ground
-/// texture coordinates. `gather` leaves these pieces out of the placed model
-/// (`ModelWant::ground_swap`), under the same test: some node has a ground material.
-/// Source: stock pictures at Barstow (`docs/signs.md`), where these pieces show the sand
-/// around the junction; which node's ground the game takes is our guess.
-#[allow(clippy::too_many_arguments)]
-fn stand_in_ground(vfs: &Vfs, m: &Model, nodes: &[(DVec3, &str)], look: u64, variant: u64, parts: &[u64], at: DVec3, rot: DQuat) -> Built {
-    let mut built = Built::new(crate::build::MeshClass::Sidewalk, at);
-    let Some(mats) = m.desc.materials.get(m.look_index(look)) else { return built };
-    if nodes.is_empty() {
-        return built;
-    }
-    let variant = m.variant_index(variant);
-    for piece in &m.pieces {
-        let extra = m.part_names.get(piece.part).is_some_and(|n| parts.contains(n));
-        if !(m.shows(variant, piece.part) || extra) || !mats.get(piece.material).is_some_and(|mat| crate::build::is_stand_in(vfs, mat)) {
-            continue;
-        }
-        for tri in piece.indices.chunks_exact(3) {
-            let local = |i: u32| Vec3::from(piece.positions[i as usize]).as_dvec3();
-            let mid = (local(tri[0]) + local(tri[1]) + local(tri[2])) / 3.0;
-            let Some((_, ground)) = nodes.iter().min_by(|a, b| a.0.distance_squared(mid).total_cmp(&b.0.distance_squared(mid))) else { continue };
-            let batch = built.batches.entry((*ground).to_string()).or_default();
-            let base = batch.pos.len() as u32;
-            for &i in tri {
-                let world = at + rot * local(i);
-                batch.pos.push((world - at).as_vec3().to_array());
-                batch.nrm.push((rot * Vec3::from(piece.normals[i as usize]).as_dvec3()).as_vec3().to_array());
-                batch.uv.push(ground_uv(at, world));
-            }
-            batch.idx.extend([base, base + 1, base + 2]);
-        }
-    }
-    built
-}
-
 #[allow(clippy::too_many_arguments)]
 fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Region, out: &mut Ground) {
     wts_trace::zone!("world prefab corners");
@@ -490,7 +446,6 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         def: &'a wts_formats::sii::Unit,
         pmd: String,
         ppd: String,
-        grounds: Vec<Option<String>>,
     }
     let mut want = Vec::new();
     for item in &map.items {
@@ -500,13 +455,12 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             continue;
         }
         let Some(DataPayload::Prefab(data)) = map.data.get(&item.header.uid) else { continue };
-        let grounds = prefab_grounds(defs, data);
-        if data.corners.iter().all(|c| c.model.0 == 0 && c.variant.0 == 0) && data.node_terrain.iter().all(|t| t.terrain_size.to_f64() <= 0.1) && grounds.iter().all(Option::is_none) {
+        if data.corners.iter().all(|c| c.model.0 == 0 && c.variant.0 == 0) && data.node_terrain.iter().all(|t| t.terrain_size.to_f64() <= 0.1) {
             continue;
         }
         let Some(u) = defs.prefabs.get(&p.head.model.to_string()) else { continue };
         let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
-        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string(), grounds });
+        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string() });
     }
     // Descriptors and models: the prefabs' and their corners'.
     let mut ppds: HashSet<String> = want.iter().map(|w| w.ppd.clone()).collect();
@@ -545,13 +499,6 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         let rot = dquat(w.node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
         let at = dpos(w.node) - rot * Vec3::from(origin.position).as_dvec3();
         let parts: Vec<u64> = w.p.head.additional_parts.iter().map(|t| t.0).collect();
-        if let Some(m) = models.get(&w.pmd).and_then(Option::as_ref) {
-            let nodes: Vec<(DVec3, &str)> = desc.nodes.iter().zip(&w.grounds).filter_map(|(n, g)| Some((Vec3::from(n.position).as_dvec3(), g.as_deref()?))).collect();
-            let built = stand_in_ground(vfs, m, &nodes, w.data.look.0, w.p.head.variant.0, &parts, at, rot);
-            if !built.is_empty() {
-                out.builds.push(built);
-            }
-        }
         let arms = arms(desc, models.get(&w.pmd).and_then(Option::as_ref), w.p.head.variant.0, &parts);
         // The item's per-node lists (corners, node terrain, quads, profiles) are in the
         // descriptor's node order, and moved vertices are relative to the item's first node
@@ -643,21 +590,13 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let origin_l = origin0 + arm.dir * s;
             let q = rot * qy;
             let pos = at + rot * origin_l;
-            // The corner model's own stand-in pieces take its node's ground (any node's, failing that).
-            let swap_ground = w.grounds.get(i).and_then(Option::as_deref).or_else(|| w.grounds.iter().find_map(Option::as_deref));
-            if let (Some(g), Some(Some(m))) = (swap_ground, models.get(cpmd)) {
-                let built = stand_in_ground(vfs, m, &[(DVec3::ZERO, g)], c.look.0, c.variant.0, &[], pos, q);
-                if !built.is_empty() {
-                    out.builds.push(built);
-                }
-            }
             out.wants.push(ModelWant {
                 pmd: cpmd.to_string(),
                 look: c.look.0,
                 variant: c.variant.0,
                 parts: Vec::new(),
                 tints: Vec::new(),
-                ground_swap: swap_ground.is_some(),
+                hide: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;

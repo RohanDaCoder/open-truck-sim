@@ -20,6 +20,7 @@
 //! files with a memory-mapped index, read through [`store::Store`].
 
 pub mod all;
+pub mod billboard;
 pub mod blob;
 pub mod cache;
 pub mod codec;

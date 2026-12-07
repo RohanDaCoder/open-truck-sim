@@ -42,7 +42,11 @@ fn main() -> Result<()> {
     let cargo = num(&mut args, "--cargo-kg", 10000.0) as f32;
     let axis_deg = num(&mut args, "--axis", 180.0).to_radians();
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
-    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
+    // `--truck NAME` takes another truck with its first chassis, engine and gearbox (an ETS2 install has no Kenworth).
+    let spec = match take(&mut args, "--truck") {
+        Some(t) => TruckSpec::load(&vfs, &TruckChoice { truck: &t, chassis: None, engine: None, transmission: None })?,
+        None => TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?,
+    };
     let owned;
     let choice = match take(&mut args, "--trailer") {
         Some(name) => {
@@ -50,9 +54,13 @@ fn main() -> Result<()> {
             let i = defs.trailers.iter().position(|t| t.name == name).context("no such trailer definition")?;
             let a = defs.assets[i].clone().context("its files were not found")?;
             owned = (a.chassis, a.definition, a.body);
-            TrailerChoice { chassis: &owned.0, definition: &owned.1, body: &owned.2, ..TrailerChoice::default() }
+            TrailerChoice { chassis: &owned.0, definition: &owned.1, body: &owned.2, tire: None }
         }
-        None => TrailerChoice::default(),
+        None => {
+            let (_, a) = wts_freight::assets::stock(&vfs).context("no stock dry van")?;
+            owned = (a.chassis, a.definition, a.body);
+            TrailerChoice { chassis: &owned.0, definition: &owned.1, body: &owned.2, tire: None }
+        }
     };
     let trailer = TrailerSpec::load(&vfs, &choice)?;
     println!("trailer {}: tail at z {:.2}, kingpin at z {:.2}, {} axles", trailer.chassis, trailer.body_max[2], trailer.kingpin[2], trailer.axles.len());
