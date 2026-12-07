@@ -601,3 +601,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 worldcontent: the cooked box of a trailer was 100 m long (leaf-card expansion in the cook hits any thin triangle with a second texture set), so placement by that box was 43 m off. Fix: measure from the model file, and report cook defects to the cook's owner instead of working around them in two places.
 - 2026-12-06 worldcontent: `spira-tool heavy -- bash -c "..."` ran a bash that cannot see the A: drive. Fix: one queue job per command, looped from the calling shell.
 - 2026-12-06 worldcontent: `ots parity` prints the world content counts only with `WTS_CONTENT_DEBUG=1`; a run without it looked like the content was gone. Fix: set it on every check run.
+- 2026-12-06: `ots parity --ours-only --out DIR` needs each spot's `<id>.game.json` in DIR; copy them from the spot set's folder first, or the run prints "no picture" after the queue wait.
