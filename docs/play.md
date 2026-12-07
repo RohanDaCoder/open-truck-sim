@@ -28,7 +28,7 @@ Written 2026-12-05. Code: `crates/wts-audio/src/session.rs`, `truck_sound.rs`, `
   `sound: real samples: ...; synthesized instead: ...` says which were found.
 - In the cab (camera key C) every loop is swapped for a low-passed, quieter copy over 0.12 s;
   the blinker gets louder and outside sounds quieter.
-- Flags: `--mute`, `--volume X` (0 to 2), `--sound-wav FILE`. Keys: M mute, H horn, `[` and `]`
+- Flags: `--mute`, `--volume X` (0 to 2), `--sound-wav FILE`. Keys: F11 mute, H horn, `[` and `]`
   turn signals. The four keys are read from the keyboard state inside `wts-audio` while the
   window is in front; they move to `wts-input` actions when it has them.
 - The sound goes quiet (40 ms fade) while the window is not in front, and comes back with it.

@@ -139,5 +139,9 @@ vec3 vehicle_lamps(Material M) {
     float on = F.lamps.x * m.a;
     if (tile < 2.0 || tile >= 4.0) on += F.lamps.y * m.b;
     else on += F.lamps.z * m.g + F.lamps.w * m.b;
+    // Turn signals: the mask's red on the tiles of that side (0 and 2 left, 1 and 3 right), and the
+    // high beam: the mask's green on the front tiles (mask channels table, docs/materials.md 4.7).
+    if (tile < 4.0) on += (mod(tile, 2.0) < 0.5 ? F.signals.x : F.signals.y) * m.r;
+    if (tile < 2.0) on += F.signals.z * m.g;
     return tex_or_white(M.m.x, i_uv).rgb * on * (20.0 / F.sun_color.w);
 }

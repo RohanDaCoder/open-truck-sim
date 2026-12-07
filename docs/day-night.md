@@ -102,7 +102,7 @@ within 4% of the measured ones, and at 11:00 pm the ambient color matches.
     full angles; `wide` is taken as the front half-space and `narrow` as 70 degrees off the
     axis. The flare faces down its locator's -Z, as the lights do (checked on the W900: tail
     lamps face back, head lamps forward). At most 256 rectangles a frame, nearest first.
-    Blinking units, beacons, turn signals and high beams are left out. Every signal shows its
+    Turn signals and high beams are drawn from `truck_lights.rs` (the arrows flash; hazards light both sides; `OTS_SIGNALS=hazard,high,steady` holds them for a picture). Blinking units and beacons are left out. Every signal shows its
     red flare, day and night; there are no phases.
 11. **Vehicle lamp lights.** Each lit tail, brake, marker and reverse lamp of the truck and
     trailer is a light: the unit's candela, hue and saturation, cone angles and range. Ours:
