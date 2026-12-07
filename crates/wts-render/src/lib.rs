@@ -378,6 +378,8 @@ pub struct Renderer {
     readback: Buf,
     /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
     meter: meter::Meter,
+    /// Near plane of the camera of the frame last handed to the GPU.
+    meter_near: f32,
     exposure_used: f32,
     /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame, when given.
     fixed_grade: Option<daylight::Grade>,
@@ -662,7 +664,7 @@ impl Renderer {
             )?
         };
         let readback = ctx.buffer(u64::from(w * h * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "readback")?;
-        let meter = meter::Meter::new(ctx.buffer(u64::from(meter::GRID.0 * meter::GRID.1 * 4), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "meter")?, w, h);
+        let meter = meter::Meter::new(ctx.buffer(u64::from(meter::GRID.0 * meter::GRID.1 * 8), vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "meter")?, w, h);
         let frame_ubo = ctx.buffer(size_of::<Frame>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "frame")?;
         let queries = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(STAMPS), None)? };
         let cb = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0] };
@@ -740,6 +742,7 @@ impl Renderer {
             lamps: [0.0; 4],
             readback,
             meter,
+            meter_near: 0.1,
             exposure_used: EXPOSURE,
             fixed_grade: None,
             frame_ubo,
@@ -2235,6 +2238,16 @@ impl Renderer {
             );
             // The light meter's grid of this frame (meter.rs).
             d.cmd_copy_image_to_buffer(cb, self.color.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.meter.buf.buf, &self.meter.regions);
+            // And its depth, so the meter can leave the cab out; the depth image goes back to the
+            // layout `measure_hidden` expects after a frame.
+            let depth_rw = (
+                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+            );
+            let copy_read = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ);
+            image_barrier(d, cb, self.depth.image, vk::ImageAspectFlags::DEPTH, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, depth_rw, copy_read);
+            d.cmd_copy_image_to_buffer(cb, self.depth.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.meter.buf.buf, &self.meter.depth_regions);
+            image_barrier(d, cb, self.depth.image, vk::ImageAspectFlags::DEPTH, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, copy_read, depth_rw);
             // Draw and triangle counts of this frame, for `frame_stats`.
             d.cmd_copy_buffer(cb, counts, self.stats_buf.buf, &[vk::BufferCopy::default().size(mirrors::COUNTS_BYTES)]);
             d.end_command_buffer(cb)?;
@@ -2577,6 +2590,7 @@ impl Renderer {
         wts_trace::zone!("render frame");
         let _load = wts_trace::load::scope("render frame").values(self.frame_no, 0, 0);
         let t0 = Instant::now();
+        self.meter_near = cam.near;
         self.cam_pos = DVec3::from_array(cam.position);
         self.upload_ms = 0.0;
         wts_trace::threads::section("render: texture swaps, chunk pump");
@@ -2625,7 +2639,7 @@ impl Renderer {
             self.trim_arenas()?;
         }
         let adapt = self.grade().adapt;
-        self.meter.read(self.exposure_used, adapt);
+        self.meter.read(self.exposure_used, adapt, self.meter_near);
         self.frame_no += 1;
         let mut stamps = [0u64; STAMPS as usize];
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };

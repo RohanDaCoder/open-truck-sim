@@ -411,7 +411,12 @@ void main() {
             // tint, which turned pale-tinted windshields white. The game's own blend is not
             // public; this one is ours.
             own = clamp(tint.a * va2, 0.0, 1.0);
-            tint_a = 1.0 - dot(tint.rgb, vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
+            // The pane's vertex colour darkens it as the tint does (BT: Cd = diffuse * tint * vc2).
+            // VEHICLE_GLASS is fitted, not read: in the stock picture from the W900's cab at Barstow the road
+            // through the windshield is 0.63 as bright (linear) as the same road in the mirror widget, and
+            // the file's tint (0.933) with the pane's vertex colour (0.76 to 1) does not reach that.
+            const float VEHICLE_GLASS = 0.675;
+            tint_a = 1.0 - dot(tint.rgb * min(vc2, vec3(1.0)), vec3(0.2126, 0.7152, 0.0722)) * VEHICLE_GLASS * (1.0 - own);
         }
         alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
         col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));

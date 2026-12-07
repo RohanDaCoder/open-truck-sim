@@ -196,7 +196,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 // UV sets of the pieces with this material: the mask and the span of each set.
                 for p in m.pieces.iter().filter(|p| p.material as usize == index) {
                     let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
-                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({})", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len());
+                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
                 }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
