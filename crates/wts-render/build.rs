@@ -27,6 +27,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
     println!("cargo:rerun-if-changed=shaders/compact.glsl");
+    // The effect families of draw.frag.
+    for f in ["base", "layered", "mult", "glass", "water", "lamps", "veg"] {
+        println!("cargo:rerun-if-changed=shaders/fx_{f}.glsl");
+    }
     // (output name, source, extra define): cull_mask.comp is cull.comp with the measuring mask.
     let shaders = [
         ("cull.comp", "cull.comp", None),
