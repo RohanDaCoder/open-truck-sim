@@ -141,7 +141,11 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
         r.render(cam)?;
     }
     let (level, exposure) = r.metered();
-    println!("  meter: level {level:.3}, exposure {exposure:.4}");
+    let (target, spec_e) = r.metered_spec();
+    println!("  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
+    if let Some(s) = r.cube_stats() {
+        println!("  cube mean luminance +X -X +Y -Y +Z -Z: {:?}", s.map(|f| (f[0] * 1000.0).round() / 1000.0));
+    }
     let rgba = r.read_rgba()?;
     let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
     Ok((rgba, ids))

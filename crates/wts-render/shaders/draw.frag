@@ -196,7 +196,7 @@ void main() {
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
     // specular colour, the base alpha and a Fresnel term. The stock cube map is not read yet;
     // env_radiance (common.glsl) is the sky this renderer draws over a flat ground.
-    vec3 dbg_env = vec3(0.0), dbg_look = vec3(0.0);
+    vec3 dbg_env = vec3(0.0), dbg_look = vec3(0.0), dbg_n = vec3(0.0), dbg_rd = vec3(0.0);
     uint ek = M.k.y;
     if ((ek & ENV_ON) != 0u) {
         vec3 ef = vec3(ek & 255u, (ek >> 8u) & 255u, (ek >> 16u) & 255u) * (2.0 / 255.0);
@@ -220,6 +220,8 @@ void main() {
         if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a;
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
+        dbg_n = n * 0.5 + 0.5;
+        dbg_rd = rd * 0.5 + 0.5;
         dbg_look = cube ? tonemap(env) : vec3(0.5, 0.0, 0.5);
     }
     if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
@@ -263,6 +265,10 @@ void main() {
     if (F.flags.y == 20u) col = dbg_look;
     // 18 = base alpha; 19 = the live vehicle cube along the view ray (as a sky box: checks its faces).
     if (F.flags.y == 18u) col = vec3(base_a);
+    // 21: the shading normal of a reflecting surface, 22: its reflected view ray (world, x 0.5 + 0.5).
+    if (F.flags.y >= 21u && F.flags.y <= 22u && PASS == 2u) discard; // glass and other blended draws would cover the numbers
+    if (F.flags.y == 21u) col = dbg_n;
+    if (F.flags.y == 22u) col = dbg_rd;
     if (F.flags.y == 19u && F.cube_info.z != 0u && !is_cube_view()) col = tonemap(texture(samplerCube(env_cube, samp), normalize(i_rel)).rgb);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
