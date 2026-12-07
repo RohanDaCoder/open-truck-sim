@@ -1,10 +1,12 @@
-//! What the rules say happened. The economy lane books `Money`; the HUD lane shows `Message` text.
+//! What the rules say happened. The economy lane books `Money`; the HUD lane shows the messages.
 
 /// Why money left the account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoneyReason {
     Fine(crate::fines::OffenceKind),
     Fuel,
+    EmergencyRefuel,
+    Tow,
     Repair,
 }
 
@@ -12,15 +14,13 @@ pub enum MoneyReason {
 pub enum RulesEvent {
     /// Money out of the account, in the game's currency units (positive = the player pays).
     Money { reason: MoneyReason, amount: i64 },
-    /// An offence was recorded: the message token from `police_data.sii` (`@@offence_speeding@@...`) and the amount.
+    /// An offence was fined: the message token from `police_data.sii` and the amount.
     Offence { kind: crate::fines::OffenceKind, message: String, amount: i64 },
+    /// A message token for the HUD (`@@you_are_getting_tired@@`).
+    Message(&'static str),
     /// The tank ran out.
     OutOfFuel,
-    /// Fatigue warning: minutes left before the mandatory break (0 = break now).
-    FatigueWarning { minutes_left: f32 },
-    /// Sleep started or ended.
-    SleepStarted,
-    SleepEnded { game_minutes_slept: f32 },
-    /// Damage added by a hit this frame, as fractions 0..1 of each part.
+    SleepEnded { game_minutes_slept: u32 },
+    /// Damage one contact added before the part ratios: truck, trailer, cargo.
     Hit { truck: f32, trailer: f32, cargo: f32 },
 }

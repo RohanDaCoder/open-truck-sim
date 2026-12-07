@@ -1,8 +1,8 @@
 //! The trailer's lift axles (key U, the stock "lift axle" key). Behaviour spec `paint-and-lift-axle.md` section 6:
 //! the axle is down by default, only the player raises it, a move takes 5 s, the automatic rule only lowers.
 //! The key sets a request; the simulation thread hands it to the truck once a step ([`apply`]) and publishes how far
-//! each axle is raised for the drawing ([`raised`]). The raised height is the axle's `residual_travel`, a placeholder
-//! (the spec has no measured value). Nothing here allocates.
+//! each axle is raised for the drawing ([`raised`]). The raised height is the axle's `residual_travel` (spec 8.6: no separate field)
+//! (0.12 m on every stock chassis). Nothing here allocates.
 
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
@@ -48,5 +48,5 @@ pub fn raised(k: usize) -> f32 {
     RAISED.get(k).map_or(0.0, |a| f32::from_bits(a.load(Relaxed)))
 }
 
-/// Metres a fully raised axle's wheels stand above their place (placeholder, see the module comment).
+/// Metres a fully raised axle's wheels stand above their place (the chassis `residual_travel`, spec 8.6).
 pub const RAISE: f32 = 0.12;

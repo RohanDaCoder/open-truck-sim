@@ -19,7 +19,7 @@ pub(crate) struct PaintMask {
     pub airbrush: bool,
     /// `alternate_uvset: true`: the sheet is on the second UV set.
     pub alt_uv: bool,
-    /// `flipflake: true`: the flake and flip flavors, not drawn from the mask (the flake math is not decoded).
+    /// `flipflake: true`: the flake and flip flavors, not drawn from the mask (flip colour and strength are applied; the flake highlight stays off until the flake light is known).
     pub flipflake: bool,
 }
 
@@ -38,5 +38,19 @@ impl PaintMask {
     /// A short text for the material key and the run notes.
     pub(crate) fn tag(&self) -> String {
         format!("{} {:?} {}{}", self.sheet, self.colors, if self.airbrush { "airbrush" } else { "colormask" }, if self.alt_uv { " uv2" } else { "" })
+    }
+}
+
+/// The flip fields a flipflake paint job gives in place of the material's (spec 8.1: "a paint-job unit replaces
+/// these values by its own fields"). `None` keeps the material's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FlipFields {
+    pub color: Option<Vec3>,
+    pub strength: Option<f32>,
+}
+
+impl FlipFields {
+    pub(crate) fn read(u: &Unit) -> FlipFields {
+        FlipFields { color: u.get("flip_color").and_then(triple), strength: u.get("flip_strength").and_then(|v| v.trim().parse().ok()) }
     }
 }
