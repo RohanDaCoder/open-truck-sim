@@ -362,3 +362,43 @@ impl Screen {
         }
     }
 }
+
+/// Text templates whose markup continues on later lines inside its quotes: the unit parser cuts those at the line
+/// end (only the first row of `txt.window.bcg_rect4` came through: a thin line). Reads `/ui/template/text*.sii`
+/// raw and replaces such templates in `assets`. Single-line templates are left as they are.
+pub fn fix_text_templates(vfs: &Vfs, assets: &mut Assets) {
+    for path in ["/ui/template/text.sii", "/ui/template/text.ats.sii"] {
+        let Ok(bytes) = vfs.read(path) else { continue };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let mut lines = text.lines();
+        let mut current: Option<String> = None;
+        while let Some(line) = lines.next() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("ui::text_template") {
+                current = rest.trim_start_matches([' ', ':']).split_whitespace().next().map(str::to_string);
+                continue;
+            }
+            let (Some(name), Some(value)) = (&current, t.strip_prefix("text:")) else { continue };
+            let mut v = value.trim().strip_prefix('"').unwrap_or(value.trim()).to_string();
+            if v.ends_with('"') {
+                continue; // one line: already right
+            }
+            while !v.ends_with('"') {
+                let Some(next) = lines.next() else { break };
+                v.push('\n');
+                v.push_str(next.trim_end());
+            }
+            v.truncate(v.trim_end_matches('"').len());
+            assets.set_template(name, v);
+        }
+    }
+}
+
+impl Screen {
+    /// Replaces all the values of a text item (`%0`, `%1`, ...).
+    pub fn set_args(&mut self, id: i32, args: &[&str]) {
+        if let Some(Kind::Text { args: a, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
+            *a = args.iter().map(|s| s.to_string()).collect();
+        }
+    }
+}

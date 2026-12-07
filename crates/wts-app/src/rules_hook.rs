@@ -86,3 +86,78 @@ impl Hook {
         );
     }
 }
+
+/// The stock fuel run of the behavior spec `rules.md` 1.9 (run 2), repeated in our drive on level ground:
+/// same truck, trailer, load and pedal script (5 s idle, then full throttle), no steering.
+/// It prints both sides and asserts nothing.
+/// Needs the install: `cargo test --release -p wts-app stock_fuel_run -- --ignored --nocapture`.
+#[cfg(test)]
+mod stock_fuel {
+    use std::sync::Arc;
+
+    use wts_drive::collision::{CollisionView, SectorCollision};
+    use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, Tuning};
+    use wts_formats::vfs::Vfs;
+    use wts_rules::fuel::{Fuel, FuelDefs, time_scale};
+    use wts_rules::RulesInput;
+
+    #[test]
+    #[ignore = "reads the player's install"]
+    fn stock_fuel_run() -> anyhow::Result<()> {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let vfs = Vfs::open(std::path::Path::new(&game))?;
+        let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "westernstar.57x", chassis: Some("6x4_long"), engine: Some("dd16_600"), transmission: Some("dt12_oa") })?;
+        let trailer = TrailerSpec::load(&vfs, &TrailerChoice {
+            chassis: "def/vehicle/trailer/scs_flatbed/flatbed53_4ax.sii",
+            definition: "def/vehicle/trailer_defs/scs.flatbed.single_53_4.flatbed.sii",
+            tire: None,
+            body: "def/vehicle/trailer/scs_flatbed/accessory/body_53_oversize.sii",
+        })?;
+        let mut defs = FuelDefs::load(&vfs, &spec.truck, &spec.engine.name, &spec.chassis);
+        defs.tank_liters = 908.5;
+        println!("{defs:?}");
+        let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+        let ground = SectorCollision::from_triangles(wts_stream::SectorId::new(0, 0), [0.0; 3], &v, &[[0, 2, 1], [0, 3, 2]]);
+        let view = CollisionView::of(&[Arc::new(ground)]);
+        let mut truck = Truck::new(spec.clone(), Tuning::default(), [500.0, 0.02, 2000.0], [1.0, 0.0]);
+        truck.attach_trailer(trailer, 19958.0);
+        let mut state = wts_drive::TruckState::default();
+        for _ in 0..5 * TICK_HZ {
+            state = truck.tick(Default::default(), &view);
+        }
+        let mut fuel = Fuel::new(defs, 1.0);
+        let dt = 1.0 / TICK_HZ as f32;
+        let (full, start) = (908.5, state.position[0]);
+        // Seconds after full throttle, as the spec's run 2 counts them.
+        let tick = |t: f32| ((5.0 + t) * TICK_HZ as f32).round() as u32;
+        let mut marks = Vec::new();
+        let mut gear = 0;
+        let mut second = (0.0, 0.0);
+        for step in 0..(45 * TICK_HZ) as u32 {
+            let t = step as f32 * dt - 5.0;
+            let c = wts_input::Controls { throttle: if t < 0.0 { 0.0 } else { 1.0 }, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
+            state = truck.tick(c, &view);
+            let torque = truck.gross_engine_torque();
+            let input = RulesInput { dt, time_scale: time_scale(state.speed, false, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
+            fuel.step(&input, &mut Vec::new());
+            if state.gear != gear {
+                println!("t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l", state.gear, state.speed, state.rpm, full - fuel.liters());
+                gear = state.gear;
+            }
+            if t >= 0.0 && step % TICK_HZ as u32 == 0 {
+                let (used, x) = (full - fuel.liters(), state.position[0]);
+                println!("s {t:4.0}  gear {:2}  rpm {:5.0}  T_g {torque:5.0}  {:5.2} m/s  {:.3} l/s  {:5.1} m/s mean", state.gear, state.rpm, state.speed, used - second.0, x - second.1);
+                second = (used, x);
+            }
+            if step == tick(0.0) || step == tick(0.7) || step == tick(32.4) || step == tick(39.4) {
+                marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start, state.speed));
+            }
+        }
+        let (idle, a, b, c) = (marks[0], marks[1], marks[2], marks[3]);
+        println!("32.4 to 39.4 s: {:.3} l (stock about 1.8), {:.1} model m (stock about 143); 0 to 39.4 s: {:.3} l (stock 7.763)", c.0 - b.0, c.2 - b.2, c.0 - idle.0);
+        let liters = b.0 - a.0;
+        println!("idle, 5 s: {:.4} l (stock about 0.010)", idle.0);
+        println!("0.7 to 32.4 s: {liters:.3} l (stock 5.912, {:+.1} %), {:.1} model m (stock 373.7), {:.2} m/s at 32.4 s (stock 19.25), {:.3} game km (stock 6.07)", (liters / 5.912 - 1.0) * 100.0, b.2 - a.2, b.3, b.1 - a.1);
+        Ok(())
+    }
+}

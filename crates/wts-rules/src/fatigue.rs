@@ -1,8 +1,8 @@
 //! Fatigue, sleep and the break timer, after the behavior spec `rules.md` section 4 (lane C2).
 //! Counters are whole game minutes; the limits are `maximum_driving_time` and `sleeping_time`.
 //!
-//! Not specified: where sleep is allowed, what raises the "resting" test and when `slept` grows
-//! (the time-skip offer reads it).
+//! Not specified: sleep offered without a map trigger, what raises the "resting" test and when `slept`
+//! grows (the time-skip offer reads it).
 
 use crate::defs::RulesDefs;
 use crate::events::RulesEvent;
@@ -161,6 +161,17 @@ impl Fatigue {
     }
 }
 
+/// The parking and sleep prompt (spec 4.3): a map trigger with the action `hud_activate`. Parameter 3
+/// switches it on for the vehicle classes the trigger lists (`truck bus` or `car`), 0 switches it off.
+/// Returns what the prompt becomes, or None when the trigger says nothing about it.
+pub fn parking_trigger(parameter: u32, classes: &str, vehicle_class: &str) -> Option<bool> {
+    match parameter {
+        0 => Some(false),
+        3 if classes.split_whitespace().any(|c| c == vehicle_class) => Some(true),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +251,12 @@ mod tests {
         assert!(!f.break_due);
         f.step(&RulesInput { break_checked_here: true, ..drive() }, &mut Vec::new());
         assert!(f.break_due);
+    }
+
+    #[test]
+    fn the_parking_prompt_follows_the_trigger_and_the_vehicle_class() {
+        assert_eq!(parking_trigger(3, "truck bus", "truck"), Some(true));
+        assert_eq!(parking_trigger(3, "car", "truck"), None);
+        assert_eq!(parking_trigger(0, "truck bus", "truck"), Some(false));
     }
 }

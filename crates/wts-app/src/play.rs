@@ -438,6 +438,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
         };
         let Some(truck) = truck.as_mut() else { continue };
         for i in 0..n {
+            let _alloc_guard = crate::perf_guard::Guard::new("simulation tick");
             let mut c = controls;
             if i > 0 {
                 (c.gear_up, c.gear_down) = (false, false);
@@ -1596,6 +1597,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
+        let _alloc_guard = crate::perf_guard::Guard::new("play frame");
         let frame_start = Instant::now();
         let mut mark = frame_start;
         let mut lap = |i: usize, sum: &mut [f64; 6], max: &mut [f64; 6]| {
@@ -2239,7 +2241,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     drop(app);
     io.shutdown();
     jobs.shutdown();
-    std::process::exit(i32::from(!failures.is_empty()));
+    let alloc_failed = crate::perf_guard::finish().is_err();
+    std::process::exit(i32::from(!failures.is_empty() || alloc_failed));
 }
 
 // ---- steering wheel hook ----------------------------------------------------
