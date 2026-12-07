@@ -439,11 +439,13 @@ pub(super) struct Hitch {
     coupled: bool,
     parked: TrailerState,
     saved: Option<(bool, [f64; 3], [f32; 4])>,
+    /// Set by an uncouple: the truck is held until the driver touches a pedal or the gear keys.
+    hold: bool,
 }
 
 impl Hitch {
     pub fn new(spec: TrailerSpec, cargo_kg: f32) -> Hitch {
-        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None }
+        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None, hold: false }
     }
 
     /// Sets the starting world orientation (xyzw quaternion) for road starts so a
@@ -487,6 +489,20 @@ impl Hitch {
         (self.parked, true)
     }
 
+    /// Before a step. After an uncouple the truck stands in neutral with no brake and rolled off on
+    /// any slope (0.8 m/s at the drop at the Barstow spot, 1.8 m from the kingpin 2 s later), so
+    /// a second press could not couple again. The hold keeps the parking brake on until the
+    /// driver presses a pedal or a gear key.
+    pub fn hold(&mut self, c: &mut wts_input::Controls) {
+        if self.hold {
+            if c.throttle > 0.05 || c.brake > 0.05 || c.gear_up || c.gear_down {
+                self.hold = false;
+            } else {
+                c.parking_brake = true;
+            }
+        }
+    }
+
     /// After a step. `toggle` asks to couple or uncouple. Returns the
     /// trailer as it is and whether it is coupled.
     pub fn tick(&mut self, truck: &mut Truck, state: &TruckState, toggle: bool) -> (TrailerState, bool) {
@@ -498,6 +514,7 @@ impl Hitch {
             crate::hud::notice("Stop the truck to couple or uncouple the trailer");
         } else if toggle && self.coupled {
             truck.detach_trailer();
+            self.hold = true;
             self.coupled = false;
             self.parked.velocity = [0.0; 3];
             self.parked.angular_velocity = [0.0; 3];

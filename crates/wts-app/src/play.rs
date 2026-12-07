@@ -421,6 +421,9 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
             if i > 0 {
                 (c.gear_up, c.gear_down) = (false, false);
             }
+            if let Some(h) = hitch.as_mut() {
+                h.hold(&mut c); // trailer hook: the truck stands after an uncouple
+            }
             let t = Instant::now();
             let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
