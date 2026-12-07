@@ -276,7 +276,7 @@ impl Registry {
         for u in units(vfs, "def/data_context.sii") {
             let tags: Vec<String> = u.all("tags").map(|t| t.trim().trim_matches('"').to_string()).collect();
             for rule in u.all("target_data") {
-                context.entry(rule.trim().trim_matches('"').to_string()).or_default().extend(tags.iter().cloned());
+                context.entry(rule.trim().trim_matches('"').trim_start_matches("traffic_rule.").to_string()).or_default().extend(tags.iter().cloned());
             }
         }
         let mut conds = HashMap::new();
