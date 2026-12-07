@@ -245,6 +245,8 @@ pub(super) struct Job {
     pub start: ([f64; 3], [f64; 2]),
     /// Job menu (job_menu.rs): the origin of the trailer standing in the pick-up place (Y is the place's node), and the kingpin's height above that origin.
     pub stand: ([f64; 3], f32),
+    /// The trailer's model box (min, max; -z forward), for the test before it is made (spawn_sweep.rs).
+    pub trailer_box: ([f32; 3], [f32; 3]),
     /// The pick-up place is a load point (`trailer-parking.md`, "Load points"): the rig starts at the node's height.
     at_load_point: bool,
     /// The sim harness: wait for the workers' results (route searches, the drive ground's steps) on the frame
@@ -651,6 +653,7 @@ impl Job {
             start,
             stand: (stand_at, trailer.kingpin[1]),
             at_load_point: pickup.is_load(),
+            trailer_box: (trailer.body_min, trailer.body_max),
             lockstep: false,
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),

@@ -472,12 +472,16 @@ fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f6
     pick.map(|v| v[1..].to_vec()).unwrap_or_default()
 }
 
-/// Plants of vegetation-only curve items (a curve model with `vegetation[]` lines and no model file): walked along the
-/// curve from its start, each step drawing the plant by weight, then the spacing, offset, scale and rotation from one
-/// MT19937 stream seeded with the subcurve's `random_seed`. Our own stream, so counts and spacing match but positions
-/// do not match stock. Plants stay hi-poly (no distance rule is known for curves).
+/// Plants of vegetation-only curve items (a curve model with `vegetation[]` lines and no model file), laid out as in
+/// spec `yard-rows-14-17.md` section 9: one MT19937 stream per subcurve seeded with `random_seed` picks the plants
+/// (weighted variation, then spacing times `stretch_coef`) until the item length is used, the spacings are rescaled to
+/// sum to the length, each plant sits mid-slot; a fresh stream then draws all laterals, then per plant rotation, scale
+/// and one spare draw. Height is the curve's with the start/end offset blend plus `height_offsets[i]`, no terrain
+/// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is the curve's +X, taken
+/// as right of travel (spec: inferred); the frame yaw is not added to the rotation (ours: uniform ranges only).
 fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Placement>, cap: usize) {
     wts_trace::zone!("world curve vegetation");
+    const SPRITE_FLAG: u32 = 1 << 20;
     for item in &map.items {
         if out.len() >= cap {
             return;
@@ -494,48 +498,90 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
         if length < 1.0 || !near {
             continue;
         }
+        let sprite = item.header.flags & SPRITE_FLAG != 0;
         for sub in &m.subcurves {
             let Some(unit) = defs.curve_models.get(&sub.model.to_string()) else { continue };
             if unit.get("model_desc").is_some() {
                 continue;
             }
             let lines: Vec<CurvePlant> = unit.all("vegetation").filter_map(parse_curve_plant).collect();
-            let names = curve_variation(unit, sub.center_part_variation.0);
-            let choices: Vec<(&CurvePlant, f64)> = names.iter().filter_map(|(n, w)| lines.iter().find(|l| &l.name == n).map(|l| (l, *w))).collect();
-            let total: f64 = choices.iter().map(|c| c.1).sum();
-            if choices.is_empty() || total <= 0.0 {
+            let options = curve_variation(unit, sub.center_part_variation.0);
+            let total: f64 = options.iter().map(|o| o.1).sum();
+            if options.is_empty() || total <= 0.0 {
                 continue;
             }
+            // 9.2: the sequence.
             let mut mt = Mt19937::new(sub.random_seed);
-            let mut at = 0.0;
-            let mut made = 0usize;
-            loop {
-                let mut r = mt.unit() * total;
-                let mut e = choices[choices.len() - 1].0;
-                for (l, w) in &choices {
-                    if r < *w {
-                        e = l;
+            let mut seq: Vec<(&CurvePlant, f64)> = Vec::new();
+            let mut remaining = length;
+            let stretch = f64::from(sub.stretch_coef);
+            while remaining > 0.0 && seq.len() < 4000 {
+                let u = mt.unit() * total;
+                let mut acc = 0.0;
+                let mut pick = &options[options.len() - 1].0;
+                for (n, w) in &options {
+                    acc += w;
+                    if u < acc {
+                        pick = n;
                         break;
                     }
-                    r -= w;
                 }
-                let range = |mt: &mut Mt19937, v: (f64, f64)| v.0 + mt.unit() * (v.1 - v.0);
-                at += range(&mut mt, e.spacing).max(0.1);
-                let side = range(&mut mt, e.lateral);
-                let scale = range(&mut mt, e.scale);
-                let rot = range(&mut mt, e.rot);
-                if at > length || made >= 4000 || out.len() >= cap {
+                let Some(e) = lines.iter().find(|l| &l.name == pick) else { break };
+                let sp = if e.spacing.0 < e.spacing.1 { e.spacing.0 + mt.unit() * (e.spacing.1 - e.spacing.0) } else { e.spacing.0 };
+                let sp = sp * stretch;
+                if sp <= 0.0 {
                     break;
                 }
-                made += 1;
-                let (p, t) = curve.at(at);
-                let pos = p + DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X) * side;
+                seq.push((e, sp));
+                remaining -= sp;
+            }
+            if seq.is_empty() {
+                continue;
+            }
+            let shrink = length / (length - remaining.min(0.0));
+            // 9.3 and 9.4: the second stream.
+            let mut mt = Mt19937::new(sub.random_seed);
+            let laterals: Vec<f64> = seq.iter().map(|(e, _)| if e.lateral.0 < e.lateral.1 { e.lateral.0 + mt.unit() * (e.lateral.1 - e.lateral.0) } else { 0.0 }).collect();
+            let blend = |t: f64| -> (f64, f64) {
+                let k = t * t * (3.0 - 2.0 * t);
+                let so = sub.start_offset.map(f64::from);
+                let eo = sub.end_offset.map(f64::from);
+                (so[0] + (eo[0] - so[0]) * k, so[1] + (eo[1] - so[1]) * k)
+            };
+            let sample = |cum: f64, lat: f64| -> DVec3 {
+                let t = (cum / length).clamp(0.0, 1.0);
+                let (p, tan) = curve.at(t * length);
+                let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
+                let (ox, oy) = blend(t);
+                p + right * (lat - ox) + DVec3::Y * oy
+            };
+            let mut prev = 0.0;
+            for (i, (e, sp)) in seq.iter().enumerate() {
+                let cum = prev + sp * shrink;
+                let mut turn = 0.0;
+                if e.rot.0 < e.rot.1 {
+                    turn = e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
+                }
+                turn = (turn % 360.0 / 360.0 * 255.0).trunc() / 255.0 * 360.0;
+                let mut scale = if e.scale.0 < e.scale.1 { e.scale.0 + mt.unit() * (e.scale.1 - e.scale.0) } else { e.scale.0 };
+                scale = (scale * f64::from(sub.scale) * 127.5).trunc().min(255.0) / 127.5;
+                let _spare = mt.unit();
+                let lat = laterals[i];
+                let last = i + 1 == seq.len();
+                let end = if last { length } else { cum };
+                let mut pos = (sample(prev, lat) + sample(end, lat)) * 0.5;
+                pos.y += sub.height_offsets.get(i).map_or(0.0, |h| f64::from(*h));
+                prev = cum;
+                if out.len() >= cap {
+                    return;
+                }
                 if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                     continue;
                 }
                 let Some(vm) = defs.vegetation_models.get(&e.model) else { continue };
-                let Some(hi) = vm.get("hi_poly_model") else { continue };
-                out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: false, position: pos.to_array(), yaw: rot.to_radians() as f32, scale: scale as f32 });
+                let hi = vm.get("hi_poly_model").or_else(|| vm.get("med_poly_model")).or_else(|| vm.get("sprite_model"));
+                let Some(hi) = hi else { continue };
+                out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: sprite, position: pos.to_array(), yaw: turn.to_radians() as f32, scale: scale as f32 });
             }
         }
     }
