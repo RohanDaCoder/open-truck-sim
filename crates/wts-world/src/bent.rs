@@ -29,8 +29,19 @@ use glam::{DVec3, Vec3};
 use wts_cook::mesh::{EXTRAS_INDEXED, MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
 use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 use wts_formats::map::Node;
-use wts_formats::map::kdop::{node_forward, node_position};
+use wts_formats::map::kdop::{self, node_forward, node_position};
 use wts_formats::model::Model;
+
+/// Roll of a node: the angle of its up vector from the level up of its heading, positive toward the right
+/// of travel (-Z of the node).
+pub fn node_roll(n: &Node) -> f64 {
+    let up = DVec3::from(kdop::rotate(n.rotation, [0.0, 1.0, 0.0]));
+    let fwd = DVec3::from(node_forward(n));
+    let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+    let right = DVec3::new(-flat.z, 0.0, flat.x);
+    let level = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+    up.dot(right).atan2(up.dot(level))
+}
 
 /// The Hermite curve between two map nodes: end points and tangents (the
 /// node directions scaled by the chord length), world frame.
@@ -41,6 +52,11 @@ pub struct CurveRec {
     pub m0: [f64; 3],
     pub p1: [f64; 3],
     pub m1: [f64; 3],
+    /// Roll of the cross-section about the curve's direction at the start and the end, radians, toward the
+    /// right of this curve's frame (0 for roads and templates). Linear between the two (UNCONFIRMED: the
+    /// spec leaves open whether stock blends linearly or spherically; the canal nodes agree, so it cannot tell).
+    pub r0: f64,
+    pub r1: f64,
 }
 
 impl CurveRec {
@@ -48,13 +64,26 @@ impl CurveRec {
         let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
         let chord = p0.distance(p1);
         let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
-        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array() }
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+    }
+
+    /// This curve with the roll stored in nodes `a` and `b` (the angle of each node's up vector from
+    /// the level up, toward the right of travel; spec item-collision-and-curves 6).
+    pub fn with_node_roll(mut self, a: &Node, b: &Node) -> Self {
+        self.r0 = node_roll(a);
+        self.r1 = node_roll(b);
+        self
+    }
+
+    /// The same curve travelled the other way: right and left swap, so the roll changes sign.
+    pub fn reversed(&self) -> Self {
+        CurveRec { p0: self.p1, p1: self.p0, m0: self.m1.map(|v| -v), m1: self.m0.map(|v| -v), r0: -self.r1, r1: -self.r0 }
     }
 
     /// The straight line from `p0` to `p1`.
     pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
         let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
-        CurveRec { p0, m0: m, p1, m1: m }
+        CurveRec { p0, m0: m, p1, m1: m, r0: 0.0, r1: 0.0 }
     }
 
     /// Point and tangent at `t`.
@@ -73,7 +102,11 @@ impl CurveRec {
         let right = DVec3::new(-flat.z, 0.0, flat.x);
         let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
         let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
-        (p, right, up, fwd)
+        if self.r0 == 0.0 && self.r1 == 0.0 {
+            return (p, right, up, fwd);
+        }
+        let (s, c) = (self.r0 + (self.r1 - self.r0) * t).sin_cos();
+        (p, right * c - up * s, up * c + right * s, fwd)
     }
 }
 
@@ -671,8 +704,25 @@ mod tests {
         SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
     }
 
+    /// Spec item-collision-and-curves 6: the canal's nodes tilt 12 degrees to the right; its lip (L 12.8 m, y 10.14 m
+    /// in model units times 1.5) must land at 7.26 m instead of 10.14 m.
+    #[test]
+    fn roll_lowers_the_canal_lip() {
+        let mut c = CurveRec::line([0.0, 0.0, 0.0], [0.0, 0.0, -10.0]);
+        c.r0 = 12f64.to_radians();
+        c.r1 = c.r0;
+        let (_, right, up, _) = c.frame(0.5);
+        let lip = right * 12.8 + up * 10.14;
+        assert!((lip.y - 7.26).abs() < 0.03, "{}", lip.y);
+        assert!((lip.x - 14.5).abs() < 0.2, "{}", lip.x);
+        // Reversing the curve (the back copy) keeps the same physical tilt: the up vector tilts the other way round the other side.
+        let (_, rb, ub, _) = c.reversed().frame(0.5);
+        let lip_b = rb * -12.8 + ub * 10.14;
+        assert!((lip_b.y - 7.26).abs() < 0.03, "{}", lip_b.y);
+    }
+
     fn straight(len: f64) -> CurveRec {
-        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len] }
+        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len], r0: 0.0, r1: 0.0 }
     }
 
     /// A piece with colour and a second UV set keeps them through the bend, at

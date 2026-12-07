@@ -294,7 +294,7 @@ fn bend_curve(
     // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
     // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
     // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
-    let back = CurveRec { p0: curve.p1, p1: curve.p0, m0: curve.m1.map(|v| -v), m1: curve.m0.map(|v| -v) };
+    let back = curve.reversed();
     let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
     // Sub-curve flag bit 0 puts the model on the other side of the curve (spec item-collision-and-curves 2.1: the side
     // vector times minus one, offsets included). Done on a mirrored copy of the model, so the bend and the GPU path
@@ -695,7 +695,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
     let mut cells: HashMap<(i32, i32, bool), Built> = HashMap::new();
     for c in &curves {
-        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) };
+        // Node roll (spec item-collision-and-curves 6): the cross-section follows the nodes' up vectors.
+        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) }.with_node_roll(c.a, c.d);
         let len = if c.straight { dpos(c.a).distance(dpos(c.d)) } else { arc_length(c.a, c.d) };
         if len < 0.5 {
             continue;
