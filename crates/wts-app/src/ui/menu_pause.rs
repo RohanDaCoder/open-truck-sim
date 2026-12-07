@@ -29,6 +29,7 @@ pub struct Pause {
 impl Pause {
     pub fn new(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Pause> {
         let mut assets = Assets::new(vfs)?;
+        super::screen::fix_text_templates(vfs, &mut assets);
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
         let mut screen = Screen::load(vfs, "/ui/desktop_top_bar.sii", &mut assets, &locale, &templates, o, r)?;
         let popup = Screen::load(vfs, "/ui/desktop_burger_menu.sii", &mut assets, &locale, &templates, o, r)?;
