@@ -56,9 +56,25 @@ texture named by those files are absent from the archives. The durable fix is to
 
 ## Needs another owner
 
-- `crates/wts-world/src/items.rs:187` (`bend_curve`) and `CurveDef::parts`: the Los Angeles prop curves
-  are laid (the CURVE debug line prints both) and nothing shows. Likely the part or variation pick
-  for `mix2` or the bend of a plane model; not traced further.
+- Los Angeles curb props (bins, mailboxes, hydrant): two `Curve` items of `curve.0602i`
+  (`/model/props/planes/suburb_props_plane_curve.pmd`, variation `mix2`, fixed step 28 m, 299 m and 325 m)
+  pass the `los_angeles` spot and draw nothing. Traced 2026-12-06, two causes, both outside my files:
+  1. Every part of that model is a card collapsed to a line: `center32` has the box
+     x -0.09..-0.09, z 79.77..79.77, y 0.01..1.18. The material effect is
+     `eut2.billboard.tsnmapcalc.shadow.asafew` and the second texture set holds the half width in x
+     (-0.38..+0.38) with 32768 in y. Nothing in the repo handles `eut2.billboard`, so the triangles have
+     no area. Fix in the renderer: for that effect move each vertex by `uv1.x` along the camera's
+     horizontal right vector in the vertex shader. Stopgap in `wts-world/src/items.rs` `bend_curve`:
+     move each vertex of such a piece by `uv1.x` along model x before bending (the card then faces along
+     the street).
+  2. The parts sit one after another along z in the file (`center7` at 4.1 m, `center32` at 79.8 m,
+     `center38` at 111.5 m). `part_extent` (`items.rs`, inside `bend_curve`) returns nothing for a part
+     of zero length (`lo < hi`), so `singles` is empty, `apart` is false and one copy is measured as
+     the whole 108 m spread; each chosen part is then drawn at its own offset inside that copy. Fix:
+     let `part_extent` return zero-length parts (`lo <= hi`), treat the model as `apart` when the
+     chosen parts do not overlap in z, and subtract the chosen part's own least z (not the
+     variation's) when the copy is laid, so every copy puts its card at the copy's start.
+  Not tested: neither change was built, the file belongs to the ground worker.
 - `crates/wts-cook/src/all.rs:217`: add the roots above.
 - Lamp state in stills: `ots parity` and `ots shot` have no signal state; `wts-app/src/traffic.rs`
   owns it.
