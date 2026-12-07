@@ -34,6 +34,9 @@ pub const COAST_30_SPEED: f64 = 30.0 * MPH;
 pub const COAST_30_S: f64 = 120.0;
 /// Throttle per m/s of speed error while the turn script holds its speed.
 pub const TURN_SPEED_GAIN: f64 = 0.3;
+/// The cruise script: full throttle to this speed, then the pedal is let go and cruise control is taken, for this long.
+pub const CRUISE_SPEED: f64 = 45.0 * MPH;
+pub const CRUISE_S: f64 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -55,6 +58,10 @@ pub enum Script {
     CoastNeutral,
     /// Full throttle to 30 mph, then neutral and no pedals for up to 120 s.
     CoastNeutral30,
+    /// Full throttle to 45 mph, then the pedal is let go on the tick cruise control is pressed, for 40 s.
+    /// Not in [`Script::ALL`]: it needs the cruise button, which only the stock side can press
+    /// (`Cmd::press`); ours runs `cruise.rs` of `wts-app`.
+    Cruise,
 }
 
 impl Script {
@@ -72,11 +79,12 @@ impl Script {
             Script::SteerStep => "steer_step",
             Script::CoastNeutral => "coast_neutral",
             Script::CoastNeutral30 => "coast_neutral_30",
+            Script::Cruise => "cruise",
         }
     }
 
     pub fn parse(name: &str) -> Option<Script> {
-        Script::ALL.into_iter().find(|s| s.name() == name)
+        Script::ALL.into_iter().chain([Script::Cruise]).find(|s| s.name() == name)
     }
 
     pub fn inputs(self) -> &'static str {
@@ -89,6 +97,7 @@ impl Script {
             Script::Turn45 => "no pedals for 3 s; throttle = 0.3 x (45 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s",
             Script::SteerStep => "no pedals for 3 s; throttle = 0.3 x (40 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.2 right for 1.5 s, then 0.2 left for 1.5 s; brake 1 until the speed is under 0.05 m/s",
             Script::CoastNeutral => "no pedals for 3 s; throttle 1 until 60 mph; neutral and no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
+            Script::Cruise => "no pedals for 3 s; throttle 1 until 45 mph; then no pedals and the cruise control button pressed once for 40 s; brake 1 until the speed is under 0.05 m/s",
             Script::CoastNeutral30 => "no pedals for 3 s; throttle 1 until 30 mph; neutral and no pedals for 120 s, or until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
         }
     }
@@ -124,6 +133,8 @@ pub struct Cmd {
     pub steer_right: f32,
     /// The gearbox is to be in neutral from this tick on.
     pub neutral: bool,
+    /// A bridge button to press on this tick (only the cruise script uses it).
+    pub press: Option<&'static str>,
     pub phase: u8,
 }
 
@@ -133,11 +144,12 @@ pub struct Runner {
     strip: f64,
     phase: u8,
     phase_start: f64,
+    pressed: bool,
 }
 
 impl Runner {
     pub fn new(script: Script, strip: f64) -> Runner {
-        Runner { script, strip, phase: phase::SETTLE, phase_start: 0.0 }
+        Runner { script, strip, phase: phase::SETTLE, phase_start: 0.0, pressed: false }
     }
 
     fn enter(&mut self, p: u8, t: f64) {
@@ -154,7 +166,11 @@ impl Runner {
             _ => TURN_SPEED,
         };
         let hold_20 = (TURN_SPEED_GAIN * (held - o.speed)).clamp(0.0, 1.0) as f32;
-        let from = if self.script == Script::CoastNeutral30 { COAST_30_SPEED } else { FROM_SPEED };
+        let from = match self.script {
+            Script::CoastNeutral30 => COAST_30_SPEED,
+            Script::Cruise => CRUISE_SPEED,
+            _ => FROM_SPEED,
+        };
         let mut cmd = Cmd { phase: self.phase, ..Cmd::default() };
         match (self.phase, self.script) {
             (phase::SETTLE, _) => {
@@ -186,6 +202,14 @@ impl Runner {
                 cmd.brake = if self.script == Script::BrakeFull { 1.0 } else { 0.5 };
                 if o.speed < 0.05 || in_phase >= 120.0 {
                     return None;
+                }
+            }
+            (phase::ACT, Script::Cruise) => {
+                if !std::mem::replace(&mut self.pressed, true) {
+                    cmd.press = Some("cruiectrl");
+                }
+                if out_of_strip || in_phase >= CRUISE_S {
+                    self.enter(phase::STOP, o.t);
                 }
             }
             (phase::ACT, Script::CoastGear) => {
@@ -439,6 +463,21 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             m.push(metric("speed at the end of the strip", "mph", 2, run.last().map(|s| s.speed / MPH)));
             m.push(metric("time to the end of the strip", "s", 2, run.last().map(|s| s.t - t0)));
             m.push(metric("gear changes to 60 mph", "", 0, to(60.0).map(|c| shifts(samples).iter().filter(|x| x.t <= lerp(run, c, |s| s.t) - t0).count() as f64)));
+        }
+        Script::Cruise => {
+            // Speed when the button goes on; how far over it the truck goes; where it ends up (mean of the last 5 s);
+            // seconds after the press until the speed stays within 0.3 mph of that.
+            let t0 = act.first().map_or(0.0, |s| s.t);
+            let v0 = act.first().map(|s| s.speed / MPH);
+            m.push(metric("speed when cruise control is taken", "mph", 2, v0));
+            m.push(metric("highest speed after the press", "mph", 2, act.iter().map(|s| s.speed / MPH).fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))))));
+            m.push(metric("overshoot", "mph", 2, v0.and_then(|v0| act.iter().map(|s| s.speed / MPH - v0).fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v)))))));
+            let tail: Vec<f64> = act.iter().filter(|s| s.t >= t0 + CRUISE_S - 5.0).map(|s| s.speed / MPH).collect();
+            let end = (!tail.is_empty()).then(|| tail.iter().sum::<f64>() / tail.len() as f64);
+            m.push(metric("speed held at the end", "mph", 2, end));
+            m.push(metric("settle to 0.3 mph", "s", 2, end.map(|e| act.iter().rev().find(|s| (s.speed / MPH - e).abs() > 0.3).map_or(0.0, |s| s.t - t0))));
+            m.push(metric("speed at 10 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 10.0).map(|s| s.speed / MPH)));
+            m.push(metric("speed at 30 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 30.0).map(|s| s.speed / MPH)));
         }
         Script::BrakeFull | Script::BrakeHalf => {
             m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
