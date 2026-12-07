@@ -294,3 +294,28 @@ matrix's `sb_whs`, `lum_car_dlr`, `pnp_wd_pln`, `pns_con_whs`). Ours rendered wi
 | 17 | `pns_con_whs`: a cream slab covers the gate drive where stock shows plain concrete | Prefab `d_con_whs1` variant `plaster_son`: model mesh 479 submesh 23 (`/automat/30/30918ecb1f72cede.mat`, `eut2.dif.spec.weight.tsnmapcalc.rfx`, `asphalt_parklot_con2_difspec`, vertex colour 0.50) and submesh 22 (`/automat/de/de1f68fd5a4646c5.mat`, `eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc.tg0.tg1.rfx`; second layer not drawn: diff 5611, the worst draw), plus generated ground mesh 1616 submesh 2 `ca_sand_height.mat#fffef8` (cream colour key `fffef8`, diff 2591) and mesh 1501 submesh 3 `tx_concrete_mixed_sparse_height.mat#d9d9d8` (diff 2087) under it | prefab ground pieces: `crates/wts-world/src/standin.rs`; layered weight effect: `crates/wts-render` (`eut2.*weight.weight`, second layer); ground colour keys: `crates/wts-world/src/terrain.rs` | ground agent (row 8) and renderer worker |
 
 Not pinned: which road or prefab model draws mesh 28 (the blue decal) at `pnp_gate`; the painted band value at the `sb_gate` terrain quads; the hedge's height rule.
+
+## Cab pairs scored with the HUD blanked, 2026-12-07
+
+`ots parity --cab DIR --out OUT` scores the ten cab pairs: stock `OUT/<id>.also1.game.png` against ours `DIR/<id>.png`
+(`ots play --stand X,Y,Z,HEADING --cam seat --preview-truck --still DIR --still-name ID --time 13:00 --frame 1920x1080`,
+the stand from `truck_position` and `truck_heading_turns` of `slice-cameras.json` cam1 entries, heading deg = (1 - turns) x 360). The stock HUD
+box (right 0.62 to 1.0, down 0.1 to 0.65) is left out of both pictures and nothing else is masked; pairs are in `<id>.cab.side.png`.
+
+| Pose | dE old render (`8239a76` era) | dE now (main `1d943ba`) | dL now | edges missing % now |
+|---|---|---|---|---|
+| a00 | 11.9 | 12.3 | +2.2 | 7 |
+| a01 | 11.2 | 11.9 | +3.3 | 12 |
+| a05 | 10.8 | 11.4 | +3.3 | 8 |
+| a10 | 10.5 | 11.8 | +3.2 | 8 |
+| a13 | 11.1 | 12.2 | +4.6 | 10 |
+| b12 | 14.6 | 16.4 | +3.6 | 15 |
+| b20 | 9.8 | 11.5 | +3.9 | 9 |
+| b27 | 12.1 | 13.7 | +6.0 | 9 |
+| b36 | 11.2 | 12.7 | +5.3 | 8 |
+| b43 | 10.4 | 12.1 | +3.4 | 9 |
+| **mean** | **11.4** | **12.6** | +3.9 (was +2.3) | 10 (was 12) |
+
+Edges got better (fewer missing: 12 to 10%) and colour got worse: ours is brighter by about 0.1 more stops (+0.3 to +0.47 against stock), dL up
+1.6 on average. The same like-for-like mask on both. The brightening came in between the two builds; the cause is not found (the dash glow and
+screen changes of main `4ac8002` are the nearest suspect, not checked). The b12 shift (-8, 16) is the same as before.
