@@ -107,6 +107,29 @@ pub(super) struct TrailerDraw {
 /// many units of it. The job sets it before the trailer is loaded.
 pub(super) static CARGO: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
 
+/// The company whose livery the next trailer loaded wears (spec paint-and-lift-axle section 2): the job sets it to
+/// the pick-up company (the spec reads "source" as the natural choice, not proven). Env `OTS_TRAILER_LOOK` names a look directly.
+pub(super) static COMPANY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The livery of a company on a trailer family (`def/company/<id>.sui` `trailer_look`, then
+/// `def/vehicle/trailer/<family>/company_paint_job/<look>.sii`): its look and mask, `None` when the family has no file for the look
+/// (the empty `default.sii`: the flat paint stays).
+fn livery(vfs: &Vfs, chassis: &str) -> Option<(String, super::paint_job::PaintMask)> {
+    let look = match std::env::var("OTS_TRAILER_LOOK") {
+        Ok(l) if !l.trim().is_empty() => l.trim().to_string(),
+        _ => {
+            let company = COMPANY.lock().ok()?.clone()?;
+            let text = String::from_utf8_lossy(&vfs.read(&format!("def/company/{company}.sui")).ok()?).into_owned();
+            text.lines().find_map(|l| l.trim().strip_prefix("trailer_look:").map(|v| v.trim().trim_matches('"').to_string()))?
+        }
+    };
+    // `def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii` -> family `scs_box`
+    let family = chassis.split('/').nth(3)?.replace('.', "_");
+    let file = format!("def/vehicle/trailer/{family}/company_paint_job/{look}.sii");
+    let u = units(vfs, &file).into_iter().find(|u| u.kind == "accessory_paint_job_data")?;
+    super::paint_job::PaintMask::read(&u).map(|m| (look, m))
+}
+
 /// The cargo's models on the body's loading areas. From the game's files: the body states
 /// `cargo_areas[]` (width, length) and its model has their corners as `larea_s_<n>` and
 /// `larea_e_<n>`; `/def/vehicle/cargo/<name>/` has `cargo_model_match` units with the model's
@@ -278,6 +301,10 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
 
     // ---- materials, as the truck loader makes them
     let mut mats = Materials::new(paint);
+    if let Some((look, mask)) = livery(vfs, choice.chassis) {
+        notes.push(format!("livery {look}: {}", mask.tag()));
+        mats.mask = Some(mask);
+    }
     let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
 
     // ---- placing: the chassis first, then whatever finds its locator
