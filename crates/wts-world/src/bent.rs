@@ -259,7 +259,9 @@ impl PieceMemo {
         self.get_as(model, index, true)
     }
 
-    /// `piece` without its vertex colour and UV sets 1 and 2 (itself when it has none).
+    /// `piece` with UV sets 1 and 2 dropped and its vertex colour kept (every effect multiplies
+    /// by the vertex colour; a mesh that holds only colours pays one word a vertex), or with
+    /// nothing when the colour is the neutral 128 everywhere. Itself when that changes nothing.
     pub(crate) fn plain_of(&self, piece: &Arc<SourcePiece>) -> Arc<SourcePiece> {
         self.less_of(piece, true)
     }
@@ -271,7 +273,7 @@ impl PieceMemo {
     }
 
     fn less_of(&self, piece: &Arc<SourcePiece>, all: bool) -> Arc<SourcePiece> {
-        if piece.ext.is_empty() || (!all && piece.ext.iter().all(|x| x.uv2 == x.uv1)) {
+        if piece.ext.is_empty() || (!all && piece.ext.iter().all(|x| x.uv2 == x.uv1)) || (all && piece.ext.iter().zip(&piece.uv).all(|(x, uv)| x.uv1 == *uv && x.uv2 == *uv)) {
             return piece.clone();
         }
         // Keyed by address; the weak source tells a live entry from an address used again.
@@ -282,7 +284,13 @@ impl PieceMemo {
         }
         // Kept even when what is left changes nothing: a mesh with extras draws its second
         // layer (at colour 0.5 and UV set 0), a mesh without draws the base alone.
-        let ext = if all { Vec::new() } else { piece.ext.iter().map(|x| VertexExtra { uv2: x.uv1, ..*x }).collect::<Vec<_>>() };
+        let ext = if !all {
+            piece.ext.iter().map(|x| VertexExtra { uv2: x.uv1, ..*x }).collect::<Vec<_>>()
+        } else if piece.ext.iter().all(|x| x.color == [128; 4]) {
+            Vec::new()
+        } else {
+            piece.ext.iter().zip(&piece.uv).map(|(x, uv)| VertexExtra { color: x.color, uv1: *uv, uv2: *uv, spare: 0 }).collect()
+        };
         let plain = Arc::new(SourcePiece { ext, ..(**piece).clone() });
         map.retain(|_, (src, plain)| src.strong_count() > 0 && plain.strong_count() > 0);
         map.insert(key, (Arc::downgrade(piece), Arc::downgrade(&plain)));
@@ -341,7 +349,7 @@ impl BentBuilder {
     }
 
     /// Splits off the materials `layered` does not name into a recipe of their
-    /// own, their pieces without vertex colour and UV sets 1 and 2; `self`
+    /// own, their pieces with the vertex colour alone (no UV sets 1 and 2); `self`
     /// keeps the rest. The renderer takes those streams for every vertex of a
     /// mesh or for none, so one layered wall would make a whole cell of fences
     /// pay 24 bytes a vertex. None when the recipe has no such stream at all.
@@ -728,6 +736,11 @@ mod tests {
         let cut = memo.trimmed_of(&full);
         assert_eq!((full.ext_rank(), cut.ext_rank(), cut.ext[2].uv2), (3, 2, uv1[2]));
         assert!(Arc::ptr_eq(&cut, &memo.trimmed_of(&full)) && Arc::ptr_eq(&tinted, &memo.trimmed_of(&tinted)));
+        // A material that reads no other UV set still gets the vertex colour, one word a vertex.
+        let col = memo.plain_of(&full);
+        assert_eq!((col.ext_rank(), col.ext[5].color, col.ext[5].uv1, col.ext[5].uv2), (1, colors[5], uv[5], uv[5]));
+        let grey = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &[], uv1: &uv1, uv2: &[] }));
+        assert!(!grey.ext.is_empty() && memo.plain_of(&grey).ext.is_empty());
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &plain, 0);
