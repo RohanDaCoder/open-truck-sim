@@ -1687,6 +1687,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 brake: cur.brake,
                 parking_brake: cur.flags & 2 != 0,
                 in_cab: view_mode == View::Interior,
+                trailer_coupled: coupled,
                 ..Default::default()
             },
             app.window.as_ref().is_some_and(Window::has_focus),

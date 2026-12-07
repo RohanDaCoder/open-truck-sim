@@ -442,6 +442,11 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let Some(q) = take(&mut args, "--queue") {
             cmd.args(["--queue", &q]);
         }
+        // More stock pictures of each spot from other cameras (`<id>.also<N>.game.png`), for
+        // pairs made by hand: ours has no truck in these stills (`ots play --stand --cam seat` does).
+        while let Some(a) = take(&mut args, "--also") {
+            cmd.args(["--also", &a]);
+        }
         let status = cmd.status().with_context(|| exe.display().to_string())?;
         if !status.success() {
             eprintln!("wts-baseline shots: {status}; scoring the spots that have a picture");
