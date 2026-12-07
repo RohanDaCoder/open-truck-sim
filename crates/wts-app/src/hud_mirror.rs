@@ -15,10 +15,9 @@
 //! mirror sheet the renderer already draws (`Renderer::mirror_sheet`), so it costs no extra view;
 //! `force_mirror_views` keeps that view drawn while the glass is out of sight.
 //!
-//! PLACEHOLDERS (open in the spec, marked so they are found): the HUD view's own FOV, far plane and update
-//! rate (here the glass's own); the frame tint (`clr_mirror_frame`, [`FRAME_TINT`]); which picture group is the
-//! visible one (here the 1 x 2 group, as the stock picture shows); how the 256 x 512 target fits the
-//! taller-than-wide box (here a centred crop, no stretch); the key (stock F2 is taken by the city list, here F4).
+//! Measured (specs/hud-mirrors.md 4, 6): the HUD view is the cab main-mirror camera itself, 30 x 56.37 degrees, near
+//! 0.1 m, far 80 m; the box shows v 0.15 to 0.85 of the target at full width; frame RGB 78, 97, 128.
+//! Still open: the tonemap on the target, the FOV formula per truck, and the key (stock F2 is the city list here, F4).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -38,8 +37,10 @@ const INSET: f32 = 4.0;
 /// Left edge of the right window's group in the design space (pinned to the right edge) and of the left one's.
 const RIGHT_X: f32 = 1224.0;
 const LEFT_X: f32 = 15.0;
-/// PLACEHOLDER: `clr_mirror_frame` is not read yet.
-const FRAME_TINT: [u8; 4] = [30, 30, 30, 255];
+/// The frame's colour: a pixel sample of the stock picture (RGB 78, 97, 128), measured; 4 design units wide.
+const FRAME_TINT: [u8; 4] = [78, 97, 128, 255];
+/// The part of the target the 1 x 2 group shows, v from 0.15 to 0.85 at full width (specs/hud-mirrors.md 4).
+const V_SHOWN: [f32; 2] = [0.15, 0.85];
 
 static SETUP: AtomicU8 = AtomicU8::new(DEFAULT_SETUP);
 
@@ -97,23 +98,12 @@ pub(crate) fn picture_box(right: bool, screen: (f32, f32)) -> [f32; 4] {
     [x.round(), ((DESIGN_H - GROUP_TOP + INSET) * s).round(), ((GROUP[0] - 2.0 * INSET) * s).round(), ((GROUP[1] - 2.0 * INSET) * s).round()]
 }
 
-/// The part of a sheet rectangle that fills a box of aspect `aspect` (w / h) without stretching: a centred
-/// band, as u0, v0, u1, v1, inset half a texel against bleed from the next view.
-pub(crate) fn crop(rect: [f32; 4], sheet: [u32; 2], aspect: f32) -> [f32; 4] {
+/// The shown part of a view's sheet rectangle (x, y, w, h in 0..1) as u0, v0, u1, v1, inset half a texel against
+/// bleed from the next view.
+pub(crate) fn crop(rect: [f32; 4], sheet: [u32; 2]) -> [f32; 4] {
     let [x, y, w, h] = rect;
-    let (sw, sh) = (sheet[0] as f32, sheet[1] as f32);
-    let have = (w * sw) / (h * sh).max(1.0);
-    let (mut cw, mut ch, mut cx, mut cy) = (w, h, x, y);
-    if aspect > have {
-        // The box is wider than the view: keep the width, cut rows above and below.
-        ch = h * have / aspect;
-        cy = y + (h - ch) * 0.5;
-    } else {
-        cw = w * aspect / have;
-        cx = x + (w - cw) * 0.5;
-    }
-    let (hx, hy) = (0.5 / sw, 0.5 / sh);
-    [cx + hx, cy + hy, cx + cw - hx, cy + ch - hy]
+    let (hx, hy) = (0.5 / sheet[0] as f32, 0.5 / sheet[1] as f32);
+    [x + hx, y + h * V_SHOWN[0] + hy, x + w - hx, y + h * V_SHOWN[1] - hy]
 }
 
 /// The overlay half: the sheet as an atlas of the HUD's overlay.
@@ -147,7 +137,7 @@ impl Picture {
             o.rect(x - frame, y - frame, w + 2.0 * frame, h + 2.0 * frame, FRAME_TINT);
             // The sheet holds the camera's own picture; the glass mirrors it through its UV, so a HUD box turns it too
             // (stock shows the truck's side on the left of the right window).
-            let [u0, v0, u1, v1] = crop(rect, size, w / h);
+            let [u0, v0, u1, v1] = crop(rect, size);
             o.image(atlas, x, y, w, h, [u1, v0, u0, v1], [255; 4]);
         }
     }
@@ -195,12 +185,13 @@ mod tests {
     }
 
     #[test]
-    fn the_crop_keeps_the_aspect() {
-        // The 256 x 512 target on a 768 x 896 sheet, as the glass rect [.5, 0, .5, 512/896].
+    fn the_crop_is_the_middle_seventy_percent_at_full_width() {
         let rect = [0.5, 0.0, 0.5, 512.0 / 896.0];
-        let uv = crop(rect, [768, 896], 154.0 / 204.0);
-        let (w, h) = ((uv[2] - uv[0]) * 768.0, (uv[3] - uv[1]) * 896.0);
-        assert!((w / h - 154.0 / 204.0).abs() < 0.01, "{w} x {h}");
-        assert!(uv[0] >= 0.5 && uv[2] <= 1.0 && uv[1] >= 0.0 && uv[3] <= 512.0 / 896.0);
+        let uv = crop(rect, [768, 896]);
+        assert!((uv[0] - 0.5).abs() < 0.001 && (uv[2] - 1.0).abs() < 0.001);
+        let (v0, v1) = (uv[1] / rect[3], uv[3] / rect[3]);
+        assert!((v0 - 0.15).abs() < 0.01 && (v1 - 0.85).abs() < 0.01, "{v0} {v1}");
+        // 256 x 512 target, 0.7 of its height: 0.71 aspect against the 0.75 box.
+        assert!((256.0_f32 / (512.0 * 0.7) - 0.714).abs() < 0.01);
     }
 }

@@ -158,7 +158,9 @@ struct Fit {
 const MAIN_H: f32 = 512.0 / 896.0;
 
 /// The picture of a mirror camera: degrees across and up (docs/mirrors.md says where they come from).
-const FOV: (f32, f32) = (56.0, 71.0);
+const FOV: (f32, f32) = (30.0, 56.37);
+/// The lower (round) mirror's picture, degrees across and up (specs/hud-mirrors.md 4: 256 x 256 target at 90 x 90).
+const FOV_LOWER: (f32, f32) = (90.0, 90.0);
 
 /// `OTS_MIRROR_LOOK=DEG` turns the seat camera (positive to the right), for pictures of the mirrors.
 pub(super) fn look() -> f64 {
@@ -335,8 +337,8 @@ impl Mirrors {
                 let rect = if g.small { [x, MAIN_H, 0.5, 1.0 - MAIN_H] } else { [x, 0.0, 0.5, MAIN_H] };
                 if out.len() < MAX_MIRRORS && !out.iter().any(|f| f.rect == rect) {
                     let cam = found.cams[usize::from(!g.driver_side) + 2 * usize::from(g.small)].filter(|_| !fitted);
-                    // Extension 20 degrees each way against 5 and 10 (specs/mirror-cameras.md 1): 30 and 20 degrees more in all.
-                    let fov = if g.small { (fov.0 + 30.0, fov.1 + 20.0) } else { fov };
+                    // Measured on the stock game: main glass 30 x 56.37 degrees (2 atan(2 tan 15)), lower glass 90 x 90.
+                    let fov = if g.small { FOV_LOWER } else { fov };
                     out.extend(cam.and_then(|c| from_locator(g, c, fov, rect)).or_else(|| fit(g, eye, rect)));
                 }
             }
