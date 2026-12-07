@@ -319,3 +319,14 @@ box (right 0.62 to 1.0, down 0.1 to 0.65) is left out of both pictures and nothi
 Edges got better (fewer missing: 12 to 10%) and colour got worse: ours is brighter by about 0.1 more stops (+0.3 to +0.47 against stock), dL up
 1.6 on average. The same like-for-like mask on both. The brightening came in between the two builds; the cause is not found (the dash glow and
 screen changes of main `4ac8002` are the nearest suspect, not checked). The b12 shift (-8, 16) is the same as before.
+
+### Cab brightness bisect, 2026-12-07
+
+Cause of the cab pairs getting brighter (b27, HUD blanked, same `ots play` still command per step, first-parent commits of main between `8239a76` and `a07004b`):
+`8239a76` dL +4.3 (a00 +1.9, a13 +4.1; the older pictures in `cab/` were taken some other way and gave +2.3 on average, so they are not the baseline);
+`6fdd6ab`, `6ced0cb`, `ec7c709` all dL +2.8 (stops +0.25; the sky-clipped reflections of `d62fbc0` and the dark-screen commits took it down);
+`83d261f` dL **+5.3** (stops +0.43). First bad: `83d261f` "live vehicle cube (512 HDR, 3 faces a frame, blur+mips) to the reflection spec;
+paint/chrome/mirror reflection terms". That is the spec-backed live vehicle cube (`vehicle-reflection.md`), not a fit; it adds the scene's
+light to chrome and paint, so the cab picture is brighter than the version with a clipped cube. It is not reverted. What stays open for the
+renderer owner: stock is dimmer than ours by 0.43 stops at b27 with the cube in, so a term of the reflection (cube gain, mip blur or
+the sky level at 1:00 pm) is still too bright; the picture before the cube was closer (+2.8). Run log: `A:/dev/wts-parity/slice/bis/drive.log`.
