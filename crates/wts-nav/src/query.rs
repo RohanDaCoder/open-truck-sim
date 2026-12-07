@@ -308,6 +308,10 @@ impl Graph {
             for &v in &self.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
                 let t = link::edge(v);
                 let ti = t as usize;
+                if self.edges[ti].flags & crate::eflag::HIDDEN != 0 && t != to.edge {
+                    // Spec world-content-2.md section 22.1: hidden or secret items are impassable for the planner.
+                    continue;
+                }
                 let ng = g + if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
                 let seen = visits[ti].state >> 1 == run;
                 if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
