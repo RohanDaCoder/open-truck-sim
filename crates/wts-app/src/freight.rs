@@ -192,6 +192,16 @@ impl Args {
     }
 }
 
+/// The drive ground's steps for the way-out grid.
+enum LeaveGround {
+    /// Not yet handed a ground view (frames waited).
+    Want(u32),
+    /// Being cast on a thread.
+    Casting(std::thread::JoinHandle<Vec<bool>>),
+    /// Merged into the grid, or given up.
+    Done,
+}
+
 /// What the scripted run is doing.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Leg {
@@ -241,10 +251,12 @@ pub(super) struct Job {
     backing: Option<YardDriver>,
     /// What stands around the pick-up place (sampled once, when the scripted run first leaves).
     leave_grid: Option<Option<wts_freight::yard::YardGrid>>,
+    /// The drive ground's steps for `leave_grid` (`collide_view::ground_steps`).
+    leave_ground: LeaveGround,
     /// The point on the first lane's axis the scripted run goes to first, once looked for (None inside: straight to the lane).
     leave_stage: Option<Option<[f64; 2]>>,
     /// A turn round before leaving: where it began, the straight metres first, to the right.
-    leave_turn: Option<Option<([f64; 2], [f64; 2], f64, bool)>>,
+    leave_turn: Option<Option<([f64; 2], [f64; 2], f64, bool, f64)>>,
     /// How far the truck's rear axles stand behind its position, metres: a turn swings the position round them.
     rear_axle_m: f64,
     /// How far the truck's chassis reaches ahead of its position, metres.
@@ -292,6 +304,8 @@ const LEAVE_CELL_M: f64 = 0.5;
 const LEAVE_CLEAR_M: f64 = 2.0;
 /// The same with less room, when no point has that much.
 const LEAVE_TIGHT_M: f64 = 1.5;
+/// Frames the scripted run waits for the drive ground before it leaves without it.
+const LEAVE_GROUND_WAIT: u32 = 120;
 /// The line is looked at from this far in front of the truck's position.
 const LEAVE_NOSE_M: f64 = 3.0;
 /// Points on the first lane's axis tried, metres before its start, nearest first.
@@ -301,6 +315,9 @@ const LEAVE_TURN_M: f64 = 6.0;
 
 /// Cosine of the largest hitch angle a turn round holds full lock to (55 degrees).
 const HITCH_COS: f64 = 0.57;
+/// How near the truck's centre line anything may stand in a planned turn round: the body is drawn where it is every
+/// half metre, so the sweep is in the line's positions (a forward turn does not swing the nose wider than its path).
+const TURN_CLEAR_M: f64 = 1.0;
 
 fn forward_xz(q: [f32; 4]) -> [f64; 2] {
     let f = Quat::from_array(q) * Vec3::NEG_Z;
@@ -310,26 +327,36 @@ fn forward_xz(q: [f32; 4]) -> [f64; 2] {
 /// True when a rig at `me` heading `f`, its trailer's tail at `tail`, can go `d` m straight on, turn at
 /// full lock (its rear axles, `rear` m behind its position, on a circle of radius `r`; to the right when
 /// `right`) until it heads along `want`, and go on 8 m, with nothing in `g` near the truck (from its rear
-/// axles less 1 m to `front` m ahead of its position: within 1 m on the straight, 1.5 m once it turns, as its
-/// nose swings out) or within 1 m of the trailer, taken as a rod from the rear axles to the tail pulled
+/// axles less 1 m to `front` m ahead of its position, within [`TURN_CLEAR_M`]) or within 1 m of the trailer, taken as a rod from the rear axles to the tail pulled
 /// along behind every half metre. The trailer cuts the corner that way, and the rows of posts beside
 /// load points are what it meets. Cells within 1.5 m of where the trailer stands at the start do not
-/// count: the trailer waits wherever the load point puts it, over a kerb or not. Past the hitch angle of
-/// [`HITCH_COS`] the wheels go straight, as they do when the truck drives it.
+/// count: the trailer waits wherever the load point puts it, over a kerb or not; with `lenient`, nothing
+/// behind the truck's start counts for the trailer (it stands there already). Past the hitch angle of
+/// [`HITCH_COS`] the wheels go straight, as they do when the truck drives it. With `swing` (radians) the
+/// rig first swings out the other way at full lock until it has turned that far, and the straight run
+/// starts there: a driver uses the far side of the lot for a turn too wide to make from where the rig stands.
 #[allow(clippy::too_many_arguments)]
-fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, d: f64, r: f64, right: bool, want: [f64; 2]) -> bool {
+fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, swing: f64, d: f64, r: f64, right: bool, want: [f64; 2], lenient: bool) -> bool {
     const STEP: f64 = 0.5;
     let axle = [me[0] - f[0] * rear, me[1] - f[1] * rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
     let at_start = |q: [f64; 2]| {
         let (sx, sz) = (tail[0] - axle[0], tail[1] - axle[1]);
         let k = (((q[0] - axle[0]) * sx + (q[1] - axle[1]) * sz) / (len * len)).clamp(0.0, 1.0);
-        (q[0] - axle[0] - sx * k).hypot(q[1] - axle[1] - sz * k) < 1.5
+        (q[0] - axle[0] - sx * k).hypot(q[1] - axle[1] - sz * k) < 1.5 || (lenient && (q[0] - me[0]) * f[0] + (q[1] - me[1]) * f[1] < 0.0)
     };
     let (sin, cos) = (if right { STEP / r } else { -STEP / r }).sin_cos();
-    let (mut q, mut h, mut t, mut run, mut after) = (axle, f, tail, 0.0, 0.0);
-    for _ in 0..((d + std::f64::consts::TAU * r + 10.0) / STEP) as usize {
-        if run >= d {
+    let (mut q, mut h, mut t, mut run, mut after, mut swinging) = (axle, f, tail, 0.0, 0.0, swing > 0.0);
+    let swing_cos = swing.cos();
+    for _ in 0..((d + 3.0 * std::f64::consts::TAU * r + 10.0) / STEP) as usize {
+        if swinging {
+            if h[0] * f[0] + h[1] * f[1] <= swing_cos {
+                // Swung out: the straight run counts from here.
+                (swinging, run) = (false, -STEP);
+            } else if h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]) > HITCH_COS * len {
+                h = [h[0] * cos + h[1] * sin, h[1] * cos - h[0] * sin];
+            }
+        } else if run >= d {
             if h[0] * want[0] + h[1] * want[1] > 0.95 {
                 after += STEP;
                 if after > 8.0 {
@@ -345,8 +372,8 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
         let (bx, bz) = (t[0] - q[0], t[1] - q[1]);
         let bl = bx.hypot(bz).max(1e-6);
         t = [q[0] + bx / bl * len, q[1] + bz / bl * len];
-        let (back, front) = ([q[0] - h[0], q[1] - h[1]], [q[0] + h[0] * (rear + front), q[1] + h[1] * (rear + front)]);
-        if !g.clear_line(back, front, if run <= d { 1.0 } else { 1.5 }) {
+        let (back, nose) = ([q[0] - h[0], q[1] - h[1]], [q[0] + h[0] * (rear + front), q[1] + h[1] * (rear + front)]);
+        if !g.clear_line(back, nose, TURN_CLEAR_M) {
             return false;
         }
         let n = len.ceil() as usize;
@@ -461,6 +488,7 @@ impl Job {
             files,
             backing: None,
             leave_grid: None,
+            leave_ground: LeaveGround::Want(0),
             leave_stage: None,
             leave_turn: None,
             rear_axle_m: { let rear: Vec<f32> = truck.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect(); f64::from(rear.iter().sum::<f32>() / rear.len().max(1) as f32) },
@@ -576,6 +604,15 @@ impl Job {
         }
     }
 
+    /// Hands the job the drive ground around the truck at `at`. Play and the job test call this
+    /// every frame; it is taken once, when the scripted run is about to leave its pick-up place,
+    /// and its steps are cast on a thread of their own.
+    pub fn give_ground(&mut self, view: Option<&wts_drive::CollisionView>, at: [f64; 3]) {
+        let (LeaveGround::Want(_), Leg::Leave, Some(Some(g)), Some(v)) = (&self.leave_ground, self.leg, &self.leave_grid, view) else { return };
+        let (v, origin, step, n) = (v.clone(), g.origin_xz, g.step, g.n);
+        self.leave_ground = LeaveGround::Casting(std::thread::spawn(move || crate::fly::play::collide_view::ground_steps(&v, origin, step, n, at[1])));
+    }
+
     /// The scripted run's controls for this frame.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         if let Some(path) = self.new_path.take() {
@@ -624,13 +661,38 @@ impl Job {
                 // truck, or the trailer behind it, through the fence. So the truck first goes to a point on
                 // the lane's axis well before its start, the furthest one the obstacles leave a straight way
                 // to, and comes up the axis from there with the trailer behind it.
-                let grid = self.leave_grid.get_or_insert_with(|| crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
+                if self.leave_grid.is_none() {
+                    self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
+                }
+                // The drive ground's steps join the grid before the truck moves (`give_ground`).
+                match &mut self.leave_ground {
+                    _ if matches!(self.leave_grid, Some(None)) => self.leave_ground = LeaveGround::Done,
+                    LeaveGround::Want(waited) if *waited < LEAVE_GROUND_WAIT => {
+                        *waited += 1;
+                        return Some(stand);
+                    }
+                    LeaveGround::Want(_) => {
+                        println!("job: no drive ground was handed over; the way out is planned on the obstacles alone");
+                        self.leave_ground = LeaveGround::Done;
+                    }
+                    LeaveGround::Casting(h) if !h.is_finished() => return Some(stand),
+                    LeaveGround::Casting(_) => {
+                        if let (LeaveGround::Casting(h), Some(Some(g))) = (std::mem::replace(&mut self.leave_ground, LeaveGround::Done), self.leave_grid.as_mut()) {
+                            let steps = h.join().unwrap_or_default();
+                            let added = steps.iter().zip(g.blocked.iter_mut()).filter(|(step, cell)| **step && !**cell).map(|(_, cell)| *cell = true).count();
+                            println!("job: {added} cells of drive-ground steps (posts, edges) added to the way-out grid");
+                        }
+                    }
+                    LeaveGround::Done => {}
+                }
+                let grid = self.leave_grid.get_or_insert_with(|| None);
                 if let Some(g) = grid.as_ref() {
                     let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
                     // A trailer waiting at a load point faces the node's forward, which at many yards points
                     // away from the exit (Barstow's Bitumen, Elegrid, Eddy's): the truck first turns round
-                    // where the lot is open. Of a straight run of 0 to 30 m then a full-lock turn either way,
-                    // the first whose circle the yard grid leaves clear; then on as below.
+                    // where the lot is open. Of a swing out (none first), a straight run of 0 to 45 m and a
+                    // full-lock turn either way, the first whose sweep the yard grid (obstacles and the drive
+                    // ground's steps) leaves clear; then on as below.
                     if self.leave_turn.is_none() {
                         let (wx, wz) = (a[0] - me[0], a[1] - me[1]);
                         let wl = wx.hypot(wz).max(1e-6);
@@ -641,23 +703,45 @@ impl Job {
                         let r = f64::from(wheelbase) / (f64::from(max_steer) * 0.95).tan().max(0.2);
                         // The short way round first: the side the lane lies on.
                         let right_first = f[0] * -want[1] + f[1] * want[0] < 0.0;
+                        // Strictly first; then letting the trailer over what lies behind the truck's start
+                        // (Bitumen's trailer stands across the raised edges of an island).
+                        // Too wide a turn from where it stands: swing out the other way first, 15 to 45 degrees.
                         let plan = behind
                             .then(|| {
-                                [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0]
-                                    .iter()
-                                    .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, self.tail, rear_axle_m, front_m, d, r, right, want)).map(|right| (d, right)))
+                                [0.0_f64, 15.0, 30.0, 45.0].into_iter().find_map(|sw| {
+                                    let sw = sw.to_radians();
+                                    [false, true].into_iter().find_map(|lenient| {
+                                        [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0]
+                                            .iter()
+                                            .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, self.tail, rear_axle_m, front_m, sw, d, r, right, want, lenient)).map(|right| (d, right, sw)))
+                                    })
+                                })
                             })
                             .flatten();
                         if behind {
-                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(d, right)| format!("{d:.0} m ahead, then round to the {}", if right { "right" } else { "left" })));
+                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(d, right, sw)| format!("{}{d:.0} m ahead, then round to the {}", if sw > 0.0 { format!("a {:.0} degree swing to the {}, ", sw.to_degrees(), if right { "left" } else { "right" }) } else { String::new() }, if right { "right" } else { "left" })));
                             if std::env::var_os("OTS_YARD_TRACE").is_some() {
                                 // Rows ahead of the truck (T) down to behind it, the lane's start A.
                                 println!("{}", g.text_uv(me, f, (-30.0, 50.0), 36.0, &[("T", [0.0, 0.0]), ("A", [(a[0] - me[0]) * f[0] + (a[1] - me[1]) * f[1], (a[0] - me[0]) * -f[1] + (a[1] - me[1]) * f[0]])]));
                             }
                         }
-                        self.leave_turn = Some(plan.map(|(d, right)| (me, f, d, right)));
+                        self.leave_turn = Some(plan.map(|(d, right, sw)| (me, f, d, right, sw)));
                     }
-                    if let Some(Some((from, f0, d, right))) = self.leave_turn {
+                    if let Some(Some((_, f0, d, right, sw))) = self.leave_turn
+                        && sw > 0.0
+                    {
+                        if f[0] * f0[0] + f[1] * f0[1] <= sw.cos() {
+                            // Swung out: the straight run starts here, along this heading.
+                            self.leave_turn = Some(Some((me, f, d, right, 0.0)));
+                        } else {
+                            let (tx, tz) = (me[0] - self.tail[0], me[1] - self.tail[1]);
+                            let folded = f[0] * tx + f[1] * tz < HITCH_COS * tx.hypot(tz);
+                            let mut c = pursue([me[0] + f[0] * 20.0, me[1] + f[1] * 20.0], 2.5);
+                            c.steer = if folded { 0.0 } else if right { -1.0 } else { 1.0 };
+                            return Some(c);
+                        }
+                    }
+                    if let Some(Some((from, f0, d, right, _))) = self.leave_turn {
                         let (wx, wz) = (a[0] - me[0], a[1] - me[1]);
                         let wl = wx.hypot(wz).max(1e-6);
                         let facing = (f[0] * wx + f[1] * wz) / wl;
@@ -671,7 +755,7 @@ impl Job {
                             // Straight until the run is done, then full lock to the end (d drops away so the
                             // run measured along the first heading, which falls again as the truck comes round, no longer counts).
                             if run >= d {
-                                self.leave_turn = Some(Some((from, f0, f64::NEG_INFINITY, right)));
+                                self.leave_turn = Some(Some((from, f0, f64::NEG_INFINITY, right, 0.0)));
                             }
                             // Past the hitch angle a long trailer would fold against the cab at full lock: wheels
                             // straight until it follows round.

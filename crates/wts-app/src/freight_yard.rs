@@ -128,6 +128,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
                 ground.view(pos).expect("ground view")
             }
         };
+        job.give_ground(Some(&view), pos);
         let c_step = job.drive(&graph, &last, &mut ap).unwrap_or_default();
         if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) || (ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0) {
             println!("    [ap] t={t:.2} edge={} at={} off={:.2} steer={:+.2} throttle={:.2} brake={:.2} pos=({:.1},{:.1})", ap.edge, ap.at, ap.off, c_step.steer, c_step.throttle, c_step.brake, last.position[0], last.position[2]);

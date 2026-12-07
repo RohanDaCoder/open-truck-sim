@@ -1632,6 +1632,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        if let Some(j) = job.as_mut() {
+            j.give_ground(ground_view.as_ref(), last.position); // freight hook: the drive ground for the way out of a pick-up place
+        }
         collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
