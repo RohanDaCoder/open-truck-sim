@@ -142,7 +142,7 @@ texture named by those files are absent from the archives. The durable fix is to
 
 ### Seen and not mine
 
-- The two cement silos at `yard` draw black. Their body material is
+- (Fixed on main by the texture-slot and vertex-extras landings, checked 12-06 at `cd839cc`: they draw gray.) The two cement silos at `yard` drew black. Their body material is
   `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv`, which the renderer does not shade.
 
 ## Results
