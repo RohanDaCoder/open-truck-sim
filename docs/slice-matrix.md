@@ -72,8 +72,10 @@ the yard grid does not see it. A ground defect, for the ground worker.
 
 Pick-ups at load points (spec "Load points 2026-12-07") are in behind `OTS_LOAD_POINTS=1`, off by default, so the
 rows and their numbers above are unchanged (with it off the same 11 of 14 deliver and the three Coastline rows stop
-as before). With it on, 8 of 14 deliver, Bitumen's three rows after a planned turn round; the three Eddy's rows stop
-on posts the yard grid lacks, and Elegrid 38:2 blows apart at the start (`docs/jobs.md`, "Pick-ups at load points").
+as before). With it on, 10 of 14 deliver after the second round (drive-ground steps in the way-out grid, a swing-out before
+the turn round): 34:1 stops at Coastline Mining as on main, 34:3 finds no turn round in Eddy's bay, 10:2 stands against
+something after turning round, and Elegrid 38:2 starts with its trailer inside a building, a question for RE
+(`docs/jobs.md`, "Pick-ups at load points").
 
 ## Routes end at the yard's gate (2026-12-07)
 

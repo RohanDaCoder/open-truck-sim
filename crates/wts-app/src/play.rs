@@ -1455,7 +1455,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
-    if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
+    let ground_y = start_view.as_ref().and_then(|v| standing_height(v, lane, heading));
+    if let Some(y) = job.as_ref().filter(|_| save_hook.loaded.is_none()).map_or(ground_y, |j| j.start_height(ground_y)) { // freight hook: a load point starts at its node's height
         if save_hook.loaded.is_none() || (spawn[1] - y).abs() > 2.0 {
             spawn[1] = y + 0.02;
         }

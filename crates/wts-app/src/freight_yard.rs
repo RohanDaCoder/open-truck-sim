@@ -20,6 +20,33 @@ use wts_world::SectorBuilder;
 use super::freight::{Args, Job};
 use super::{Autopilot, Common, LanePoint, MPH, SIGHT, standing_height};
 
+/// The parking spec's L5 box (`trailer-parking.md`: the trailer's width, height and length where it
+/// waits) against the static world, as a measurement: the spec leaves open whether static geometry
+/// counts, so nothing is refused on it. Columns a metre apart along the body at its two sides and middle,
+/// each a ray from the box's top down to 0.3 m over `origin`'s height: it meets something there, or
+/// meets nothing at all (it starts inside a solid). The trailer faces `f`, its +z is the rear. The
+/// count, of how many, and the span along the body (model z) of the columns that meet something.
+fn box_in_static(view: &wts_drive::CollisionView, origin: [f64; 3], f: [f64; 2], min: [f32; 3], max: [f32; 3]) -> (usize, usize, Option<(f64, f64)>) {
+    let right = [-f[1], f[0]];
+    let top = origin[1] + f64::from(max[1]);
+    let (mut inside, mut total, mut span) = (0, 0, None::<(f64, f64)>);
+    let mut z = f64::from(min[2]);
+    while z <= f64::from(max[2]) {
+        for x in [f64::from(min[0]) * 0.9, 0.0, f64::from(max[0]) * 0.9] {
+            let (px, pz) = (origin[0] - f[0] * z + right[0] * x, origin[2] - f[1] * z + right[1] * x);
+            let reach = (top - origin[1]) as f32 + 1.0;
+            let meets = view.cast([px, top, pz], [0.0, -1.0, 0.0], reach).is_none_or(|h| top - f64::from(h.distance) > origin[1] + 0.3);
+            total += 1;
+            if meets {
+                inside += 1;
+                span = Some(span.map_or((z, z), |(a, b)| (a.min(z), b.max(z))));
+            }
+        }
+        z += 1.0;
+    }
+    (inside, total, span)
+}
+
 fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let c = Common { game: game.into(), cache: "cache".into(), map: "usa".into(), jobs: 0 };
@@ -82,10 +109,12 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    let y0 = standing_height(&view0, start_pos, job.start.1).unwrap_or(start_pos[1]);
+    let y0 = job.start_height(standing_height(&view0, start_pos, job.start.1)).unwrap_or(start_pos[1]);
     let mut truck = Truck::new(spec.clone(), Tuning::default(), [start_pos[0], y0, start_pos[2]], job.start.1);
     let tc = job.trailer_choice().unwrap_or(TrailerChoice::ATS_DRY_VAN);
     let tr = TrailerSpec::load(&vfs, &tc).or_else(|_| TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN))?;
+    let (inside, total, span) = box_in_static(&view0, job.stand.0, job.start.1, tr.body_min, tr.body_max);
+    println!("job: the trailer's box where it waits: {inside} of {total} columns meet the static world{}", span.map_or(String::new(), |(a, b)| format!(", {a:.1} to {b:.1} m along it (+ is the rear)")));
     truck.attach_trailer(tr, job.cargo_kg);
     truck.set_steering_mode(SteeringMode::Absolute);
 

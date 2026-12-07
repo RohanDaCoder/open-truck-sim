@@ -234,6 +234,8 @@ pub(super) struct Job {
     pub start: ([f64; 3], [f64; 2]),
     /// Job menu (job_menu.rs): the origin of the trailer standing in the pick-up place (Y is the place's node), and the kingpin's height above that origin.
     pub stand: ([f64; 3], f32),
+    /// The pick-up place is a load point (`trailer-parking.md`, "Load points"): the rig starts at the node's height.
+    at_load_point: bool,
     summary: String,
     dest_name: String,
     dest_city: String,
@@ -474,6 +476,7 @@ impl Job {
             cargo_kg,
             start,
             stand: (stand_at, trailer.kingpin[1]),
+            at_load_point: pickup.is_load(),
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),
             dest_city: dest.city.clone(),
@@ -488,7 +491,8 @@ impl Job {
             files,
             backing: None,
             leave_grid: None,
-            leave_ground: LeaveGround::Want(0),
+            // Behind the load-point switch: with it off the way out is planned on the obstacles alone, as before.
+            leave_ground: if pickup.is_load() { LeaveGround::Want(0) } else { LeaveGround::Done },
             leave_stage: None,
             leave_turn: None,
             rear_axle_m: { let rear: Vec<f32> = truck.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect(); f64::from(rear.iter().sum::<f32>() / rear.len().max(1) as f32) },
@@ -607,6 +611,13 @@ impl Job {
     /// Hands the job the drive ground around the truck at `at`. Play and the job test call this
     /// every frame; it is taken once, when the scripted run is about to leave its pick-up place,
     /// and its steps are cast on a thread of their own.
+    /// The height the rig starts at, given the ground's `ground` there: at a load point the node's own
+    /// (`trailer-parking.md` L3: a spawn at a node does no terrain snap, the node's height is what puts the
+    /// wheels on the ground), elsewhere the ground's.
+    pub fn start_height(&self, ground: Option<f64>) -> Option<f64> {
+        if self.at_load_point { Some(self.start.0[1]) } else { ground }
+    }
+
     pub fn give_ground(&mut self, view: Option<&wts_drive::CollisionView>, at: [f64; 3]) {
         let (LeaveGround::Want(_), Leg::Leave, Some(Some(g)), Some(v)) = (&self.leave_ground, self.leg, &self.leave_grid, view) else { return };
         let (v, origin, step, n) = (v.clone(), g.origin_xz, g.step, g.n);
@@ -881,7 +892,9 @@ impl Job {
         }
         self.last_at = Some(truck.position);
         let was_stuck = self.stuck_s > STUCK_S;
-        self.stuck_s = if self.script && self.line.is_some() && self.leg != Leg::Stop && truck.speed.abs() < 0.2 { self.stuck_s + dt } else { 0.0 };
+        // Standing for the drive ground's steps to be cast (a few seconds on a busy machine) is not being stuck.
+        let waiting = self.leg == Leg::Leave && matches!(self.leave_ground, LeaveGround::Want(_) | LeaveGround::Casting(_));
+        self.stuck_s = if self.script && self.line.is_some() && self.leg != Leg::Stop && !waiting && truck.speed.abs() < 0.2 { self.stuck_s + dt } else { 0.0 };
         if self.stuck_s > STUCK_S && !was_stuck {
             println!("job: the scripted run stands against something at {:.1}, {:.1}, {:.1} in its {:?} leg and gives up", truck.position[0], truck.position[1], truck.position[2], self.leg);
         }
