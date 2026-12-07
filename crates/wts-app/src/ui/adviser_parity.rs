@@ -13,13 +13,12 @@ use super::Script;
 /// `[66, 57, 36]` -> `[43, 39, 32]`, `a ~ 0.639..0.667`; mean `0.651` -> `166 / 255`).
 pub const MEASURED_PANEL_ALPHA: u8 = 166;
 
-/// Engine-data `rpm_limit` rounded up to the next 500 RPM dial tick.
-///
-/// Examples: `2000 -> 2000` (`0, 5, 10, 15, 20` on the W900 ISX15 550),
-/// `2100..2500 -> 2500` (`0..25` matching `id: 2180` template value `25`).
+/// Full scale of the dial: the engine rpm limit rounded up to the next 1000 (specs/hud-driving.md 3): 1900 and 2000 give
+/// 0 to 20 (labels in hundreds, ticks every 500), 2080, 2100 and 2200 give 0 to 30. Replaces an earlier fit to one
+/// stock picture that rounded to 500.
 pub fn rpm_dial_scale(rpm_limit: f32) -> f32 {
     let clamped = rpm_limit.max(500.0);
-    ((clamped - 1e-3) / 500.0).ceil() * 500.0
+    ((clamped - 1e-3) / 1000.0).ceil() * 1000.0
 }
 
 /// Dial tick gauge geometry parsed from `id: 2110` in `/ui/adviser_tachometer.sii`.
@@ -138,13 +137,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpm_scale_rounds_to_500_steps() {
+    fn rpm_scale_rounds_up_to_1000() {
         assert_eq!(rpm_dial_scale(2000.0), 2000.0);
-        assert_eq!(rpm_dial_scale(2100.0), 2500.0);
-        assert_eq!(rpm_dial_scale(2400.0), 2500.0);
-        assert_eq!(rpm_dial_scale(2500.0), 2500.0);
+        assert_eq!(rpm_dial_scale(2100.0), 3000.0);
+        assert_eq!(rpm_dial_scale(2080.0), 3000.0);
+        assert_eq!(rpm_dial_scale(2200.0), 3000.0);
         assert_eq!(rpm_dial_scale(1800.0), 2000.0);
-        assert_eq!(rpm_dial_scale(300.0), 500.0);
+        assert_eq!(rpm_dial_scale(300.0), 1000.0);
     }
 
     #[test]
@@ -247,5 +246,41 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// The zone abbreviation of every state, by country id: its `time_zone_name` (a localization key such as
+/// `@@tz_pdt@@`) in `def/country/<state>.sui`. PLACEHOLDER (specs/hud-driving.md 5): the text comes from the key's
+/// name, not from the locale file; the zone offset is not added to the clock (what base time the game clock is
+/// stays open); `secondary_time_zone_area` rectangles and the summer-time rule are not read.
+pub fn zone_names(vfs: &wts_formats::vfs::Vfs) -> std::collections::HashMap<u8, String> {
+    let mut out = std::collections::HashMap::new();
+    let (files, _) = vfs.list("def/country");
+    for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+        let units = wts_formats::defs::units(vfs, &format!("def/country/{f}"));
+        let id = units.iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u8>().ok()));
+        let name = units.iter().find_map(|u| u.get("time_zone_name").and_then(|v| zone_abbreviation(v)));
+        if let (Some(id), Some(name)) = (id, name) {
+            out.insert(id, name);
+        }
+    }
+    out
+}
+
+/// `"@@tz_pdt@@"` to `PDT`.
+pub fn zone_abbreviation(key: &str) -> Option<String> {
+    let k = key.trim().trim_matches('"').trim_matches('@').strip_prefix("tz_")?;
+    (!k.is_empty()).then(|| k.to_ascii_uppercase())
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::zone_abbreviation;
+
+    #[test]
+    fn zone_key_becomes_the_abbreviation() {
+        assert_eq!(zone_abbreviation("\"@@tz_pdt@@\"").as_deref(), Some("PDT"));
+        assert_eq!(zone_abbreviation("@@tz_mst@@").as_deref(), Some("MST"));
+        assert_eq!(zone_abbreviation("PST"), None);
     }
 }
