@@ -63,6 +63,7 @@ use wts_render::scene::{MaterialInfo, material_info_of};
 use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
 use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, RouteConfig, StreamConfig, Streamer, WorldPos};
 use wts_world::bent_audit::{BendAudit, CullParams, GroupRecord, Pose};
+use wts_world::MeshClass;
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -668,16 +669,38 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     g.bytes.fetch_add(bytes, Ordering::Relaxed);
     g.worst_bytes.fetch_max(bytes, Ordering::Relaxed);
     g.recipe_bytes.fetch_add(recipe_bytes, Ordering::Relaxed);
-    let materials = assets.materials(&pkg.materials, Some(jobs));
+    let mut materials = assets.materials(&pkg.materials, Some(jobs));
+    // Terrain, road and sidewalk ground casts no sun shadow (spec terrain-edges.md 4): a draw of such a mesh whose effect has
+    // no `.shadow` token takes a copy of its material with MAT_NOCAST (cull.comp skips the cascades for it).
+    let models = pkg.models.len();
+    let mut nocast: HashMap<u32, u32> = HashMap::new();
+    let draw_material: Vec<u32> = pkg
+        .draws
+        .iter()
+        .map(|d| {
+            let class = (d.mesh as usize).checked_sub(models).and_then(|g| pkg.mesh_classes.get(g));
+            let ground = matches!(class, Some(MeshClass::Terrain | MeshClass::Road | MeshClass::Sidewalk | MeshClass::Patch));
+            if !ground || materials.get(d.material as usize).is_none_or(|m| m.flags & wts_render::gpu_types::MAT_NO_SHADOW_FX == 0) {
+                return d.material;
+            }
+            *nocast.entry(d.material).or_insert_with(|| {
+                let mut v = materials[d.material as usize].clone();
+                v.flags |= wts_render::gpu_types::MAT_NOCAST;
+                v.key ^= 0x6e6f_6361_7374_0001;
+                materials.push(v);
+                (materials.len() - 1) as u32
+            })
+        })
+        .collect();
     let (bent_slots, bent_draws) = layout.as_ref().map_or((0, 0), |(b, slots)| (*slots, b.draws.len()));
     let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len() + bent_slots, pkg.draws.len() + bent_draws);
     for i in &pkg.instances {
         chunk.instance(i.local, i.basis);
     }
     if layout.is_none() {
-        for d in &pkg.draws {
+        for (di, d) in pkg.draws.iter().enumerate() {
             if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
-                chunk.draw(mesh, d.submesh, d.instance, d.material);
+                chunk.draw(mesh, d.submesh, d.instance, draw_material[di]);
             }
         }
     }
@@ -714,7 +737,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
         let mut next = 0;
         for (di, d) in pkg.draws.iter().enumerate() {
             if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
-                chunk.draw(mesh, d.submesh, d.instance, d.material);
+                chunk.draw(mesh, d.submesh, d.instance, draw_material[di]);
             }
             while next < b.draws.len() && b.groups[b.draws[next].group as usize].draw as usize <= di {
                 let d = &b.draws[next];
@@ -724,7 +747,7 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
                 mesh: piece_mesh,
                 submesh: d.piece,
                 bounds: bounds[d.group as usize],
-                material: group.material,
+                material: draw_material[group.draw as usize],
                 first_copy: d.first_copy,
                 copies: d.copies,
                 radius: group.radius,
