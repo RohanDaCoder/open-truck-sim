@@ -4,7 +4,7 @@
 //! without a GPU.
 //!
 //! ```text
-//! hill_start [--game DIR] [--truck NAME] [--grade PERCENT] [--wait S] [--seconds S] [--tune NAME=VALUE]
+//! hill_start [--game DIR] [--truck NAME] [--grade PERCENT] [--wait S] [--seconds S] [--trailer-kg CARGO_KG] [--throttle 0..1]
 //! ```
 
 use std::path::Path;
@@ -31,6 +31,8 @@ fn main() -> Result<()> {
     let wait: f32 = take(&mut args, "--wait").map_or(Ok(2.0), |s| s.parse())?;
     let fine: u32 = take(&mut args, "--fine").map_or(Ok(0), |s| s.parse())?;
     let seconds: u32 = take(&mut args, "--seconds").map_or(Ok(20), |s| s.parse())?;
+    let cargo: Option<f32> = take(&mut args, "--trailer-kg").map(|s| s.parse()).transpose()?;
+    let pedal: f32 = take(&mut args, "--throttle").map_or(Ok(1.0), |s| s.parse())?;
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &name, chassis: None, engine: None, transmission: None })?;
     println!("{} / {} / {} / {}, {} forward gears, grade {grade} %", spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name, spec.gearbox.forward.len());
@@ -40,13 +42,17 @@ fn main() -> Result<()> {
     let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
     let view = CollisionView::of(&[col]);
     let mut truck = Truck::new(spec, Tuning::default(), [2000.0, 1.0, 2500.0], [0.0, -1.0]);
+    if let Some(kg) = cargo {
+        let choice = wts_drive::TrailerChoice::ATS_DRY_VAN; // ATS only
+        truck.attach_trailer(wts_drive::TrailerSpec::load(&vfs, &choice)?, kg);
+    }
     let mut last = Default::default();
     for _ in 0..(wait * 60.0) as u32 {
         last = truck.tick(Controls::default(), &view);
     }
     let z0 = last.position[2];
     for i in 0..seconds * 60 {
-        last = truck.tick(Controls { throttle: 1.0, ..Controls::default() }, &view);
+        last = truck.tick(Controls { throttle: pedal, ..Controls::default() }, &view);
         if fine > 0 && i % fine == 0 {
             println!("  {:6.2} s  {:6.2} m/s  gear {:2}  {:5.0} rpm  clutch torque {:6.0}  wheel {:6.2} rad/s", i as f32 / 60.0, last.speed, last.gear, last.rpm, last.clutch_torque, last.wheel_speed[2]);
         }
