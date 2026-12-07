@@ -7,7 +7,7 @@ land branch msg:
     if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
     if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
-    git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+    git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
     cargo metadata --offline --format-version 1 > /dev/null
     wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt" || echo "worktree busy: archive its chat, then run just land again or remove it by hand"; fi
     git worktree prune
@@ -57,6 +57,8 @@ play-update:
 # A worker lands its own finished branch (owner 2026-12-06: nothing waits for the coordinator).
 # Run from the worker's worktree with CARGO_TARGET_DIR set. Gate: main merged, check clean, drive check PLAY PASS
 # with nothing missing, identity scan. One landing at a time (lock folder). The desktop build is refreshed after.
+# Gate since 2026-12-06 (owner): cargo check plus the no-window job simulation (seconds). The window drive check runs
+# on main after a landing when the last one is over 30 minutes old (run/main-watch.log).
 land-self msg:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -66,10 +68,8 @@ land-self msg:
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
     GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets
-    out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"
-    echo "$out" | grep -q "PLAY PASS" || { echo "drive check did not pass: one retry (a full GPU queue starves the sim of steps)"; out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"; }
-    echo "$out" | grep -q "PLAY PASS" || { echo "drive check did not pass"; exit 1; }
-    echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0" || { echo "something is missing from the store"; exit 1; }
+    simout=$(OTS_SIM_JOBS="45:34" OTS_JOB_MPH=55 OTS_SIM_SECONDS=570 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
+    echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
     until mkdir "$M/run/land.lock" 2>/dev/null; do sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
@@ -80,9 +80,27 @@ land-self msg:
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
     test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
-    git -C "$M" merge --no-ff "$b" -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+    git -C "$M" merge --no-ff "$b" -m "{{msg}}" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
     git -C "$M" log --oneline -1
+    trap - EXIT; rmdir "$M/run/land.lock"
+    h=$(git -C "$M" log -1 --format=%h)
+    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --release -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed" || true
     cp "$CARGO_TARGET_DIR/release/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+    # Main watch: the window drive check no longer gates a landing; the first lander after 30 minutes runs it on what it just landed.
+    last=$(cat "$M/run/main-watch.stamp" 2>/dev/null || echo 0); now=$(date +%s)
+    if [ $((now - last)) -ge 1800 ]; then
+        echo "$now" > "$M/run/main-watch.stamp"
+        echo "main watch is due: running the window drive check on $h"
+        out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"
+        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"; }
+        if echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0"; then
+            echo "$(date '+%F %H:%M') PASS $h" >> "$M/run/main-watch.log"
+        else
+            echo "$(date '+%F %H:%M') FAIL $h" >> "$M/run/main-watch.log"
+            { echo "BLOCKED $h main watch: the window drive check fails on main."; echo "Last pass: $(grep PASS "$M/run/main-watch.log" | tail -1)"; echo "$out"; echo "Landings since the last pass:"; git -C "$M" log --first-parent --format='%h %s' -12; } > "$M/run/done/MAIN-WATCH-FAILED.md"
+            echo "MAIN WATCH FAILED on $h. Your landing stays. Message the coordinator now with this line and run/done/MAIN-WATCH-FAILED.md."
+        fi
+    fi
 
 # Parity scoreboard: our pictures at the census spots and the Barstow slice poses against the stored
 # stock pictures, one line per spot, appended to docs/parity-scores.md with the main hash. One GPU job.

@@ -15,10 +15,12 @@
 //! a few seconds, so it runs on its own thread and is cached beside the lane
 //! graph.
 //!
-//! Differences from the game's map, on purpose for now: top-down instead of
-//! the tilted 3D view; every road in the color of a road not driven yet; prefabs drawn as
-//! their lane curves, not as the filled shapes of their map points; no
-//! background picture, road numbers or icons.
+//! The mini-map is the game's tilted 3D map ([`MapData::mini`]); the world map is flat.
+//! Roads the truck drives turn to the game's driven color (`driven.rs`).
+//!
+//! Differences from the game's map, for now: prefabs are drawn as their lane curves, wide
+//! enough to close into one band, not as the filled shapes of their map points; roads the
+//! game hides from its map are drawn; no background picture, road numbers or icons.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -47,19 +49,27 @@ pub struct SectorRange {
 pub struct MapStyle {
     pub road: [u8; 4],
     pub outline: [u8; 4],
+    /// `navigation_color`: the route. `road_discovered_color`: a road the player has driven.
+    pub navigation: [u8; 4],
+    pub discovered: [u8; 4],
     /// Camera heights: [2], [3] the mini-map's close and far zoom, [4]..[7] the world map's.
     pub uplift: [f32; 8],
     pub road_factor: [f32; 8],
+    /// `map_3d_camera_pitch`: how far the 3D map's eye looks down from level, degrees.
+    pub pitch: f32,
 }
 
 impl MapStyle {
     pub fn load(vfs: &Vfs) -> MapStyle {
-        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0] };
+        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0 };
         for u in wts_formats::defs::units(vfs, "/def/map_data.sii") {
             let color = |k: &str| u.get(k).and_then(hex_color);
             // No profile, so no road has been driven: every road is in the color of a new game.
             s.road = color("road_color").unwrap_or(s.road);
             s.outline = color("outline_color").unwrap_or(s.outline);
+            s.navigation = color("navigation_color").unwrap_or(s.navigation);
+            s.discovered = color("road_discovered_color").unwrap_or(s.discovered);
+            s.pitch = u.get("map_3d_camera_pitch").and_then(|v| v.trim().parse().ok()).filter(|p: &f32| (5.0..=85.0).contains(p)).unwrap_or(s.pitch);
             for (i, v) in u.all("zoom_uplift").enumerate().take(8) {
                 s.uplift[i] = v.trim().parse().unwrap_or(s.uplift[i]);
             }
@@ -136,28 +146,32 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
 /// Appends the strips of one sector of the lane graph (the cab's GPS screen draws from these too, gps.rs).
 pub fn sector_segments(graph: &Graph, si: usize, style: &MapStyle, out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
     let s = &graph.sectors[si];
-    {
-        let origin = graph.origin(si as u32);
-        for e in s.edge_start..s.edge_start + s.edge_count {
-            let edge = &graph.edges[e as usize];
-            if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
-                continue;
-            }
-            pts.clear();
-            pts.extend(graph.local_points(e).iter().map(|p| [(origin[0] + f64::from(p[0])) as f32, (origin[1] + f64::from(p[2])) as f32]));
-            if edge.kind == kind::ROAD {
-                // One strip per direction: the innermost lane's line, moved to the middle of its side.
-                if edge.lane != 0 {
-                    continue;
-                }
-                let look = graph.looks.get(usize::from(edge.def));
-                let lanes = look.map_or(1, |l| if edge.flags & eflag::REVERSE != 0 { l.lanes_left } else { l.lanes_right }).max(1) as f32;
-                let outward = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
-                strip(pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, style.road, out, scratch);
-            } else {
-                strip(pts, 0.0, LANE * 0.5, style.road, out, scratch);
-            }
+    for e in s.edge_start..s.edge_start + s.edge_count {
+        edge_segments(graph, e, style.road, out, pts, scratch);
+    }
+}
+
+/// Appends the strip of one lane of the graph in `color`, if the map shows that lane
+/// (the roads a driven item is painted with come from here too, driven.rs).
+pub fn edge_segments(graph: &Graph, e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
+    let edge = &graph.edges[e as usize];
+    if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
+        return;
+    }
+    let origin = graph.origin(edge.sector);
+    pts.clear();
+    pts.extend(graph.local_points(e).iter().map(|p| [(origin[0] + f64::from(p[0])) as f32, (origin[1] + f64::from(p[2])) as f32]));
+    if edge.kind == kind::ROAD {
+        // One strip per direction: the innermost lane's line, moved to the middle of its side.
+        if edge.lane != 0 {
+            return;
         }
+        let look = graph.looks.get(usize::from(edge.def));
+        let lanes = look.map_or(1, |l| if edge.flags & eflag::REVERSE != 0 { l.lanes_left } else { l.lanes_right }).max(1) as f32;
+        let outward = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
+        strip(pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, color, out, scratch);
+    } else {
+        strip(pts, 0.0, LANE * 0.5, color, out, scratch);
     }
 }
 
@@ -240,50 +254,68 @@ pub fn turned(o: &mut Overlay, img: &Img, at: [f32; 2], size: [f32; 2], turn: f3
 
 /// Mini-map zoom steps (the F5 key goes round them).
 pub const MINI_STEPS: usize = 3;
+/// The step a new game shows: the middle one. On a stock 1920x1080 frame at Barstow (zoom never
+/// touched) the roads fit an eye 135 m up, halfway between the two heights in `/def/map_data.sii`.
+pub const MINI_START: usize = 1;
+/// Focal length of the mini-map's eye, design units. Measured on the same stock frame: roads that
+/// run along the truck's direction meet 163 pixels above the truck (the map's top edge), which is
+/// `focal * tan(pitch)` at 1.2 pixels per unit and the file's 40 degrees.
+const MINI_FOCAL: f32 = 162.0;
+/// How much wider than its lanes (4.5 m each) the 3D map draws a road. The file gives 1 for these
+/// zooms (`road_size_factor[0]`, `[1]`), but on the stock frame the two-lane road under the truck
+/// is 22 m wide and the four-lane road across is 45 m: what the game adds to the lanes is not in its files.
+const MINI_ROAD_WIDTH: f32 = 2.45;
 
 impl MapData {
-    /// The mini-map: roads around `pos` with the truck's direction up, clipped to `rect`.
+    /// The mini-map: roads around `pos` seen as the game's 3D map sees them, from behind and
+    /// above the truck with its direction up the window, clipped to `rect`.
     /// `step` is the zoom step, `u` pixels per design unit.
+    ///
+    /// The eye: pitched `map_3d_camera_pitch` down, looking at the truck, as high as
+    /// `zoom_uplift[0]` (close) to `[1]` (far), both from `/def/map_data.sii`. Its focal length
+    /// is not in the game's files: [`MINI_FOCAL`] puts the horizon where a stock picture has it.
     #[allow(clippy::too_many_arguments)]
     pub fn mini(&self, o: &mut Overlay, rect: [f32; 4], pos: [f64; 3], forward: [f32; 2], step: usize, u: f32, arrow: Option<&Img>) {
-        // The game gives camera heights for the close and far zoom; top-down,
-        // the width on the ground is taken as half the height.
         let t = step.min(MINI_STEPS - 1) as f32 / (MINI_STEPS - 1) as f32;
-        let across = (self.style.uplift[2] * (self.style.uplift[3] / self.style.uplift[2]).powf(t)) * 0.5;
-        let zoom = rect[2] / across;
+        let height = self.style.uplift[0] + (self.style.uplift[1] - self.style.uplift[0]) * t;
+        let (sin, cos) = self.style.pitch.to_radians().sin_cos();
+        let focal = MINI_FOCAL * u;
+        // The truck is on the eye's axis, `height / sin` metres away.
+        let zoom = focal * sin / height;
         // The truck sits in the middle of the map, as in stock.
         let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
-        let mut view = LineView {
+        let view = LineView {
             clip: rect,
             origin,
             center: [pos[0] as f32, pos[2] as f32],
             turn: heading_up(forward[0], forward[1]),
             zoom,
-            // The game's own factors: at the close zoom a five-lane road comes out as wide as in a stock picture.
-            width_scale: self.style.road_factor[2] + (self.style.road_factor[3] - self.style.road_factor[2]) * t,
-            min_half_px: 1.0 * u,
-            grow_px: (1.2 * u).max(1.0),
-            over: [self.style.outline[0], self.style.outline[1], self.style.outline[2], 255],
+            width_scale: MINI_ROAD_WIDTH,
+            min_half_px: 0.75 * u,
+            // Stock fills its roads in one flat color with no outline: lanes and junction curves side by side read as one band.
+            grow_px: 0.0,
+            over: [0; 4],
+            tilt: cos / focal,
+            squeeze: sin,
         };
-        let reach = f64::from((rect[2] * rect[2] + rect[3] * rect[3]).sqrt() / zoom) + 60.0;
-        // Stock fills its roads in one flat color with no outline: lanes and junction curves side by side read as one band.
-        view.grow_px = 0.0;
-        view.over = [0; 4];
-        {
-            for s in &self.sectors {
-                let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
-                let dx = (x0 - pos[0]).max(pos[0] - x0 - SECTOR_SIZE).max(0.0);
-                let dz = (z0 - pos[2]).max(pos[2] - z0 - SECTOR_SIZE).max(0.0);
-                if s.count > 0 && dx * dx + dz * dz < reach * reach {
-                    o.lines(s.first, s.count, &view);
-                }
+        // Roads are drawn out to where the ground is a twelfth of its size at the truck: the last pixels under the horizon.
+        let reach = f64::from(height / (sin * cos) * 11.0) + 60.0;
+        for s in &self.sectors {
+            let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
+            let dx = (x0 - pos[0]).max(pos[0] - x0 - SECTOR_SIZE).max(0.0);
+            let dz = (z0 - pos[2]).max(pos[2] - z0 - SECTOR_SIZE).max(0.0);
+            if s.count > 0 && dx * dx + dz * dz < reach * reach {
+                o.lines(s.first, s.count, &view);
             }
         }
+        // Roads the truck has driven, over the gray (driven.rs).
+        o.added_lines(0, o.added_line_count(), &view);
         // Stock colors the road band itself: the route covers the lane it follows, a little over so no gray shows beside it.
         super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(2.5 * u), 2.5 * u); // freight hook (ui/route.rs): the job's route
         if let Some(img) = arrow {
+            // The arrow and its halo lie on the ground, so the tilt flattens them.
             let size = 41.0 * u;
-            turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size], 0.0);
+            turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size * sin], 0.0);
         }
     }
 }
@@ -362,6 +394,8 @@ impl WorldMap {
             min_half_px: 0.75 * u,
             grow_px: (1.0 * u).max(1.0),
             over: [data.style.outline[0], data.style.outline[1], data.style.outline[2], 255],
+            tilt: 0.0,
+            squeeze: 1.0,
         };
         // Only the sectors in the window are drawn, as runs of neighbors in the
         // line set; a view of more runs than fit draws the whole set.
@@ -396,6 +430,7 @@ impl WorldMap {
                 o.lines(first, count, &view);
             }
         }
+        o.added_lines(0, o.added_line_count(), &view); // roads the truck has driven (driven.rs)
         super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(3.0 * u), 3.0 * u); // freight hook (ui/route.rs): the job's route
         let to_px = |x: f64, z: f64| [origin[0] +((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
         if let Some(font) = font {
