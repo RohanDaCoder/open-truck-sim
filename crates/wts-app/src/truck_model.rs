@@ -531,6 +531,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         c.test_camera(&mut out.eye, &mut out.fov, &mut out.pitch_down); // cab instruments hook: OTS_CAB_TEST close-up camera
     }
 
+    if std::env::var_os("OTS_TRUCK_PARTS").is_some() {
+        for p in &parts {
+            println!("truck part: {} | {} | {} | {}", p.source, p.pmd, p.variant, p.look);
+        }
+    }
     println!(
         "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
         parts.len(),
