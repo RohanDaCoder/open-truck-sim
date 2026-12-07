@@ -21,7 +21,7 @@
 //!   profile (`base_left3`) never shows green to crossing directions; the
 //!   opposite sign overlaps them for 10 s;
 //! - profile timing is used before the descriptor's own numbers;
-//! - every junction starts its cycle at the same world time 0;
+//! - (stock, spec `world-content-2.md` 11) a light is created when its sector loads and ticks from there in 0.1 s steps; see `ticking_time`;
 //! - which lens is red: the head models carry no usable names for their
 //!   lenses, so a column of three lenses is read top to bottom as red, yellow,
 //!   green.
@@ -106,6 +106,29 @@ pub struct Signal {
     pub position: [f64; 3],
     pub first_lens: u32,
     pub lens_count: u32,
+    /// Sim time (the clock `SignalSet::lamp` is asked with) when this light was created: at the sector load that
+    /// brought it in (spec `world-content-2.md` 11 item 1). A light that left the set and came back is created again.
+    pub created: f64,
+    /// Created by the first load of a session: its first update waits [`COLD_FIRST_FRAMES`] frames, not [`WARM_FIRST_FRAMES`].
+    pub cold: bool,
+}
+
+/// Sim frames are 1/60 s (spec 11: "the game's frame step is fixed at 16.67 ms of sim time").
+pub const FRAME_S: f64 = 1.0 / 60.0;
+/// Every light is advanced by `STEP_S` every `STEP_FRAMES` frames (spec 11 item 4).
+pub const STEP_S: f64 = 0.1;
+pub const STEP_FRAMES: u32 = 6;
+/// Frames before the first update: 137 on a cold load, 6 when the sectors were cached (spec 11 item 5).
+pub const COLD_FIRST_FRAMES: u32 = 137;
+pub const WARM_FIRST_FRAMES: u32 = 6;
+
+/// Seconds of ticking a light has had `age` sim seconds after its creation: the step taken at creation (0.1 s),
+/// nothing until the first update frame, then 0.1 s every 6 frames.
+pub fn ticking_time(age: f64, cold: bool) -> f64 {
+    let frames = (age.max(0.0) / FRAME_S + 1e-6).floor() as i64;
+    let first = i64::from(if cold { COLD_FIRST_FRAMES } else { WARM_FIRST_FRAMES });
+    let steps = if frames < first { 0 } else { 1 + (frames - first) / i64::from(STEP_FRAMES) };
+    STEP_S * (1 + steps) as f64
 }
 
 /// One lens of a head, in the world.
@@ -328,7 +351,8 @@ impl SignalSet {
                 let head_rot = rot * dquat(s.rotation);
                 let model = defs.semaphore_pmd(profile, s.id).unwrap_or("").to_string();
                 let first_lens = set.lenses.len() as u32;
-                if !model.is_empty() {
+                // A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
+                if !model.is_empty() && !model.contains("no_lamp") {
                     let local = heads.entry(model.clone()).or_insert_with(|| match head_lenses(vfs, &model) {
                         Ok((l, odd)) => {
                             set.odd_groups += odd;
@@ -346,7 +370,7 @@ impl SignalSet {
                     }));
                 }
                 set.lookup.insert((item.header.uid, s.id.min(255) as u8), set.signals.len() as u32);
-                set.signals.push(Signal { item: item.header.uid, slot: slot as u8, id: s.id, profile: profile.to_string(), model, program, position: position.to_array(), first_lens, lens_count: set.lenses.len() as u32 - first_lens });
+                set.signals.push(Signal { item: item.header.uid, slot: slot as u8, id: s.id, profile: profile.to_string(), model, program, position: position.to_array(), first_lens, lens_count: set.lenses.len() as u32 - first_lens, created: 0.0, cold: true });
             }
         }
         Ok(set)
@@ -363,8 +387,28 @@ impl SignalSet {
         self.lookup.get(&(item, id as u8)).copied()
     }
 
-    pub fn lamp(&self, signal: u32, t: f64) -> Lamp {
-        self.signals[signal as usize].program.lamp(t)
+    /// What signal `signal` shows at sim time `now` (the clock its `created` is on).
+    pub fn lamp(&self, signal: u32, now: f64) -> Lamp {
+        let s = &self.signals[signal as usize];
+        s.program.lamp(ticking_time(now - s.created, s.cold))
+    }
+
+    /// What signal `signal` shows after `ticking` seconds of ticking (see [`ticking_time`]).
+    pub fn lamp_ticking(&self, signal: u32, ticking: f64) -> Lamp {
+        self.signals[signal as usize].program.lamp(ticking)
+    }
+
+    /// This set read again around a new center at sim time `now`: a light that was in `prev` keeps its creation
+    /// time, one that was not is created now (warm: its sectors are cached), one that left is gone, so coming
+    /// back resets it (spec `world-content-2.md` 11 item 2).
+    pub fn continued(mut self, prev: &SignalSet, now: f64) -> SignalSet {
+        for s in &mut self.signals {
+            match prev.lookup.get(&(s.item, s.id.min(255) as u8)).map(|&i| &prev.signals[i as usize]) {
+                Some(p) => (s.created, s.cold) = (p.created, p.cold),
+                None => (s.created, s.cold) = (now, false),
+            }
+        }
+        self
     }
 }
 
@@ -402,5 +446,34 @@ mod tests {
     fn red_yellow_lights_two_lenses() {
         assert!(Lamp::RedYellow.lights(Lamp::Red) && Lamp::RedYellow.lights(Lamp::Yellow) && !Lamp::RedYellow.lights(Lamp::Green));
         assert!(Lamp::Green.lights(Lamp::Green) && !Lamp::Green.lights(Lamp::Red));
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    /// Spec 11 items 3 to 5: 0.1 s taken at creation, nothing for 137 frames (cold) or 6 (warm), then 0.1 s per 6 frames.
+    #[test]
+    fn ticking_follows_the_measured_clock() {
+        assert!((ticking_time(0.0, true) - 0.1).abs() < 1e-9);
+        assert!((ticking_time(136.0 * FRAME_S, true) - 0.1).abs() < 1e-9);
+        assert!((ticking_time(137.0 * FRAME_S, true) - 0.2).abs() < 1e-9);
+        assert!((ticking_time(142.0 * FRAME_S, true) - 0.2).abs() < 1e-9);
+        assert!((ticking_time(143.0 * FRAME_S, true) - 0.3).abs() < 1e-9);
+        assert!((ticking_time(5.0 * FRAME_S, false) - 0.1).abs() < 1e-9);
+        assert!((ticking_time(6.0 * FRAME_S, false) - 0.2).abs() < 1e-9);
+    }
+
+    /// Spec 6 item 6: offset 26 with (20, 4, 44) is red until 42 s of ticking.
+    #[test]
+    fn base_left3_offsets() {
+        let side = Program { intervals: [20.0, 4.0, 44.0, 0.0], offset: 26.0 };
+        assert_eq!(side.lamp(ticking_time(0.0, true)), Lamp::Red);
+        assert_eq!(side.lamp(41.9), Lamp::Red);
+        assert_eq!(side.lamp(42.1), Lamp::Green);
+        let far = Program { intervals: [20.0, 4.0, 44.0, 0.0], offset: 52.0 };
+        assert_eq!(far.lamp(15.9), Lamp::Red);
+        assert_eq!(far.lamp(16.1), Lamp::Green);
     }
 }
