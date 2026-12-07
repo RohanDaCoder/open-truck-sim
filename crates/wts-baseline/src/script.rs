@@ -37,6 +37,9 @@ pub const TURN_SPEED_GAIN: f64 = 0.3;
 /// The cruise script: full throttle to this speed, then the pedal is let go and cruise control is taken, for this long.
 pub const CRUISE_SPEED: f64 = 45.0 * MPH;
 pub const CRUISE_S: f64 = 40.0;
+/// The loaded brake runs: the speeds the stock game was braked from with the measured trailer (wts-re `specs/runtime-measured.md` section 4).
+pub const BRAKE_20_SPEED: f64 = 19.82 * MPH;
+pub const BRAKE_16_SPEED: f64 = 15.70 * MPH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -62,6 +65,10 @@ pub enum Script {
     /// Not in [`Script::ALL`]: it needs the cruise button, which only the stock side can press
     /// (`Cmd::press`); ours runs `cruise.rs` of `wts-app`.
     Cruise,
+    /// Full throttle to 19.82 mph, then full brake to a stop: the loaded-trailer measurement. Not in [`Script::ALL`].
+    Brake20,
+    /// Full throttle to 15.70 mph, then full brake to a stop. Not in [`Script::ALL`].
+    Brake16,
 }
 
 impl Script {
@@ -80,11 +87,13 @@ impl Script {
             Script::CoastNeutral => "coast_neutral",
             Script::CoastNeutral30 => "coast_neutral_30",
             Script::Cruise => "cruise",
+            Script::Brake20 => "brake_20",
+            Script::Brake16 => "brake_16",
         }
     }
 
     pub fn parse(name: &str) -> Option<Script> {
-        Script::ALL.into_iter().chain([Script::Cruise]).find(|s| s.name() == name)
+        Script::ALL.into_iter().chain([Script::Cruise, Script::Brake20, Script::Brake16]).find(|s| s.name() == name)
     }
 
     pub fn inputs(self) -> &'static str {
@@ -99,6 +108,8 @@ impl Script {
             Script::CoastNeutral => "no pedals for 3 s; throttle 1 until 60 mph; neutral and no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
             Script::Cruise => "no pedals for 3 s; throttle 1 until 45 mph; then no pedals and the cruise control button pressed once for 40 s; brake 1 until the speed is under 0.05 m/s",
             Script::CoastNeutral30 => "no pedals for 3 s; throttle 1 until 30 mph; neutral and no pedals for 120 s, or until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
+            Script::Brake20 => "no pedals for 3 s; throttle 1 until 19.82 mph; brake 1 until the speed is under 0.05 m/s",
+            Script::Brake16 => "no pedals for 3 s; throttle 1 until 15.70 mph; brake 1 until the speed is under 0.05 m/s",
         }
     }
 }
@@ -169,6 +180,8 @@ impl Runner {
         let from = match self.script {
             Script::CoastNeutral30 => COAST_30_SPEED,
             Script::Cruise => CRUISE_SPEED,
+            Script::Brake20 => BRAKE_20_SPEED,
+            Script::Brake16 => BRAKE_16_SPEED,
             _ => FROM_SPEED,
         };
         let mut cmd = Cmd { phase: self.phase, ..Cmd::default() };
@@ -198,8 +211,8 @@ impl Runner {
                     self.enter(phase::STOP, o.t);
                 }
             }
-            (phase::ACT, Script::BrakeFull | Script::BrakeHalf) => {
-                cmd.brake = if self.script == Script::BrakeFull { 1.0 } else { 0.5 };
+            (phase::ACT, Script::BrakeFull | Script::BrakeHalf | Script::Brake20 | Script::Brake16) => {
+                cmd.brake = if self.script == Script::BrakeHalf { 0.5 } else { 1.0 };
                 if o.speed < 0.05 || in_phase >= 120.0 {
                     return None;
                 }
@@ -451,6 +464,8 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let t0 = run.first().map_or(0.0, |s| s.t);
             let a0 = run.first().map_or(0.0, |s| s.along);
             let to = |mph: f64| crossing(run, |s| s.speed, mph * MPH);
+            m.push(metric("0 to 10 mph", "s", 2, to(10.0).map(|c| lerp(run, c, |s| s.t) - t0)));
+            m.push(metric("0 to 20 mph", "s", 2, to(20.0).map(|c| lerp(run, c, |s| s.t) - t0)));
             m.push(metric("0 to 30 mph", "s", 2, to(30.0).map(|c| lerp(run, c, |s| s.t) - t0)));
             m.push(metric("0 to 60 mph", "s", 2, to(60.0).map(|c| lerp(run, c, |s| s.t) - t0)));
             m.push(metric("0 to 60 mph distance", "ft", 0, to(60.0).map(|c| (lerp(run, c, |s| s.along) - a0) * FT)));
@@ -479,7 +494,7 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             m.push(metric("speed at 10 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 10.0).map(|s| s.speed / MPH)));
             m.push(metric("speed at 30 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 30.0).map(|s| s.speed / MPH)));
         }
-        Script::BrakeFull | Script::BrakeHalf => {
+        Script::BrakeFull | Script::BrakeHalf | Script::Brake20 | Script::Brake16 => {
             m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
             let v0 = act.first().map(|s| s.speed);
             m.push(metric("speed when the brake goes on", "mph", 2, v0.map(|v| v / MPH)));
