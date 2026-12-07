@@ -224,6 +224,17 @@ struct TrailerFiles {
     body: String,
 }
 
+/// The scripted run's straight reverse off a load point before it turns round (`Job::leave_back`).
+struct LeaveBack {
+    from: [f64; 2],
+    f: [f64; 2],
+    back: f64,
+    presses: u8,
+    wait: f64,
+    /// Gone back far enough: now into drive again.
+    backed: bool,
+}
+
 pub(super) struct Job {
     graph: Arc<Graph>,
     city: String,
@@ -262,6 +273,9 @@ pub(super) struct Job {
     leave_stage: Option<Option<[f64; 2]>>,
     /// A turn round before leaving: where it began, the straight metres first, to the right.
     leave_turn: Option<Option<([f64; 2], [f64; 2], f64, bool, f64)>>,
+    /// A straight reverse before that turn round: where it began, its heading, the metres to go back,
+    /// the range presses made and the seconds to the next one.
+    leave_back: Option<LeaveBack>,
     /// How far the truck's rear axles stand behind its position, metres: a turn swings the position round them.
     rear_axle_m: f64,
     /// How far the truck's chassis reaches ahead of its position, metres.
@@ -587,13 +601,13 @@ impl Job {
         let center_z = (trailer.body_min[2] + trailer.body_max[2]) * 0.5;
         let tail_z = trailer.body_max[2];
         // The trailer's origin, as `origin_ahead` metres along its facing `f` from the node. A load point
-        // (`trailer-parking.md`, "Load points", L2): the trailer takes the node's position and rotation, so
-        // it faces the node's forward ([`Spot::axis`]), and the spawn adds the trailer's box centre turned
-        // by that rotation; the trailer's +z is its rear, so the origin lies `center_z` behind the node.
-        // Whether the centre is added or the box centre is put on the node is open in the spec (L2: the
-        // sign); this is the spec's reading, to be settled by one live read. A yard without a load point
-        // (the fall-back, an easy unloading place): the middle of the body on the node, facing `heading`.
-        let (f, origin_ahead) = if pickup.is_load() { (pickup.axis(), -center_z) } else { (pickup.heading, center_z) };
+        // (`trailer-parking.md`, "Load points", correction C1 and C4 of 2026-12-07, matched by a live read
+        // at Elegrid's place 1): the node marks the rear end of the chain, which faces the node's forward
+        // ([`Spot::axis`]) and lies ahead of it. For one trailer the origin is node + R·(0, 0, -zmax): the
+        // trailer's +z is its rear, so the origin stands `tail_z` (its model box's largest z) ahead of the
+        // node and the body runs from the node forward. A yard without a load point (the fall-back, an easy
+        // unloading place): the middle of the body on the node, facing `heading`.
+        let (f, origin_ahead) = if pickup.is_load() { (pickup.axis(), tail_z) } else { (pickup.heading, center_z) };
         // The truck in line with the trailer, fifth wheel on the kingpin (L4, a start at the load point).
         let ahead = f64::from(origin_ahead - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + f[0] * ahead, pickup.position[1], pickup.position[2] + f[1] * ahead], f);
@@ -656,6 +670,7 @@ impl Job {
             leave_ground: if pickup.is_load() { LeaveGround::Want(0) } else { LeaveGround::Done },
             leave_stage: None,
             leave_turn: None,
+            leave_back: None,
             rear_axle_m: { let rear: Vec<f32> = truck.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect(); f64::from(rear.iter().sum::<f32>() / rear.len().max(1) as f32) },
             front_m: f64::from(-truck.body_min[2]).max(1.0),
             dt: 0.016,
@@ -895,34 +910,97 @@ impl Job {
                         // A turn whose end has a strict way on (`leave_way`) first, then one with the looser way.
                         let strict = std::cell::Cell::new(true);
                         let exit = |pos: [f64; 2], h: [f64; 2], tail: [f64; 2]| leave_way(g, rig, (pos, h, tail), a2, dx, dz, strict.get()).is_some();
-                        let search = || {
+                        let search = |me: [f64; 2], tail: [f64; 2]| {
                             [0.0_f64, 15.0, 30.0, 45.0].into_iter().find_map(|sw| {
                                 let sw = sw.to_radians();
                                 [false, true].into_iter().find_map(|lenient| {
                                     [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0]
                                         .iter()
-                                        .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, self.tail, rear_axle_m, front_m, sw, d, r, right, a2, lenient, self.at_load_point.then_some(&exit as &dyn Fn(_, _, _) -> _))).map(|right| (d, right, sw)))
+                                        .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, tail, rear_axle_m, front_m, sw, d, r, right, a2, lenient, self.at_load_point.then_some(&exit as &dyn Fn(_, _, _) -> _))).map(|right| (d, right, sw)))
                                 })
                             })
                         };
+                        // No turn from where the rig stands (the correction of 2026-12-07 puts the trailer ahead
+                        // of the node, the truck 9 to 10 m further into Bitumen's lot at 10:2, too near the
+                        // islands ahead for its 13 m circle): back straight up 5 to 15 m first, where the way
+                        // behind the trailer's tail is clear (within 1 m of its line, as the turn's trailer test).
+                        let (tl, tz) = (self.tail[0] - me[0], self.tail[1] - me[1]);
+                        let tn = tl.hypot(tz).max(1e-6);
+                        let back_dir = [tl / tn, tz / tn];
                         let plan = behind
                             .then(|| {
-                                search().or_else(|| {
-                                    self.at_load_point.then(|| {
-                                        strict.set(false);
-                                        search()
-                                    })?
+                                [0.0_f64, 5.0, 10.0, 15.0].into_iter().find_map(|back| {
+                                    if back > 0.0 && !(self.at_load_point && g.clear_line([self.tail[0] + back_dir[0] * 1.5, self.tail[1] + back_dir[1] * 1.5], [self.tail[0] + back_dir[0] * back, self.tail[1] + back_dir[1] * back], 1.0)) {
+                                        return None;
+                                    }
+                                    let (me, tail) = ([me[0] - f[0] * back, me[1] - f[1] * back], [self.tail[0] + back_dir[0] * back, self.tail[1] + back_dir[1] * back]);
+                                    strict.set(true);
+                                    search(me, tail)
+                                        .or_else(|| {
+                                            self.at_load_point.then(|| {
+                                                strict.set(false);
+                                                search(me, tail)
+                                            })?
+                                        })
+                                        .map(|(d, right, sw)| (back, d, right, sw))
                                 })
                             })
                             .flatten();
                         if behind {
-                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(d, right, sw)| format!("{}{d:.0} m ahead, then round to the {}", if sw > 0.0 { format!("a {:.0} degree swing to the {}, ", sw.to_degrees(), if right { "left" } else { "right" }) } else { String::new() }, if right { "right" } else { "left" })));
+                            println!("job: the way out lies behind the truck; {}", plan.map_or("no clear turn round found, straight at it".to_string(), |(back, d, right, sw)| format!("{}{}{d:.0} m ahead, then round to the {}", if back > 0.0 { format!("{back:.0} m straight back, ") } else { String::new() }, if sw > 0.0 { format!("a {:.0} degree swing to the {}, ", sw.to_degrees(), if right { "left" } else { "right" }) } else { String::new() }, if right { "right" } else { "left" })));
                             if std::env::var_os("OTS_YARD_TRACE").is_some() {
                                 // Rows ahead of the truck (T) down to behind it, the lane's start A.
                                 println!("{}", g.text_uv(me, f, (-30.0, 50.0), 36.0, &[("T", [0.0, 0.0]), ("A", [(a[0] - me[0]) * f[0] + (a[1] - me[1]) * f[1], (a[0] - me[0]) * -f[1] + (a[1] - me[1]) * f[0]])]));
                             }
                         }
-                        self.leave_turn = Some(plan.map(|(d, right, sw)| (me, f, d, right, sw)));
+                        if let Some((back, ..)) = plan
+                            && back > 0.0
+                        {
+                            self.leave_back = Some(LeaveBack { from: me, f, back, presses: 0, wait: 0.0, backed: false });
+                        }
+                        self.leave_turn = Some(plan.map(|(_, d, right, sw)| (me, f, d, right, sw)));
+                    }
+                    // The straight reverse first: into reverse at a standstill (two presses, as the yard
+                    // driver does), back at walking pace with the wheels straight, stop, into drive again;
+                    // the turn round then counts its straight run from where the truck stopped.
+                    if let Some(b) = self.leave_back.as_mut() {
+                        let gone = (b.from[0] - me[0]) * b.f[0] + (b.from[1] - me[1]) * b.f[1];
+                        let v = f64::from(s.speed.abs());
+                        if !b.backed && s.gear < 0 && gone >= b.back {
+                            (b.backed, b.presses, b.wait) = (true, 0, 0.0);
+                        }
+                        let in_range = if b.backed { s.gear > 0 } else { s.gear < 0 };
+                        if in_range && b.backed {
+                            println!("job: backed {gone:.1} m straight up");
+                            self.leave_back = None;
+                            if let Some(Some(t)) = self.leave_turn.as_mut() {
+                                t.0 = me;
+                            }
+                        } else if in_range {
+                            let want = 1.2_f64.min(0.4 + (b.back - gone) * 0.5);
+                            let mut c = Controls::default();
+                            if v > want + 0.5 {
+                                c.brake = ((v - want) * 0.5).clamp(0.15, 0.8) as f32;
+                            } else {
+                                c.throttle = ((want - v) * 0.35).clamp(0.0, 0.4) as f32;
+                            }
+                            return Some(c);
+                        } else {
+                            let mut c = Controls { brake: 0.7, ..Controls::default() };
+                            if v < 0.3 {
+                                b.wait -= self.dt;
+                                if b.presses < 2 && b.wait <= 0.0 {
+                                    (c.gear_up, c.gear_down) = (b.backed, !b.backed);
+                                    (b.presses, b.wait) = (b.presses + 1, 0.6);
+                                } else if b.presses >= 2 && b.wait < -2.5 {
+                                    b.presses = 0;
+                                } else if b.presses >= 2 {
+                                    // The box puts the gear in once the driver asks for power (the yard driver's way).
+                                    (c.brake, c.throttle) = (0.0, 0.3);
+                                }
+                            }
+                            return Some(c);
+                        }
                     }
                     if let Some(Some((_, f0, d, right, sw))) = self.leave_turn
                         && sw > 0.0
