@@ -181,6 +181,7 @@ void main() {
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
     // specular colour, the base alpha and a Fresnel term. The stock cube map is not read yet;
     // env_radiance (common.glsl) is the sky this renderer draws over a flat ground.
+    vec3 dbg_env = vec3(0.0);
     uint ek = M.k.y;
     if ((ek & ENV_ON) != 0u) {
         vec3 ef = vec3(ek & 255u, (ek >> 8u) & 255u, (ek >> 16u) & 255u) * (2.0 / 255.0);
@@ -196,6 +197,7 @@ void main() {
         // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
         if ((ek & ENV_VEHICLE) != 0u) env += vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
         shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
+        dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
     }
     if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
     vec3 col = tonemap(apply_fog(body + shine, i_rel));
@@ -225,5 +227,7 @@ void main() {
     // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
     if (F.flags.y == 13u) col = tonemap(body);
     if (F.flags.y == 14u) col = tonemap(shine);
+    // 16 = environment reflection terms: red the Fresnel factor, green the mirrored ray height, blue n.v.
+    if (F.flags.y == 16u) col = dbg_env;
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }
