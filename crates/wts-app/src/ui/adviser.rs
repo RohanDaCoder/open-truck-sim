@@ -296,6 +296,7 @@ impl Adviser {
             self.world.toggle(s.position);
         }
         let (day, hours) = self.clock.update(self.hours, dt, self.metric);
+        crate::hud::clock_shown(hours); // the dash clock reads this one
         self.limit_age += dt;
         if self.limit_age > 0.25 {
             self.limit_age = 0.0;

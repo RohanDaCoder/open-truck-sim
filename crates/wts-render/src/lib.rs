@@ -2831,7 +2831,7 @@ impl Renderer {
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
         let period = f64::from(self.ctx.props.limits.timestamp_period) / 1e6;
         let ms = |a: usize, b: usize| stamps[b].saturating_sub(stamps[a]) as f64 * period;
-        let counts: [u32; 32] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..128]);
+        let counts: [u32; 48] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..192]);
         self.tally_mirrors(&counts);
         for b in 0..7 {
             self.stats.draws[b] = counts[b];
