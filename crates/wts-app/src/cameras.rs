@@ -10,8 +10,8 @@
 //! view), `tv_basic` (reach, height over the road, field of view).
 //!
 //! What the files do not hold, and is estimated here, not measured against stock:
-//! - camera 3: which way is up on the screen (the truck's nose here) and the length the height
-//!   factor works on (8 m for the truck plus the trailer's reach);
+//! - camera 3: the front overhang (1.3 m) in the length the height
+//!   factor works on, and the 1 m from the last axle to the truck's rear end;
 //! - camera 4: where on the roof it sits (1.3 m over the seat's eye, on the truck's middle line);
 //! - camera 8: where by the road it stands (ahead of the truck by 85% of its reach, 7 m to the
 //!   right, at the truck's height plus the file's uplift; stock stands it on the road network);
@@ -70,16 +70,38 @@ struct State {
     rig: Rig,
     /// Where camera 8 stands.
     tv_at: Option<DVec3>,
+    /// Print where the camera sits on the next frame (after a key picked it).
+    report: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { selected: 0, rig: BASIC, tv_at: None });
+static STATE: Mutex<State> = Mutex::new(State { selected: 0, rig: BASIC, tv_at: None, report: false });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Least distance of camera 6 ahead of the front axle, metres: an estimate of the front overhang plus clear air.
-const BUMPER_AHEAD: f32 = 1.6;
+/// Front axle to the front bumper of the W900, metres: measured in our top picture (2026-12-06).
+const FRONT_OVERHANG: f32 = 0.8;
+
+/// Camera 4 looks this many degrees above the truck's heading: fitted to stock's picture.
+const ROOF_LOOK_UP: f64 = 2.0;
+
+/// Distance of camera 8 ahead of a truck standing still, metres: measured in stock's picture (the truck
+/// fills 75 % of the frame height at a 57 degree field of view, which is 4.4 m from the grille). At speed it stands further ahead
+/// (3 s of travel, up to 0.85 of the unit's `max_distance`): an estimate, stock's rule is not measured.
+const TV_CLOSE: f32 = 4.4;
+
+/// Camera 8 stands on the truck's line (stock's picture is square on to the grille) and 0.9 m above the unit's road uplift
+/// (its horizon sits 26 % down the frame, about 8 degrees of look-down at that distance): fitted, 2026-12-06.
+const TV_SIDE: f64 = 0.0;
+const TV_RAISE: f32 = 0.9;
+
+fn tv_distance(speed: f32, reach: f64) -> f64 {
+    (f64::from(speed.abs()) * 3.0).clamp(f64::from(TV_CLOSE), reach * 0.85)
+}
+
+/// Least distance of camera 6 ahead of the front axle, metres: the front overhang plus clear air.
+const BUMPER_AHEAD: f32 = FRONT_OVERHANG + 0.15;
 
 const NAMES: [&str; 6] = ["from above", "cab roof", "out of the window", "bumper", "front wheel", "by the road"];
 
@@ -144,6 +166,7 @@ pub fn select(n: u8) {
     if n != s.selected {
         s.selected = n;
         s.tv_at = None;
+        s.report = n != 0;
         if n != 0 {
             println!("camera {n}: {}", NAMES[usize::from(n) - 3]);
         }
@@ -158,9 +181,9 @@ pub fn selected() -> u8 {
 
 /// This frame's camera, when one of 3 to 8 is picked: position, heading in degrees (0 north,
 /// clockwise), degrees looking down, field of view. `pos` and `rot` are the truck's; `eye` the
-/// seat's eye in the truck's space; `length` the vehicle's length with its trailer, metres;
+/// seat's eye in the truck's space; `rear` how far behind the origin the truck or its trailer ends, metres; `front_axle` the front axle's z; `speed` the truck's, m/s;
 /// `outside` is false while the seat view is on (which puts these cameras away).
-pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, length: f32, front_axle: f32, outside: bool) -> Option<([f64; 3], f64, f64, f32)> {
+pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, rear: f32, front_axle: f32, speed: f32, outside: bool) -> Option<([f64; 3], f64, f64, f32)> {
     let mut s = state();
     if !outside {
         s.selected = 0;
@@ -172,32 +195,46 @@ pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, length: f32, front_axle: f32, outs
     let down = f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees());
     let (p, yaw, down, fov) = match s.selected {
         3 => {
-            let height = (length * r.top_factor).clamp(r.top_height.0, r.top_height.1);
-            (at(Vec3::new(0.0, 0.0, (length * 0.5 - 2.5).max(0.0))) + DVec3::Y * f64::from(height), yaw, 89.9, r.top_fov)
+            // Fitted to stock's picture of its preview truck at the Barstow start (2026-12-06): its lane lines are
+            // 176 px apart where ours were 131 px at 13.2 m, so stock stands near 9.8 m, the unit's least height.
+            // First to last axle times the factor gives that for a bare truck (the full length gave 13.2 m).
+            // Its centre is 1.9 m behind the front bumper.
+            let height = ((rear - 1.0 - front_axle) * r.top_factor).clamp(r.top_height.0, r.top_height.1);
+            (at(Vec3::new(0.0, 0.0, front_axle - FRONT_OVERHANG + 1.9)) + DVec3::Y * f64::from(height), yaw, 89.9, r.top_fov)
         }
-        4 => (at(Vec3::new(0.0, eye.y + 1.3, eye.z)), yaw, down, r.roof_fov),
+        // Looks 2 degrees above the truck's heading: stock's horizon sits 5 % of the frame lower than ours at the same height
+        // (Barstow picture, 2026-12-06).
+        4 => (at(Vec3::new(0.0, eye.y + 1.3, eye.z)), yaw, down - ROOF_LOOK_UP, r.roof_fov),
         5 => (at(eye + r.window_from_eye), yaw - f64::from(r.window_look.0), down.mul_add(-1.0, -f64::from(r.window_look.1)), r.window_fov),
         // The file's offset from the origin can lie inside a long hood: then it goes ahead of the front axle.
         6 => (at(Vec3::new(r.bumper.x, r.bumper.y, r.bumper.z.min(front_axle - BUMPER_AHEAD))), yaw, down, r.bumper_fov),
         7 => (at(r.wheel), yaw, down, r.wheel_fov),
         8 => {
             let reach = f64::from(r.tv_reach);
+            // Metres from the origin to the bumper: stock's 4.4 m is measured from the grille.
+            let front_ahead = f64::from(FRONT_OVERHANG - front_axle);
             let stand = match s.tv_at {
                 Some(p) if (p - pos).length() <= reach => p,
                 _ => {
                     let flat = DVec3::new(f64::from(fwd.x), 0.0, f64::from(fwd.z)).normalize_or_zero();
                     let right = DVec3::new(-flat.z, 0.0, flat.x);
-                    pos + flat * (reach * 0.85) + right * 7.0 + DVec3::Y * f64::from(r.tv_uplift)
+                    pos + flat * (tv_distance(speed, reach) + front_ahead) + right * TV_SIDE + DVec3::Y * f64::from(r.tv_uplift + TV_RAISE)
                 }
             };
             s.tv_at = Some(stand);
             // It looks at the cab, 1.5 m over the truck's origin.
             let to = pos + DVec3::Y * 1.5 - stand;
             let flat = (to.x * to.x + to.z * to.z).sqrt();
-            (stand, to.x.atan2(-to.z).to_degrees(), (-to.y).atan2(flat).to_degrees(), r.tv_fov)
+            // The zoom: the truck keeps the size it has at [`TV_CLOSE`] metres.
+            let fov = (2.0 * ((f64::from(r.tv_fov).to_radians() / 2.0).tan() * f64::from(TV_CLOSE) / (flat - front_ahead).max(f64::from(TV_CLOSE))).atan()).to_degrees().max(8.0);
+            (stand, to.x.atan2(-to.z).to_degrees(), (-to.y).atan2(flat).to_degrees(), fov as f32)
         }
         _ => return None,
     };
+    if std::mem::take(&mut s.report) {
+        let l = rot.inverse() * (p - pos).as_vec3();
+        println!("camera {}: at {:.2}, {:.2}, {:.2} from the truck origin (front axle at z {front_axle:.2}), {down:.1} degrees down, field of view {fov:.0}", s.selected, l.x, l.y, l.z);
+    }
     Some((p.to_array(), yaw, down, fov))
 }
 
@@ -209,33 +246,34 @@ mod tests {
     #[test]
     fn places_each_camera() {
         let (pos, rot, eye) = (DVec3::new(100.0, 10.0, 200.0), Quat::IDENTITY, Vec3::new(-0.6, 2.3, -0.4));
-        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, true), None);
+        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, true), None);
         // From above: over the truck's middle, at the least height for a short truck, looking down.
         select(3);
-        let (p, yaw, down, fov) = pose(pos, rot, eye, 8.0, -1.0, true).unwrap();
-        assert_eq!((p[0], p[2], yaw, fov), (100.0, 201.5, 0.0, 70.0));
+        let (p, yaw, down, fov) = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap();
+        assert!((p[2] - 200.1).abs() < 1e-4);
+        assert_eq!((p[0], yaw, fov), (100.0, 0.0, 70.0));
         assert!((p[1] - 20.4).abs() < 1e-4);
         assert!(down > 89.0);
-        // With a trailer it climbs: 24 m at 1.3.
-        assert!((pose(pos, rot, eye, 24.0, -1.0, true).unwrap().0[1] - 41.2).abs() < 1e-4);
+        // With a trailer it climbs: 31.2 m, axle to end at 1.3.
+        assert!((pose(pos, rot, eye, 24.0, -1.0, 0.0, true).unwrap().0[1] - 41.2).abs() < 1e-4);
         // Bumper: the basic file's offset ahead of the origin, looking ahead.
         select(6);
-        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, true).unwrap(), ([100.0, 11.5, 196.5], 0.0, 0.0, 65.0));
-        // A front axle far ahead pushes it out: 1.6 m ahead of an axle at -3.3.
-        assert!((pose(pos, rot, eye, 8.0, -3.3, true).unwrap().0[2] - 195.1).abs() < 1e-4);
+        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap(), ([100.0, 11.5, 196.5], 0.0, 0.0, 65.0));
+        // A front axle far ahead pushes it out: the front overhang plus 0.15 m ahead of an axle at -3.3.
+        assert!((pose(pos, rot, eye, 8.0, -3.3, 0.0, true).unwrap().0[2] - 195.75).abs() < 1e-4);
         // Window: left of the eye, looking back and 20 degrees down.
         select(5);
-        let (p, yaw, down, _) = pose(pos, rot, eye, 8.0, -1.0, true).unwrap();
+        let (p, yaw, down, _) = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap();
         assert!((p[0] - 98.55).abs() < 1e-4 && (yaw + 180.0).abs() < 1e-9 && (down - 20.0).abs() < 1e-9);
         // By the road: it stands still while the truck is within reach, then moves ahead again.
         select(8);
-        let a = pose(pos, rot, eye, 8.0, -1.0, true).unwrap().0;
-        let b = pose(pos + DVec3::new(0.0, 0.0, -50.0), rot, eye, 8.0, -1.0, true).unwrap().0;
+        let a = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
+        let b = pose(pos + DVec3::new(0.0, 0.0, -50.0), rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
         assert_eq!(a, b);
-        let c = pose(pos + DVec3::new(0.0, 0.0, -140.0), rot, eye, 8.0, -1.0, true).unwrap().0;
+        let c = pose(pos + DVec3::new(0.0, 0.0, -140.0), rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
         assert!(c[2] < a[2] - 100.0);
         // The seat view puts them away.
-        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, false), None);
+        assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, false), None);
         assert_eq!(selected(), 0);
     }
 }

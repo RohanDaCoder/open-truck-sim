@@ -66,7 +66,7 @@ through the bridge console. It sets `g_bad_weather_factor 0`, and for each spot 
 waits until the truck stands still at the right place and heading, sets weather and clock
 (`g_set_weather 0`, `g_set_time 13 0`), waits 14 s, and presses the screenshot key. The truck's
 real pose at that moment goes into `<id>.game.json`, and our camera is built from that pose:
-29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 19.9 degrees down, 55 degrees
+29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 21.0 degrees down (fitted again 2026-12-06 on the 68 census and slice poses: mean dE 16.5 to 15.5 on the census, 14.2 to 13.1 on the slice, and the vertical shift of 16 to 28 px at the desert poses went to 0 to 8 px; 19.9 was fitted at town spots; 20.5 and 21.5 both score 13.4 on the slice; nothing depends on road grade or truck pitch), 55 degrees
 vertical field of view.
 
 ## Where the files are
@@ -674,6 +674,9 @@ taken back. Barstow cab road ahead, sRGB: 128 before the first pass, 109 with it
 
 Still open: ours is brighter than stock in both views (road at `a01`, linear: chase 0.26 against 0.20,
 cab 0.28 against 0.18), so the gap is the day exposure and road shade, not the cab.
+Checked again 12-06 (renderer) on the slice census pictures at `5454ef0` and later: over all 54 poses the mean exposure difference (`stops`, log2 of the mean linear luminance ratio) is -0.003, with five poses above +0.25 and five below -0.25; `a01` itself scores -0.06. So the still path (`ots parity`) has no day exposure bias. The gap above was measured on `ots play` shots (`--shots`, truck in view, the meter adapting over the drive); what differs between the two paths is not traced.
+
+Black round mirror at the lower left of the W900 cab view (12-06, renderer, traced, not fixed): it is the fender mirror `/vehicle/truck/kenworth_w900/accessory/fl_mirror/mirror_01_int.pmd`, whose glass is `eut2.dif.lum.rfx` with diffuse 0 and base `/material/environment/hood_mirror_reflection.tobj`. `wts-app/src/mirrors.rs` `kind_of` knows only `far_mirror_reflection` and `close_mirror_reflection`, so the glass is drawn as a material with diffuse 0: black. The fix is a third mirror kind with its own view: `kind_of` returns it for `hood_mirror_reflection`, `find` groups its glass apart from the door mirrors (today the key is kind bit, inside, side), and the renderer needs a fifth and sixth view (`MAX_MIRRORS` is 4, the atlas is split in two halves by side in `mirrors.rs` line 318). Showing it the door close mirror's view instead would stretch that picture over a round face; not done.
 
 Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
 the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was

@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default, Clone)]
@@ -64,6 +64,9 @@ pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
     } else if e.split('.').any(|p| p == "glass") {
         // World glass (shop panes, the pane over a price totem.s digits): docs/materials.md 4.18.
         FX_GLASS
+    } else if e.contains("unlit.tex") {
+        // Before the layered kinds: the name may end in the `mult` blend flavor.
+        FX_UNLIT
     } else if e.contains(".tg1") {
         FX_DIF
     } else if e.contains(".amod.") {
@@ -210,8 +213,15 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     } else {
         ([0; 3], specular)
     };
+    // The `mult` blend flavor (SCS Blender Tools `shader.py`, flavors/blend_mult.py): a part `mult`
+    // that is not the start of a `mult.dif` layer. Only on blended materials; the shader has the rule.
+    let mult = {
+        let p: Vec<&str> = m.effect.split('.').collect();
+        let flavor = p.iter().enumerate().any(|(i, x)| *x == "mult" && p.get(i + 1) != Some(&"dif"));
+        if flavor && class & MAT_BLEND != 0 { MAT_MULT } else { 0 }
+    };
     MaterialInfo {
-        flags: class | veg | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
+        flags: class | veg | mult | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,

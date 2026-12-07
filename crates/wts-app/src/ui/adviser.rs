@@ -26,7 +26,7 @@ use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf};
 
 use super::adviser_parity::{self, AdvisorClock, DialTickSpec, MEASURED_PANEL_ALPHA};
-use super::map::{MINI_STEPS, MapData, MapStyle, WorldMap};
+use super::map::{MINI_START, MINI_STEPS, MapData, MapStyle, WorldMap};
 use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Img, Markup, Script, script_number};
 
 /// What the window's keys and mouse asked for since the last frame.
@@ -96,6 +96,14 @@ pub struct Adviser {
     /// The speed limit shown, and seconds since the lane under the truck was looked up.
     limit: u32,
     limit_age: f64,
+    /// The time to the mandatory break (ui/status.rs).
+    rest: super::status::Rest,
+    /// Roads the truck has driven (ui/driven.rs).
+    driven: super::driven::Driven,
+    /// Length of the fatigue bar (unit 1103) and the right end of the damage row's last bar (5034), design units.
+    rest_bar: f32,
+    /// The damage row: left of the percent text (5012), the gap to its bar, and where the truck's bar ends, design units.
+    damage_row: [f32; 3],
 }
 
 /// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
@@ -106,7 +114,11 @@ const PANEL_ALPHA: u8 = MEASURED_PANEL_ALPHA;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
-const HIDDEN: [i32; 10] = [1770, 1108, 1104, 1103, 1107, 1106, 2311, 2312, 2313, 2110];
+const HIDDEN: [i32; 5] = [1770, 2311, 2312, 2313, 2110];
+
+/// The damage row's units for the trailer and the cargo (icon, percent, bar). Stock shows them
+/// with a trailer coupled; without one the truck's bar runs to the row's right edge.
+const TRAILER_DAMAGE: std::ops::RangeInclusive<i32> = 5021..=5034;
 
 impl Adviser {
     pub fn new(vfs: &Arc<Vfs>, game: &Path, o: &mut Overlay, r: &mut Renderer, graph: &Graph, rpm_limit: f32, metric: bool) -> Result<Adviser> {
@@ -114,13 +126,14 @@ impl Adviser {
         let mut items = Vec::new();
         let mut dial_label = [-54.5, 22.0];
         let mut tick_spec = DialTickSpec::default();
+        let (mut rest_bar, mut damage_row) = (43.0, [1170.0, 4.0, 1410.0]);
         // The indicator looks: `n_pml` is the lamp off, `p_pml` the lamp lit.
         let buttons: HashMap<String, (String, String)> = wts_formats::defs::units(vfs, "/ui/template/button.sii")
             .into_iter()
             .filter_map(|u| Some((super::header(&u).1, (u.get("n_pml")?.to_string(), u.get("p_pml")?.to_string()))))
             .filter(|(name, _)| name.starts_with("btn.adv_"))
             .collect();
-        let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
+        let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget", "_nameless._.finances", "_nameless._.damage"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
         for (path, widget, groups) in roots {
             let script = Script::load(vfs, path)?;
             let electric = script.by_id(2200).map(|e| e.name.clone());
@@ -132,12 +145,23 @@ impl Adviser {
                 _ => 0.0,
             };
             let zoom_group = script.by_id(1400).map(|e| e.name.clone());
+            // The money and damage rows: the script stacks them over the job box (group 7000), which is not
+            // drawn here, so they come down onto the panel with the gap the script leaves between rows, as in stock.
+            let rows_drop = match (script.by_id(1000), script.by_id(4000), script.by_id(5000)) {
+                (Some(panel), Some(money), Some(damage)) => (damage.coords[3] - (money.coords[3] - damage.coords[2]) - panel.coords[2]).max(0.0),
+                _ => 0.0,
+            };
             let pivot = script.by_id(2101).map(|e| [(e.coords[0] + e.coords[1]) * 0.5, (e.coords[2] + e.coords[3]) * 0.5]);
             if let (Some(p), Some(label)) = (pivot, script.by_id(2180)) {
                 dial_label = [(label.coords[0] + label.coords[1]) * 0.5 - p[0], p[1] - (label.coords[2] + label.coords[3]) * 0.5];
             }
             if widget == Widget::Tachometer {
                 tick_spec = DialTickSpec::from_script(&script);
+            } else {
+                rest_bar = script.by_id(1103).map_or(rest_bar, |e| e.coords[1] - e.coords[0]);
+                if let (Some(text), Some(bar), Some(pad), Some(last)) = (script.by_id(5012), script.by_id(5013), script.by_id(5015), script.by_id(5034)) {
+                    damage_row = [text.coords[0], bar.coords[0] - text.coords[1], last.coords[1] - (pad.coords[1] - pad.coords[0])];
+                }
             }
             for e in &script.elements {
                 let Some(group) = groups.iter().position(|g| script.under(e, g)) else { continue };
@@ -159,8 +183,21 @@ impl Adviser {
                             // Opaque script panels take `PANEL_ALPHA`; translucent boxes (e.g. `9A595959` speed box) keep their alpha.
                             let rgba = assets.color(&value[0]).unwrap_or([30, 30, 30, 255]);
                             Kind::Panel(adviser_parity::panel_color(rgba, PANEL_ALPHA))
+                        } else if template == "txt.adviser.damagebar" {
+                            // The bar's first layer is its gray base; the two after it are the fills, as wide as the damage (none yet: nothing wears).
+                            let Some(base) = assets.template(template).and_then(|t| t.split("<ret>").next()).map(str::to_string) else { continue };
+                            Kind::Text(assets.compile(vfs, o, r, &base), Vec::new())
+                        } else if let Some(text) = assets.template(template).filter(|t| t.contains("src=%0")).map(|t| t.replace("%0", value[0].trim())) {
+                            // A template whose picture is the unit's value (the damage row's icons).
+                            Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if let Some(text) = assets.template(template).map(str::to_string) {
-                            Kind::Text(assets.compile(vfs, o, r, &text), value)
+                            // A template written over several lines (the money row's) can come with its opening quote: text
+                            // before the first tag would start the line before the alignment is set.
+                            let text = text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
+                            if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") && e.id == 4020 {
+                                println!("ots ui: money row template {text:?}");
+                            }
+                            Kind::Text(assets.compile(vfs, o, r, text), value)
                         } else {
                             continue;
                         }
@@ -184,7 +221,13 @@ impl Adviser {
                     _ => continue,
                 };
                 let mut coords = e.coords;
-                let routed = e.coords;
+                let mut routed = e.coords;
+                if widget == Widget::Gps && group > 0 {
+                    for c in [&mut coords, &mut routed] {
+                        c[2] -= rows_drop;
+                        c[3] -= rows_drop;
+                    }
+                }
                 if matches!(kind, Kind::Map) {
                     coords[3] -= grow;
                 } else if zoom_group.as_deref().is_some_and(|g| script.under(e, g)) {
@@ -197,6 +240,8 @@ impl Adviser {
         anyhow::ensure!(items.iter().any(|i| matches!(i.kind, Kind::Map)), "the route advisor script has no map unit");
         items.sort_by_key(|i| (i.widget as u8, i.layer));
         let style = MapStyle::load(vfs);
+        super::route::set_color(style.navigation);
+        let driven = super::driven::Driven::new(graph, style.discovered);
         let (segments, sectors) = super::map::build_segments(graph, &style);
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
@@ -210,7 +255,7 @@ impl Adviser {
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // Round engine limit up to the next 500 rpm dial step (`2000 -> 2000`, `2100..2500 -> 2500`).
         let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: 0, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY })
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -256,6 +301,7 @@ impl Adviser {
             self.limit_age = 0.0;
             // Junction curves carry no limit: the last road's stays up, as in the game.
             if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
+                self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
                 let e = &graph.edges[hit.edge as usize];
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
                 if kph > 0.0 {
@@ -276,6 +322,12 @@ impl Adviser {
             g => drop(write!(gear, "D{g}")),
         }
         let parking = s.flags & 2 != 0 || self.lamp_test;
+        // Status (ui/status.rs): the balance, and the time to the mandatory break on the advisor's clock.
+        self.rest.tick(day, hours);
+        let (mut money, mut rest_left): (TextBuf<24>, TextBuf<12>) = (TextBuf::new(), TextBuf::new());
+        super::status::money(&mut money, self.metric);
+        self.rest.text(&mut rest_left);
+        let rest_color = if self.rest.spent() { "@@clr_red@@" } else { "@@clr_white@@" };
 
         // Freight hook (ui/route.rs): with a job's route up, the destination row shows and the map makes room for it.
         let mut route_row: TextBuf<64> = TextBuf::new();
@@ -284,11 +336,26 @@ impl Adviser {
             self.world.show(open, center, scale);
         }
         let assets = &self.assets;
+        let percent_w = self.font_normal.map_or(18.0 * u, |f| assets.font(f).width(assets.font(f).scale * u, "0%"));
         let mut lamp_x = 0.0f32;
         for item in &self.items {
             let shift = if item.widget == Widget::Gps { right } else { 0.0 };
             let [l, r, t, b] = if has_route { item.routed } else { item.coords };
             let mut rect = [l * u + shift, h - t * u, (r - l) * u, (t - b) * u];
+            match item.id {
+                // No trailer state reaches the advisor yet: the row is the truck's alone, its bar up to the row's margin.
+                id if TRAILER_DAMAGE.contains(&id) => continue,
+                // Stock lays the row out again: the percent's box is as wide as its text, the bar starts the row's gap
+                // after it and ends at the padding that follows the truck's part (measured on a stock frame: 1193 to 1410).
+                5012 => rect[2] = percent_w,
+                5014 => {
+                    rect[0] = self.damage_row[0] * u + shift + percent_w + self.damage_row[1] * u;
+                    rect[2] = self.damage_row[2] * u + shift - rect[0];
+                }
+                // The fatigue bar's white part is as long as the time left.
+                1104 => rect[2] = self.rest_bar * u * self.rest.fraction(),
+                _ => {}
+            }
             if item.widget == Widget::Lamps {
                 // The lamp bar holds only the lamps that are on, packed from the left.
                 let hazard = crate::truck_lights::last().hazard; // lights hook (truck_lights.rs): the hazard lamp
@@ -320,6 +387,9 @@ impl Adviser {
                         1302 if self.limit == 0 => continue,
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
+                        4020 => args = [money.as_str(), "", "", ""],
+                        1108 | 1107 => args[0] = rest_color,
+                        1106 => args = [rest_left.as_str(), rest_color, "", ""],
                         1401 => args[0] = "F5",
                         1200 if !has_route => continue,
                         1200 => args[0] = route_row.as_str(),

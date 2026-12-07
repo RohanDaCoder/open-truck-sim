@@ -36,6 +36,8 @@ struct Beams {
     range: f32,
     tan_h: f32,
     tan_v: f32,
+    /// The high beam: its colour, specular share, range, half width and height (same reflectors).
+    high: Option<([f32; 3], f32, f32, f32, f32)>,
 }
 
 fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
@@ -71,6 +73,12 @@ impl Beams {
             range: one("low_beam_range")?,
             tan_h,
             tan_v: tan_h / one("low_beam_aspect").unwrap_or(2.0).max(0.1),
+            high: (|| {
+                let c = v3("hi_beam_color")?;
+                let s = v3("hi_beam_color_specular").unwrap_or(c);
+                let h = (one("hi_beam_angle")?.clamp(1.0, 170.0).to_radians() * 0.5).tan();
+                Some((c, s[0] / c[0].max(1e-6), one("hi_beam_range")?, h, h / one("hi_beam_aspect").unwrap_or(2.0).max(0.1)))
+            })(),
         })
     }
 }
@@ -263,18 +271,24 @@ impl DayNight {
 
     fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
         let mut lights = [SpotLight::default(); 2];
-        if let (true, Some(b), Some((pos, rot))) = (self.headlights, &self.beams, truck) {
+        // Parking lights only (the light switch's first stage, truck_lights.rs) throw no beam.
+        if let (true, Some(b), Some((pos, rot))) = (self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
+            // The high beam (K): the file's hi_beam colour, range and angle (80 to 180 m on the W900).
+            let (color, specular, range, tan_h, tan_v) = match b.high.filter(|_| crate::truck_lights::last().high_beam) {
+                Some(h) => h,
+                None => (b.color, b.specular, b.range, b.tan_h, b.tan_v),
+            };
             for (i, l) in lights.iter_mut().enumerate() {
                 let q = rot * b.turn[i];
                 *l = SpotLight {
                     position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
                     forward: q * Vec3::NEG_Z,
                     right: q * Vec3::X,
-                    color: b.color.map(|c| c * BEAM_GAIN),
-                    specular: b.specular,
-                    range: b.range,
-                    tan_h: b.tan_h,
-                    tan_v: b.tan_v,
+                    color: color.map(|c| c * BEAM_GAIN),
+                    specular,
+                    range,
+                    tan_h,
+                    tan_v,
                 };
             }
         }

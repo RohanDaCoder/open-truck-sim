@@ -44,9 +44,10 @@ const uint MAT_GLOW_ON = 512u; // with MAT_CABGLOW: glows whatever the light swi
 const uint MAT_LAMP = 64u;
 const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on walls): drawn a little toward the camera (view_clip_mat)
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
+const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u;
 // Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
 const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
@@ -72,6 +73,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
     vec4 lamps;         // the moving object's lamps, 0..1: x parking lights, y low beam, z brake, w reverse
+    vec4 signals;       // the moving object's signal lamps, 0..1: x left arrow lit, y right arrow lit, z high beam
     vec4 view;          // x object draw distance, y vegetation draw distance, z smallest radius drawn (px), w vegetation LOD scale
     vec4 veg;           // x tree shadow distance, y small-plant shadow distance, z small-plant radius, w soft-shadow distance
     vec4 band;          // measuring filter for culling: x min distance, y max distance (0 = off), z 1 plants only / 2 no plants

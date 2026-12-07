@@ -17,7 +17,7 @@ Cutscene) and ConverterPIX (`.pmg` locator hookup strings).
 | Loaders, digger, telehandler, dozer, small props on locators (yard, others) | `lod_model_hookup` units on locators of prefabs (yard: `wy_railroad_construction.pmd`) | locator hookups not read | placed, first model of the list, variant and look from the unit |
 | Silos, cable drums, pipes, pallets, generator (yard) | `cutscene_instance` hookup (`cutscene_names: wy_rail_con`) on the same prefab | not read | not built. The cutscene's own definition was not found under `/def` or `/unit`; see "Not built" |
 | Bins, mailbox, hydrant, bushes along the curb (los_angeles) | `Curve` map items, model `suburb_props_plane_curve.pmd`, variation `mix2`, fixed step 28 m; two curves of 299 m and 325 m pass the spot | read and laid by `items.rs`, nothing visible | unchanged, not my file: see "Needs another owner" |
-| Standing people (main_street 20, yard, barstow, oakland) | `Mover` map items with one node and speed 0, and `mover_hookup` locator units | read, not placed | not built: the models are skinned and need an animation pose. `WTS_STANDING_MOVERS=1` places them in bind pose (untested, off) |
+| Standing people (main_street 20, yard, barstow, oakland) | `Mover` map items with one node and speed 0, and `mover_hookup` locator units | read, not placed | placed in frame 0 of their idle clip, baked into a static model by the cooker (`wts-cook/src/posed.rs`) |
 | Walking people, moving machines, trains | `Mover` with a path, `Walker` areas, `Trajectory` | read, not placed | not built (animation and AI) |
 | Moving cars and trucks | spawned by the game on prefab and road lanes, no map item | `ots play --traffic` only | unchanged |
 | Parked trailers (oakland: 220 in one sector; yard, barstow) | `parked_trailer` hookup units | not read | not built |
@@ -88,7 +88,7 @@ texture named by those files are absent from the archives. The durable fix is to
 3. Walkers: an area and a count of people; pick points inside, walk between them.
 4. Cars and trucks: `wts-traffic` already spawns and drives them in `ots play --traffic`; parity
    stills would need a seeded spawn at the picture's hour.
-5. Standing people in their idle clip: they are placed now, in the bind pose (see below).
+5. Standing people in frame 0 of their idle clip: placed now as static posed models (see below).
 
 ## Scenes, standing people and parked trailers (second pass, 2026-12-06)
 
@@ -142,7 +142,7 @@ texture named by those files are absent from the archives. The durable fix is to
 
 ### Seen and not mine
 
-- The two cement silos at `yard` draw black. Their body material is
+- (Fixed on main by the texture-slot and vertex-extras landings, checked 12-06 at `cd839cc`: they draw gray.) The two cement silos at `yard` drew black. Their body material is
   `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv`, which the renderer does not shade.
 
 ## Results
