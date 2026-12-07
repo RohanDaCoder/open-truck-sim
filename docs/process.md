@@ -531,3 +531,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-06 ets2census: `wts-baseline shots` assumes ATS (no `--game`, screenshot folder name fixed). Worked with `ROADWRIGHT_GAME_DIR` and a folder junction; the tool should take the game.
 - 2026-12-06 ets2census: `cargo build -p A -p B --example X` builds only the example. Fix: build programs and examples in two commands.
 - 2026-12-06: nine finished branches waited up to an hour for one coordinator landing, and two workers twice fixed the same thing (yard routing; curve-model vertex streams). Fix: workers land themselves through `just land-self` (gate + lock), every brief names files, the slice in `docs/slice.md` orders the work.
+- 2026-12-06 ots-testloop: I called the sky-colored holes at the grade join a fault of the map copy; one `ots` picture at the same road on the stock map showed them there too. Fix: before blaming a cut map, take the picture at the same spot on the stock map.

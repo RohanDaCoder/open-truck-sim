@@ -187,18 +187,18 @@ In the game's own pictures the world ends at each piece's edge, and the left hal
 The first results above are from the five-piece map of the first round (8.6 km). The map is now
 six pieces and 17.6 km, so its poses moved; the stock-game timings were not repeated.
 
-The lap in `ots`, three parts, shared GPU (frame times are not for comparison):
+The lap in `ots`, three parts, on the final build, shared GPU (frame times are not for comparison):
 
 | Part | Driven | Time | Furthest from lane centre | Result |
 |---|---|---|---|---|
-| 1 `--loop-part 1:2` | 3,674 m | 163.6 s | 3.37 m | PLAY PASS |
-| 2 `--loop-part 3:3` | 4,493 m | 251.2 s | 3.37 m | PLAY PASS |
-| 3 `--loop-part 6:1` | 9,457 m | 381.2 s | 0.75 m | PLAY PASS |
+| 1 `--loop-part 1:2` | 3,674 m | 163.2 s | 3.36 m | PLAY PASS |
+| 2 `--loop-part 3:3` | 4,494 m | 250.2 s | 3.38 m | PLAY PASS |
+| 3 `--loop-part 6:1` | 9,458 m | 382.7 s | 0.74 m | PLAY PASS |
 
 Every part: truck upright, body never touched the ground, 0 models, 0 textures and 0 materials
-not in the store, 0 frames with a needed sector not drawn. Parts 1 and 3 were driven before the
-last two rebuilds of the map; those rebuilds only removed more Oakland items beside the road into
-`oakland-signs` (part 2) and left every pose and every other road as it was.
+not in the store, 0 frames with a needed sector not drawn. The real game loads the same map and
+places the truck at all six poses (`run/shots-final`; the `oakland-signs` picture is the game's
+"dozing" screen).
 
 Engine faults found and fixed (`crates/wts-world`):
 
@@ -213,26 +213,31 @@ Engine faults found and fixed (`crates/wts-world`):
   The truck now drives through the piece (part 3).
 - Pale kerb along roads with a `sh` shoulder (seen at `grade`, `forest` and `desert`). The
   shoulder model has one look per road surface. `ots` drew its first look; the game draws the
-  look named like the road side's template look, so the shoulder is the road's own asphalt.
+  look named like the road side's template look.
+- Sky-coloured holes beside a road where its side profile differs from the road before it (seen
+  at the `grade` pose, and at the same road on the stock map, -95728, -61800). `ots` gave a road
+  one cross-section for its whole length, so two roads in a row met with a step and a gap. The
+  map format stores a "previous profile" on terrain items: a strip starts at the profile before
+  it and ends at its own. Roads now do the same with the road that ends at their first node, and
+  terrain items use their stored field. Pictures on the stock map: the game's
+  `run/shots-gstock/gstock.game.png`, `run/look/gstock-before.png`,
+  `run/shots-gstock/gstock.ours.png`. The blend is linear along the road; the game's curve was
+  not measured.
+
+Still wrong in `ots` at that stock spot after the fix: a thin sky-coloured strip far left behind
+the trees, a dark steep band halfway up the bank on the right, a shoulder strip paler than the
+game's, and dark branches lying on the ground at the foot of the left tree.
 
 Picture defects of the first round, sorted:
 
 | Defect | Cause | State |
 |---|---|---|
 | `grade`: terrain slab, wide gravel wedge | engine: profile pairing | fixed |
-| `grade`, `forest`, `desert`: pale kerbs along the road | engine: shoulder look | fixed |
-| `grade`: sky-coloured holes left and right of the road | copy: the pose stands at the piece's edge, where the cut dropped the neighbouring terrain; the road's own side terrain there is the invisible material | stays, see below |
+| `grade`, `forest`, `desert`: pale kerbs along the road | engine: shoulder look | fixed, shoulder still paler than the game's |
+| `grade`: sky-coloured holes left and right of the road | engine: no blend from the previous road's profile | fixed on the stock map; the test-map pose was not pictured again |
 | `desert`: sky-coloured hole and slabs at the join | copy: the joining road is a copy of the `la-city` street (pavement, 5 m of side ground) | stays |
 | `forest`: dry-grass slab over the road | copy: the joining road's side terrain, gone with the profile fix and the straight run in | gone |
 | `la-city`: road seam where the joining road starts | copy: two road looks meet | stays |
-
-One open question on the engine side. At the `grade` pose the game draws flat grass beside the
-first 60 m of the piece's road on the test map, and a slope with trees close by at the same road
-on the stock map (`run/shots-now/grade.game.png`, `run/shots-gstock/gstock.game.png`). The road
-item is the same in both; only its neighbour differs (a flat joining road against a sloped stock
-road). So the game takes part of a road's side ground from the road before it. The map format
-has a matching field on terrain items (`previous_profile`). `ots` uses one profile for a whole
-road. Not changed here: one picture pair is too little to change every road on the map.
 
 ## Known faults
 
