@@ -738,6 +738,8 @@ Stands at 10302.4, 38.7, -9987.6 as before. Cause as in pass 3, item 4: the lane
 
 Thirteen PASS, one FAIL of fourteen. ATS `just drive-check` on the same binary: PLAY PASS.
 
+Main moved before landing. On the binary with that main merged (`5b8f86a`, builder version 36) only two drives were rerun: Berlin to Dresden PLAY PASS (2,018 m, 16,878 MiB with 9 held, 21,401 MiB with 13 held) and Roma PLAY PASS (1,957 m). Memory per sector is higher there than in the table (main added parked cars and hookup models); the other twelve were not rerun.
+
 ### Still open
 
 1. Amsterdam holds 27 GiB for 12 sectors and runs slowly: 1,394 m against about 2,000 m elsewhere, with no stall (longest stand 0.6 s). The truck shows 29 mph and covers 52 m in 10 s of clock.
