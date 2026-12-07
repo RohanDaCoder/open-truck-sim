@@ -126,6 +126,18 @@ pub const MAT_LAMP: u32 = 64;
 pub const MAT_DECAL: u32 = 1024;
 /// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
 pub const MAT_MULT: u32 = 2048;
+/// Truck paint with a mask sheet (second layer); colours in `n[2]`, `n[3]`, `k[3]` ([`pack_paint`]).
+pub const MAT_PAINTMASK: u32 = 65536;
+/// With `MAT_PAINTMASK`: airbrush flavor.
+pub const MAT_AIRBRUSH: u32 = 131072;
+/// With `MAT_PAINTMASK`: the mask sheet is on UV set 2.
+pub const MAT_ALTUV: u32 = 262144;
+
+/// A paint mask colour in 10 bits a channel, square root coded so dark paints keep their steps (`unpack_paint` in common.glsl).
+pub fn pack_paint(c: [f32; 3]) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 1023.0).round() as u32;
+    q(c[0]) | q(c[1]) << 10 | q(c[2]) << 20
+}
 /// Cast no sun shadow: terrain, road and sidewalk ground (spec terrain-edges.md 4). Set per draw by the sector loader.
 pub const MAT_NOCAST: u32 = 8192;
 /// The effect name has no `.shadow` token: the stock effect has no shadow-map program, so it cannot cast.
