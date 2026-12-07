@@ -10,7 +10,7 @@
 use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 
-use crate::events::{MoneyReason, RulesEvent};
+use crate::events::RulesEvent;
 use crate::input::RulesInput;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,9 +154,9 @@ impl Fuel {
         }
     }
 
-    /// Adds up to `want` liters (tank space limits it) at `price_per_liter`; returns the liters
-    /// taken and pushes a money event for them. The price is the caller's (stations' price is Q2).
-    pub fn refuel(&mut self, want: f32, price_per_liter: Option<f32>, events: &mut Vec<RulesEvent>) -> f32 {
+    /// Adds up to `want` liters (tank space limits it); returns the liters taken. Paying is the
+    /// caller's ([`crate::service`]).
+    pub fn add(&mut self, want: f32) -> f32 {
         let take = want.min(self.defs.tank_liters - self.liters()).max(0.0);
         if take <= 0.0 {
             return 0.0;
@@ -164,12 +164,6 @@ impl Fuel {
         self.fraction = ((self.liters() + take) / self.defs.tank_liters).min(1.0);
         self.pending = 0.0;
         self.empty_told = false;
-        if let Some(p) = price_per_liter {
-            let amount = (take * p).round() as i64;
-            if amount > 0 {
-                events.push(RulesEvent::Money { reason: MoneyReason::Fuel, amount });
-            }
-        }
         take
     }
 }
@@ -246,15 +240,10 @@ mod tests {
     }
 
     #[test]
-    fn refuel_stops_at_the_tank_and_books_the_price() {
+    fn adding_stops_at_the_tank() {
         let mut f = Fuel::new(FuelDefs { tank_liters: 400.0, ..w900() }, 0.9);
-        let mut ev = Vec::new();
-        let took = f.refuel(100.0, Some(2.0), &mut ev);
-        assert!((took - 40.0).abs() < 1e-3);
+        assert!((f.add(100.0) - 40.0).abs() < 1e-3);
         assert_eq!(f.liters(), 400.0);
-        assert_eq!(ev, vec![RulesEvent::Money { reason: MoneyReason::Fuel, amount: 80 }]);
-        ev.clear();
-        assert_eq!(f.refuel(10.0, None, &mut ev), 0.0);
-        assert!(ev.is_empty());
+        assert_eq!(f.add(10.0), 0.0);
     }
 }

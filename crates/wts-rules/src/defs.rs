@@ -222,12 +222,6 @@ impl RulesDefs {
         let u = |name: &str| units(vfs, &format!("/def/{name}.sii"));
         Self::from_units(&u("police_data"), &u("damage_data"), &u("economy_data"), &u("service_data"), &u("game_data"))
     }
-
-    /// Emergency tow price for a straight-line distance in metres (`tow_price_base` plus
-    /// `tow_price_factor` per metre, as the file's own comment words it).
-    pub fn tow_price(&self, meters: f32) -> f32 {
-        self.economy.tow_price_base + self.economy.tow_price_factor * meters
-    }
 }
 
 #[cfg(test)]
@@ -276,10 +270,5 @@ mod tests {
         let d = super::RulesDefs::from_units(&[], &[], &[], &[], &[]);
         assert!(d.notes.iter().any(|n| n == "police_data: no fine_amounts[]"));
         assert_eq!(d.economy.maximum_driving_time, 0.0);
-    }
-
-    #[test]
-    fn tow_price_is_base_plus_per_metre() {
-        assert_eq!(defs().tow_price(1000.0), 150.0 + 0.4 * 1000.0);
     }
 }
