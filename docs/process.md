@@ -713,3 +713,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 
 - 2026-12-07: `land-self` checked development metadata and then rebuilt the release app test. It now builds all release test targets once, reuses them for both required job deliveries, and prints per-step times; cold split was compile 404 s, lint 3 s, bvcheck 3 s, jobs 103 s. Details and the warm comparison: docs/research/gate-timing.md.
 - 2026-12-07 coordinator: publish was wrapped in 'exec 9>run/land.lock', which made a FILE; land-self locks with mkdir, so every landing waited 40 min. Fix: take the lock with 'mkdir run/land.lock' and rmdir after, never redirect to it.
+- 2026-12-07 renderer6: `ots parity` takes no `--hidden --mute` (it opens no window) and stops with "unknown arguments" after the queue wait. Fix: the AGENTS.md run line names them for `ots play`; leave them off parity and pick.
