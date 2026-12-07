@@ -918,6 +918,18 @@ impl Truck {
         !self.stalled
     }
 
+    /// Torque the cylinders make before friction at this effective throttle and speed, N m
+    /// (read by the rules crate for the fuel rate).
+    pub fn gross_engine_torque(&self) -> f32 {
+        if self.stalled {
+            return 0.0;
+        }
+        let w = self.engine_omega.max(self.c.idle);
+        let t = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, self.throttle_eff, w);
+        let t = t * (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
+        t + (0.0015 * w.max(0.0) + 0.66) * self.c.resistance
+    }
+
     /// The starter is turning the engine.
     pub fn cranking(&self) -> bool {
         self.crank > 0.0
