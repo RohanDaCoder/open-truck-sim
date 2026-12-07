@@ -19,6 +19,22 @@ land branch msg:
 lint:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint --bin wts-lint
 
+# Fail the scripted benchmark if a guarded play frame or fixed simulation tick calls the global allocator.
+alloc-check:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n alloc-check-build -t 580 -- cargo build --release -p wts-app --features alloc-guard
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}"; spira-tool heavy --gpu -n alloc-check-run -t 240 -- "$T/release/ots.exe" play --city barstow --job 3 --seed 1 --script --seconds 60 --hidden --mute
+
+# Write DHAT load and 60 s driving profiles under run/dhat (PLAY FAIL from a short load-only run is expected).
+heap-profile:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n heap-build -t 580 -- cargo build --release -p wts-app --features dhat-heap
+    mkdir -p run/dhat; T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}"; spira-tool heavy --gpu -n heap-load -t 180 -- "$T/release/ots.exe" play --spot barstow --script --seconds 0 --hidden --mute || true; mv dhat-heap.json run/dhat/load.json
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}"; spira-tool heavy --gpu -n heap-drive -t 240 -- "$T/release/ots.exe" play --spot barstow --script --seconds 60 --hidden --mute; mv dhat-heap.json run/dhat/drive.json
+
+# Build the dev-only Rerun viewer and watch a scripted gate run live (bus channels plus trace zones).
+telemetry-view:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n telemetry-build -t 580 -- cargo build -p wts-app --features telemetry
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/kimi-ots-perf-guard}"; spira-tool heavy --gpu -n telemetry-run -t 240 -- "$T/debug/ots.exe" telemetry --max-seconds 60
+
 # Compile check of the whole workspace in a throwaway target dir on A:.
 check:
     CARGO_TARGET_DIR=A:/dev/wts-targets/coord GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n wts-coord-check -t 580 -- cargo check --workspace --color never
