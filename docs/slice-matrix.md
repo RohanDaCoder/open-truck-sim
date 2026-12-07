@@ -74,8 +74,9 @@ Pick-ups at load points (spec "Load points 2026-12-07" and its correction of the
 the node) are on by default; `OTS_LOAD_POINTS=0` turns them off. All 14 rows deliver either way, the same in every run
 since the job test waits for its workers (lockstep). Elegrid 38:2 delivers, and Bitumen's 10:2 backs 10 m straight up
 before it turns round (`docs/jobs.md`, "Pick-ups at load points"). The vehicle-body sweep before the trailer is
-made (spec L5) runs at every take; it hits nothing in the 14 rows. Row 9:1 (job 9, seed 1) is checked too: it now
-turns round and leaves Elegrid's lot, then stops in the Back leg at American Lines, with load points on or off.
+made (spec L5) runs at every take; it hits nothing in the 14 rows. Row 9:1 (job 9, seed 1) is checked too, and it
+now delivers: the rig backs through the 4 m gap between American Lines' logo sign and a construction light on a
+line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines").
 
 ## Routes end at the yard's gate (2026-12-07)
 

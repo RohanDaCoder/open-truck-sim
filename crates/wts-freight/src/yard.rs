@@ -336,6 +336,22 @@ impl YardDriver {
                 if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                     println!("yard: the axis is not free for 40 m past the turn; the rig straightens {lv:+.0} m beside it");
                 }
+            } else if !g.clear_line(at(16.0, 0.0), at(su.max(16.0), 0.0), 1.5) {
+                // Between the place and the turn something stands within 1.5 m of the axis, half the
+                // truck's width and a margin: back through on the nearest line beside it that is clear
+                // (American Lines: a logo sign and a construction light stand 4 m apart 48 m out,
+                // the gap's middle a metre right of the axis).
+                let mut u_near = 16.0;
+                while u_near < su && g.clear_line(at(u_near, 0.0), at(u_near + 0.5, 0.0), 1.5) {
+                    u_near += 0.5;
+                }
+                let gate = (1..=8).flat_map(|k| [0.25 * f64::from(k), -0.25 * f64::from(k)]).find(|&c| g.clear_line(at(u_near - 4.0, c), at(su.max(u_near + 4.0), c), 1.5));
+                if let Some(c) = gate {
+                    backing.set_gate(c, u_near);
+                }
+                if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                    println!("yard: something stands within 1.5 m of the axis {u_near:.1} m out; {}", gate.map_or("no line beside it within 2 m is clear".into(), |c| format!("the rig backs through on a line {c:+.2} m beside it")));
+                }
             }
         }
         let waypoints = if need_approach {
@@ -417,12 +433,18 @@ impl YardDriver {
                     let len = d[0].hypot(d[1]).max(1.0);
                     h = [d[0] / len, d[1] / len];
                     let cos = h[0] * axis[0] + h[1] * axis[1];
-                    p = at(u, side * (r * (1.0 - cos) - short).max(0.0));
+                    let beside = side * (r * (1.0 - cos) - short).max(0.0);
+                    p = at(u, beside);
                     // The circle's middle lies at right angles to the way the truck comes, on the side
                     // the axis points to; for a truck coming straight at the place, on the axis's side.
+                    // A point beside the axis turns towards it, which is the turn the backing drives:
+                    // a truck coming 15 degrees off head-on was checked on the turn away from the axis
+                    // (American Lines, job 9 seed 1), and the driven turn ran its trailer through cones.
                     let hr = [-h[1], h[0]];
                     let out = hr[0] * axis[0] + hr[1] * axis[1];
-                    turn = if out.abs() > 0.2 {
+                    turn = if beside.abs() > 0.5 {
+                        side
+                    } else if out.abs() > 0.2 {
                         out.signum()
                     } else if (hr[0] * right[0] + hr[1] * right[1]) * side < 0.0 {
                         1.0
@@ -447,7 +469,6 @@ impl YardDriver {
         }
         second.unwrap_or((at(default_u, 0.0), None))
     }
-
     pub fn done(&self) -> bool {
         self.backing.done()
     }
@@ -539,7 +560,11 @@ impl YardDriver {
                 let target = self.waypoints.get(self.wp_idx).copied().unwrap_or(i.truck);
                 let dist = (target[0] - i.truck[0]).hypot(target[1] - i.truck[1]);
                 let at_last = self.wp_idx + 1 >= self.waypoints.len();
-                if (at_last && dist < 5.0) || self.travelled > 95.0 {
+                // The turn was laid out from the staging point: start it there, or where the truck
+                // draws level with the point. Starting within 5 m of it moved the circle as far and ran
+                // the cab into a cone the planned circle clears (American Lines, job 9 seed 1).
+                let along = (target[0] - i.truck[0]) * i.heading[0] + (target[1] - i.truck[1]) * i.heading[1];
+                if (at_last && (dist < 1.5 || along < 0.5 && dist < 5.0)) || self.travelled > 95.0 {
                     self.mode = Mode::Back;
                     self.since = 0.0;
                     self.stalled_s = 0.0;
