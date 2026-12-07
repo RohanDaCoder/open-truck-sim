@@ -1,0 +1,106 @@
+//! Cruise control: C holds the speed the truck has when the key is pressed; C again or the
+//! brake lets go. Stock key from the install's `/def/default_input_setup.sii` (`cruiectrl`,
+//! keyboard C, gamepad B held); stock has no default keys for faster, slower or resume.
+//!
+//! It works on the driver's pedal, not inside the simulation: each frame it raises the throttle
+//! the simulation gets to what holds the set speed. It never brakes, so the truck runs over the
+//! set speed downhill.
+//!
+//! Not measured against stock: the lowest speed it takes (30 km/h here, the figure players
+//! report), how hard it pulls back to the set speed, and that only the brake cancels it.
+
+use std::sync::Mutex;
+
+/// Lowest speed cruise control takes, m/s (30 km/h).
+const MIN_SPEED: f32 = 30.0 / 3.6;
+/// Brake pedal share that cancels it.
+const BRAKE_CANCEL: f32 = 0.05;
+/// Throttle per m/s under the set speed.
+const GAIN: f32 = 0.6;
+/// Throttle per m/s under the set speed, per second (takes up the load of a hill).
+const GAIN_SLOW: f32 = 0.15;
+
+struct State {
+    /// The key was pressed since the last frame.
+    pressed: bool,
+    /// The speed held, m/s.
+    set: Option<f32>,
+    /// The slow part of the throttle, 0 to 1.
+    hold: f32,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { pressed: false, set: None, hold: 0.0 });
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cruise control key.
+pub fn key() {
+    state().pressed = true;
+}
+
+/// The speed held, m/s, while it is on.
+pub fn set_speed() -> Option<f32> {
+    state().set
+}
+
+/// Once a frame, before the pedals go to the simulation: `speed` is the truck's, m/s (forward
+/// positive); `throttle` and `brake` are the driver's pedals. Gives the throttle to use.
+pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
+    let mut s = state();
+    if std::mem::take(&mut s.pressed) {
+        match s.set {
+            Some(_) => {
+                s.set = None;
+                println!("cruise control: off (key) at {:.1} mph", speed * 2.236_94);
+            }
+            None if speed >= MIN_SPEED => {
+                s.set = Some(speed);
+                s.hold = throttle;
+                println!("cruise control: holding {:.1} mph ({:.1} km/h)", speed * 2.236_94, speed * 3.6);
+            }
+            None => println!("cruise control: not taken under {:.0} km/h (at {:.1} km/h)", MIN_SPEED * 3.6, speed * 3.6),
+        }
+    }
+    let Some(set) = s.set else { return throttle };
+    if brake > BRAKE_CANCEL {
+        s.set = None;
+        println!("cruise control: off (brake) at {:.1} mph", speed * 2.236_94);
+        return throttle;
+    }
+    let under = set - speed;
+    s.hold = (s.hold + under * GAIN_SLOW * dt).clamp(0.0, 1.0);
+    throttle.max((s.hold + under * GAIN).clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test: the state is one global.
+    #[test]
+    fn takes_holds_and_cancels() {
+        // Too slow: not taken.
+        key();
+        assert_eq!(frame(0.016, 5.0, 0.3, 0.0), 0.3);
+        assert_eq!(set_speed(), None);
+        // Taken at 20 m/s; under the set speed it adds throttle, over it it adds none.
+        key();
+        frame(0.016, 20.0, 0.0, 0.0);
+        assert_eq!(set_speed(), Some(20.0));
+        assert!(frame(0.016, 19.0, 0.0, 0.0) > 0.5);
+        assert_eq!(frame(0.016, 23.0, 0.0, 0.0), 0.0);
+        // The driver's own pedal still counts.
+        assert_eq!(frame(0.016, 23.0, 0.8, 0.0), 0.8);
+        // The brake cancels.
+        frame(0.016, 20.0, 0.0, 0.5);
+        assert_eq!(set_speed(), None);
+        // The key cancels.
+        key();
+        frame(0.016, 20.0, 0.0, 0.0);
+        key();
+        frame(0.016, 20.0, 0.0, 0.0);
+        assert_eq!(set_speed(), None);
+    }
+}

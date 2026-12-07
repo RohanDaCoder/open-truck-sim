@@ -16,7 +16,7 @@ Last full read: 2026-12-06, main at `5454ef0`, 54 poses, release build, shared c
   traffic off), then ours at the pose the game reports. All stock poses are within 0.04 m of
   the pose asked for.
 - Cab pairs at ten poses: `ots parity --also cam1` (new) saves the stock seat view as
-  `<id>.also1.game.png`. Ours is `ots play --stand POSE --cam seat --preview-paint --still`.
+  `<id>.also1.game.png`. Ours is `ots play --stand POSE --cam seat --preview-truck --still`.
 - Reading: Sonnet subagents fill one checklist per pair, the letters A to N below.
 - Causes: `ots pick` on the faulty pixel, `ots probe near`, `probe roads`, `probe model`,
   then the code. **Not traced** means the surface is named and nothing more.
@@ -76,15 +76,26 @@ a raised pale curb at `b31` (0.20, 0.70), red polygons on the ground at `b41` an
 
 ## Cab pairs
 
-Ten poses: `a00`, `a01`, `a05`, `a10`, `a13`, `b12`, `b20`, `b27`, `b36`, `b43`. The cab
-differs the same way in all ten; the world through the glass shows the rows above.
+Ten poses: `a00`, `a01`, `a05`, `a10`, `a13`, `b12`, `b20`, `b27`, `b36`, `b43`.
+
+The stock pictures show a Peterbilt 389, not a W900. Preview mode starts from
+`def/initial_save/preview/vehicle.sui`, which includes `peterbilt_389.sui`: chassis `long`,
+cabin `exclusive`, interior `hi_std`, mirror `shape03`, paint `color2`. The first cab pairs
+set that truck against our W900, so their dashboard, mirror and vent rows were a comparison
+gap and are gone. `ots play --preview-truck` (new) reads the same file and builds the same
+truck and parts. The 389 did not load before: its chassis part carries one wheel under two
+locator suffixes, fixed in `crates/wts-drive/src/data.rs`.
+
+With the same truck on both sides the cab, dashboard, windshield post and mirror arm line up
+in all ten pairs. What still differs, the same way in all ten:
 
 | Position | Stock | Ours | Cause | File to change | Status |
 |---|---|---|---|---|---|
-| 0.50, 0.85, 14% | Black dashboard and wheel, dark gauges | Wood-grain dashboard and wheel, white gauges; a wood strip along the top edge | The stock picture shows the game's preview truck: `def/initial_save/preview/kenworth_w900.sui` lists cabin `exclusive.sii` and interior `exclusive.sii`. Ours builds the dealer's truck (cabin `s86.sii`). `--preview-paint` takes the paint only | `crates/wts-app/src/truck_paint.rs` (`preview`) and the part list in `truck_model.rs`: read the whole accessory list of the preview file | Open at `5454ef0`; a comparison gap, not a fault of the dealer truck |
-| 0.10, 0.55, 8% | Red mirror housing at the far left, thick black A-pillar | Large round black mirror on chrome bars, mirror glass shows flat sky, no black pillar in view | Same: the preview truck has `accessory/mirror/shape1.sii`. The flat mirror glass is ours in both cases, **not traced** | as above; `crates/wts-app/src/mirrors.rs` | Open at `5454ef0` |
-| 0.12, 0.82, 4% | Gray vent | Chrome mesh cylinder (the air cleaner of the dealer truck) | Same accessory difference (`accessory/filters/shape01.sii`) | as above | Open at `5454ef0` |
-| 0.55, 0.60, 3% | Saturated red hood | Pale pink hood, thinner and lower in the glass | Paint is the same file (`color2.sii`, 0.18 0.00 0.00). The pale look from the seat is **not traced**. The lower hood follows from the seat camera: ours sits at -0.406, 2.425, -1.617 with 55.4 degrees; stock's seat pose is not read | `crates/wts-app/src/truck_model.rs` (interior camera, hood material) | Open at `5454ef0` |
+| 0.55, 0.62, 5% | Saturated red hood | Pale pink hood | Same paint file on both sides (`color2.sii`, 0.18 0.00 0.00). The truck's rear is the right red in chase views, so it is the hood seen at a shallow angle: reflection or fresnel on the paint material. **Not traced** | truck paint material in `crates/wts-render/shaders/draw.frag` | Open at this landing |
+| whole frame | Sunlit sand and road bright, cab roof dark | World through the glass about a stop darker, cab lining lighter | Seat-view exposure: ours uses the outside exposure curve; what stock adapts to inside the cab is not read | `crates/wts-render/src/daylight.rs` (exposure) | Open at this landing |
+| 0.02, 0.55, 3% | Red mirror housing and glass at the left edge | A flat pale pane; the glass shows plain sky | Mirror `shape03.sii` is placed, its glass picture is not what stock shows. **Not traced** | `crates/wts-app/src/mirrors.rs` | Open at this landing |
+| 0.12, 0.90, 4% | Dark perforated air cleaner | Bright chrome cylinder with a blue reflection | Environment reflection too strong on chrome from the seat. **Not traced** | truck materials in `draw.frag` | Open at this landing |
+| 0.52, 0.75, 2% | Dark displays | Orange display and map screen lit | Ours draws the dashboard displays lit at 1:00 pm | `crates/wts-app/src/truck_model.rs` (dashboard display parts) | Open at this landing |
 
 ## Per pose at `5454ef0`
 
