@@ -110,11 +110,24 @@ land-self msg:
     gate_mark lint
     cargo run -q --profile land -p wts-lint --bin bvcheck
     gate_mark bvcheck
-    simout=$(OTS_SIM_JOBS="45:34,3:1" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --profile land -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
-    gate_mark job-simulation
-    echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
+    # One queue job per delivery, so each gets its own 580 s; a job killed at the cap is retried once and
+    # reported as a timeout, never as "did not deliver".
+    land_sim() {
+        local job=$1 seed=$2 try rc out
+        for try in 1 2; do
+            rc=0
+            out=$(OTS_SIM_JOBS="$job:$seed" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "land-sim-$job" -t 580 -- cargo test --profile land -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1) || rc=$?
+            echo "$out" | grep -E "##### job|^error|exceeded" || true
+            echo "$out" | grep -q "job $job seed $seed: Ok(Delivered)" && return 0
+            [ $rc -eq 124 ] || { echo "job simulation did not deliver (job $job seed $seed, no window): fix it or tell the coordinator"; return 1; }
+            echo "job simulation TIMED OUT at the 580 s cap (job $job seed $seed, try $try of 2): not a failed delivery"
+        done
+        echo "job simulation timed out twice (job $job seed $seed): the queue is overloaded; run just land-self again or tell the coordinator"; return 1
+    }
+    land_sim 45 34 || exit 1
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
-    echo "$simout" | grep -q "job 3 seed 1: Ok(Delivered)" || { echo "job simulation did not deliver (job 3 seed 1, no window): fix it or tell the coordinator"; exit 1; }
+    land_sim 3 1 || exit 1
+    gate_mark job-simulation
     until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
