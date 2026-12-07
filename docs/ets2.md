@@ -683,6 +683,70 @@ Both passed in the pass-3 table and stand at the start now. Paris fails the same
 5. Duisburg end picture (`run/d4/duisburg-chase-brake.jpg`): the road ends at a hard edge against blurred backdrop facades ahead; a blue strip on the left carriageway; a dark box top left behind the HUD; a white wedge at the right edge.
 6. Height offsets were not compared against a stock picture, and not on ATS pictures. The rolled-truck cast is covered only by the unit tests.
 
+## Drivability pass 5 (2026-12-06)
+
+Worker `ets2drive5`, branch `ots-ets2drive5`. The five drives that failed in pass 4: four now pass, one is map data.
+
+### Roma and Paris: the automatic gearbox could park for good
+
+Both starts climb 11 % (ground scan at 6276, 49429: 8.61 m to 7.27 m over 12 m). `cargo run --release -p wts-drive --example hill_start` puts the real DAF on a plane of that grade without the GPU and shows three faults. None is in the spec; the rules that fix them are ours and say so in the code.
+
+1. **A gear the engine cannot pull was never left.** The clutch settles with the engine at or under idle (410 rpm in 4th), where it gives too little to move the truck. The downshift rule is off while pulling away and the drop-to-neutral rule is off under throttle. Now: after one second of full pedal, idle rpm and no gain in speed, one gear lower.
+2. **The launch hold outlived the launch.** During a gear change the throttle is cut until the clutch has closed, and the clutch does not close while the engine is under the launch hold (900 rpm). A shift made before the first clutch closure kept the hold, so the throttle stayed at 0 for the rest of the run. This also happened on level ground when the pedal went down 0.5 s after the truck was dropped. Now a gear-to-gear change ends the hold.
+3. **1-2-1 hunting on a climb.** The gear search leaves out the speed lost in the shift under 1.5 m/s, so on a steep hill it picked a gear the truck was too slow for when the clutch closed. Now, on a climb over 3 %, an upshift is taken only to a gear still over its downshift speed after the loss.
+
+`hill_start` after the change, DAF, pedal down 0.5 s, 1.5 s and 2.3 s after the drop: grades of -6, 0, 3, 6 and 11 % all pull away and shift up (11 %: 16.8 m/s in 10th after 30 s). At 16 % the truck holds 3rd at 4.5 m/s. The level launch from a settled truck is unchanged to the centimetre (497.21 m after 30 s before and after).
+
+### Dresden: a tunnel leg our builder invents
+
+The truck stood at 9649.2, 44.0, -9136.1, the mouth of curve item `hw2_round_oneway_tunnel_it_blkw` (from 9645.4, -9130.4 to 9689.9, -9101.2). The map scales this two-lane tube by 1.28 and lays it over four 4.5 m lanes: the tube is 18.8 m wide outside, and its legs stand about 0.9 m inside the outer lanes. The route's lane centre is 6.85 m from the axis; the leg's inner face is at about 8.1 m. The model ships no `.pmc`, so the game has no shape to stop a truck with there; our obstacle build makes walls from the visible mesh of every bent model. With the model left out (`WTS_ITEMS_SKIP`) the drive passes, 2,017 m.
+
+Rule now (`wts-world/src/items.rs`): a curve model under `/tunnel/` with no `.pmc` is class `Decor`, no obstacle. Of the 85 models in ETS2's `/model2/tunnel`, three ship a `.pmc` (`tunnel_hw3_ger`, `ibe_tunnel_signs`, `ibe_tunnel_lights_madrid`) and keep their obstacle. `BUILDER_VERSION` is 19. Picture of the stall before the fix: `run/d5/dresden-stall.jpg`.
+
+### Memory: what grows is the number of sectors held
+
+Private memory moves in steps with the sectors held and is flat between steps. Gavle: 8 held 12.0 GiB, 10 held 14.1 GiB, 11 held 15.7 GiB; a 420 s run stayed at 17,052 MiB for the last 210 s with 11 held. One ETS2 city sector costs 0.5 to 2.3 GiB of private memory (Warszawa lowest, Amsterdam highest). Sector 6,-13 (Gavle) decodes to 400 MiB of generated meshes, 340 MiB of it curve-item models (`sector_probe`). No leak was found.
+
+The check now compares memory per held sector (limit unchanged, 1.25x), and the trace prints sectors held and the bytes the streamer counts.
+
+Two things this shows and does not fix:
+1. The streamer counts 303 to 493 MiB on Gavle while the process holds 12 to 15.7 GiB. Its budget (2 GiB at this view step) sees about a thirtieth of the real cost.
+2. Memory was never seen to fall: no run got far enough to unload a sector.
+
+### Berlin lane-follow: map data
+
+Stands at 10302.4, 38.7, -9987.6 as before. Cause as in pass 3, item 4: the lanes on both sides are joined in the map's lane network and the closure exists only as scenery.
+
+### Scripted drives (one binary: branch with main merged at `af8a8e9`; own sector cache, cold; 180 s at cruise 30, one run each)
+
+| City | Mode | Result | Driven | Worst off lane | Obstacle steps | Private memory after 1 min, at the end (sectors held) |
+|---|---|---|---|---|---|---|
+| Berlin | route-follow to Winsen | PLAY PASS | 1,954 m | 2.24 m | 0 | 14,352 MiB (10), 15,106 MiB (12) |
+| Berlin | route-follow to Dresden | PLAY PASS | 2,022 m | 4.20 m | 0 | 14,032 MiB (9), 17,997 MiB (13) |
+| Berlin | lane-follow | PLAY FAIL: stood 146.6 s from 23.5 s at 10302.4, 38.7, -9987.6 (map closure) | 226 m | 0.79 m | 9,334 | not printed in this mode |
+| Stockholm | route-follow to Gavle | PLAY PASS | 2,009 m | 2.24 m | 0 | 13,064 MiB (8), 16,768 MiB (11) |
+| London | lane-follow | PLAY PASS | 840 m | 0.70 m | 0 | not printed in this mode |
+| Roma | route-follow to Ancona | PLAY PASS | 1,941 m | 0.96 m | 0 | 8,028 MiB (12), 8,605 MiB (13) |
+| Paris | route-follow to `laurent` | PLAY PASS | 1,920 m | 1.11 m | 0 | 7,969 MiB (10), 9,987 MiB (14) |
+| Wien | route-follow | PLAY PASS | 2,101 m | 2.24 m | 0 | 13,340 MiB (12), 14,192 MiB (12) |
+| Amsterdam | route-follow | PLAY PASS | 1,394 m | 1.84 m | 0 | 27,225 MiB (12), 27,570 MiB (12) |
+| Warszawa | route-follow | PLAY PASS | 2,112 m | 1.14 m | 0 | 6,088 MiB (13), 6,304 MiB (14) |
+| Prague | route-follow | PLAY PASS | 1,957 m | 2.24 m | 0 | 8,950 MiB (14), 9,181 MiB (15) |
+| Munchen | route-follow | PLAY PASS | 2,121 m | 2.25 m | 0 | 16,927 MiB (12), 19,282 MiB (14) |
+| Duisburg | lane-follow | PLAY PASS | 1,252 m | 0.32 m | 0 | not printed in this mode |
+| Dusseldorf | lane-follow | PLAY PASS | 669 m | 1.77 m | 0 | not printed in this mode |
+
+Thirteen PASS, one FAIL of fourteen. ATS `just drive-check` on the same binary: PLAY PASS.
+
+### Still open
+
+1. Amsterdam holds 27 GiB for 12 sectors and runs slowly: 1,394 m against about 2,000 m elsewhere, with no stall (longest stand 0.6 s). The truck shows 29 mph and covers 52 m in 10 s of clock.
+2. Stockholm to Gavle past the table's 2 km: at cruise 60 for 420 s the truck stands from 244 s at 24575.4, 18.0, -49404.2 (body touched the ground, 3,116 m driven). Not looked into.
+3. Whether a bent model with no `.pmc` should ever be an obstacle. The tunnel rule is the narrow form; fences, walls and rails with no `.pmc` still get walls from their mesh.
+4. The three gearbox rules were not compared with a stock recording on a hill, and have no unit test: the test truck in `truck.rs` does not show the faults, only the real DAF does. The ATS fixed-step hash was not compared with main after the change.
+5. Berlin closure (map data).
+6. The 16 % case holds 3rd at the limiter instead of shifting up.
+
 ## Left to do
 
 1. Terrain-transition placeholder swap (the green strips). Largest visible ETS2 fault.
