@@ -77,15 +77,14 @@ pub struct Economy {
     pub from_game: bool,
 }
 
-/// The trailer every dry-van cargo is put on: the one `ots play` can draw.
-pub const DRAWN_TRAILER: &str = "scs.box.single_53.dryvan";
-
 pub struct Defs {
     pub cargoes: BTreeMap<String, Cargo>,
     /// Sorted by name.
     pub trailers: Vec<TrailerDef>,
     /// The files the engine loads to draw each trailer, parallel to `trailers`; none where the data names no frame or body.
     pub assets: Vec<Option<TrailerAssets>>,
+    /// The install's stock dry van ([`crate::assets::STOCK`]): the trailer a cargo that allows its body is put on. Index into `trailers`.
+    pub stock: Option<usize>,
     pub companies: BTreeMap<String, Company>,
     pub economy: Economy,
 }
@@ -96,6 +95,28 @@ fn number(u: &Unit, key: &str) -> f32 {
 
 fn word(v: &str) -> String {
     v.trim().trim_matches('"').to_string()
+}
+
+impl TrailerDef {
+    /// The `trailer_def` units of one file of `/def/vehicle/trailer_defs/`.
+    pub fn read(vfs: &Vfs, file: &str) -> Vec<TrailerDef> {
+        units(vfs, &format!("/def/vehicle/trailer_defs/{file}"))
+            .into_iter()
+            .filter(|u| u.kind == "trailer_def")
+            .map(|u| TrailerDef {
+                file: file.to_string(),
+                name: u.name.strip_prefix("trailer_def.").unwrap_or(&u.name).to_string(),
+                body_type: u.get("body_type").map(word).unwrap_or_default(),
+                chain_type: u.get("chain_type").map(word).unwrap_or_default(),
+                volume: number(&u, "volume"),
+                chassis_mass: number(&u, "chassis_mass"),
+                body_mass: number(&u, "body_mass"),
+                gross_limit: number(&u, "gross_trailer_weight_limit"),
+                axles: number(&u, "axles") as u32,
+                length: number(&u, "length"),
+            })
+            .collect()
+    }
 }
 
 impl Defs {
@@ -109,20 +130,7 @@ impl Defs {
         let mut trailers = Vec::new();
         let (files, _) = vfs.list("/def/vehicle/trailer_defs");
         for f in files.iter().filter(|f| f.ends_with(".sii")) {
-            for u in units(vfs, &format!("/def/vehicle/trailer_defs/{f}")).into_iter().filter(|u| u.kind == "trailer_def") {
-                trailers.push(TrailerDef {
-                    file: f.clone(),
-                    name: u.name.strip_prefix("trailer_def.").unwrap_or(&u.name).to_string(),
-                    body_type: u.get("body_type").map(word).unwrap_or_default(),
-                    chain_type: u.get("chain_type").map(word).unwrap_or_default(),
-                    volume: number(&u, "volume"),
-                    chassis_mass: number(&u, "chassis_mass"),
-                    body_mass: number(&u, "body_mass"),
-                    gross_limit: number(&u, "gross_trailer_weight_limit"),
-                    axles: number(&u, "axles") as u32,
-                    length: number(&u, "length"),
-                });
-            }
+            trailers.extend(TrailerDef::read(vfs, f));
         }
         trailers.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -157,7 +165,8 @@ impl Defs {
             economy = Economy { fixed_revenue: n("fixed_revenue", economy.fixed_revenue), revenue_coef_per_km: n("revenue_coef_per_km", economy.revenue_coef_per_km), revenue_per_km_base: n("revenue_per_km_base", economy.revenue_per_km_base), avg_speed_kph: n("simulation_avg_speed", economy.avg_speed_kph), from_game: true };
         }
         let assets = crate::assets::resolve_all(vfs, &trailers);
-        Defs { cargoes, trailers, assets, companies, economy }
+        let stock = crate::assets::STOCK.iter().find_map(|name| trailers.iter().position(|t| t.name == *name).filter(|&i| assets[i].is_some()));
+        Defs { cargoes, trailers, assets, stock, companies, economy }
     }
 
     /// The trailer a cargo goes on: the dry van `ots play` draws when the
@@ -172,7 +181,7 @@ impl Defs {
             .filter(|&i| self.assets[i].is_some() && self.trailers[i].chain_type == "single" && fits(&self.trailers[i]))
             .min_by_key(|&i| {
                 let t = &self.trailers[i];
-                (t.name != DRAWN_TRAILER, !t.name.starts_with("scs."), t.length < 14.0, i)
+                (Some(i) != self.stock,!t.name.starts_with("scs."), t.length < 14.0, i)
             });
         drawable.or_else(|| self.trailers.iter().position(|t| t.chain_type == "single" && fits(t)))
     }

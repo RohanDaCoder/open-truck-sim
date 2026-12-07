@@ -87,11 +87,18 @@ pub fn floats(text: &str, n: usize, what: &str) -> Result<Vec<f64>> {
 
 impl Common {
     fn parse(args: &mut Vec<String>) -> Self {
+        if let Some(m) = take(args, "--map-mod") {
+            unsafe { std::env::set_var("OTS_MOD", m) }; // before any thread starts; a loose mod folder in front of the archives (docs/testmap.md)
+        }
         let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
+        let map = take(args, "--map").unwrap_or_else(|| "usa".into());
+        if std::env::var_os("OTS_MOD").is_some() {
+            unsafe { std::env::set_var("OTS_MAP", &map) }; // the lane graph is built from the mod's map
+        }
         Common {
             game: game.into(),
             cache: take(args, "--cache").unwrap_or_else(|| "cache".into()).into(),
-            map: take(args, "--map").unwrap_or_else(|| "usa".into()),
+            map,
             jobs: take(args, "--workers").or_else(|| take(args, "--jobs")).and_then(|j| j.parse().ok()).unwrap_or(0), // job workers; 0 = one per logical core minus one (docs/threads.md, scaling curve)
         }
     }

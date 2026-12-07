@@ -95,12 +95,17 @@ mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 pub(crate) mod cab_anim; // cab instruments hook (cab_anim.rs, docs/truck-model.md)
 #[path = "freight.rs"]
 pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the cargo job behind --job N
+#[cfg(test)]
+#[path = "freight_yard.rs"]
+mod freight_yard;
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "cpu_ui.rs"]
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
 mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
+#[path = "testloop.rs"]
+mod testloop; // test map loop hook (testloop.rs, docs/testmap.md)
 #[path = "gps.rs"]
 mod gps; // GPS screen hook (gps.rs, docs/truck-model.md)
 #[path = "plates.rs"]
@@ -189,7 +194,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
---trailer  starts with the game's 53 ft dry van coupled; --cargo-kg N loads it (default 0, empty).
+--trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
 --job N    takes offer N of `ots jobs --city NAME [--seed S]` (default city barstow): starts at the source
            company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
            the destination's unloading place and uncoupled (H). With --script it drives itself. docs/jobs.md
@@ -890,7 +895,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let launch_s = os::seconds_since_process_start();
     let mut phases = start::Phases::new();
     let script = flag(&mut args, "--script");
-    let route_follow = flag(&mut args, "--route-follow");
+    let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
+    let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
+    let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
@@ -940,7 +947,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let seconds: f64 = take(&mut args, "--seconds").and_then(|a| a.parse().ok()).unwrap_or(if route_follow {
         300.0
     } else if script {
-        if job_args.is_some() { 540.0 } else { 60.0 } // freight hook: a scripted job ends when it is delivered
+        if job_args.is_some() { 570.0 } else { 60.0 } // freight hook: a scripted job ends when it is delivered
     } else {
         f64::INFINITY
     });
@@ -1081,7 +1088,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             (s.truck.position, s.truck.heading, graph.nearest(s.truck.position, 1.0).map_or(0.0, |h| h.distance))
         }
-        (None, p, _) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), wts_nav::eflag::MAIN).context("no lane of the drivable network near the spot")?,
+        (None, p, _) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), if route_loop.is_some() { 0 } else { wts_nav::eflag::MAIN }) /* test map loop hook: the loop is not the map's largest network */.context("no lane of the drivable network near the spot")?,
     };
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
@@ -1108,7 +1115,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
-    if route_follow {
+    if let Some(file) = &route_loop {
+        (route, route_note) = testloop::plan(&graph, file, laps)?; // test map loop hook
+    } else if route_follow {
         // The start may be any lane of the road the truck was put on: the one the route is shortest from
         // (the lane it stands on may lead away from the destination, with kilometres to the first place to turn).
         let mut starts: Vec<([f64; 3], [f64; 2], wts_nav::query::Hit)> = Vec::new();
@@ -1583,7 +1592,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let steps = steps.min(room);
                 b.steps += steps;
                 issued += u64::from(steps);
-                b.controls = Controls { gear_up: latched.0, gear_down: latched.1, ..controls };
+                // A press the simulation has not taken yet stays: above 60 frames a second most frames issue no step, and the next frame's controls would wipe it.
+                b.controls = Controls { gear_up: latched.0 || b.controls.gear_up, gear_down: latched.1 || b.controls.gear_down, ..controls };
                 latched = (false, false);
                 b.view = ground_view;
             } else {

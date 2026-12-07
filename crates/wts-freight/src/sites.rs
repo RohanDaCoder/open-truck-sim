@@ -55,6 +55,12 @@ impl Spot {
     pub fn kind(&self) -> u8 {
         (self.flags & 0xF) as u8
     }
+
+    /// Bits 16 to 18 of the flag word: 0 on most places, 1 to 6 on the extra
+    /// places of a yard. Its meaning is unknown (`docs/jobs.md`).
+    pub fn group(&self) -> u8 {
+        ((self.flags >> 16) & 7) as u8
+    }
 }
 
 #[derive(Clone, Debug)]
