@@ -257,7 +257,7 @@ pub struct Frame {
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
-pub const MAX_MIRRORS: usize = 4;
+pub const MAX_MIRRORS: usize = 5;
 /// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = the mirror on the driver's side.
 pub const MAT_MIRROR: u32 = 256;
 
