@@ -231,8 +231,8 @@ Barstow start place. Code: `crates/wts-app/src/job_menu.rs`; `play.rs` holds nin
   and both maps show the way to the yard (it ends where `offers::arrive` puts a truck bound for
   that yard).
 - **The prompt** at the bottom of the window names the next step: drive to the trailer (with the
-  distance), back under it and couple (H), drive to the destination, back the trailer into the
-  unloading place, uncouple (H).
+  distance), back under it and couple (T), drive to the destination, back the trailer into the
+  unloading place, uncouple (T).
 - **Delivered**: a panel with the cargo, the destination, the distance driven and the pay. It
   takes down the "Parked: uncouple the trailer" notice. J opens the list again; the next offer's
   trailer replaces the delivered one.
