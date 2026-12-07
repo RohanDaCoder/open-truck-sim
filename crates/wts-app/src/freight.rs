@@ -320,25 +320,104 @@ const HITCH_COS: f64 = 0.57;
 /// How near the truck's centre line anything may stand in a planned turn round: the body is drawn where it is every
 /// half metre, so the sweep is in the line's positions (a forward turn does not swing the nose wider than its path).
 const TURN_CLEAR_M: f64 = 1.0;
+/// How far the planned way from a load point on to the lane keeps the trailer's centre line from anything:
+/// half its 2.6 m width and a little (Bitumen's 10:2 ground its side along a bollard 1.3 m off it).
+const TRAILER_CLEAR_M: f64 = 1.5;
 
 fn forward_xz(q: [f32; 4]) -> [f64; 2] {
     let f = Quat::from_array(q) * Vec3::NEG_Z;
     [f64::from(f.x), f64::from(f.z)]
 }
 
-/// True when a rig at `me` heading `f`, its trailer's tail at `tail`, can go `d` m straight on, turn at
-/// full lock (its rear axles, `rear` m behind its position, on a circle of radius `r`; to the right when
-/// `right`) until it heads along `want`, and go on 8 m, with nothing in `g` near the truck (from its rear
-/// axles less 1 m to `front` m ahead of its position, within [`TURN_CLEAR_M`]) or within 1 m of the trailer, taken as a rod from the rear axles to the tail pulled
-/// along behind every half metre. The trailer cuts the corner that way, and the rows of posts beside
-/// load points are what it meets. Cells within 1.5 m of where the trailer stands at the start do not
-/// count: the trailer waits wherever the load point puts it, over a kerb or not; with `lenient`, nothing
-/// behind the truck's start counts for the trailer (it stands there already). Past the hitch angle of
-/// [`HITCH_COS`] the wheels go straight, as they do when the truck drives it. With `swing` (radians) the
-/// rig first swings out the other way at full lock until it has turned that far, and the straight run
-/// starts there: a driver uses the far side of the lot for a turn too wide to make from where the rig stands.
+/// True when the scripted run's pursuit of `p` from `me` heading `f` (the steering of `pursue`: the circle
+/// through the truck's position, along its heading and through `p`, at most full lock `max_steer` on a
+/// wheelbase `wb`, the rear axles `rear` m behind the position) keeps the truck, from its rear axles less
+/// 1 m to `front` m ahead of its position, `clear` m from everything in `g`, and the trailer, a rod from
+/// the axles to its tail at `tail`, [`TRAILER_CLEAR_M`], until the position is within `near` m of `p`. A straight line from
+/// the nose to `p` is not the path driven: just after a turn round the truck swings wide of it towards its
+/// old heading (Bitumen's 10:2 ran its cab into two 0.7 m bollards 4 m beside the line).
 #[allow(clippy::too_many_arguments)]
-fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, swing: f64, d: f64, r: f64, right: bool, want: [f64; 2], lenient: bool) -> bool {
+fn pursuit_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, wb: f64, max_steer: f64, p: [f64; 2], near: f64, clear: f64) -> bool {
+    const STEP: f64 = 0.5;
+    let mut q = [me[0] - f[0] * rear, me[1] - f[1] * rear];
+    let len = (q[0] - tail[0]).hypot(q[1] - tail[1]).max(1.0);
+    let start = (q, tail);
+    let (mut h, mut t) = (f, tail);
+    let limit = (((p[0] - me[0]).hypot(p[1] - me[1]) * 2.0 + 20.0) / STEP) as usize;
+    for _ in 0..limit {
+        let pos = [q[0] + h[0] * rear, q[1] + h[1] * rear];
+        let (dx, dz) = (p[0] - pos[0], p[1] - pos[1]);
+        if dx.hypot(dz) < near {
+            return true;
+        }
+        // Right of the heading (x, z) is (-z, x); the same angle as `pursue`.
+        let (x, z) = (dx * -h[1] + dz * h[0], dx * h[0] + dz * h[1]);
+        let angle = if z <= 0.5 { max_steer.copysign(x) } else { (wb * 2.0 * x / (x * x + z * z).max(1.0)).atan().clamp(-max_steer, max_steer) };
+        let (sin, cos) = (STEP * angle.tan() / wb).sin_cos();
+        h = [h[0] * cos - h[1] * sin, h[1] * cos + h[0] * sin];
+        q = [q[0] + h[0] * STEP, q[1] + h[1] * STEP];
+        let (bx, bz) = (t[0] - q[0], t[1] - q[1]);
+        let bl = bx.hypot(bz).max(1e-6);
+        t = [q[0] + bx / bl * len, q[1] + bz / bl * len];
+        if !g.clear_line([q[0] - h[0], q[1] - h[1]], [q[0] + h[0] * (rear + front), q[1] + h[1] * (rear + front)], clear) {
+            return false;
+        }
+        let n = len.ceil() as usize;
+        let at_start = |s: [f64; 2]| {
+            let (sx, sz) = (start.1[0] - start.0[0], start.1[1] - start.0[1]);
+            let k = (((s[0] - start.0[0]) * sx + (s[1] - start.0[1]) * sz) / (len * len)).clamp(0.0, 1.0);
+            (s[0] - start.0[0] - sx * k).hypot(s[1] - start.0[1] - sz * k) < 1.5
+        };
+        if (0..=n).any(|k| {
+            let s = [q[0] + (t[0] - q[0]) * k as f64 / n as f64, q[1] + (t[1] - q[1]) * k as f64 / n as f64];
+            !at_start(s) && !g.clear_line(s, s, TRAILER_CLEAR_M)
+        }) {
+            return false;
+        }
+    }
+    false
+}
+
+/// The rig's measurements the way-out checks use: rear axles behind the position, cab ahead of it,
+/// wheelbase and full lock (radians).
+#[derive(Clone, Copy)]
+struct RigShape {
+    rear: f64,
+    front: f64,
+    wb: f64,
+    max_steer: f64,
+}
+
+/// From a load point, the way to the first lane from a truck at `me` heading `f`, its trailer's tail at
+/// `tail`, the lane starting at `a` along (`dx`, `dz`): `Some(None)` when the pursuit of `target` (the
+/// point the driver aims at) is clear, `Some(Some(p))` for the first clear point on the axis
+/// [`LEAVE_STAGES_M`] short of `a` (a pursuit clear of the grid, then a straight line on to `a`), `None`
+/// when neither is.
+#[allow(clippy::too_many_arguments)]
+fn leave_way(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rig: RigShape, a: [f64; 2], dx: f64, dz: f64, target: [f64; 2]) -> Option<Option<[f64; 2]>> {
+    let way = |p: [f64; 2], clear: f64| pursuit_clear(g, me, f, tail, rig.rear, rig.front, rig.wb, rig.max_steer, p, LEAVE_TURN_M, clear.min(TURN_CLEAR_M + 0.5));
+    if way(target, LEAVE_CLEAR_M) && g.clear_line(tail, target, LEAVE_CLEAR_M) {
+        return Some(None);
+    }
+    [LEAVE_CLEAR_M, LEAVE_TIGHT_M].iter().find_map(|clear| LEAVE_STAGES_M.iter().map(|m| [a[0] - dx * m, a[1] - dz * m]).find(|p| way(*p, *clear) && g.clear_line(*p, a, *clear))).map(Some)
+}
+
+/// True when a rig at `me` heading `f`, its trailer's tail at `tail`, can go `d` m straight on and turn at
+/// full lock (its rear axles, `rear` m behind its position, on a circle of radius `r`; to the right when
+/// `right`) until it faces `a` (the lane's start; within the driver's 37 degrees), with nothing in `g` near
+/// the truck (from its rear axles less 1 m to `front` m ahead of its position, within [`TURN_CLEAR_M`]) or
+/// within 1 m of the trailer, taken as a rod from the rear axles to the tail pulled along behind every half
+/// metre, and `exit`, if given, holds for the end pose (position, heading, tail); without it, until it heads
+/// along the line from `me` to `a` and 8 m on. The trailer cuts the corner that
+/// way, and the rows of posts beside load points are what it meets. Cells within 1.5 m of where the
+/// trailer stands at the start do not count: the trailer waits wherever the load point puts it, over a
+/// kerb or not; with `lenient`, nothing behind the truck's start counts for the trailer (it stands there
+/// already). Past the hitch angle of [`HITCH_COS`] the wheels go straight, as they do when the truck
+/// drives it. With `swing` (radians) the rig first swings out the other way at full lock until it has
+/// turned that far, and the straight run starts there: a driver uses the far side of the lot for a turn
+/// too wide to make from where the rig stands.
+#[allow(clippy::too_many_arguments)]
+fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], tail: [f64; 2], rear: f64, front: f64, swing: f64, d: f64, r: f64, right: bool, a: [f64; 2], lenient: bool, exit: Option<&dyn Fn([f64; 2], [f64; 2], [f64; 2]) -> bool>) -> bool {
     const STEP: f64 = 0.5;
     let axle = [me[0] - f[0] * rear, me[1] - f[1] * rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
@@ -349,6 +428,8 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
     };
     let (sin, cos) = (if right { STEP / r } else { -STEP / r }).sin_cos();
     let (mut q, mut h, mut t, mut run, mut after, mut swinging) = (axle, f, tail, 0.0, 0.0, swing > 0.0);
+    let (wx, wz) = (a[0] - me[0], a[1] - me[1]);
+    let want = [wx / wx.hypot(wz).max(1e-6), wz / wx.hypot(wz).max(1e-6)];
     let swing_cos = swing.cos();
     for _ in 0..((d + 3.0 * std::f64::consts::TAU * r + 10.0) / STEP) as usize {
         if swinging {
@@ -359,10 +440,24 @@ fn turn_round_clear(g: &wts_freight::yard::YardGrid, me: [f64; 2], f: [f64; 2], 
                 h = [h[0] * cos + h[1] * sin, h[1] * cos - h[0] * sin];
             }
         } else if run >= d {
-            if h[0] * want[0] + h[1] * want[1] > 0.95 {
-                after += STEP;
-                if after > 8.0 {
-                    return true;
+            // With `exit`, done where the driver is: its position facing within 37 degrees of the lane's
+            // start `a`, the way on from there clear too. Without, heading along the line from the start to
+            // `a` (within 18 degrees) and 8 m on.
+            let pos = [q[0] + h[0] * rear, q[1] + h[1] * rear];
+            let (wx, wz) = (a[0] - pos[0], a[1] - pos[1]);
+            let done = match exit {
+                Some(_) => h[0] * wx + h[1] * wz > 0.8 * wx.hypot(wz),
+                None => h[0] * want[0] + h[1] * want[1] > 0.95,
+            };
+            if done {
+                match exit {
+                    Some(exit) => return exit(pos, h, t),
+                    None => {
+                        after += STEP;
+                        if after > 8.0 {
+                            return true;
+                        }
+                    }
                 }
             } else if h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]) > HITCH_COS * len {
                 // Towards the right of a direction (x, z) is (-z, x).
@@ -699,6 +794,7 @@ impl Job {
                 let grid = self.leave_grid.get_or_insert_with(|| None);
                 if let Some(g) = grid.as_ref() {
                     let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
+                    let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer) };
                     // A trailer waiting at a load point faces the node's forward, which at many yards points
                     // away from the exit (Barstow's Bitumen, Elegrid, Eddy's): the truck first turns round
                     // where the lot is open. Of a swing out (none first), a straight run of 0 to 45 m and a
@@ -717,6 +813,17 @@ impl Job {
                         // Strictly first; then letting the trailer over what lies behind the truck's start
                         // (Bitumen's trailer stands across the raised edges of an island).
                         // Too wide a turn from where it stands: swing out the other way first, 15 to 45 degrees.
+                        // At a load point the turn must end where the way on to the lane is clear (Bitumen's
+                        // bollards stand where the truck comes round at 10:2): the same check the driver makes
+                        // once turned round, from the end pose.
+                        let a2 = [a[0], a[1]];
+                        let exit = |pos: [f64; 2], h: [f64; 2], tail: [f64; 2]| {
+                            !self.at_load_point || {
+                                let t = (pos[0] - a2[0]) * dx + (pos[1] - a2[1]) * dz;
+                                let ahead = if t < 0.0 { t + (-t * 0.5).clamp(5.0, 10.0) } else { t + 8.0 };
+                                leave_way(g, pos, h, tail, rig, a2, dx, dz, [a2[0] + dx * ahead, a2[1] + dz * ahead]).is_some()
+                            }
+                        };
                         let plan = behind
                             .then(|| {
                                 [0.0_f64, 15.0, 30.0, 45.0].into_iter().find_map(|sw| {
@@ -724,7 +831,7 @@ impl Job {
                                     [false, true].into_iter().find_map(|lenient| {
                                         [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0]
                                             .iter()
-                                            .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, self.tail, rear_axle_m, front_m, sw, d, r, right, want, lenient)).map(|right| (d, right, sw)))
+                                            .find_map(|&d| [right_first, !right_first].into_iter().find(|&right| turn_round_clear(g, me, f, self.tail, rear_axle_m, front_m, sw, d, r, right, a2, lenient, self.at_load_point.then_some(&exit as &dyn Fn(_, _, _) -> _))).map(|right| (d, right, sw)))
                                     })
                                 })
                             })
@@ -780,8 +887,17 @@ impl Job {
                     }
                     let nose = [me[0] + f[0] * LEAVE_NOSE_M, me[1] + f[1] * LEAVE_NOSE_M];
                     if self.leave_stage.is_none() {
-                        let open = g.clear_line(nose, target, LEAVE_CLEAR_M) && g.clear_line(self.tail, target, LEAVE_CLEAR_M);
-                        let stage = (!open).then(|| [LEAVE_CLEAR_M, LEAVE_TIGHT_M].iter().find_map(|clear| LEAVE_STAGES_M.iter().map(|m| [a[0] - dx * m, a[1] - dz * m]).find(|p| g.clear_line(nose, *p, *clear) && g.clear_line(*p, [a[0], a[1]], *clear)))).flatten();
+                        // At a load point the way to a point is the path the pursuit drives (`pursuit_clear`);
+                        // elsewhere, as before, a straight line from the nose.
+                        let (open, stage) = if self.at_load_point {
+                            match leave_way(g, me, f, self.tail, rig, [a[0], a[1]], dx, dz, target) {
+                                Some(None) => (true, None),
+                                stage => (false, stage.flatten()),
+                            }
+                        } else {
+                            let open = g.clear_line(nose, target, LEAVE_CLEAR_M) && g.clear_line(self.tail, target, LEAVE_CLEAR_M);
+                            (open, (!open).then(|| [LEAVE_CLEAR_M, LEAVE_TIGHT_M].iter().find_map(|clear| LEAVE_STAGES_M.iter().map(|m| [a[0] - dx * m, a[1] - dz * m]).find(|p| g.clear_line(nose, *p, *clear) && g.clear_line(*p, [a[0], a[1]], *clear)))).flatten())
+                        };
                         println!("job: the way to the first lane is {}", match (open, stage) {
                             (true, _) => "open".to_string(),
                             (false, Some(p)) => format!("not open; first to {:.1}, {:.1} on the lane's axis, {:.0} m before its start", p[0], p[1], (p[0] - a[0]).hypot(p[1] - a[1])),
