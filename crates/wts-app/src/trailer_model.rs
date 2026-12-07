@@ -1,4 +1,4 @@
-//! The trailer of `ots play --trailer`: the game's 53 ft dry van, put
+//! The trailer of `ots play --trailer`: the install's stock dry van, put
 //! together from the definition files of the player's install at start-up,
 //! and the coupling between it and the truck. `docs/trailer.md` lists what is
 //! read, what is drawn and what is still missing.
@@ -45,9 +45,6 @@ use wts_render::{Renderer, SharedChunk, SharedMesh};
 
 use super::WheelDraw;
 use super::truck_model::{Cooked, Finished, Materials, cook, frame, triple};
-
-/// The wheel parts that go with every trailer.
-const WHEEL_PARTS: [&str; 3] = ["def/vehicle/trailer_wheel/r_disc/rear_disc_01.sii", "def/vehicle/trailer_wheel/r_hub/rear_hub_01.sii", "def/vehicle/trailer_wheel/r_nuts/rear_nuts_01_steel.sii"];
 
 /// The fifth wheel has to be this close to the kingpin to couple, metres (ours).
 const COUPLE_REACH: f32 = 0.6;
@@ -152,7 +149,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             None => notes.push(format!("{path}: no exterior_model")),
         }
     }
-    for file in std::iter::once(choice.tire).chain(WHEEL_PARTS) {
+    for file in spec.wheel_parts.iter().map(String::as_str) {
         match units(vfs, file).into_iter().find(|u| u.kind == "accessory_wheel_data" || u.kind == "accessory_rim_data") {
             Some(u) => {
                 if let Some(m) = text(&u, "model") {
@@ -536,11 +533,14 @@ impl Watch {
     }
 }
 
-/// Everything `ots play --trailer` needs at start-up: the stock 53 ft dry
-/// van's data, its model and its side of the simulation thread.
+/// Everything `ots play --trailer` needs at start-up: the data of `choice`
+/// or, without one, of the install's stock dry van (`wts_freight::assets::stock`:
+/// the 53 ft one on ATS, the three-axle box semi-trailer on ETS2), its model
+/// and its side of the simulation thread.
 pub(super) fn setup(vfs: &Vfs, jobs: &Jobs, truck: &wts_drive::TruckSpec, cargo_kg: f32, position: [f64; 3], heading: [f64; 2], choice: Option<&TrailerChoice<'_>>) -> Result<(TrailerDraw, Hitch)> {
-    let default = TrailerChoice::default();
-    let choice = choice.unwrap_or(&default);
+    let stock = if choice.is_none() { Some(wts_freight::assets::stock(vfs).context("this install has no stock dry van (scs.box single_53 or single_3)")?.1) } else { None };
+    let own = stock.as_ref().map(|a| TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None });
+    let choice = choice.or(own.as_ref()).context("no trailer")?;
     let spec = TrailerSpec::load(vfs, choice).context("the trailer")?;
     if !(0.0..=spec.max_cargo_kg()).contains(&cargo_kg) {
         bail!("--cargo-kg {cargo_kg}: this trailer carries 0 to {:.0} kg", spec.max_cargo_kg());

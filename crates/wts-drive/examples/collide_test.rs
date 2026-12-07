@@ -532,7 +532,7 @@ fn main() -> Result<()> {
 
     let vfs = Arc::new(Vfs::open(Path::new(&game)).with_context(|| game.clone())?);
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") }).or_else(|_| TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, ..TruckChoice::default() }))?;
-    let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::default())?;
+    let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN)?;
     println!("truck {} / {}, {:.0} kg; trailer with 20,000 kg of cargo for the trailer run", spec.truck, spec.chassis, spec.mass_kg);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let index = cook.join("index.wtsi");

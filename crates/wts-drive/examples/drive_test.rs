@@ -706,7 +706,7 @@ fn main() -> Result<()> {
         println!("  note: {n}");
     }
 
-    let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::default())?;
+    let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN)?;
     let (points, map_name) = route_points(&route_path)?;
     let shared = Shared { defs: Arc::new(WorldDefs::load(&vfs)), vfs, cook, cache, map: map_name };
     let mut rows: Vec<Row> = Vec::new();
