@@ -12,6 +12,7 @@ path = "src/bin/wts-cook.rs"
 [dependencies]
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
+glam = { workspace = true }
 intel_tex_2 = "0.5"
 memmap2 = { workspace = true }
 meshopt = { workspace = true }

@@ -51,7 +51,7 @@ fn cached_mesh_equals_fresh_cook() {
         let mut dec = Decoder::new().unwrap();
         for p in &cooked {
             let pmg = format!("{}.pmg", p.trim_end_matches(".pmd"));
-            let fresh = cook_model_blob(p, &vfs.read(p).unwrap(), &vfs.read(&pmg).unwrap(), &|m| wts_formats::material::Material::load(&vfs, &wts_cook::blob::resolve_material(p, m)).is_ok_and(|m| wts_cook::billboard::is_leaf_effect(&m.effect))).unwrap();
+            let fresh = cook_model_blob(p, &vfs.read(p).unwrap(), &vfs.read(&pmg).unwrap(), None, &|m| wts_formats::material::Material::load(&vfs, &wts_cook::blob::resolve_material(p, m)).is_ok_and(|m| wts_cook::billboard::is_leaf_effect(&m.effect))).unwrap();
             let cached = store.mesh(p, &mut dec).unwrap_or_else(|| panic!("{p}: not in the cache"));
             assert!(cached == &fresh[..], "{p}: cached bytes differ from a fresh cook");
             let view = MeshView::new(cached).expect("casts in place");
