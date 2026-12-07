@@ -142,7 +142,7 @@ Before calling any render or screenshot good:
   job runs alone and holds every job behind it for up to 10 minutes; four of them in one afternoon made a 30-job
   queue. A worker that needs a timing names the two builds and the command in its report, and the coordinator
   runs all pairs in one quiet window.
-- At most two GPU jobs queued per worker at a time, each answering as many questions as it can (one run with
+- At most four GPU jobs queued per worker at a time (owner 2026-12-06: parity comes first, keep the GPU busy; it was two), each answering as many questions as it can (one run with
   `--shots`, `--thread-report` and the check together, not three runs). Compile and unit tests come first.
 - Done signal (coordinator 2026-12-06: six finished branches sat unlanded for up to an hour because the app's
   automatic finish notes did not arrive). When you are done or blocked, do both, in this order:
@@ -156,3 +156,17 @@ Before calling any render or screenshot good:
 - Two workers must not edit the same file in the same round. The coordinator names each worker's files in the
   brief; `crates/wts-render/src/lib.rs` and the shaders have one owner per round, and other renderer work waits or
   goes through that owner (2026-12-06: two finished renderer branches conflicted with two others).
+- A finished worker does not wait for its branch to land (coordinator 2026-12-06: two workers sat idle waiting for a
+  "landed" message). Send the done signal, then start the next task you were given from your own branch tip and merge
+  main when you finish it.
+- Every brief names the worker's files, Gemini's too (2026-12-06: Gemini and a Claude worker both fixed the same
+  wrong-yard routing in `wts-freight/src/offers.rs`). The coordinator publishes once every two or three landed batches.
+- Workers land their own branch (owner 2026-12-06: five times the pace; landings used to wait for the coordinator).
+  When your task is done: merge main, then run `just land-self "<one line: what this adds>"` from your worktree.
+  It refuses unless main is merged, `cargo check` is clean and the drive check prints PLAY PASS with nothing
+  missing; it lands on main under a lock and refreshes the owner's desktop build. If it says main moved, merge
+  main and run it again. Then write the done note and message the coordinator with the main hash, and start your
+  next task from main. Land small and often: every working step that passes the gate may land, not only the end
+  of a task. A conflict you cannot resolve in your own files goes to the coordinator, who says whose version stays.
+  The coordinator reads what landed (pictures, the diff of shared files), reverts a landing that makes a slice
+  step worse, and publishes.

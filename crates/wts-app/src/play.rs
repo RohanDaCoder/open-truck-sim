@@ -1717,7 +1717,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             g.road(&graph, &cur, time_s);
         }
         if let Some(g) = gps_screen.as_mut().filter(|_| seated) {
-            g.frame(&vfs, &mut f.renderer, &graph, &cur, time_s); // GPS screen hook
+            g.frame(&vfs, &f.jobs, &mut f.renderer, &graph, &cur, time_s); // GPS screen hook
         }
         // Wipers + cab instruments hook: update wiper sweep, windshield droplets, needles, lamps and sticks.
         if let Some(w) = &mut wipers {

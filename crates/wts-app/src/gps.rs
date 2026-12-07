@@ -20,7 +20,7 @@
 //! it), and the `@@clr_black@@` color name of the sign's number (taken as black).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wts_cook::CookedTexture;
 use wts_cook::blob::path_hash;
@@ -86,11 +86,11 @@ struct Widget {
     layer: i32,
 }
 
-pub struct Gps {
+/// What paints the screen: owned by one paint job at a time.
+struct Painter {
     ui: Ui,
     widgets: Vec<Widget>,
     style: MapStyle,
-    metric: bool,
     canvas: Canvas,
     mask: Vec<f32>,
     /// The strips of the sectors round the truck, and which sectors those are (x0, x1, z0, z1).
@@ -98,13 +98,21 @@ pub struct Gps {
     held: Option<[i32; 4]>,
     pts: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
+    /// The job's route from the truck on, copied by the frame thread before each paint.
+    route: Vec<[f32; 2]>,
+    dump: Option<String>,
+}
+
+pub struct Gps {
+    painter: Arc<Mutex<Painter>>,
+    metric: bool,
     limit: u32,
     /// What the last picture showed: place, heading, limit, route segment.
     last: Option<([f64; 2], f32, u32, Option<usize>)>,
     sent_at: f64,
     looked_at: f64,
-    pending: Option<std::sync::Arc<CookedTexture>>,
-    dump: Option<String>,
+    painting: Option<wts_jobs::Handle<Arc<CookedTexture>>>,
+    pending: Option<Arc<CookedTexture>>,
 }
 
 impl Gps {
@@ -143,24 +151,20 @@ impl Gps {
             return None;
         }
         let side = (DESIGN * SUPER) as usize;
-        Some(Gps {
+        let painter = Painter {
             ui: Ui::default(),
             widgets,
             style: MapStyle::load(vfs),
-            metric,
             canvas: Canvas::new(side, side),
             mask: vec![0.0; side * side],
             segs: Vec::new(),
             held: None,
             pts: Vec::new(),
             scratch: Vec::new(),
-            limit: 0,
-            last: None,
-            sent_at: f64::NEG_INFINITY,
-            looked_at: f64::NEG_INFINITY,
-            pending: None,
+            route: Vec::new(),
             dump: std::env::var("OTS_DASH_DUMP").ok(),
-        })
+        };
+        Some(Gps { painter: Arc::new(Mutex::new(painter)), metric, limit: 0, last: None, sent_at: f64::NEG_INFINITY, looked_at: f64::NEG_INFINITY, painting: None, pending: None })
     }
 
     /// Called every frame, seated or not: keeps the limit of the last road under the truck.
@@ -180,18 +184,25 @@ impl Gps {
         }
     }
 
-    /// Called every frame from the play loop; paints and uploads only when the picture changed.
-    pub fn frame(&mut self, vfs: &Vfs, r: &mut Renderer, graph: &Graph, st: &TruckState, now: f64) {
+    /// Called every frame from the play loop. When the picture changed, a job paints it and a
+    /// later frame uploads it; the frame thread only compares, copies the route's points and
+    /// hands the picture to the renderer.
+    pub fn frame(&mut self, vfs: &Arc<Vfs>, jobs: &wts_jobs::Jobs, r: &mut Renderer, graph: &Arc<Graph>, st: &TruckState, now: f64) {
+        if let Some(done) = self.painting.take_if(|p| p.is_done()) {
+            self.pending = Some(done.join());
+        }
         if let Some(t) = &self.pending {
+            crate::part!("gps upload");
             if r.replace_texture(key(), t) {
                 self.pending = None;
                 self.sent_at = now;
             }
             return;
         }
-        if now - self.sent_at < EVERY {
+        if self.painting.is_some() || now - self.sent_at < EVERY {
             return;
         }
+        crate::part!("gps hand-over");
         let fwd = glam::Quat::from_array(st.orientation) * glam::Vec3::NEG_Z;
         let turn = heading_up(fwd.x, fwd.z);
         let mut route = None;
@@ -205,16 +216,33 @@ impl Gps {
             }
         }
         self.last = Some((at, turn, self.limit, route));
-        let started = std::time::Instant::now();
-        let mut rgba = self.paint(vfs, graph, at, turn);
-        if let Some(dir) = &self.dump {
-            println!("ots gps: painted in {:.2} ms, {} strips held, limit {}, {} widgets ({} limit signs)", started.elapsed().as_secs_f64() * 1e3, self.segs.len(), self.limit, self.widgets.len(), self.widgets.iter().filter(|w| matches!(w.kind, Kind::Limit(_))).count());
-            super::dash::dump_png(dir, "gps.png", (SIZE, SIZE), &rgba);
+        {
+            // No paint job runs now, so the lock is free.
+            let mut p = self.painter.lock().unwrap_or_else(|e| e.into_inner());
+            p.route.clear();
+            crate::ui::route::with_line(&mut |pts, seg, _| {
+                if let Some(seg) = seg.filter(|_| pts.len() >= 2) {
+                    p.route.extend_from_slice(&pts[seg.min(pts.len() - 2)..]);
+                }
+            });
         }
-        super::dash::flip_rows(&mut rgba, SIZE);
-        self.pending = Some(std::sync::Arc::new(cpu_ui::texture(SIZE, SIZE, rgba, LEVELS)));
+        let (painter, vfs, graph, limit) = (self.painter.clone(), vfs.clone(), graph.clone(), self.limit);
+        self.painting = Some(jobs.spawn_in(wts_jobs::Priority::Streaming, move || {
+            wts_trace::zone!("gps paint");
+            let mut p = painter.lock().unwrap_or_else(|e| e.into_inner());
+            let started = std::time::Instant::now();
+            let mut rgba = p.paint(&vfs, &graph, at, turn, limit);
+            if let Some(dir) = &p.dump {
+                println!("ots gps: painted in {:.2} ms, {} strips held, limit {}, {} widgets ({} limit signs)", started.elapsed().as_secs_f64() * 1e3, p.segs.len(), limit, p.widgets.len(), p.widgets.iter().filter(|w| matches!(w.kind, Kind::Limit(_))).count());
+                super::dash::dump_png(dir, "gps.png", (SIZE, SIZE), &rgba);
+            }
+            super::dash::flip_rows(&mut rgba, SIZE);
+            Arc::new(cpu_ui::texture(SIZE, SIZE, rgba, LEVELS))
+        }));
     }
+}
 
+impl Painter {
     /// Keeps the strips of the sectors within `reach` metres of `at`.
     fn hold(&mut self, graph: &Graph, at: [f64; 2], reach: f64) {
         let cell = |v: f64| (v / SECTOR_SIZE).floor() as i32;
@@ -231,7 +259,7 @@ impl Gps {
         }
     }
 
-    fn paint(&mut self, vfs: &Vfs, graph: &Graph, at: [f64; 2], turn: f32) -> Vec<u8> {
+    fn paint(&mut self, vfs: &Vfs, graph: &Graph, at: [f64; 2], turn: f32, limit: u32) -> Vec<u8> {
         self.canvas.clear([0, 0, 0, 255]);
         let mut order: Vec<usize> = (0..self.widgets.len()).collect();
         order.sort_by_key(|&i| self.widgets[i].layer);
@@ -240,8 +268,8 @@ impl Gps {
             let rect = [r[0] * SUPER, (DESIGN - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
             match &self.widgets[i].kind {
                 Kind::Map => self.map(vfs, graph, rect, at, turn),
-                Kind::Limit(tpl) if self.limit > 0 => {
-                    let src = tpl.replace("%0", &self.limit.to_string());
+                Kind::Limit(tpl) if limit > 0 => {
+                    let src = tpl.replace("%0", &limit.to_string());
                     self.ui.markup(vfs, &mut self.canvas, &src, rect, SUPER);
                 }
                 Kind::Limit(_) => {}
@@ -274,20 +302,14 @@ impl Gps {
         }
         self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
         // The job's route from the truck on.
-        let mask = &mut self.mask;
-        let mut drawn = false;
-        crate::ui::route::with_line(&mut |pts, seg, _| {
-            let Some(seg) = seg.filter(|_| pts.len() >= 2) else { return };
-            mask.fill(0.0);
-            drawn = true;
-            let mut a = to_px(pts[seg.min(pts.len() - 2)]);
-            for p in &pts[seg.min(pts.len() - 2) + 1..] {
+        if self.route.len() >= 2 {
+            self.mask.fill(0.0);
+            let mut a = to_px(self.route[0]);
+            for p in &self.route[1..] {
                 let b = to_px(*p);
-                line(mask, w, rect, a, b, ROUTE_HALF * SUPER);
+                line(&mut self.mask, w, rect, a, b, ROUTE_HALF * SUPER);
                 a = b;
             }
-        });
-        if drawn {
             let c = crate::ui::route::COLOR;
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }

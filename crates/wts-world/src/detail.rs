@@ -15,7 +15,10 @@
 //!
 //! Our own rules (the public sources leave these open):
 //! - plants per square metre is `density * global density / RATE_DIV`,
-//!   fitted by eye to the stock pictures of the parity set (2026-12-05);
+//!   fitted by eye to the stock pictures of the parity set. One constant does
+//!   not fit every spot (2026-12-06): the `grade` verge (definitions of density
+//!   17 to 30) matches stock at 2,400, the `rest` verge (35 to 55) is already
+//!   too full at 12,000. 4,800 sits between; the real rule is not known;
 //! - a plant is placed at a random point of a ground triangle, turned by a
 //!   random angle, scaled 0.8 to 1.2;
 //! - only the whole-area build grows them, within `max_distance` of the area
@@ -23,8 +26,10 @@
 //! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
 //!   app draws the ones near the camera as one mesh that follows it ([`ring`]),
 //!   rebuilt as the camera moves so the sprites keep facing it;
-//! - not read yet: the per-side and per-quad "no detail vegetation" flags,
-//!   the per-side start and end distance, and `distribution_map_path`.
+//! - a Road or Terrain item lets plants grow only between its per-side start
+//!   and end distance ([`Strip`]); prefab ground has no such limit here;
+//! - not read yet: `distribution_map_path`, and the prefab node terrain
+//!   start and end distance.
 //!   Ground on a road surface is left bare instead.
 
 use std::collections::HashMap;
@@ -38,10 +43,14 @@ use wts_formats::model::Model;
 use bytemuck::{Pod, Zeroable};
 use wts_cook::CookedMesh;
 
-use crate::build::{Area, Batch, Built, MeshClass, RoadIndex};
+use wts_formats::map::Node;
+use wts_formats::map::items::{Road, RoadData, Terrain};
+use wts_formats::map::kdop::node_position;
+
+use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite};
 
 /// See the module doc: `density * global density / RATE_DIV` plants per m2.
-const RATE_DIV: f64 = 12_000.0;
+const RATE_DIV: f64 = 4_800.0;
 /// Cap on plants from one [`scatter`] call.
 pub const MAX_DETAIL: usize = 60_000;
 
@@ -143,6 +152,75 @@ fn sprites(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
     Some(Sprites { material, sprites })
 }
 
+/// Where detail plants may grow beside one Road or Terrain item. The map
+/// stores a start and an end per side (`left_detail_vegetation_min` and
+/// `left_detail_vegetation` of a road's data, `detail_vegetation_min` and
+/// `detail_vegetation_max` of a terrain side; SCS modding wiki, "Map format").
+/// The stock editor default is 50 and 1000 and its fields show 5 and 100, so
+/// the stored number is tenths of a metre. Our reading: metres to the side of
+/// the item's centre line.
+pub(crate) struct Strip {
+    /// Centre line samples about every 4 m: the point and the level unit
+    /// vector to its right.
+    line: Vec<(DVec3, DVec3)>,
+    /// Start and end distance, metres: right side, then left side.
+    range: [[f64; 2]; 2],
+}
+
+impl Strip {
+    fn new(a: &Node, b: &Node, tenths: [u16; 4]) -> Strip {
+        let chord = DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)));
+        let n = ((chord / 4.0).ceil() as usize).clamp(1, 2000);
+        let line = (0..=n)
+            .map(|i| {
+                let (p, t) = hermite(a, b, i as f64 / n as f64);
+                (p, DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X))
+            })
+            .collect();
+        let m = |v: u16| f64::from(v) / 10.0;
+        Strip { line, range: [[m(tenths[0]), m(tenths[1])], [m(tenths[2]), m(tenths[3])]] }
+    }
+
+    /// The sample nearest to `p` (level distance).
+    fn nearest(&self, p: DVec3) -> usize {
+        let d2 = |q: &(DVec3, DVec3)| (q.0.x - p.x).powi(2) + (q.0.z - p.z).powi(2);
+        (0..self.line.len()).min_by(|&i, &j| d2(&self.line[i]).total_cmp(&d2(&self.line[j]))).unwrap_or(0)
+    }
+
+    /// Whether a plant at `w`, beside sample `i`, stands between the start
+    /// and the end of its side.
+    fn holds(&self, i: usize, w: DVec3) -> bool {
+        let (p, right) = self.line[i];
+        let side = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
+        let [from, to] = self.range[usize::from(side < 0.0)];
+        (from..=to).contains(&side.abs())
+    }
+}
+
+/// The [`Strip`] of every road (none for a road without data) and of every
+/// terrain item, in the order given.
+pub(crate) fn strips(roads: &[(Box<Road>, Node, Node, Option<Box<RoadData>>)], terrains: &[(Box<Terrain>, Node, Node)]) -> (Vec<Option<Strip>>, Vec<Strip>) {
+    let roads: Vec<Option<Strip>> = roads
+        .iter()
+        .map(|(_, a, b, d)| d.as_ref().map(|d| Strip::new(a, b, [d.right_detail_vegetation_min, d.right_detail_vegetation, d.left_detail_vegetation_min, d.left_detail_vegetation])))
+        .collect();
+    let terrains: Vec<Strip> = terrains
+        .iter()
+        .map(|(t, a, b)| Strip::new(a, b, [t.right.detail_vegetation_min, t.right.detail_vegetation_max, t.left.detail_vegetation_min, t.left.detail_vegetation_max]))
+        .collect();
+    if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
+        let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+        for s in roads.iter().flatten() {
+            *seen.entry(format!("road {:?}", s.range)).or_default() += 1;
+        }
+        for s in &terrains {
+            *seen.entry(format!("terrain {:?}", s.range)).or_default() += 1;
+        }
+        eprintln!("detail ranges (right, left; metres): {seen:?}");
+    }
+    (roads, terrains)
+}
+
 /// SplitMix64, returns a number in 0..1.
 fn next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -162,18 +240,21 @@ fn next(state: &mut u64) -> f64 {
 fn place<'a>(
     vfs: &Vfs,
     defs: &DetailDefs,
-    meshes: impl Iterator<Item = &'a Built>,
+    meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>,
     roads: &RoadIndex,
     tri: &dyn Fn([DVec3; 3], f64) -> bool,
     keep: &dyn Fn(DVec3) -> bool,
     emit: &mut dyn FnMut(DVec3, &str, f64, f64) -> bool,
 ) {
     let mut texture_of: HashMap<String, Option<String>> = HashMap::new();
-    for mesh in meshes {
+    for (mesh, strip) in meshes {
         for (key, b) in &mesh.batches {
             let mat = key.split('#').next().unwrap_or(key);
             let texture = texture_of.entry(mat.to_string()).or_insert_with(|| base_texture(vfs, mat));
             let Some(def) = texture.as_ref().and_then(|t| defs.by_texture.get(t)) else { continue };
+            if std::env::var_os("WTS_PROBE_DETAIL").is_some() && b.idx.len() > 600 {
+                eprintln!("detail ground {mat}: texture {:?} density {} models {} triangles {}", texture, def.density, def.models.len(), b.idx.len() / 3);
+            }
             let rate = def.density * defs.density / RATE_DIV;
             let at = |i: u32| {
                 let p = b.pos[i as usize];
@@ -185,6 +266,7 @@ fn place<'a>(
                 if !tri([p0, p1, p2], side) {
                     continue;
                 }
+                let beside = strip.map(|s| (s, s.nearest((p0 + p1 + p2) / 3.0)));
                 let area_m2 = (p1 - p0).cross(p2 - p0).length() * 0.5;
                 // Seeded by where the triangle is, so a rebuild grows the same plants.
                 let mut state = (p0.x * 16.0).to_bits() ^ (p0.z * 16.0).to_bits().rotate_left(21) ^ (p1.x * 16.0).to_bits().rotate_left(42) ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
@@ -199,7 +281,7 @@ fn place<'a>(
                     let mut pick = next(&mut state) * def.total;
                     let yaw = next(&mut state) * std::f64::consts::TAU;
                     let scale = 0.8 + 0.4 * next(&mut state);
-                    if !keep(w) || roads.on_road(w) {
+                    if !keep(w) || roads.on_road(w) || beside.is_some_and(|(s, i)| !s.holds(i, w)) {
                         continue;
                     }
                     let model = def.models.iter().find(|m| {
@@ -245,7 +327,7 @@ fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, v
 /// draw distance of the centre of `area`, as one mesh, and their number.
 /// Every sprite faces the centre of `area`. The same map always grows the
 /// same plants.
-pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = &'a Built>, roads: &RoadIndex, area: &Area) -> (Built, usize) {
+pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>, roads: &RoadIndex, area: &Area) -> (Built, usize) {
     let centre = DVec3::from(area.center);
     let mut out = Built::new(MeshClass::Item, centre);
     let mut plants = 0usize;
@@ -299,7 +381,7 @@ impl DetailSet {
 
 /// The plants of a sector whose minimum corner is `origin`: every plant
 /// `holds` accepts, placed exactly as [`scatter`] places them.
-pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = &'a Built>, roads: &RoadIndex, origin: DVec3, holds: &dyn Fn(DVec3) -> bool) -> DetailSet {
+pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>, roads: &RoadIndex, origin: DVec3, holds: &dyn Fn(DVec3) -> bool) -> DetailSet {
     let mut set = DetailSet { reach: defs.max_distance as f32, ..Default::default() };
     let mut model_of: HashMap<String, Option<u32>> = HashMap::new();
     let (mut materials, mut ranges, mut all, mut plants) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

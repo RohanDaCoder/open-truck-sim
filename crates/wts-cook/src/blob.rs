@@ -197,7 +197,8 @@ pub fn mesh_blob(mesh: &CookedMesh, meta: &ModelMeta) -> Vec<u8> {
 /// function both the cache writer and the byte-equality test call.
 pub fn cook_model_blob(path: &str, pmd: &[u8], pmg: &[u8]) -> anyhow::Result<Vec<u8>> {
     wts_trace::span!("cook_model_blob");
-    let model = Model::parse(path, pmd, pmg)?;
+    let mut model = Model::parse(path, pmd, pmg)?;
+    crate::billboard::expand_model(&mut model);
     let inputs: Vec<MeshInput<'_>> = model
         .pieces
         .iter()
