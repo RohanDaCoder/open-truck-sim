@@ -478,7 +478,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     ItemData::Hookup(h) => println!("Hookup {:?} at {:.1} {:.1} {:.1} flags {:#x}", h.name.to_string_lossy(), p[0], p[1], p[2], item.header.flags),
                     ItemData::Mover(m) => println!("Mover model {} look {} variant {} count {} speed {} nodes {} at {:.1} {:.1} {:.1} flags {:#x}", m.model, m.look, m.variant, m.count, m.speed, m.node_uids.len(), p[0], p[1], p[2], item.header.flags),
                     ItemData::AnimatedModel(a) => println!("AnimatedModel {} at {:.1} {:.1} {:.1} flags {:#x}", a.model, p[0], p[1], p[2], item.header.flags),
-                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
+                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}{}", other.name(), p[0], p[1], p[2], item.header.flags, wts_world::content::describe(other)),
                 }
             }
             println!("{counts:?}");
