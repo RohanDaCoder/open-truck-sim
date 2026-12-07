@@ -161,3 +161,12 @@ Before calling any render or screenshot good:
   main when you finish it.
 - Every brief names the worker's files, Gemini's too (2026-12-06: Gemini and a Claude worker both fixed the same
   wrong-yard routing in `wts-freight/src/offers.rs`). The coordinator publishes once every two or three landed batches.
+- Workers land their own branch (owner 2026-12-06: five times the pace; landings used to wait for the coordinator).
+  When your task is done: merge main, then run `just land-self "<one line: what this adds>"` from your worktree.
+  It refuses unless main is merged, `cargo check` is clean and the drive check prints PLAY PASS with nothing
+  missing; it lands on main under a lock and refreshes the owner's desktop build. If it says main moved, merge
+  main and run it again. Then write the done note and message the coordinator with the main hash, and start your
+  next task from main. Land small and often: every working step that passes the gate may land, not only the end
+  of a task. A conflict you cannot resolve in your own files goes to the coordinator, who says whose version stays.
+  The coordinator reads what landed (pictures, the diff of shared files), reverts a landing that makes a slice
+  step worse, and publishes.
