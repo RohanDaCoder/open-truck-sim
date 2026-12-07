@@ -21,7 +21,12 @@ const GAIN: f32 = 0.6;
 /// profile. The set speed moves to the next multiple of it.
 const GRID: f32 = 5.0 / 3.6;
 /// Throttle per m/s under the set speed, per second (takes up the load of a hill).
-const GAIN_SLOW: f32 = 0.15;
+const GAIN_SLOW: f32 = 0.10;
+/// Throttle added per second per m/s2 the truck is slowing down: stock's throttle climbs while the truck still
+/// runs over the set speed, at about 0.6 per m/s2 per second; 0.8 and an integral gain of 0.10 fit the stock curve of the `cruise` script (docs/controls.md, 2026-12-06).
+const GAIN_ACCEL: f32 = 0.8;
+/// The most of the pedal at the press that the hold starts from: a steady pedal is the load, a floored one is not.
+const HOLD_START_MAX: f32 = 0.35;
 
 struct State {
     /// The key was pressed since the last frame.
@@ -32,9 +37,12 @@ struct State {
     set: Option<f32>,
     /// The slow part of the throttle, 0 to 1.
     hold: f32,
+    /// The truck's speed the frame before, and its acceleration (filtered), m/s and m/s2.
+    last_speed: f32,
+    accel: f32,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pressed: false, step: 0, set: None, hold: 0.0 });
+static STATE: Mutex<State> = Mutex::new(State { pressed: false, step: 0, set: None, hold: 0.0, last_speed: 0.0, accel: 0.0 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -59,6 +67,10 @@ pub fn set_speed() -> Option<f32> {
 /// positive); `throttle` and `brake` are the driver's pedals. Gives the throttle to use.
 pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
     let mut s = state();
+    // Acceleration from the speed change, smoothed over about 0.15 s.
+    let raw = if dt > 0.0 && s.last_speed > 0.0 { (speed - s.last_speed) / dt } else { 0.0 };
+    s.last_speed = speed;
+    s.accel += (raw - s.accel) * (dt / (dt + 0.15)).min(1.0);
     if std::mem::take(&mut s.pressed) {
         match s.set {
             Some(_) => {
@@ -67,7 +79,7 @@ pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
             }
             None if speed >= MIN_SPEED => {
                 s.set = Some(speed);
-                s.hold = throttle;
+                s.hold = throttle.min(HOLD_START_MAX);
                 println!("cruise control: holding {:.1} mph ({:.1} km/h)", speed * 2.236_94, speed * 3.6);
             }
             None => println!("cruise control: not taken under {:.0} km/h (at {:.1} km/h)", MIN_SPEED * 3.6, speed * 3.6),
@@ -87,7 +99,7 @@ pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
         return throttle;
     }
     let under = set - speed;
-    s.hold = (s.hold + under * GAIN_SLOW * dt).clamp(0.0, 1.0);
+    s.hold = (s.hold + (under * GAIN_SLOW - s.accel * GAIN_ACCEL) * dt).clamp(0.0, 1.0);
     throttle.max((s.hold + under * GAIN).clamp(0.0, 1.0))
 }
 
