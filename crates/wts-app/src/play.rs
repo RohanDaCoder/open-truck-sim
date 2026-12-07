@@ -98,6 +98,7 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[cfg(test)]
 #[path = "freight_yard.rs"]
 mod freight_yard;
+mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "cpu_ui.rs"]
@@ -367,6 +368,8 @@ struct SimBox {
     tick_us_max: u64,
     // Trailer hook: a couple / uncouple request in; the two latest trailer states and whether it is coupled out.
     hitch: bool,
+    /// Job menu hook 4 of 9: another trailer, to stand uncoupled where it was saved to.
+    new_hitch: Option<trailer_model::Hitch>,
     tprev: TrailerState,
     tcur: TrailerState,
     coupled: bool,
@@ -419,6 +422,14 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                         (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
                     }
                     continue;
+                }
+                if let Some(mut h) = b.new_hitch.take() {
+                    if let Some(t) = truck.as_mut() {
+                        t.detach_trailer();
+                        let (s, coupled) = h.start(t);
+                        (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
+                    }
+                    hitch = Some(h);
                 }
                 if b.steps > 0 && truck.is_some() {
                     if let Some(view) = b.view.clone() {
@@ -561,6 +572,7 @@ impl ApplicationHandler for App {
                 self.mapper.key_event(&event);
                 if event.state == ElementState::Pressed && !event.repeat {
                     match event.physical_key {
+                        PhysicalKey::Code(k) if job_menu::key(k) => {} // job menu hook 3 of 9: J, and the list's own keys while it is up
                         PhysicalKey::Code(KeyCode::Escape) => self.quit = true,
                         PhysicalKey::Code(KeyCode::KeyR) => self.reset = true,
                         PhysicalKey::Code(KeyCode::F2) => self.next_city = true,
@@ -894,7 +906,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // What ran before this function: the operating system loading the program.
     let launch_s = os::seconds_since_process_start();
     let mut phases = start::Phases::new();
-    let script = flag(&mut args, "--script");
+    let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
+    let menu_args = job_menu::Args::take(&mut args)?;
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
     let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
     let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
@@ -1112,6 +1125,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (lane, heading) = j.start;
         }
     }
+    let mut menu = job_menu::Menu::new(menu_args, job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none(), script, &c.map); // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
@@ -1354,6 +1368,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut flares = crate::flares::Flares::new(&truck_vfs, &shape.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)); // flares hook (flares.rs, docs/day-night.md)
     let (mut trailer_watch, mut trailer_view) = (trailer_model::Watch::default(), 0.0f64);
     phases.mark("truck model");
+    let truck_only = menu.as_ref().and_then(|_| shape.chunk.as_ref().map(SharedChunk::duplicate)); // job menu hook 6 of 9: the truck's chunk again, for a taken job's trailer
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
@@ -1423,7 +1438,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (rs.orientation, rs.velocity, rs.angular_velocity, rs.gear, rs.rpm, spd);
     }
     let sim = Arc::new(Sim {
-        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: init_state, cur: init_state, done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0, hitch: false, tprev: TrailerState::default(), tcur: TrailerState::default(), coupled: false, resume: last_resume }),
+        state: Mutex::new(SimBox { steps: 0, controls: Controls::default(), view: None, reset: Some((spawn, heading)), quit: false, prev: init_state, cur: init_state, done: 0, ticks: 0, tick_us_sum: 0, tick_us_max: 0, hitch: false, new_hitch: None, tprev: TrailerState::default(), tcur: TrailerState::default(), coupled: false, resume: last_resume }),
         wake: Condvar::new(),
     });
     let sim_join = {
@@ -1518,7 +1533,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if script {
             controls = match job.as_mut().and_then(|j| j.drive(&graph, &last, &mut autopilot)) {
                 Some(c) => c, // freight hook 4 of 8: the scripted job drives yard, road, yard
-                None => autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)), // traffic hook: parked
+                None => match menu.as_mut().and_then(|m| m.drive(&last)) {
+                    Some(c) => c, // job menu hook 7 of 9: the scripted key run stands, or backs under the trailer
+                    None => autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)), // traffic hook: parked
+                },
             };
             view_mode = if (seconds * 0.5..seconds * 0.75).contains(&time_s) { View::Interior } else { View::Chase };
         }
@@ -1763,6 +1781,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(3, &mut part_sum, &mut part_max);
         crate::spikes::section("play: hud");
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
+        if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
+            m.draw(o, presenter.extent()); // job menu hook 8 of 9
+        }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
@@ -1861,8 +1882,21 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
                 skip_frame = true;
             }
-            if j.over(time_s) {
+            if j.over(time_s) && menu.is_none() {
                 break;
+            }
+        }
+        // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
+        if let Some(m) = menu.as_mut() {
+            let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt };
+            match m.frame(&mut ctx)? {
+                job_menu::Act::Shot(name) => {
+                    hud.shot(&mut f.renderer)?;
+                    save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
+                    skip_frame = true;
+                }
+                job_menu::Act::End => break,
+                job_menu::Act::None => {}
             }
         }
         let scripted_shot = script && job.is_none() && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
@@ -1945,6 +1979,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut failures: Vec<String> = Vec::new();
     if let Some(t) = traffic.as_mut() {
         t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
+    }
+    if let Some(m) = &menu {
+        m.report(&mut failures); // job menu hook
     }
     if let Some(j) = &job {
         j.report(&mut failures); // freight hook 7 of 8: the job's line of the summary
