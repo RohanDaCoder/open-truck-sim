@@ -21,19 +21,21 @@ use wts_render::overlay::TextBuf;
 
 /// The balance, whole units of the game's currency.
 static BALANCE: AtomicI64 = AtomicI64::new(0);
+/// What jobs paid since the run began: the money row's "/ 7d" figure. PLACEHOLDER (specs/hud-driving.md 2.1): the game sums a per-day profit log over seven days; ours keeps no log.
+static EARNED: AtomicI64 = AtomicI64::new(0);
 
 /// Status hook (freight.rs): a delivered job's pay goes onto the balance. Any thread.
 pub fn earned(pay: f64) {
     if pay.is_finite() {
         BALANCE.fetch_add(pay.round() as i64, Ordering::Relaxed);
+        EARNED.fetch_add(pay.round() as i64, Ordering::Relaxed);
     }
 }
 
-/// The money row's text: the currency sign and the balance with its thousands grouped ("$12,340").
-pub fn money(out: &mut TextBuf<24>, metric: bool) {
-    let v = BALANCE.load(Ordering::Relaxed);
+/// Writes `v` with its thousands grouped after `sign`: "$12,340".
+pub fn amount<W: std::fmt::Write>(out: &mut W, v: i64, sign: &str) {
     let _ = out.write_str(if v < 0 { "-" } else { "" });
-    let _ = out.write_str(if metric { "\u{20ac}" } else { "$" });
+    let _ = out.write_str(sign);
     let n = v.unsigned_abs();
     // Groups of three digits from the top; an i64 has at most seven.
     let mut groups = [0u16; 7];
@@ -49,6 +51,11 @@ pub fn money(out: &mut TextBuf<24>, metric: bool) {
     for i in (0..count).rev() {
         let _ = if i == count - 1 { write!(out, "{}", groups[i]) } else { write!(out, ",{:03}", groups[i]) };
     }
+}
+
+/// The money row's text: the currency sign and the balance with its thousands grouped ("$12,340").
+pub fn money(out: &mut TextBuf<24>, metric: bool) {
+    amount(out, BALANCE.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }
 
 /// The driver's time until the mandatory break.
@@ -164,4 +171,10 @@ mod tests {
         assert_eq!(text(1_002_003), "$1,002,003");
         BALANCE.store(0, Ordering::Relaxed);
     }
+}
+
+/// The money row's right string as the stock picture shows it: "/ 7d: $2,841".
+pub fn week(out: &mut String, metric: bool) {
+    out.push_str("/ 7d: ");
+    amount(out, EARNED.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }
