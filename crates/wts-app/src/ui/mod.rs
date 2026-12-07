@@ -18,8 +18,10 @@
 
 pub mod adviser;
 pub mod adviser_parity;
+pub mod driven;
 pub mod map;
 pub mod route;
+pub mod status;
 
 use std::collections::HashMap;
 

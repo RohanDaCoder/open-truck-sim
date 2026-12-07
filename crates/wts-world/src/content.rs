@@ -555,11 +555,6 @@ impl Placer<'_> {
                 self.count("parked vehicle placed");
             }
             Some(Hook::Trailer { allowed, rear_align, day }) => {
-                // Off until the cook stops spreading thin vehicle triangles into leaf cards
-                // (`wts-cook/src/billboard.rs` `expand`): trailers draw with shards until then.
-                if std::env::var_os("WTS_PARKED_TRAILERS").is_none() {
-                    return self.count("parked trailer not placed (cook fix pending, WTS_PARKED_TRAILERS=1 shows them)");
-                }
                 if chance(p, 2) >= *day {
                     return self.count("parked trailer: chance not met by day");
                 }
