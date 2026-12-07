@@ -96,6 +96,9 @@ pub struct Adviser {
     /// The speed limit shown, and seconds since the lane under the truck was looked up.
     limit: u32,
     limit_age: f64,
+    /// Country id to the zone abbreviation of the state's `time_zone_name`, and the country the truck is in.
+    zones: HashMap<u8, String>,
+    country: u8,
     /// The time to the mandatory break (ui/status.rs).
     rest: super::status::Rest,
     /// Roads the truck has driven (ui/driven.rs).
@@ -253,9 +256,9 @@ impl Adviser {
         let dial_color = assets.color("@@clr_txt@@").unwrap_or([236, 236, 236, 255]);
         let font_normal = assets.load_font(vfs, o, r, "/font/normal.font");
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
-        // Round engine limit up to the next 500 rpm dial step (`2000 -> 2000`, `2100..2500 -> 2500`).
+        // Full scale: the engine limit rounded up to the next 1000 rpm (specs/hud-driving.md 3).
         let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -304,6 +307,7 @@ impl Adviser {
             if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
                 self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
                 let e = &graph.edges[hit.edge as usize];
+                self.country = e.country;
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
                 if kph > 0.0 {
                     self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
@@ -317,6 +321,10 @@ impl Adviser {
         let _ = write!(speed, "{:.0}", (f64::from(s.speed) * factor).abs());
         let _ = write!(limit, "{}", self.limit);
         adviser_parity::format_clock(&mut clock, day, hours, self.metric);
+        // The zone abbreviation of the state under the truck (specs/hud-driving.md 2.5); stock shows it with `g_time_zones` on.
+        if let Some(zone) = self.zones.get(&self.country) {
+            let _ = write!(clock, " {zone}");
+        }
         match s.gear {
             g if g < 0 => drop(gear.write_str("R")),
             0 => drop(gear.write_str("N")),

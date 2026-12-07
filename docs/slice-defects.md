@@ -680,3 +680,8 @@ Stock `stock-interior-uncoupled-0ft-w57x.jpg` against our `hud-mirror-interior-m
 | 18 | x 1060-1270, y 690-705 | Strip under the map: flag, "Fri 3:01 pm PDT: 5 h 21 min: 260 mi" (arrival time, time left, distance) | none | Formula for arrival time and time left (speed used, rest stops) and when the strip shows |
 | 19 | x 1115-1215, y 515-530 | Clock reads "Fri 9:40 am PDT" with a time-zone name | "Mon 1:01 pm", no zone | How the zone name is chosen (map position or city), and the day-name source |
 | 20 | x 10-130, y 600-705 | Speedometer arc scaled 0-30 at standstill, gear row below with arrows | 0-20 scale | How the dial's full scale is picked (speed limit, truck, units) |
+
+### HUD rows 19, 20 and the mirror frame (specs/hud-driving.md, 2026-12-07)
+
+Row 20 fixed: dial full scale = rpm limit rounded up to the next 1000 (`rpm_dial_scale`; W900 2000 gives 0-20, a 2080-2200 limit gives 0-30; test). Row 19: the clock shows the zone abbreviation of the state under the truck ("Mon 1:01 pm PDT" in Barstow; `zone_names` reads `time_zone_name` of `def/country/*`); weekday was already (minutes/1440) mod 7 from Monday. Mirror frame colour is `clr_mirror_frame` BF191817 (near-black, 75% alpha); the 78, 97, 128 was that over the scene. Picture: `run/starter-walk/hud-driving-1-3.jpg`.
+Placeholders (spec Open): the zone text comes from the key name (`@@tz_pdt@@` gives PDT), not the locale file; the zone offset is not added to the clock (what base time the game clock is stays open); `secondary_time_zone_area` overrides and the summer-time switch are not read; `g_time_zones` is taken as on.
