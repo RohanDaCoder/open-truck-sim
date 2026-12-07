@@ -596,8 +596,9 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
             gone.insert(item.header.uid);
         }
     }
-    // A piece's own road or junction in the path cannot be cleared; say where, so the plan can change.
-    // (This runs before the joining roads are added; an end road has a node on the line and is left out.)
+    // A piece's own road, rail or junction in the path goes too: the straight run into Oakland
+    // crossed a rail yard and the truck rolled on the rail beds. The roads at the joining roads'
+    // own ends stay (they have a node on the line's end). This runs before the joining roads are added.
     let ends: Vec<[f64; 2]> = gaps.iter().flat_map(|g| [g[0], g[g.len() - 1]]).map(|p| [p[0], p[2]]).collect();
     for (_, item) in &world.items {
         if !matches!(item.data, ItemData::Road(_) | ItemData::Prefab(_)) {
@@ -607,8 +608,16 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
         if at.iter().any(|p| ends.iter().any(|e| (e[0] - p[0]).hypot(e[1] - p[1]) < 1.0)) {
             continue;
         }
-        if let Some(p) = at.iter().find(|p| near(**p)) {
-            eprintln!("warning: a road or junction of a piece lies in a joining road's path at {:.0}, {:.0}", p[0], p[1]);
+        if at.iter().any(|p| near(*p)) {
+            gone.insert(item.header.uid);
+        }
+    }
+    for n in world.nodes.values_mut() {
+        if gone.contains(&n.backward_item_uid) {
+            n.backward_item_uid = 0;
+        }
+        if gone.contains(&n.forward_item_uid) {
+            n.forward_item_uid = 0;
         }
     }
     world.items.retain(|(_, i)| !gone.contains(&i.header.uid));
