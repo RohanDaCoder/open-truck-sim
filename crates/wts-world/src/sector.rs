@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 68;
+pub const BUILDER_VERSION: u32 = 72;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
