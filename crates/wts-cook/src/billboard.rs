@@ -120,6 +120,7 @@ mod tests {
         Piece {
             part: 0,
             material: 0,
+            uv_mask: 0,
             positions,
             normals: vec![[0.0, 1.0, 0.0]; n],
             uvs: vec![[0.5, 0.5]; n],
