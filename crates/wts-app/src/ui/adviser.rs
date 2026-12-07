@@ -66,6 +66,9 @@ struct Item {
     coords: [f32; 4],
     /// Freight hook: where the unit sits while a job's route is up (the script's own place; `coords` is the place without the destination row).
     routed: [f32; 4],
+    /// Job card (ui/route.rs `JobCard`): where the unit sits with the job card up (the script's own place), and whether it is part of the card.
+    jobbed: [f32; 4],
+    job: bool,
     kind: Kind,
 }
 
@@ -99,6 +102,9 @@ pub struct Adviser {
     /// Country id to the zone abbreviation of the state's `time_zone_name`, and the country the truck is in.
     zones: HashMap<u8, String>,
     country: u8,
+    vfs: Arc<Vfs>,
+    /// The job card's cargo icon: the cargo token it was made for, and the picture.
+    job_icon: Option<(String, Markup)>,
     /// The time to the mandatory break (ui/status.rs).
     rest: super::status::Rest,
     /// Roads the truck has driven (ui/driven.rs).
@@ -136,7 +142,7 @@ impl Adviser {
             .filter_map(|u| Some((super::header(&u).1, (u.get("n_pml")?.to_string(), u.get("p_pml")?.to_string()))))
             .filter(|(name, _)| name.starts_with("btn.adv_"))
             .collect();
-        let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget", "_nameless._.finances", "_nameless._.damage"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
+        let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget", "_nameless._.finances", "_nameless._.damage", "_nameless._.job.info"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
         for (path, widget, groups) in roots {
             let script = Script::load(vfs, path)?;
             let electric = script.by_id(2200).map(|e| e.name.clone());
@@ -148,6 +154,8 @@ impl Adviser {
                 _ => 0.0,
             };
             let zoom_group = script.by_id(1400).map(|e| e.name.clone());
+            // The job card (group 7000) and the bus job's alternate card under it, which is not drawn (freight jobs only).
+            let (job_group, bus_group) = (script.by_id(7000).map(|e| e.name.clone()), script.by_id(7003).map(|e| e.name.clone()));
             // The money and damage rows: the script stacks them over the job box (group 7000), which is not
             // drawn here, so they come down onto the panel with the gap the script leaves between rows, as in stock.
             let rows_drop = match (script.by_id(1000), script.by_id(4000), script.by_id(5000)) {
@@ -171,6 +179,10 @@ impl Adviser {
                 if HIDDEN.contains(&e.id) || electric.as_deref().is_some_and(|g| script.under(e, g)) || e.id == 2180 {
                     continue;
                 }
+                if bus_group.as_deref().is_some_and(|g| script.under(e, g)) {
+                    continue;
+                }
+                let job = widget == Widget::Gps && job_group.as_deref().is_some_and(|g| script.under(e, g));
                 let widget = if widget == Widget::Tachometer && group == 1 { Widget::Lamps } else { widget };
                 let layer = e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
                 let value: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(str::to_string).collect();
@@ -237,7 +249,7 @@ impl Adviser {
                     coords[2] -= grow;
                     coords[3] -= grow;
                 }
-                items.push(Item { widget, id: e.id, layer, coords, routed, kind });
+                items.push(Item { widget, id: e.id, layer, coords: if job { e.coords } else { coords }, routed: if job { e.coords } else { routed }, jobbed: e.coords, job, kind });
             }
         }
         anyhow::ensure!(items.iter().any(|i| matches!(i.kind, Kind::Map)), "the route advisor script has no map unit");
@@ -258,10 +270,21 @@ impl Adviser {
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // Full scale: the engine limit rounded up to the next 1000 rpm (specs/hud-driving.md 3).
         let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
+    /// Before the frame: makes the job card's cargo picture when the cargo changed (needs the renderer, which `draw` has not).
+    pub fn sync_job(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        let Some(card) = super::route::job() else { return };
+        if self.job_icon.as_ref().is_some_and(|(token, _)| *token == card.cargo) {
+            return;
+        }
+        let src = format!("<img src=/material/ui/cargo_icons/{}.mat xscale=stretch yscale=stretch>", card.cargo);
+        let markup = self.assets.compile(&self.vfs, o, r, &src);
+        self.job_icon = Some((card.cargo, markup));
+    }
+
     pub fn set_world(&mut self, hours: Option<f32>, lights: bool) {
         self.hours = hours;
         self.lights = lights;
@@ -304,10 +327,13 @@ impl Adviser {
         if self.limit_age > 0.25 {
             self.limit_age = 0.0;
             // Junction curves carry no limit: the last road's stays up, as in the game.
+            // The state under the truck: any road within 400 m (a yard is off the lanes), for the clock's zone.
+            if let Some(c) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 400.0).map(|hit| graph.edges[hit.edge as usize].country).filter(|&c| c != 0) {
+                self.country = c;
+            }
             if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
                 self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
                 let e = &graph.edges[hit.edge as usize];
-                self.country = e.country;
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
                 if kph > 0.0 {
                     self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
@@ -341,6 +367,24 @@ impl Adviser {
         // Freight hook (ui/route.rs): with a job's route up, the destination row shows and the map makes room for it.
         let mut route_row: TextBuf<64> = TextBuf::new();
         let has_route = super::route::row(&mut route_row);
+        // The job card (specs/hud-driving.md 2.3) and the arrival strip under the map (2.4): texts of this frame.
+        let card = super::route::job();
+        let job_on = card.is_some();
+        let eta = super::route::eta();
+        let zone = self.zones.get(&self.country).map_or(String::new(), |z| format!(" {z}"));
+        let mut week = String::new();
+        super::status::week(&mut week, self.metric);
+        let strip = eta.map_or(String::new(), |(left_h, dist, unit)| {
+            let mut at: TextBuf<24> = TextBuf::new();
+            let total = f64::from(day) * 24.0 + f64::from(hours) + left_h;
+            adviser_parity::format_clock(&mut at, (total / 24.0) as u32, (total % 24.0) as f32, self.metric);
+            format!("{}{zone}: {}: {dist:.0} {unit}", at.as_str(), super::route::duration_text(left_h))
+        });
+        let (c_name, c_mass, c_pay, c_dest, c_time) = card.as_ref().map_or_else(Default::default, |c| {
+            let mut pay = String::new();
+            super::status::amount(&mut pay, c.pay.round() as i64, if self.metric { "{20ac}" } else { "$" });
+            (super::route::cargo_name(&c.cargo), super::route::mass_text(c.mass_kg, self.metric), pay, format!("{}, {}", super::route::cargo_name(&c.city), c.company), eta.map_or(String::new(), |e| super::route::duration_text(e.0)))
+        });
         if let Some((open, center, scale)) = super::route::take_map() {
             self.world.show(open, center, scale);
         }
@@ -349,15 +393,18 @@ impl Adviser {
         let mut lamp_x = 0.0f32;
         for item in &self.items {
             let shift = if item.widget == Widget::Gps { right } else { 0.0 };
-            let [l, r, t, b] = if has_route { item.routed } else { item.coords };
+            if item.job && !job_on {
+                continue;
+            }
+            let [l, r, t, b] = if job_on && item.widget == Widget::Gps { item.jobbed } else if has_route { item.routed } else { item.coords };
             let mut rect = [l * u + shift, h - t * u, (r - l) * u, (t - b) * u];
             match item.id {
                 // No trailer state reaches the advisor yet: the row is the truck's alone, its bar up to the row's margin.
-                id if TRAILER_DAMAGE.contains(&id) => continue,
+                id if TRAILER_DAMAGE.contains(&id) && !job_on => continue,
                 // Stock lays the row out again: the percent's box is as wide as its text, the bar starts the row's gap
                 // after it and ends at the padding that follows the truck's part (measured on a stock frame: 1193 to 1410).
-                5012 => rect[2] = percent_w,
-                5014 => {
+                5012 if !job_on => rect[2] = percent_w,
+                5014 if !job_on => {
                     rect[0] = self.damage_row[0] * u + shift + percent_w + self.damage_row[1] * u;
                     rect[2] = self.damage_row[2] * u + shift - rect[0];
                 }
@@ -396,16 +443,27 @@ impl Adviser {
                         1302 if self.limit == 0 => continue,
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
-                        4020 => args = [money.as_str(), "", "", ""],
+                        4020 => args = [money.as_str(), week.as_str(), "", ""],
                         1108 | 1107 => args[0] = rest_color,
                         1106 => args = [rest_left.as_str(), rest_color, "", ""],
                         1401 => args[0] = "F5",
                         1200 if !has_route => continue,
+                        1200 if !strip.is_empty() => args[0] = strip.as_str(),
                         1200 => args[0] = route_row.as_str(),
+                        7011 => args[0] = c_name.as_str(),
+                        7012 => args[0] = c_mass.as_str(),
+                        7013 => args[1] = c_pay.as_str(),
+                        7021 => args[0] = c_dest.as_str(),
+                        7031 if c_time.is_empty() => continue,
+                        7031 => args[0] = c_time.as_str(),
                         2302 => args[0] = gear.as_str(),
                         2403 => args = ["1.0", white, "", ""],
                         _ => {}
                     }
+                    let markup = match (&self.job_icon, item.id) {
+                        (Some((_, icon)), 7010) => icon,
+                        _ => markup,
+                    };
                     assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
                 }
                 Kind::Lamp(off, on) => {

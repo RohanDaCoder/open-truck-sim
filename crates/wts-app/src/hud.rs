@@ -323,6 +323,9 @@ impl Hud {
             h.height = window.1;
         }
         h.mirror.prepare(r, &mut h.overlay);
+        if let Some(a) = h.adviser.as_mut() {
+            a.sync_job(&mut h.overlay, r);
+        }
         wts_trace::span!("hud build");
         let started = Instant::now();
         h.build(window, s, graph, dt, gpu_ms);
