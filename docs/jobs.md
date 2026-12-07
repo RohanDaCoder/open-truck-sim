@@ -694,3 +694,28 @@ Trailer" background, template `3210000`).
 ### Yard drive, third pass (2026-12-07)
 
 With load points on and the trailer ahead of the load node, the scripted run drives the whole way: road, yard way, a straightening pull-ahead along the trailer's axis (until under 5 degrees and 0.5 m off, or 16 m), backing, coupling at 0.14 m. No placement is used (`NOT DRIVEN` no longer prints on job 9, seed 1). The run then fails in the Leave leg, which is the yards worker's: "the way out lies behind the truck; no clear turn round found, straight at it" and the truck drives off the yard edge (y 26.9 to 24.8, up.y 0.09) at -95869, 13111.
+
+### Collision from coll parts (2026-12-07)
+
+Prefab, building, road, curve and model items collide with their models' `coll` parts (`coll`, `coll_*`,
+`collpart1`, `collp*`), placed with the visual's transform (spec item-collision-and-curves.md section 9).
+`wts_formats::model::collision_mesh` reads the parts; `collide.rs` places them as kind `Coll` (3), cache
+version 9. Two rules come from our data:
+
+- A model with variants can carry one `coll` part per variant. `tx_gate_metal_05` has one for the shut gate
+  and for each way it swings. Only the drawn variant's parts are used; joining them all shut Coastline
+  Mining's gate (3:1, 10:1).
+- A `coll` part holds the drive surface as well as the walls. Our wheels stand on the drawn ground, so
+  triangles facing up or down more than 45 degrees stay out of the trimesh, and the planner grids skip them too.
+
+Bitumen's 7.4 m building: a truck driving west along z 13112 from x -95838 stops at x -95852.0 (the game:
+-95852.4); driving north from (-95885, 13100) it stops at z 13120.4 at the 3.5 m building. The truck's lowest
+point stays at the ground (`OTS_SIM_DRIVE`, `freight_yard.rs`).
+
+Cost at Barstow (`collide_test`, release): contact tick mean 0.016 ms (main 0.017), p99 0.03 ms (0.04), no heap
+allocation. Sector -24 3 holds 23,634 obstacle triangles (7,776 before) in 1.29 MiB, built cold in 53 ms
+(40 ms) on a worker; 443 placements within 250 m (215).
+
+The way-out grid covers the truck and the lane's start with its staging points: at SellGoods (45:34) the
+lane starts 80 m from the truck past a pole, outside the 50 m grid round the truck, so the plan took the way
+there for open. The matrix with `coll` parts is in `docs/slice-matrix.md`.
