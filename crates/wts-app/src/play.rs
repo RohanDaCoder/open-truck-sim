@@ -112,6 +112,7 @@ mod freight_yard;
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
+mod egui_menus; // egui menus hook (egui_menus.rs): --ui
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "parity_truck.rs"]
@@ -531,6 +532,8 @@ impl Ground {
 struct App {
     window: Option<Window>,
     mapper: InputMapper,
+    /// Egui menus hook (egui_menus.rs): `--ui`.
+    egui: Option<egui_menus::Hook>,
     size: (u32, u32),
     visible: bool,
     active: bool,
@@ -608,6 +611,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(u) = self.egui.as_mut() && u.event(&event) {
+            return; // egui menus hook: a menu took the event
+        }
         match event {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
@@ -986,6 +992,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let traffic_park: Option<f64> = take(&mut args, "--traffic-park").map(|s| s.parse()).transpose().context("--traffic-park")?; // traffic hook: the scripted truck parks in its lane from this second on
     let with_trailer_flag = flag(&mut args, "--trailer");
     crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
+    let egui_ui = egui_menus::take(&mut args, &Bindings::parse(BINDINGS)?); // egui menus hook (egui_menus.rs): --ui, --ui-show
     let cargo_kg_arg = take(&mut args, "--cargo-kg").map(|s| s.parse::<f32>()).transpose().context("--cargo-kg")?;
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
@@ -1349,7 +1356,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if save_hook.loaded.as_ref().is_some_and(|s| s.truck.parking_brake) {
         mapper.set_parking_brake(true);
     }
-    let mut app = App { window: None, mapper, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, wipers_toggle: false, view_key: None, parking_toggle: false, resized: false, day_keys: Vec::new(), hitch: false };
+    let mut app = App { window: None, mapper, egui: egui_ui, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, wipers_toggle: false, view_key: None, parking_toggle: false, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1932,6 +1939,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 crate::controls::pause_mouse(|pt| p.row_at(window, pt)).into_iter().for_each(|a| app.act(a));
                 p.draw(o, window, crate::controls::pause_row());
             }
+        }
+        if let (Some(u), Some(o)) = (app.egui.as_mut(), hud.overlay()) {
+            u.frame(o, &mut f.renderer, presenter.extent(), dt as f32, gpu_ms_shown as f32, menu.as_ref())?; // egui menus hook (egui_menus.rs)
+            app.quit |= u.requests(&mut app.mapper);
         }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {

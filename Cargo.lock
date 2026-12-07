@@ -2913,8 +2913,17 @@ checksum = "31bcbef0d4263a63eb32c4834e5d711613035ce1333468e107d928923e21e6e2"
 dependencies = [
  "bytemuck",
  "color-hex",
- "emath",
+ "emath 0.37.0",
  "serde",
+]
+
+[[package]]
+name = "ecolor"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa37fe156f296ffe69bb2a132b513cbe06075b3f8f8157179c06f9ea7b274c05"
+dependencies = [
+ "emath 0.38.0",
 ]
 
 [[package]]
@@ -2932,7 +2941,7 @@ dependencies = [
  "ahash",
  "bytemuck",
  "document-features",
- "egui",
+ "egui 0.37.0",
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
@@ -2973,8 +2982,8 @@ dependencies = [
  "ahash",
  "backtrace",
  "bitflags 2.13.2",
- "emath",
- "epaint",
+ "emath 0.37.0",
+ "epaint 0.37.0",
  "itertools 0.15.0",
  "log",
  "nohash-hasher",
@@ -2987,6 +2996,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b"
+dependencies = [
+ "accesskit",
+ "ahash",
+ "bitflags 2.13.2",
+ "emath 0.38.0",
+ "epaint 0.38.0",
+ "itertools 0.15.0",
+ "log",
+ "nohash-hasher",
+ "profiling",
+ "smallvec",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2995,8 +3023,8 @@ dependencies = [
  "ahash",
  "bytemuck",
  "document-features",
- "egui",
- "epaint",
+ "egui 0.37.0",
+ "epaint 0.37.0",
  "log",
  "profiling",
  "thiserror 2.0.21",
@@ -3016,7 +3044,7 @@ dependencies = [
  "arboard",
  "block2 0.6.2",
  "bytemuck",
- "egui",
+ "egui 0.37.0",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3038,7 +3066,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d49c21f8e290bf74daa1aa7b427b59867dfb99a3163c54a8b3cdf11cd23d666"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "hello_egui_utils",
  "simple-easing",
 ]
@@ -3049,7 +3077,7 @@ version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00ca4b3dcc0ad039593452f7fbb46684246bf30d1920f8e7f06ee3b410ec1d9b"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_commonmark_backend",
  "egui_extras",
  "pulldown-cmark",
@@ -3061,7 +3089,7 @@ version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7ea83d05053e960b4756c0d550ca9ad23632e3d2e811f7822eb9b6b76dcd02f"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_extras",
  "pulldown-cmark",
 ]
@@ -3072,7 +3100,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5a25d3fcfaad1b1c1d014417833be9c696b8e5cc7f72d7d596e844792defa6b"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_animation",
  "simple-easing",
  "web-time",
@@ -3085,7 +3113,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "def286cf47194f3fe45b8e37c503ada7a20a64b59a903b4bc704baec943b1827"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "ehttp",
  "enum-map",
  "image",
@@ -3103,7 +3131,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9275ca5cc35a6b7c94e0e8cedf22542f66cb0cf45ed8ab2657c78ff49fec7268"
 dependencies = [
  "bytemuck",
- "egui",
+ "egui 0.37.0",
  "glow",
  "log",
  "profiling",
@@ -3116,7 +3144,7 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79e654b1f4f8497673118228ce7e48d2c23924fa3e346ef13b50c858bd81acaa"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "image",
  "log",
  "rmp-serde",
@@ -3132,7 +3160,7 @@ checksum = "0979c2e37860fcf13a2bea77508607f067a9a6a84ba9bd47b5e298582fb59b86"
 dependencies = [
  "dify",
  "eframe",
- "egui",
+ "egui 0.37.0",
  "egui-wgpu",
  "image",
  "kittest",
@@ -3154,7 +3182,7 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "base64 0.23.1",
- "egui",
+ "egui 0.37.0",
  "egui_inspection",
  "rmcp",
  "schemars 1.2.3",
@@ -3171,8 +3199,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c34f8fe086d7e69ce558dcc85f7c7be593092525d01cb30caa560044bc2bbaa"
 dependencies = [
  "ahash",
- "egui",
- "emath",
+ "egui 0.37.0",
+ "emath 0.37.0",
  "nohash-hasher",
 ]
 
@@ -3182,11 +3210,11 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f2a2fdfe3c05dd9f691d2b1388b2312d6dce1af502f217c22136d22d9bd76f6"
 dependencies = [
- "epaint",
+ "epaint 0.37.0",
  "fontique",
  "log",
  "poll-promise",
- "skrifa",
+ "skrifa 0.44.0",
  "sys-locale",
  "unicode-script",
 ]
@@ -3197,7 +3225,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cee9045e7e294133009949a0ea7977968f05b614daff88d92230393f420621f1"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "serde",
  "vec1",
 ]
@@ -3209,7 +3237,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08803282261f981e84f422b9f716450caee4c2a0301278e27aab721dff99218"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "itertools 0.15.0",
  "log",
  "serde",
@@ -3249,6 +3277,12 @@ dependencies = [
  "bytemuck",
  "serde",
 ]
+
+[[package]]
+name = "emath"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38818ee44b05cd130535c99758d0c991286c052ffaccf4104d2a096698c7c906"
 
 [[package]]
 name = "ena"
@@ -3353,10 +3387,10 @@ checksum = "97bac86ae3dde93fc3951e790951caea739ff39a6c89d909cdaf1d9278dbb1bd"
 dependencies = [
  "ahash",
  "bytemuck",
- "ecolor",
- "emath",
+ "ecolor 0.37.0",
+ "emath 0.37.0",
  "font-types",
- "harfrust",
+ "harfrust 0.12.0",
  "log",
  "nohash-hasher",
  "parking_lot",
@@ -3364,13 +3398,44 @@ dependencies = [
  "rayon",
  "self_cell",
  "serde",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
  "unicode-general-category",
  "unicode-properties",
  "unicode-segmentation",
- "vello_cpu",
+ "vello_cpu 0.2.0",
 ]
+
+[[package]]
+name = "epaint"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
+dependencies = [
+ "ahash",
+ "ecolor 0.38.0",
+ "emath 0.38.0",
+ "epaint_default_fonts",
+ "font-types",
+ "harfrust 0.15.0",
+ "log",
+ "nohash-hasher",
+ "parking_lot",
+ "profiling",
+ "self_cell",
+ "skrifa 0.49.0",
+ "smallvec",
+ "unicode-general-category",
+ "unicode-properties",
+ "unicode-segmentation",
+ "vello_cpu 0.4.0",
+]
+
+[[package]]
+name = "epaint_default_fonts"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0ae6efb3ef44405ea764cb736c6886414b9b9dc4cc0ffb6fb0fb68dbc42da64"
 
 [[package]]
 name = "equivalent"
@@ -3449,6 +3514,23 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "fearless_simd"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
+
+[[package]]
+name = "fearless_simd_macros"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e91d94c6885390b81782d7ee60fd6583b33907333a8b340de25ccf468353315"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "ffmpeg-sidecar"
@@ -3578,7 +3660,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "parlance",
- "read-fonts",
+ "read-fonts 0.41.0",
  "roxmltree 0.21.2",
  "smallvec",
  "windows",
@@ -3964,9 +4046,25 @@ dependencies = [
  "log",
  "peniko",
  "png 0.18.1",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
- "vello_common",
+ "vello_common 0.2.0",
+]
+
+[[package]]
+name = "glifo"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ae2e3b09ea1cc45c994a405e4d4154901d4caa867d3e1be3a02be641f62fefa"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "log",
+ "peniko",
+ "skrifa 0.49.0",
+ "smallvec",
+ "vello_common 0.4.0",
 ]
 
 [[package]]
@@ -4168,8 +4266,21 @@ checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
  "smallvec",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.46.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -4249,7 +4360,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7603a9aae296e0626c31a715651adc82dcdf85fb3b97ebe3c460606ae427f6d"
 dependencies = [
  "concat-idents",
- "egui",
+ "egui 0.37.0",
 ]
 
 [[package]]
@@ -7329,7 +7440,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf4dc55444436eda0763d85700285e4a6b5baddf1bf284984fc52cf1ff75a051"
 dependencies = [
  "base64 0.23.1",
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "image",
  "jiff 0.2.46",
@@ -7393,7 +7504,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "171e56d8e0bd701e9a93bea97e9052d893eebcd5c1d09427171a24c5a1ef38ca"
 dependencies = [
  "arrow",
- "egui",
+ "egui 0.37.0",
  "itertools 0.15.0",
  "jiff 0.2.46",
  "re_format",
@@ -7449,7 +7560,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97aec1602afdbcac7f3d953bf2784b44aea06a2a2d5bc13f9de38fef1249000f"
 dependencies = [
- "emath",
+ "emath 0.37.0",
  "re_byte_size",
  "re_log",
  "re_mutex",
@@ -7515,7 +7626,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c27aa0986067da3b74782c8cc188cc1a67048b66d7b574463ef6e090f9728468"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "itertools 0.15.0",
  "re_context_menu",
@@ -7566,10 +7677,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c5b80bad5b113fadeae7f4e7960612c3d24cc00b27d83458df0e12c6910bb64"
 dependencies = [
  "arrow",
- "ecolor",
- "egui",
+ "ecolor 0.37.0",
+ "egui 0.37.0",
  "egui_plot",
- "emath",
+ "emath 0.37.0",
  "glam 0.33.12",
  "half",
  "parking_lot",
@@ -7600,7 +7711,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "701055b783270ff633eb3def6d70cd281c411f46580259540875d8588aebf8de"
 dependencies = [
  "document-features",
- "egui",
+ "egui 0.37.0",
  "re_log",
  "re_workspace_hack",
  "static_assertions",
@@ -7760,7 +7871,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f39b6305865d6262d9306c961260f93b1135ed8f15b596eb74cee5335a5dcc5d"
 dependencies = [
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_extras",
  "itertools 0.15.0",
  "re_arrow_ui",
@@ -7797,7 +7908,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49b4ee794ac77e1641a152ab5e6597b793e67d393029618ddaaf2fa85eae7de4"
 dependencies = [
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_dnd",
  "egui_extras",
  "egui_plot",
@@ -7823,7 +7934,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c41ef908a944ae0c155ba46fbe1dd83c7f24236f29b5aa8fa875a07d632670f7"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -7894,7 +8005,7 @@ dependencies = [
  "ahash",
  "anyhow",
  "bytemuck",
- "egui",
+ "egui 0.37.0",
  "egui_extras",
  "egui_plot",
  "itertools 0.15.0",
@@ -7961,7 +8072,7 @@ dependencies = [
  "async-trait",
  "crossbeam",
  "datafusion",
- "egui",
+ "egui 0.37.0",
  "egui_dnd",
  "egui_extras",
  "egui_table",
@@ -8061,7 +8172,7 @@ dependencies = [
  "ahash",
  "arrow",
  "document-features",
- "emath",
+ "emath 0.37.0",
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -8546,7 +8657,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "004f1f15834bea0d964b13411e6d71a3310da469b7e62fe5cbc2ad99c3f1af9f"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "re_byte_size",
  "re_format",
  "re_workspace_hack",
@@ -8659,7 +8770,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc1ad01f645af5d26d3fff6d0dfc31ad363538f9e5d803b663d1966882058a9d"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "egui_plot",
  "indexmap 2.14.2",
  "re_ui",
@@ -8780,7 +8891,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8bee3dd03ba11a8022aad6ce133d77df3494375bcc428f8adf6ab3b4f57ccd3"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "itertools 0.15.0",
  "re_data_ui",
  "re_entity_db",
@@ -8805,7 +8916,7 @@ dependencies = [
  "ahash",
  "crossbeam",
  "datafusion",
- "egui",
+ "egui 0.37.0",
  "egui_extras",
  "futures",
  "itertools 0.15.0",
@@ -8905,7 +9016,7 @@ dependencies = [
  "crossbeam",
  "dae-parser",
  "document-features",
- "ecolor",
+ "ecolor 0.37.0",
  "enumset",
  "getrandom 0.3.4",
  "glam 0.33.12",
@@ -9022,9 +9133,9 @@ dependencies = [
  "arrow",
  "bytemuck",
  "document-features",
- "ecolor",
+ "ecolor 0.37.0",
  "egui_plot",
- "emath",
+ "emath 0.37.0",
  "glam 0.33.12",
  "half",
  "image",
@@ -9060,7 +9171,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea7fc74344e6eae234b28833970ad5522f9c62cfadae10eee397b0964a64208"
 dependencies = [
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -9232,7 +9343,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "530f7b3b564f29eeb231619420d027482cd661f6ccde8a37acbfcae378d74fa2"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "itertools 0.15.0",
  "nohash-hasher",
  "re_byte_size",
@@ -9262,7 +9373,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6af2eca7f34bdb84113c53b91580ef20fb1b70f4be90428669b7db8ade498149"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "itertools 0.15.0",
  "re_format",
  "re_log",
@@ -9344,7 +9455,7 @@ dependencies = [
  "anyhow",
  "crossbeam",
  "eframe",
- "egui",
+ "egui 0.37.0",
  "egui_commonmark",
  "egui_extras",
  "getrandom 0.3.4",
@@ -9451,7 +9562,7 @@ checksum = "14460ebfa40266097be315b45119940a0b53c11fa41b6ebd77bbfa71b0286043"
 dependencies = [
  "ahash",
  "arrow",
- "egui",
+ "egui 0.37.0",
  "glam 0.33.12",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -9484,7 +9595,7 @@ checksum = "abb91a945dee3469498b8ef66fac01c86fceda7bb866d44e0f70b8ba56fb5c56"
 dependencies = [
  "ahash",
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_plot",
  "itertools 0.15.0",
  "re_chunk_store",
@@ -9508,7 +9619,7 @@ checksum = "816278c87d1d2b1a0d0048de667bd80d39b5577ba53e9441cbf161a2f862faa1"
 dependencies = [
  "anyhow",
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_dnd",
  "egui_table",
  "itertools 0.15.0",
@@ -9537,7 +9648,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6aab591f62306ba94fa9d0dc27722f7b320c43e87417b2c0fb93b1be7ded223"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "fjadra",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -9569,7 +9680,7 @@ dependencies = [
  "arrow",
  "bitflags 2.13.2",
  "bytemuck",
- "egui",
+ "egui 0.37.0",
  "glam 0.33.12",
  "half",
  "hexasphere",
@@ -9614,7 +9725,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5446e0d7b60daaa68e87a8c36f0bf84127a6e50331262bf572b1371ebeb69b05"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "nohash-hasher",
  "re_chunk_store",
  "re_component_ui",
@@ -9637,7 +9748,7 @@ checksum = "8ecc31066de0da1628556195b4007074128be408ce146a3c76079a76944e1600"
 dependencies = [
  "anyhow",
  "bytemuck",
- "egui",
+ "egui 0.37.0",
  "half",
  "ndarray",
  "re_byte_size",
@@ -9663,7 +9774,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f64d37e4e74fafc5ebffd03615505edfb0e44a20914feeece075b07ca9f7f0d9"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_commonmark",
  "re_byte_size",
  "re_chunk_store",
@@ -9682,7 +9793,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fe8e486c9be60e7c5ff27e4f21129549f02ffd9c8e35ac2f8e5a9666694f6a5"
 dependencies = [
- "egui",
+ "egui 0.37.0",
  "egui_table",
  "itertools 0.15.0",
  "re_byte_size",
@@ -9710,7 +9821,7 @@ checksum = "97524ca06952e49e4ba0df266d12e419c409d18104137d0b06a91486e38dd012"
 dependencies = [
  "ahash",
  "arrayvec",
- "egui",
+ "egui 0.37.0",
  "egui_plot",
  "glam 0.33.12",
  "itertools 0.15.0",
@@ -9753,13 +9864,13 @@ dependencies = [
  "cfg_aliases",
  "crossbeam",
  "eframe",
- "egui",
+ "egui 0.37.0",
  "egui-wgpu",
  "egui_inspection",
  "egui_kittest",
  "egui_plot",
  "ehttp",
- "emath",
+ "emath 0.37.0",
  "futures",
  "glam 0.33.12",
  "image",
@@ -9874,10 +9985,10 @@ dependencies = [
  "crossbeam",
  "datafusion",
  "directories",
- "egui",
+ "egui 0.37.0",
  "egui-wgpu",
  "egui_tiles",
- "emath",
+ "emath 0.37.0",
  "glam 0.33.12",
  "half",
  "image",
@@ -9969,7 +10080,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f5ef13b73c17f574a446fda831f992a0ab408da5baef632bb12f0fdb4cf941d"
 dependencies = [
  "ahash",
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "rayon",
  "re_context_menu",
@@ -9994,7 +10105,7 @@ checksum = "c44a9385e49b48d092a6c6d35704bd454d1ccd7771cd3a1fcd362cd17aaab4c6"
 dependencies = [
  "ahash",
  "arrow",
- "egui",
+ "egui 0.37.0",
  "egui_tiles",
  "itertools 0.15.0",
  "nohash-hasher",
@@ -10048,6 +10159,20 @@ dependencies = [
  "bytemuck",
  "font-types",
  "once_cell",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.46.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "font-types",
+ "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -11105,7 +11230,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
 dependencies = [
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.46.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -12309,11 +12447,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbb2141a2bca6e6d598e471fd4d1d7eed8e020aad6a28187edda07f091a325dd"
 dependencies = [
  "bytemuck",
- "fearless_simd",
+ "fearless_simd 0.4.1",
  "guillotiere",
  "log",
  "peniko",
  "png 0.18.1",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "vello_common"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d9447018538224861c1bd825471dcc67ffa973c97de666bf6296b72dbb2f166"
+dependencies = [
+ "bytemuck",
+ "fearless_simd 1.3.0",
+ "fearless_simd_macros",
+ "guillotiere",
+ "log",
+ "peniko",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -12325,10 +12479,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
 dependencies = [
  "bytemuck",
- "glifo",
+ "glifo 0.3.0",
  "hashbrown 0.17.2",
  "png 0.18.1",
- "vello_common",
+ "vello_common 0.2.0",
+]
+
+[[package]]
+name = "vello_cpu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6b3db720c5d3aa8783cb1c042d8a77142df70bd0f742dc9005f6d6efe33ebf"
+dependencies = [
+ "bytemuck",
+ "fearless_simd 1.3.0",
+ "fearless_simd_macros",
+ "glifo 0.5.0",
+ "hashbrown 0.17.2",
+ "vello_common 0.4.0",
 ]
 
 [[package]]
@@ -13264,6 +13432,7 @@ dependencies = [
  "wts-stream",
  "wts-trace",
  "wts-traffic",
+ "wts-ui",
  "wts-world",
 ]
 
@@ -13537,6 +13706,18 @@ dependencies = [
  "wts-nav",
  "wts-trace",
  "wts-world",
+]
+
+[[package]]
+name = "wts-ui"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "egui 0.38.0",
+ "winit",
+ "wts-input",
+ "wts-render",
+ "wts-trace",
 ]
 
 [[package]]
