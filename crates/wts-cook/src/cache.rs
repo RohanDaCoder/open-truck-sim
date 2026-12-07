@@ -172,6 +172,9 @@ impl Cache {
             }
         }
         let mut model = Model::load(vfs, pmd)?;
+        if std::env::var("WTS_PROBE_CLUMPS").is_ok_and(|s| pmd.contains(&s)) {
+            crate::billboard::describe(pmd, &model);
+        }
         crate::billboard::expand_model(&mut model);
         let inputs: Vec<MeshInput<'_>> = model
             .pieces
