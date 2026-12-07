@@ -763,6 +763,86 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
             }
         }
+        "crossings" => {
+            // Prefabs whose descriptor carries a crossing signal (or a rail curve) near a spot: where the gates and the rails are.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("crossings X Z R")?;
+            let [x, z, r] = v[..] else { bail!("crossings X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let mut n = 0;
+            for item in &loaded.items {
+                let ItemData::Prefab(p) = &item.data else { continue };
+                let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else { continue };
+                let at = node_position(node);
+                if (at[0] - x).hypot(at[2] - z) > r {
+                    continue;
+                }
+                let token = p.head.model.to_string();
+                let Some(ppd) = defs.prefabs.get(&token).and_then(|u| u.get("prefab_desc")) else { continue };
+                let Ok(bytes) = vfs.read(ppd) else { continue };
+                let Ok(desc) = wts_formats::ppd::parse(&bytes) else { continue };
+                let extras = wts_formats::ppd::curve_extras(&bytes).unwrap_or_default();
+                let crossing = desc.semaphores.iter().any(|s| s.profile.contains("crossing")) || p.semaphore_profile.to_string().contains("crossing") || extras.iter().any(|e| e.traffic_rule.contains("rail"));
+                if !crossing {
+                    continue;
+                }
+                n += 1;
+                println!("prefab {:016x} {token} at {:.1},{:.1},{:.1} flags {:#x} own profile '{}' ppd {ppd}", item.header.uid, at[0], at[1], at[2], item.header.flags, p.semaphore_profile);
+                for s in &desc.semaphores {
+                    let prof = if p.semaphore_profile.to_string().is_empty() { s.profile.clone() } else { p.semaphore_profile.to_string() };
+                    let models: Vec<String> = defs.semaphore_profiles.get(&prof).map(|u| u.all("model").take(6).map(|m| m.to_string()).collect()).unwrap_or_default();
+                    println!("  signal id {} profile '{}' local {:?} -> model {:?} (profile '{prof}' first model lines {models:?})", s.id, s.profile, s.position, defs.semaphore_pmd(&prof, s.id, ""));
+                }
+                let mut rules: std::collections::BTreeMap<String, usize> = Default::default();
+                for e in &extras {
+                    *rules.entry(e.traffic_rule.clone()).or_default() += 1;
+                }
+                println!("  {} curves, rules {rules:?}, nodes {}", desc.curves.len(), desc.nodes.len());
+                if std::env::var_os("WTS_CROSS_DETAIL").is_some() {
+                    for (i, nd) in desc.nodes.iter().enumerate() {
+                        println!("   node {i} at {:?} dir {:?} in {:?} out {:?}", nd.position, nd.direction, nd.input_lanes, nd.output_lanes);
+                    }
+                    for (i, cv) in desc.curves.iter().enumerate() {
+                        let e = extras.get(i);
+                        println!("   curve {i} flags {:#x} {:?} -> {:?} len {:.1} next {:?} prev {:?} name '{}' sem {} rule '{}'", cv.flags, cv.start, cv.end, cv.length, cv.next, cv.previous, e.map_or("", |e| e.name.as_str()), e.map_or(-9, |e| e.semaphore_id), e.map_or("", |e| e.traffic_rule.as_str()));
+                    }
+                }
+            }
+            println!("{n} crossing prefabs");
+        }
+        "gate" => {
+            // A crossing gate model posed at frames of its clips: the box of each piece, to see which piece moves.
+            let vfs = Vfs::open(&c.game)?;
+            let pmd = args.first().context("gate MODEL.pmd CLIP.pma ...")?.trim_start_matches('/').to_string();
+            let rest = wts_formats::model::Model::load(&vfs, &pmd)?;
+            let boxes = |m: &wts_formats::model::Model| {
+                m.pieces.iter().map(|p| {
+                    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                    for q in &p.positions {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(q[k]);
+                            hi[k] = hi[k].max(q[k]);
+                        }
+                    }
+                    format!("[{:.2},{:.2},{:.2}..{:.2},{:.2},{:.2}]", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+                }).collect::<Vec<_>>().join(" ")
+            };
+            println!("bones {:?}", rest.bones.iter().map(|b| (b.name.clone(), b.parent)).collect::<Vec<_>>());
+            println!("rest      {}", boxes(&rest));
+            for clip_path in &args[1..] {
+                let clip = wts_formats::anim::Clip::load(&vfs, clip_path.trim_start_matches('/'))?;
+                println!("clip {clip_path}: {} frames, length {:.2} s, bones {:?}", clip.frames(), clip.length, clip.bones);
+                for f in [0, clip.frames() / 4, clip.frames() / 2, clip.frames() * 3 / 4, clip.frames() - 1] {
+                    let mut m = rest.clone();
+                    wts_cook::posed::pose(&mut m, &clip, f);
+                    println!("frame {f:3}  {}", boxes(&m));
+                }
+            }
+        }
         "rails" => {
             // Train lanes of the roads near a spot: type, length, first and last point.
             let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("rails X Z R")?;
