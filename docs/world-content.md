@@ -181,3 +181,28 @@ Streamed play with the store cooked: `A:/dev/wts-parity/worldcontent/preview/pla
 (`ots play --at -106059.7,68.2,-16139.2 --script`, PLAY PASS). Nine parked cars and a van stand in
 the stalls with wheels and paint. Wrong in that picture and not from this task: dark sky with a pale
 streak top left, dark trees.
+
+## Yard cars behind the fence (slice b32 to b43, traced 2026-12-07)
+
+- At `b40` stock shows seven cars in the Coastline Mining car park; we show one. The cars are `traffic.parked.car.common`
+  hookups on the locators of placed models (not `Hookup` items), so `place` gets `area = None`.
+- That unit's condition lines need `condition.zone.work & working.hours` (prob very high) or `zone.home`; with no
+  area only the last line holds (`not zone.home & not zone.work & not rest_area`, prob medium). At 13:00, 5 of 6 hooks
+  around (-98570, 9995) fail on the chance roll ("condition not met").
+- Not fixed: where stock gets the zone of a locator is unknown (not the item flags: bits 8-15 of a Model item hold its
+  colour variant, and the `Hookup` area bits `AREAS` are only read off `Hookup` items). Candidates: the prefab or
+  model item's own flags, or the city/zone polygons of the map. Next step: read the zone from items near
+  b40 that stock fills (car park `-98563,9997`) and compare their flags to an empty residential lot.
+- No moving mover (train) exists in the sectors around b40, so the "railcars" are the one maroon site building
+  (which we draw) and the cars above. No railcar item is missing there.
+- Checked 2026-12-07 for the dark train line behind the fence at `b36`, `b39`, `b40`: the sectors around it hold no
+  `Mover` with more than one node or a speed, no `AnimatedModel`, no `Walker`, and no hookup that names a train car
+  (the 99 `traffic.parked.trailer.custom` hooks allow only `truck context`, i.e. a semi trailer; the train cars are
+  `traffic_trailer` units in `def/vehicle/ai/train_cars*.sui`, reached only through `traffic_storage_train*.sii`). So the
+  map data places no railcar: stock draws them from its traffic spawner on the rail `Trajectory` items (38 near b37),
+  which is not world content. Needs the RE answer on how trains are spawned before anything can be built.
+- Implemented 2026-12-07 from the RE spec (`hookup-conditions.md`): a hookup's zone is the set of tags of the Traffic
+  Area items covering its position (node polygon, or `range` around the nodes) plus the `data_context` tags of each
+  area's rule (`def/data_context.sii`); `Hookup` item flag areas still add their tag. The roll stays a stable hash of the
+  hook position (stock's seed is untraced). At `b40` the car park now fills (6 cars and 4 light trucks in the lot; stock
+  shows 7 cars, different mix by chance). Not checked: residential streets (home zone lines) against stock.

@@ -621,6 +621,17 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
     mats.get(key).or(mats.first()).cloned()
 }
 
+/// A road template copy is laid on the template's nominal 15 m (z 0 to -15), not on the box of the
+/// parts shown: every stock template spans exactly that, only `us_2_freeway`'s optional parts stick
+/// out (to 15.27 m). Neighbouring copies then share end vertices, so a decal strip is drawn once at
+/// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
+pub(crate) const COPY_LENGTH: f32 = 15.0;
+
+/// Copies on a road piece of `length` metres: `round(length / 15)`, at least one.
+pub(crate) fn copy_count(length: f64) -> usize {
+    ((length / f64::from(COPY_LENGTH)).round() as usize).max(1)
+}
+
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, out: &mut Built) {
@@ -628,17 +639,10 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
     let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
-    // One copy is as long as the pieces shown (the model box can be longer).
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in shown.iter().flat_map(|p| &p.positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
-    }
-    if z_lo >= z_hi {
+    if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
-    let (z0, span) = (z_hi, (z_hi - z_lo).max(1.0));
-    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    let (z0, span, copies) = (0.0_f32, COPY_LENGTH, copy_count(length));
     for piece in shown {
         let Some(mat) = mats.get(piece.material) else { continue };
         let ground = stand_in.ground_for(mat);
@@ -677,16 +681,10 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
     let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in shown.iter().flat_map(|i| &template.pieces[*i].positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
-    }
-    if z_lo >= z_hi {
+    if shown.iter().all(|i| template.pieces[*i].positions.is_empty()) {
         return;
     }
-    let span = (z_hi - z_lo).max(1.0);
-    let copies = ((length / f64::from(span)).round() as usize).max(1);
+    let (z_hi, span, copies) = (0.0_f32, COPY_LENGTH, copy_count(length));
     let params = out.bent.add_params(BendParams {
         kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
         copies: copies as u32,
@@ -768,6 +766,42 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
     for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions) {
         lo = lo.min(p[0] + offset);
         hi = hi.max(p[0] + offset);
+    }
+    (hi, -lo)
+}
+
+/// Whether the material draws a decal layer (`decal` in its effect): a soft strip laid over the ground,
+/// which has no body of its own. Read once per material path and remembered for the run.
+pub(crate) fn is_decal(vfs: &Vfs, mat: &str) -> bool {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+        return *v;
+    }
+    let v = wts_formats::material::Material::load(vfs, mat.split('#').next().unwrap_or(mat)).is_ok_and(|m| m.effect.contains("decal"));
+    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    v
+}
+
+/// [`template_reach`] without the decal pieces: where the template's own surface ends. The ground of the
+/// road's side starts here and runs under the decal strips that hang past it (the edge layers
+/// `eut2.*.decal.over` reach 0.5 to 0.6 m past the lane surface; with the ground starting at their outer
+/// edge, the sky showed through them once they were blended). A template of decals only keeps its full reach.
+pub(crate) fn template_solid_reach(template: &Model, look: u64, variant: u64, offset: f32, is_decal: &dyn Fn(&str) -> bool) -> (f32, f32) {
+    let (look, variant_index) = (template.look_index(look), template.variant_index(variant));
+    let Some(mats) = template.desc.materials.get(look) else { return template_reach(template, variant, offset) };
+    let (mut lo, mut hi) = (0.0f32, 0.0f32);
+    for p in template.pieces.iter().filter(|p| template.shows(variant_index, p.part)) {
+        if mats.get(p.material).is_some_and(|m| is_decal(m)) {
+            continue;
+        }
+        for v in &p.positions {
+            lo = lo.min(v[0] + offset);
+            hi = hi.max(v[0] + offset);
+        }
+    }
+    if hi <= 0.0 && lo >= 0.0 {
+        return template_reach(template, variant, offset);
     }
     (hi, -lo)
 }
@@ -1306,6 +1340,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             // strips on roads that have none. Collision parts are never drawn.
             let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| v.iter().map(|t| t.0).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect()));
             let mut half = [0.0f32; 2];
+            // Where the templates' own surfaces end, decal strips left out: the ground starts there.
+            let mut solid = [0.0f32; 2];
             // Inner edges of the two carriageways, for the ground between them (standin.rs).
             let mut inner = [f32::MAX; 2];
             // Ground stand-in pieces take the ground of their side (the other side's when theirs has none).
@@ -1318,6 +1354,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
+                let (own, across) = template_solid_reach(t, r.right_template_look.0, r.right_template_variant.0, offset, &|m| is_decal(vfs, m));
+                solid = [solid[0].max(own), solid[1].max(across)];
             }
             if let Some(t) = left {
                 bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), &mut side_terrain);
@@ -1326,6 +1364,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
+                let (own, across) = template_solid_reach(t, r.left_template_look.0, r.left_template_variant.0, offset, &|m| is_decal(vfs, m));
+                solid = [solid[0].max(across), solid[1].max(own)];
             }
             if let (Some(d), true) = (data.as_ref(), offset > 0.0 && inner.iter().all(|x| *x < f32::MAX)) {
                 let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
@@ -1338,6 +1378,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // It goes with the side terrain, whose mesh holds plain triangles (the road mesh holds bent pieces).
                 if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
                     half = crate::legacy_road::surface(a, b, length, look, mat, &mut side_terrain);
+                    solid = half;
                 }
             }
             if !skip_railings {
@@ -1356,7 +1397,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
             }
             if let Some(d) = data {
-                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, if solid[0] > 0.5 { solid[0] } else { half[0] }, r.right_profile, r.right_profile_coef), (Side::Left, &d.left, if solid[1] > 0.5 { solid[1] } else { half[1] }, r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));

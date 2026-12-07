@@ -435,6 +435,12 @@ vec3 env_vehicle(vec3 dir, bool soft) {
 // tone curve, from our behaviour spec of its day frame. It works on the luminance of the
 // exposed colour in log2 steps (toe, straight middle of slope 1.2376, shoulder reaching
 // white at 11.52) and scales the colour by the result, so hue is kept.
+// The ID view (`F.flags.y == 17`): the linear colour the sRGB target stores as exactly the bytes `b`.
+vec3 id_bytes(uvec3 b) {
+    vec3 s = vec3(b) / 255.0;
+    return mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
+}
+
 vec3 tonemap(vec3 c) {
     // The vehicle cube keeps scene-linear radiance, not clipped (specs: the cube is HDR float).
     if (HDR_OUT == 1u) return max(c, vec3(0.0));
