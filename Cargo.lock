@@ -3277,6 +3277,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-parity-score"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "wts-render"
 version = "0.0.1"
 dependencies = [
