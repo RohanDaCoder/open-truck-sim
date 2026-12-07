@@ -50,8 +50,9 @@ const MEDIUM: usize = 1;
 const BIG: usize = 2;
 const TEXT: [u8; 4] = [240, 242, 245, 255];
 const DIM: [u8; 4] = [176, 182, 192, 255];
-const PANEL: [u8; 4] = [8, 10, 14, 235];
-const ROW: [u8; 4] = [26, 29, 36, 235];
+/// Nearly solid: the overlay blends in linear light, where 235 still lets a bright ground show through.
+const PANEL: [u8; 4] = [8, 10, 14, 252];
+const ROW: [u8; 4] = [26, 29, 36, 255];
 /// The brand's amber (`docs/brand.md`).
 const AMBER: [u8; 4] = [255, 176, 0, 255];
 const DARK: [u8; 4] = [8, 10, 14, 255];
@@ -490,6 +491,7 @@ impl Menu {
                     let _ = write!(self.result[0], "{d:.1} {unit}");
                     let _ = self.result[1].write_str("$ ");
                     grouped(&mut self.result[1], pay);
+                    crate::hud::clear_notices(); // the panel says it: no "Parked: uncouple" left on screen
                     (self.phase, self.panel) = (Phase::Delivered, true);
                 }
             }
