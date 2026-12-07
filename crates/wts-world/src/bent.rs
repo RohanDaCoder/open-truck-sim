@@ -51,6 +51,12 @@ impl CurveRec {
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array() }
     }
 
+    /// The straight line from `p0` to `p1`.
+    pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
+        let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
+        CurveRec { p0, m0: m, p1, m1: m }
+    }
+
     /// Point and tangent at `t`.
     pub fn at(&self, t: f64) -> (DVec3, DVec3) {
         let (p0, m0, p1, m1) = (DVec3::from(self.p0), DVec3::from(self.m0), DVec3::from(self.p1), DVec3::from(self.m1));
@@ -548,6 +554,15 @@ fn close(out: &mut CookedMesh, vertex_base: usize, o: &Open) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_runs_straight_between_its_ends() {
+        let c = super::CurveRec::line([0.0, 1.0, 0.0], [10.0, 1.0, 20.0]);
+        let (mid, dir) = c.at(0.5);
+        assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
+        assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
+        assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
+    }
+
     use super::*;
 
     /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.
