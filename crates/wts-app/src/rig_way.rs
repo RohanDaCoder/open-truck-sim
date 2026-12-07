@@ -117,10 +117,19 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
         let k = (((s[0] - q0[0]) * sx + (s[1] - q0[1]) * sz) / (len * len)).clamp(0.0, 1.0);
         (s[0] - q0[0] - sx * k).hypot(s[1] - q0[1] - sz * k) < 1.5
     };
+    // Nor does ground within 1 m of where the truck stands: a rig the yard driver left against a post moves off it.
+    let nose0 = [q0[0] + f[0] * (rig.rear + rig.front), q0[1] + f[1] * (rig.rear + rig.front)];
+    let truck_start = |s: [f64; 2]| {
+        let (sx, sz) = (nose0[0] - q0[0], nose0[1] - q0[1]);
+        let l2 = (sx * sx + sz * sz).max(1e-6);
+        let k = (((s[0] - q0[0]) * sx + (s[1] - q0[1]) * sz) / l2).clamp(-0.2, 1.0);
+        (s[0] - q0[0] - sx * k).hypot(s[1] - q0[1] - sz * k) < 1.0
+    };
     let fits = |q: [f64; 2], h: [f64; 2], t: [f64; 2]| {
         let mut m = -1.0;
         while m <= rig.rear + rig.front {
-            if room.at([q[0] + h[0] * m, q[1] + h[1] * m]) < rig.truck_clear {
+            let s = [q[0] + h[0] * m, q[1] + h[1] * m];
+            if room.at(s) < rig.truck_clear && !truck_start(s) {
                 return false;
             }
             m += 0.75;
@@ -180,6 +189,8 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
             let (sin, cos) = (SUB * angle.tan() / rig.wb).sin_cos();
             let (mut q, mut h, mut t) = (q, h, t);
             for _ in 0..SUBS {
+                // Past the largest hitch angle only while it opens out (a rig the yard driver left folded).
+                let was = h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]);
                 // As `pursuit_path`: the truck turns about its rear axles, the trailer about its tandem.
                 h = [h[0] * cos - h[1] * sin, h[1] * cos + h[0] * sin];
                 let b = [q[0] + (t[0] - q[0]) / len * pivot, q[1] + (t[1] - q[1]) / len * pivot];
@@ -187,7 +198,8 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
                 let (bx, bz) = (b[0] - q[0], b[1] - q[1]);
                 let bl = bx.hypot(bz).max(1e-6);
                 t = [q[0] + bx / bl * len, q[1] + bz / bl * len];
-                if h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]) < rig.hitch_cos * len || !fits(q, h, t) {
+                let now = h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]);
+                if (now < rig.hitch_cos * len && now <= was) || !fits(q, h, t) {
                     continue 'turn;
                 }
             }
