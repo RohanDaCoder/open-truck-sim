@@ -1306,6 +1306,59 @@ truck's kerb mass (no fuel) without one. W900 without a trailer: 5th (stock 5>9)
 2.08 s as before. The job `27:2` (`OTS_SIM_JOBS=27:2`, 1500 simulated seconds) delivers again. The spec's
 "rpm-match" gear, the other half of the max, is not implemented: from rest it is gear 1 in every case here.
 
+### 2026-12-07, brake fade, trailer brakes and the loaded Volvo at 16,100 kg (branch `claude/ots-brakefade`)
+
+Specs: wts-re `brake-torque.md` 2 and 3, `brakes-shifts-coupling.md` follow-ups 1 and 2, `runtime-measured.md` 9.
+Cargo is now 16,100 kg (the live capture's), not 25,172 or 16,721. All runs cold (brakes at the 31.5 C ambient),
+`drive_scripts --scripts brake_20,brake_full`; Volvo with `--cargo-kg 16100` and the bottom-dump trailer. Stock
+columns are read from the per-step CSVs of `runtime-measured.md` 9 (`bp2-brake.csv`, `bc1-brake.csv`) on the same two
+clocks as ours (hookmatch needs a hookmatch CSV, which `drive_scripts` does not write).
+
+What brake-torque.md 2 and 3 need, against our code (nothing was missing, so no behavior change landed):
+- Wheel-speed factor `C(w) = 1 + (peak - 1) / (1 + n / rpm)` with the wheel's own speed: in `wheels::tires`, on truck and trailer wheels alike.
+- Fade `P`, one brake temperature per truck, advanced once per tick from chassis speed times the pedal (4 degrees a metre),
+  cooling 0.01/s toward the ambient value, clamped at 200; starts at ambient at spawn; carried through a stop, and between
+  scripts with `--carry-heat`. Ambient is 31.5 C (measured in pass 7), less 6 C per 1000 m above 250 m.
+- Fitted, not spec: `brake_fade_power` 0.85 (spec is linear, power 1). With power 1 the W900 60 to 0 is 104.7 ft (stock 107.9,
+  power 0.85 gives 106.2) and 20 mph 13.5 ft, so the fit stays (pass 7); it should be dropped once the real ambient is known.
+- Trailer wheels: same A (21,000 N m a wheel), same `C(w)`, same pedal in the same step, same ABS gate, balance 1.
+  The only difference from the truck is fade: the spec (`brakes-shifts-coupling` 1.3) gives the trailer `P = 1`.
+  New `Tuning::trailer_brake_fade` (default off, `--tune trailer_brake_fade=1`) puts the truck's `P` on the trailer too.
+  Measured on, the loaded build-up gets slower (1.0 3.2 5.0 6.6 against 1.1 3.4 5.4 7.0 m/s2 per 50 ms) and the 60 mph stop longer
+  (124.2 ft against 118.7), away from stock, so it stays off.
+
+Stops, cold (stock from the per-step CSVs; ours reached from 8.91 / 8.88 m/s, stock from 9.07 / 8.93, so ours is 1.7 % and 0.6 %
+slower at the pedal and distances scaled by v squared are +3.5 % and +1.2 %):
+
+| Stop | Stock, pedal clock | Ours, pedal clock | Stock, 1 m/s2 clock | Ours, 1 m/s2 clock |
+|---|---|---|---|---|
+| W900, no trailer, 20 mph | 4.37 m, 0.917 s | 4.20 m, 0.817 s | 4.22 m, 0.900 s | 4.05 m, 0.800 s |
+| Volvo + 16,100 kg, 20 mph, stop 1 | 4.92 m, 1.050 s | 4.57 m, 0.883 s | 4.78 m, 1.033 s | 4.42 m, 0.867 s |
+| Volvo, stop 2 (warm) | 5.16 m, 1.083 s | not run warm | 5.01 m, 1.067 s | |
+| W900, 60 mph | 107.9 ft, 2.43 s (hook run) | 106.2 ft, 2.34 s | 103.5 ft, 2.38 s | 104.7 ft, 2.32 s |
+| Volvo + 16,100 kg, 60 mph | no stock run | 118.7 ft, 2.58 s | | 117.2 ft, 2.57 s |
+
+(Stock's own distance by the CSV differs a little from the table in `runtime-measured.md` 9, 4.45 m and 5.00 m: that
+table integrates to the step the speed reads under 0.05, the CSV rows are summed here by the trapezoid rule.)
+W900 0 to 60: 21.81 s (stock 21.95), unchanged.
+
+Build-up from the speed column (deceleration per 50 ms from the pedal frame, m/s2, first six bins):
+
+| | Bin 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| W900 stock | 1.2 | 5.2 | 8.6 | 11.0 | 9.3 | 10.2 |
+| W900 ours | 1.1 | 4.7 | 7.8 | 10.3 | 10.0 | 8.8 |
+| Volvo stock, stop 1 | 1.2 | 3.8 | 5.9 | 7.7 | 9.3 | 10.6 |
+| Volvo ours | 1.1 | 3.4 | 5.4 | 7.0 | 8.5 | 9.7 |
+
+- Jerk (bins 2 to 3): W900 stock 68 m/s3, ours 62 (ratio 0.91); Volvo stock 42, ours 40 (0.95). Our simulated jerk already
+  matches the measurement; the spec's own estimate (94 and 63 m/s3, "ratio 0.7 to 0.8") is the number that is off, so the gap
+  is in the spec's hand estimate of R, not missing torque or an extra delay in ours.
+- Build-up is 8 to 10 % slower than stock on both trucks, then ours does not stop building: the loaded Volvo goes 11 to 14 m/s2
+  between 0.3 and 0.6 s while stock holds 10 to 11 and ends its stop at 7 to 8. That is why ours stops 7 % short in distance and
+  16 % short in time. The cause is the one the spec lists as unknown (the rolling wheel's 1.2 to 1.4 grip over the spring load,
+  `tire-slip.md` 7), and the rise of `C(w)` as the wheels slow. Nothing was fitted to close it.
+
 ## Run it again
 
 ```text
