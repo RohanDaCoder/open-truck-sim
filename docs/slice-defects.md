@@ -185,3 +185,9 @@ Sky, renderer trace 2026-12-06 (pictures `A:/dev/wts-parity/cabexp/sky0`, `sky5`
 - The Peterbilt 389 was stood at ten poses, not driven.
 - The stock chase picture of `b39` is a dimmed frame and its score is not read.
 - The route advisor (money and damage rows, rest indicator, tilted mini-map) has its own defect list by position: `docs/ui.md`, "Route advisor against stock, pass of 2026-12-06 (tilted map, money, damage, rest)".
+
+## Plants re-read at main with `e3fd371` (2026-12-07)
+
+Twenty poses redrawn (`a02`, `a04`, `a08`, `b06`, `b08`, `b10`, `b12`, `b20`, `b22`, `b24` to `b28`, `b32` to `b36`, `b38`), stock | before | after viewed for `b12`, `b20`, `b25`, `b27`, `b32`, `b34`, `b36`, `a04`, `b08`, `b10`.
+- Row 2 (small plants): **no visible change** at any of those poses. Stock still has dense dry shrubs where ours has bare sand or sparse tufts: left verge at `b25` and `b08`, left and right verge at `b12` and `b20`, the median at `b32`. The small shrub models from `e3fd371` do not show at these positions. Open.
+- Row 6 (black blobs on the horizon): **fixed at `b25` and `b27`**; the dark treeline is now green bushes. Black rectangles still sit on the horizon at `b08` (upper right) and `b10` (upper left). Open for those two.
