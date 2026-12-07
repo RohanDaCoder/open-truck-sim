@@ -157,9 +157,10 @@ impl Cache {
     fn model_uncached(&self, vfs: &Vfs, pmd: &str) -> Result<CookedModel> {
         let pmg = format!("{}.pmg", pmd.trim_end_matches(".pmd"));
         let stamp_text = format!(
-            "{:?}|{:?}",
+            "{:?}|{:?}|leaf clumps {}",
             vfs.stamp(pmd).ok_or_else(|| anyhow!("{pmd}: not found"))?,
-            vfs.stamp(&pmg).ok_or_else(|| anyhow!("{pmg}: not found"))?
+            vfs.stamp(&pmg).ok_or_else(|| anyhow!("{pmg}: not found"))?,
+            crate::billboard::REV
         );
         let stamp = xxh3_64(stamp_text.as_bytes());
         let file = self.file("models", pmd, "wtsm");
@@ -170,7 +171,8 @@ impl Cache {
                 return Ok(parse_meta(&meta, mesh));
             }
         }
-        let model = Model::load(vfs, pmd)?;
+        let mut model = Model::load(vfs, pmd)?;
+        crate::billboard::expand_model(&mut model);
         let inputs: Vec<MeshInput<'_>> = model
             .pieces
             .iter()

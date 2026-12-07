@@ -701,7 +701,7 @@ Both starts climb 11 % (ground scan at 6276, 49429: 8.61 m to 7.27 m over 12 m).
 
 The truck stood at 9649.2, 44.0, -9136.1, the mouth of curve item `hw2_round_oneway_tunnel_it_blkw` (from 9645.4, -9130.4 to 9689.9, -9101.2). The map scales this two-lane tube by 1.28 and lays it over four 4.5 m lanes: the tube is 18.8 m wide outside, and its legs stand about 0.9 m inside the outer lanes. The route's lane centre is 6.85 m from the axis; the leg's inner face is at about 8.1 m. The model ships no `.pmc`, so the game has no shape to stop a truck with there; our obstacle build makes walls from the visible mesh of every bent model. With the model left out (`WTS_ITEMS_SKIP`) the drive passes, 2,017 m.
 
-Rule now (`wts-world/src/items.rs`): a curve model under `/tunnel/` with no `.pmc` is class `Decor`, no obstacle. Of the 85 models in ETS2's `/model2/tunnel`, three ship a `.pmc` (`tunnel_hw3_ger`, `ibe_tunnel_signs`, `ibe_tunnel_lights_madrid`) and keep their obstacle. `BUILDER_VERSION` is 19. Picture of the stall before the fix: `run/d5/dresden-stall.jpg`.
+Rule now (`wts-world/src/items.rs`): a curve model under `/tunnel/` with no `.pmc` is class `Decor`, no obstacle. Of the 85 models in ETS2's `/model2/tunnel`, three ship a `.pmc` (`tunnel_hw3_ger`, `ibe_tunnel_signs`, `ibe_tunnel_lights_madrid`) and keep their obstacle. `BUILDER_VERSION` was 19 on the branch and is 36 after merging main. Picture of the stall before the fix: `run/d5/dresden-stall.jpg`.
 
 ### Memory: what grows is the number of sectors held
 
