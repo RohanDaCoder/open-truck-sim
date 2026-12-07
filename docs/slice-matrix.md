@@ -92,6 +92,15 @@ to pass through buildings, walls and posts that now stand:
 | 10:2, 9:1 | -95871, 26.9, 13104 (Bitumen pick-up) | Leave | no turn round; the lane lies behind the buildings, through gaps of 3 to 4 m |
 | 3:4, 3:6 | -102026.5, 7.9, 17620 (`re_train`) | Back | `us_rail_bumper_end` and a cabin |
 
+The way out planned with the trailer (2026-12-07, `docs/jobs.md`): 16 of the 20 rows deliver. All Leave stalls
+are gone: 10:2, 34:1 and 34:3 deliver. Four rows stop in their Back leg:
+
+| Rows | Where it stops | What happens |
+|---|---|---|
+| 9:1 | American Lines, the trailer 1.9 m beside the place's axis, 54.6 m along it | the yard driver loops Reverse, Recover (blocked 48.8 m out), Align at the same spot |
+| 35:3 | Page & Price Paper, Oxnard, 35.9 m beside the axis | Back leg |
+| 3:4, 3:6 | -102026.5, 7.9, 17620 (`re_train`) | `us_rail_bumper_end` and a cabin, as before |
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
