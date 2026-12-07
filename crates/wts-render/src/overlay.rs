@@ -222,7 +222,8 @@ struct Face {
 }
 
 struct Atlas {
-    img: Img,
+    /// None for a view of an image another part owns (the mirror sheet).
+    img: Option<Img>,
     /// The view the shader samples (the font atlas has its own, with the swizzle).
     view: vk::ImageView,
     own_view: bool,
@@ -442,7 +443,7 @@ impl Overlay {
         }
         let img = Self::texture(r, rgba, width, height, vk::Format::R8G8B8A8_SRGB, "overlay atlas")?;
         let id = self.atlases.len();
-        self.atlases.push(Atlas { view: img.view, img, own_view: false, sdf: 0.0, size: [width, height] });
+        self.atlases.push(Atlas { view: img.view, img: Some(img), own_view: false, sdf: 0.0, size: [width, height] });
         self.bind(r, id);
         Ok(AtlasId(id as u8))
     }
@@ -477,8 +478,8 @@ impl Overlay {
         let img = Self::texture(r, top, t.width, t.height, format, "overlay texture")?;
         let id = self.atlases.len();
         let atlas = match kind {
-            TexKind::Color => Atlas { view: img.view, img, own_view: false, sdf: 0.0, size: [t.width, t.height] },
-            TexKind::Msdf => Atlas { view: img.view, img, own_view: false, sdf: 2.0, size: [t.width, t.height] },
+            TexKind::Color => Atlas { view: img.view, img: Some(img), own_view: false, sdf: 0.0, size: [t.width, t.height] },
+            TexKind::Msdf => Atlas { view: img.view, img: Some(img), own_view: false, sdf: 2.0, size: [t.width, t.height] },
             TexKind::Sdf(channel) => {
                 // The shader reads the field from alpha, whatever channel the file keeps it in.
                 let from = [vk::ComponentSwizzle::R, vk::ComponentSwizzle::G, vk::ComponentSwizzle::B, vk::ComponentSwizzle::A][usize::from(channel.min(3))];
@@ -493,10 +494,22 @@ impl Overlay {
                         None,
                     )?
                 };
-                Atlas { img, view, own_view: true, sdf: 1.0, size: [t.width, t.height] }
+                Atlas { img: Some(img), view, own_view: true, sdf: 1.0, size: [t.width, t.height] }
             }
         };
         self.atlases.push(atlas);
+        self.bind(r, id);
+        Ok(AtlasId(id as u8))
+    }
+
+    /// Adds a view of an image the renderer owns (sampled, read-only layout between frames), such as the
+    /// mirror sheet: the overlay draws it but never frees it. Add it again if the renderer remakes the image.
+    pub fn add_view(&mut self, r: &Renderer, view: vk::ImageView, size: [u32; 2]) -> Result<AtlasId> {
+        if self.atlases.len() == MAX_ATLASES {
+            bail!("the overlay holds {MAX_ATLASES} atlases");
+        }
+        let id = self.atlases.len();
+        self.atlases.push(Atlas { img: None, view, own_view: false, sdf: 0.0, size });
         self.bind(r, id);
         Ok(AtlasId(id as u8))
     }
@@ -536,7 +549,9 @@ impl Overlay {
         if a.own_view {
             unsafe { r.ctx.device.destroy_image_view(a.view, None) };
         }
-        r.ctx.free_image(a.img);
+        if let Some(img) = a.img {
+            r.ctx.free_image(img);
+        }
     }
 
     fn texture(r: &mut Renderer, pixels: &[u8], width: u32, height: u32, format: vk::Format, name: &str) -> Result<Img> {
@@ -646,7 +661,7 @@ impl Overlay {
         };
         self.faces = faces;
         self.white_uv = [WHITE as f32 * 0.5 / aw, WHITE as f32 * 0.5 / ah];
-        Ok(Atlas { img, view, own_view: true, sdf: 0.0, size: [width, rows] })
+        Ok(Atlas { img: Some(img), view, own_view: true, sdf: 0.0, size: [width, rows] })
     }
 
     fn pipeline(&mut self, d: &ash::Device, format: vk::Format) -> Result<vk::Pipeline> {

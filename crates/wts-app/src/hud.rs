@@ -181,6 +181,7 @@ pub fn key(code: KeyCode) {
         KeyCode::PageDown => ui(|i| i.wheel -= 1.0),
         KeyCode::F1 => drop(SHOW_HELP.fetch_xor(true, Ordering::Relaxed)),
         KeyCode::F3 => drop(SHOW_TIMES.fetch_xor(true, Ordering::Relaxed)),
+        KeyCode::F4 => crate::hud_mirror::cycle(),
         _ => {}
     }
 }
@@ -223,6 +224,8 @@ struct Inner {
     build_us: u64,
     gpu_ms_sum: f64,
     quads_max: u32,
+    /// The HUD mirror's picture (hud_mirror.rs).
+    mirror: crate::hud_mirror::Picture,
 }
 
 /// The dashboard. Without a font or with `OTS_HUD=0` it is there but draws nothing.
@@ -298,6 +301,7 @@ impl Hud {
                 build_us: 0,
                 gpu_ms_sum: 0.0,
                 quads_max: 0,
+                mirror: Default::default(),
             }),
         }
     }
@@ -318,6 +322,7 @@ impl Hud {
             h.overlay.set_text_sizes(r, &text_sizes(window.1))?;
             h.height = window.1;
         }
+        h.mirror.prepare(r, &mut h.overlay);
         wts_trace::span!("hud build");
         let started = Instant::now();
         h.build(window, s, graph, dt, gpu_ms);
@@ -374,6 +379,7 @@ impl Inner {
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
+        self.mirror.draw(o, (w, h));
 
         // ---- the plain dashboard, bottom right, when the game's own did not load
         let x0 = w - pad - px(380.0);
