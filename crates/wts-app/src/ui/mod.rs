@@ -21,6 +21,11 @@ pub mod adviser_parity;
 pub mod driven;
 pub mod map;
 pub mod route;
+pub mod screen;
+pub mod menu_main;
+pub mod front_end;
+pub mod menu_pause;
+pub mod menu_profile;
 pub mod status;
 
 use std::collections::HashMap;

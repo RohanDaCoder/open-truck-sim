@@ -625,7 +625,10 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            e => crate::hud::window_event(&e), // HUD hook (hud.rs): the mouse on the world map
+            e => {
+                crate::controls::pointer_event(&e); // controls hook: the mouse on the pause menu
+                crate::hud::window_event(&e) // HUD hook (hud.rs): the mouse on the world map
+            }
         }
     }
 
@@ -1181,6 +1184,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (lane, heading) = j.start;
         }
     }
+    let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
     let mut menu = job_menu::Menu::new(menu_args, job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none(), script, &c.map); // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
@@ -1916,7 +1920,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if let Some(o) = hud.overlay() {
-            crate::controls::draw(o, presenter.extent()); // controls hook: the pause menu
+            if crate::controls::paused() && pause_menu.is_none() {
+                pause_menu = crate::ui::menu_pause::Pause::new(&vfs, o, &mut f.renderer).ok(); // stock pause menu hook (ui/menu_pause.rs)
+                crate::controls::stock_pause(pause_menu.is_some());
+            }
+            crate::controls::draw(o, presenter.extent()); // controls hook: the cruise text; the old pause list unless the stock one is up
+            if let (true, Some(p)) = (crate::controls::paused(), pause_menu.as_ref()) {
+                let window = presenter.extent();
+                crate::controls::pause_mouse(|pt| p.row_at(window, pt)).into_iter().for_each(|a| app.act(a));
+                p.draw(o, window, crate::controls::pause_row());
+            }
         }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
