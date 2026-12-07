@@ -105,6 +105,23 @@ Fixed since the first read:
   seven poses show them.
 - The "STOP" letters at `a13` were never a defect: stock paints them, the truck hides them.
 
+## Re-read at `1d448df` (2026-12-06, all 54 poses redrawn, ours halves viewed at 640 px)
+
+Row numbers are those of the ranked list above. Status here wins over the Status column there.
+
+| Row | Now | Poses where it shows | Owner |
+|---|---|---|---|
+| 3 lane bands | Centre-line hashes at `b32`, `b40` and the shoulder band at `b40` are gone. Still there: curved dark skid bands across the lane at `b35` to `b38` (stock lane is plain), dark vertical streaks at `b42`, a dark diagonal mark at `b04` | `b35` to `b38`, `b42`, `b04` | rumble/road worker (`build.rs`, road decals) |
+| 5 blue panels | Unchanged: lawn at `a01`, road patches at `b04`, `b05`, `b11`, thin blue curb outlines at `a11`, `a12` | `a01`, `a11`, `a12`, `b04`, `b05`, `b11` | ground subagent (`terrain.rs`) |
+| 6 black shapes | Unchanged: black blobs along the horizon at `b25`, `b27` (far bushes, row 6 trace) | `b25`, `b27` | plants subagent |
+| 7 company sign | **Fixed at `b36`, `b37`**: the sign face now shows COASTLINE MINING. `b35`, `b38` show it small; the plain gray board beside it at `b38` was not compared with stock | `b38` (board) | none open for the sign face |
+| 8 dark pit | Unchanged: dark ditch interior at `b33`, `b34` | `b33`, `b34`, `b36` to `b38` | ground subagent |
+| 9 green polygons | Unchanged: green patch on the yard ground at `b43` | `b43` | ground subagent |
+| 11 orange netting | Unchanged at `a13` | `a13` | renderer subagent |
+| 12 seam | **Still there, faint** at `b23`, `b24`, `b27`, `b28` (thin darker line across lane and shoulder; stock has none). Cause test at `b24` (660, 612 px): the ray crosses generated mesh 716 submesh 2 (`eut2.dif.spec.decal.over.rfx`) twice at the seam, so the decal is drawn twice where two template copies meet | `b23` to `b28` | `build.rs` (`bend_template`), the decal strip overlaps at the join; not fixed, test is the pick only |
+
+Rows 1, 2, 4, 10 and the cab rows were not re-read in this pass.
+
 ## Brightness
 
 All pictures are at 1:00 pm, so nothing here says whether it changes with the hour.
@@ -146,6 +163,7 @@ Sky, renderer trace 2026-12-06 (pictures `A:/dev/wts-parity/cabexp/sky0`, `sky5`
 - Entry 5 (`s_nice05_10_80_g.tobj`) is a blue sky with thin cirrus streaks and small cumulus near the horizon; entries 6 to 12 carry large cumulus, 3 and 4 are overcast.
 - The stock pictures do not share one weather. `a07` (and the `a` series) shows a clear gradient sky, which entry 0 matches. The `b` series shows pale sky with thin white streaks and, in its mirror, cumulus: entry 5 matches that look (`b12`, `b27`, `b35`). With entry 5 those three score worse (b27 11.6 -> 13.9) because the streaks fall in other places than stock's and the brighter sky lowers our exposure, but they read as the same kind of sky; entry 0 is the flat saturated blue of this row.
 - So this row is a capture fault more than a renderer fault: the stock `b` pictures ran a cloudy entry while ours run a clear one. Fix: recapture the `b` series with a pinned clear weather, or give each spot the sky entry of its capture. The public SCS Blender Tools sky graph (`eut2/sky/__init__.py`) mixes the base and over textures only and does not use the masks, so how the game applies `skycloud_mask_texture` stays unknown; nothing was built for it.
+- Brightness follows the same split (`stops` and `dL` from the scores): entry 0 gives `a07` +0.06 stops and the `b` poses -0.10 to -0.25 (b12 -0.25, b27 -0.10, b35 -0.15); entry 5 brings the `b` poses to -0.16, +0.02, -0.08 and pushes the clear `a07` to +0.26. The open-road gap the census measured is mostly the weather entry of the capture (its own light colours and sky), not our exposure or ambient. Do not refit exposure until each spot is compared under the stock capture's entry.
 3. Row 2: plants, one file family.
 4. Row 4: railcars and yard vehicles along the last 1.6 km of job 11.
 
