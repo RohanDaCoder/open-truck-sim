@@ -521,3 +521,22 @@ Curve plants per spec section 9 (BUILDER_VERSION 66): sequence, mid-slot positio
 
 ### Canal water width (2026-12-07, main `69cb16c`)
 Checked against the spec's 28 to 55 m: at z 17300 the canal floor and water run from about x -102600 to -102555 (floor meshes at -0.08 to -0.12 m, water `water_calm` at -0.03 m, banks rising east of -102555 and west of -102600), so the channel is about 45 m wide and the banks stand outside it, as reading B says. The water looks 13 m wide from above because the mud decals (`wa_mud_decal`, curve `35`, Blend material, scale 0.65, 10 to 14 m wide, flags 0 and 1, lying 0.1 m over the water from the channel edges inward) cover the rest. Whether stock draws those decals over the water is not known (no stock still within 6 km: `b19` at -97870, 12670).
+
+## Starter job walk-through (2026-12-07, main `2a311a9`; stages 1 to 4 of 7)
+
+Run: `ots play --spot barstow --menu-script 9 --seed 1 --hidden --mute` (job 9, Backhoe Loader JCB 4CX, Bitumen to American Lines, 29.6 mi), the scripted drive standing in for hands. Pictures (1280 px previews) in `A:/dev/world-truck-sim/run/starter-walk/`. Stages 5 to 7 (drive the route, park, deliver) wait for the yards worker's Leave-leg fix: on this build the truck leaves the pick-up yard straight at the edge and tips (up.y 0.09, `no clear turn round found`). Sound was not checked (muted run). Nothing was compared against a stock picture at the same spot; "unlike stock" entries are marked unverified.
+
+Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to the trailer (no placement), 4 back under it and couple by key T (fifth wheel 0.14 m from the kingpin).
+
+| # | Stage and picture | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 1 | Stage 3, `menu-drive.jpg` (and every seat picture) | x 0-110, y 460-590 | Black round disc beside the left mirror; the rectangular mirror above it (x 0-95, y 205-470) works | renderer (mirrors, round glass face) |
+| 2 | Stage 3, `menu-drive.jpg` | x 610-670, y 505-535 | Dash clock reads 1:00 in every picture while the HUD clock says 1:55 pm (1:46 pm, 2:38 pm in other pictures): the dash clock does not follow the game clock | HUD / dash |
+| 3 | Stage 2 and 4 chase pictures | x 485-795, y 130-500 | Cab back panel is near-black with swirled reflections; no paint or panel detail. Unlike stock: unverified | renderer (truck paint / reflection) |
+| 4 | Stage 4, `menu-back-under.jpg` | x 0-100, y 320-410 | Dark wedge with a white mark at its left edge on the yard asphalt, sharp-edged | ground (yard decal or terrain paint) |
+| 5 | Stage 4, `menu-back-under.jpg` | whole frame | While backing under the trailer the chase camera looks away from it (the truck faces away) and the mirror that would show it is the broken one (defect 1): a player cannot see the trailer. Unlike stock: unverified | renderer (mirrors); camera if stock turns the view |
+| 6 | Stage 2, `menu-to-trailer.jpg` | x 1045-1270, y 465-495 | Money and fatigue bars sit directly on the map; the bar fills show 0% and `$0` as expected, no defect except that they overlap the speed-limit sign column. Unverified against stock | HUD |
+| 7 | Stage 3, `menu-drive.jpg` | x 520-760, y 630-660 | Prompt band "Drive to American Lines" sits over the steering wheel hub and gauges' lower edge; it hides the bottom of the dash buttons. Unverified | HUD |
+
+Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
+Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
