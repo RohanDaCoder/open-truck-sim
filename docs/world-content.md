@@ -30,9 +30,9 @@ Counts for one sector come from `WTS_CONTENT_DEBUG=1`; `WTS_CONTENT_LOCS=<text>`
 hookup; `WTS_NO_CONTENT=1` turns the whole pass off.
 
 ## Guesses in the code (unconfirmed)
-
-- Area bits of a `Hookup` item's flags (0x100 residential, 0x200 commercial, 0x1000 industrial,
-  0x2000 company) were inferred from which units sit where. A wrong bit shows as cars missing or
+- The `Hookup` item flags are not read for the zone (the old area-bit guess turned stock's 50% neutral
+  chance into 10% home and was dropped, `world-content-2.md` 1.3): the zone is the Traffic Areas covering the
+  slot, nothing else.
   extra in one kind of area.
 - The static world is dressed for 1 pm (`DRESS_MINUTE`), the hour of the census pictures. Night
   parking (the `sleep` condition) needs the hour passed in.
