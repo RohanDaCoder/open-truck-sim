@@ -184,6 +184,10 @@ struct Band<'a> {
     /// edge of each of its columns (empty: equal columns).
     quads: &'a QuadInfo,
     cols: &'a [f32],
+    /// The item's end nodes and the side's cross-section: grid vertices take the ground mesh's heights and moved
+    /// vertices (spec yard-rows-14-17 7.1: plant height is the surface of the terrain grid's own vertices).
+    nodes: (&'a Node, &'a Node),
+    section: crate::build::Section<'a>,
 }
 
 /// The nine (min, max) scale pairs, indexed by `scale_type`.
@@ -275,14 +279,33 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
             far * c as f64 / qx as f64
         }
     };
-    // Row anchors: the curve point and the unit vector pointing outward at each row line.
-    let rows: Vec<(DVec3, DVec3)> = (0..=qy)
-        .map(|r| {
-            let (p, t) = curve.at(length * r as f64 / qy as f64);
-            (p, DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X) * band.side)
-        })
-        .collect();
-    let vertex = |r: usize, c: usize| rows[r].0 + rows[r].1 * (band.base + dist(c));
+    // The grid vertices, placed as `build::terrain_strip` places the ground's: row frames of the item curve, the
+    // profile height across, then the stored moved vertices.
+    let (a, b) = band.nodes;
+    let origin = DVec3::from(node_position(a));
+    let size = band.width as f32;
+    let sec = &band.section;
+    let mut grid = Vec::with_capacity((qy + 1) * (qx + 1));
+    for r in 0..=qy {
+        let t = r as f64 / qy as f64;
+        let (p, right, up, _) = crate::build::frame(a, b, t);
+        for c in 0..=qx {
+            let d = dist(c);
+            let mut h = crate::terrain::height(sec.profile, sec.coef, d as f32, size);
+            if let Some((p0, c0)) = sec.from {
+                h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+            }
+            let mut w = p + right * (band.side * (band.base + d)) + up * f64::from(h);
+            if let Some(o) = crate::terrain::quad_offset(band.quads, r as u16, c as u16) {
+                let moved_to = origin + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
+                    w = moved_to;
+                }
+            }
+            grid.push(w);
+        }
+    }
+    let vertex = |r: usize, c: usize| grid[r * (qx + 1) + c];
     let mut mt = Mt19937::new(band.seed);
     let (lo, hi) = SCALES[usize::from(band.veg.scale_type).min(8)];
     let mut made = 0usize;
@@ -700,9 +723,20 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
             let is_road = matches!(item.data, ItemData::Road(_));
             let base = base[si];
-            let cols: Vec<f32> = match crate::build::terrain_profile(defs, profile) {
+            let ground = crate::build::terrain_profile(defs, profile);
+            let cols: Vec<f32> = match &ground {
                 Some(p) => p.vertices(*width as f32).into_iter().skip(1).map(|(d, _)| d).collect(),
                 None => vec![*width as f32],
+            };
+            // The item's profile coefficient, and for a terrain item the cross-section it starts from.
+            let (coef, previous) = match &item.data {
+                ItemData::Road(r) => (if si == 0 { r.right_profile_coef } else { r.left_profile_coef }, None),
+                ItemData::Terrain(t) => {
+                    let ts = if si == 0 { &t.right } else { &t.left };
+                    let differs = ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef);
+                    (ts.profile_coef, differs.then(|| (crate::build::terrain_profile(defs, &ts.previous_profile.to_string()), ts.previous_profile_coef)))
+                }
+                _ => (0.0, None),
             };
             for (bi, veg) in bands.iter().enumerate() {
                 if veg.name.0 == 0 {
@@ -713,15 +747,16 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
                         let name = p.model_pmd.rsplit('/').next().unwrap_or("");
                         eprintln!(
-                            "veg probe: {name} at {:.1} {:.1} scale {:.2} | set {} density {} from {} to {} side {side} width {width} | item {:x} {} flags {:x}",
+                            "veg probe: {name} at {:.1} {:.1} height {:.1} scale {:.2} | set {} density {} from {} to {} side {side} width {width} | item {:x} {} flags {:x}",
                             p.position[0],
                             p.position[2],
+                            p.position[1],
                             p.scale,
                             veg.name,
                             veg.density.to_f64(),
@@ -778,7 +813,8 @@ mod tests {
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols }, spheres, &big(), &mut out, 100_000);
+        let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
+        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
