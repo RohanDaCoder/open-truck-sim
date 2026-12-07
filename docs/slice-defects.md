@@ -599,6 +599,9 @@ RE questions from this survey:
 5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
 6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?
 
+## a02 and a03 rise (7.1 / 7.0 to 8.9 / 9.9), bisected 2026-12-07
+
+Same spots, ours-only, throwaway worktree, stock pictures from hmq. dbe6ea6: a02 7.1, a03 7.0. 90572c2 ("terrain grid of a road side starts after the road edge width", spec terrain-edges 1): a02 8.9, a03 9.9. 71fb307 (before a018234): 8.9 / 9.7. So the leaf dither and billboard cutout (a018234) did not do it, nor the curve plants. In the picture at a03 a flat sky-blue ground hole opens beside the road on the left (about x 0.54 to 0.63, y 0.53 to 0.63 of the frame, the shoulder below the sign post) that dbe6ea6 does not have; the same ground change also shifts the slope edge above it. Owner: the ground worker (`build.rs`, 90572c2). f42b87f (physics) lies between dbe6ea6 and 90572c2 and was not tested alone.
 ### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
 
 Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
@@ -625,3 +628,16 @@ So the picture in the stock interior picture is not a profile option: a fresh pr
 | 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
 
 When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
+
+## Census rerun with the fresh sky-pinned stills (2026-12-07, main `11bf4cc` plus later merges)
+
+Stills replaced by the coordinator: b12, b12 cab, b05, b20 cab, b43 cab (`.old` copies kept). Run dirs `hmt` (54 chase) and `cabt` (10 cab; ours cab pictures are the earlier `cab3s`, not re-rendered).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207s, old five stills (before curve plants) | 9.6 | 3 | 5 | +2.7 |
+| hm-1207s, old five stills, curve plants and detail bit 28 | 9.2 | 3 | 5 | +2.6 |
+| **hm-1207s, fresh five stills, current main** | **8.5** | 3 | 5 | +1.6 |
+| cab pairs, 10 poses, fresh b12, b20, b43 (was 12.3) | 10.9 | 7 | 7 | |
+
+Poses that moved most: b05 14.9 to 7.3 and b12 21.0 to 9.3 (the old stills were the dark outliers; b05 dL +12.4 to +1.4, b12 dL +18.4 to +4.1). The 54-pose mean drop of 0.7 is nearly all those two. Cab: b12 15.3 and b27 12.3 are the worst; a00 11.4. Row 12 worst-case list should now be read from `hmt.log`.
