@@ -42,7 +42,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
 
 /// A visible triangle is a wall when its normal is further than this from
@@ -620,7 +620,16 @@ enum Step {
 
 /// What one mesh of the package adds: its shapes and where they stand. Reads
 /// and decodes, touches no shared state, so meshes can be done side by side.
-fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32, u32)], decoder: &mut Option<Decoder>, scratch: &mut CookedMesh) -> Vec<Step> {
+/// A material that draws plants (the `grass`, `leaves` and `billboard` effects, or a texture under a
+/// `vegetation` folder, as `wts-render`'s `is_vegetation` reads them): a generated mesh made only of
+/// it has no obstacle.
+fn is_plant(vfs: &Vfs, mat: &str) -> bool {
+    let path = crate::terrain::split_tint(mat).0;
+    let Ok(m) = wts_formats::material::Material::load(vfs, path) else { return false };
+    m.effect.contains("grass") || m.effect.contains(".leaves") || m.effect.contains(".billboard") || m.base_texture().is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
+}
+
+fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32, u32, u32)], decoder: &mut Option<Decoder>, scratch: &mut CookedMesh) -> Vec<Step> {
     let mesh = group[0].0;
     let mut steps = Vec::new();
     let mut shapes = 0u32;
@@ -679,9 +688,21 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
         if !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
             return steps;
         }
+        // Tree walls, hedges and grass strips are pictures of plants: nothing to run into.
+        let mut soft: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut passable: Vec<u32> = Vec::new();
+        if matches!(pkg.mesh_classes.get(i), Some(MeshClass::Item)) {
+            for d in group {
+                let plant = *soft.entry(d.3).or_insert_with(|| pkg.materials.get(d.3 as usize).is_some_and(|m| is_plant(vfs, m)));
+                if plant {
+                    passable.push(d.2);
+                }
+            }
+        }
         pkg.decode_mesh(i, scratch);
         let mut seen: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
         instances(&mut |inst, subs| {
+            let subs: Vec<u32> = subs.into_iter().filter(|s| !passable.contains(s)).collect();
             let shape = *seen.entry(subs).or_insert_with_key(|k| {
                 let (points, tris) = walls(&scratch.vertices, &scratch.indices, &scratch.submeshes, k, BENT_MIN_HEIGHT);
                 steps.push(Step::Shape(Made::of(points, tris)));
@@ -713,7 +734,7 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
     let started = Instant::now();
     let mut b = Builder::default();
     // What is drawn where: (mesh, instance) with its submeshes.
-    let mut draws: Vec<(u32, u32, u32)> = pkg.draws.iter().map(|d| (d.mesh, d.instance, d.submesh)).collect();
+    let mut draws: Vec<(u32, u32, u32, u32)> = pkg.draws.iter().map(|d| (d.mesh, d.instance, d.submesh, d.material)).collect();
     draws.sort_unstable();
     draws.dedup();
     // One group per mesh.
