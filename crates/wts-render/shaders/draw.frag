@@ -259,8 +259,8 @@ void main() {
     }
     // 16 = environment reflection terms: red the Fresnel factor, green the mirrored ray height, blue n.v.
     if (F.flags.y == 16u) col = dbg_env;
-    // What the reflection looks up (clipped as used), purple where the live cube is not read.
-    if (F.flags.y == 17u) col = dbg_look;
+    // 20 = what the reflection looks up, purple where the live cube is not read.
+    if (F.flags.y == 20u) col = dbg_look;
     // 18 = base alpha; 19 = the live vehicle cube along the view ray (as a sky box: checks its faces).
     if (F.flags.y == 18u) col = vec3(base_a);
     if (F.flags.y == 19u && F.cube_info.z != 0u && !is_cube_view()) col = tonemap(texture(samplerCube(env_cube, samp), normalize(i_rel)).rgb);
