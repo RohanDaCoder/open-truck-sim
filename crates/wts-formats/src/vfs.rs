@@ -1,6 +1,8 @@
 //! The game's files as one read-only tree over memory-mapped archives: the
-//! game's HashFS v2 plus mod archives mounted in front of them — HashFS v1
-//! or v2, or ZIP, the formats ETS2/ATS mods ship in — and loose folders.
+//! game's own HashFS v1 or v2 archives — v1 is the stock format before game
+//! 1.50, which the Bus Sim Network base game ships — plus mod archives
+//! mounted in front of them (HashFS v1 or v2, or ZIP, the formats ETS2/ATS
+//! mods ship in) and loose folders.
 //!
 //! Format sources (public):
 //! - HashFS v2 layout: the doc comment of `rw-hashfs` (Roadwright), which
@@ -228,9 +230,10 @@ fn priority(name: &str) -> i32 {
     }
 }
 
-/// One mounted archive: the game's own HashFS v2, a v1 mod pack or a
-/// ZIP-packed mod. All three answer the same path queries; v1 and ZIP mods
-/// store textures as plain `.tobj` + `.dds` files instead of packed chunks.
+/// One mounted archive: the game's own HashFS v1 or v2 archive, a v1/v2 mod
+/// pack or a ZIP-packed mod. All answer the same path queries; v1 and ZIP
+/// archives store textures as plain `.tobj` + `.dds` files instead of packed
+/// chunks.
 enum AnyArchive {
     V2(Archive),
     V1(HashFs1),
@@ -351,7 +354,8 @@ pub struct Vfs {
 pub struct Stamp(pub String);
 
 impl Vfs {
-    /// Opens every `.scs` archive in the game folder, then mounts mod
+    /// Opens every `.scs` archive in the game folder — HashFS v1 (the stock
+    /// format before game 1.50) or v2 (since 1.50) — then mounts mod
     /// archives from `OTS_MOD_SCS` (path list; a folder is scanned for
     /// `.scs` files, a file is mounted as one archive) in front of them.
     pub fn open(game: &Path) -> Result<Self> {
@@ -365,10 +369,10 @@ impl Vfs {
         let mut stock = Vec::new();
         let mut skipped = Vec::new();
         for p in &paths {
-            match Archive::open(p).and_then(|a| a.complete().map(|()| a)) {
-                Ok(a) => stock.push(AnyArchive::V2(a)),
-                // Old HashFS v1 archives (none in current releases) and archives
-                // still being downloaded are skipped and named.
+            match open_hashfs(p) {
+                Ok(a) => stock.push(a),
+                // Files that are not HashFS at all, and archives still being
+                // downloaded, are skipped and named.
                 Err(e) => {
                     eprintln!("skipping {}: {e:#}", p.display());
                     skipped.push((
@@ -382,7 +386,7 @@ impl Vfs {
         }
         ensure!(
             !stock.is_empty(),
-            "no HashFS v2 archives in {}",
+            "no HashFS archives in {}",
             game.display()
         );
         // Stable sort: equal priority keeps name order; reverse so later names win.
@@ -511,9 +515,9 @@ impl Vfs {
 
     /// The texture a `.tobj` path stands for: a loose `.tobj` + `.dds`, or a
     /// packed archive entry. Top mips are skipped while the long side is over
-    /// `max`, and split entries only decode the chunks needed. HashFS v1 and
-    /// ZIP mods store `.tobj` + `.dds` as plain files and take the
-    /// loose-file path.
+    /// `max`, and split entries only decode the chunks needed. HashFS v1
+    /// archives (pre-1.50 games and mods) and ZIP mods store `.tobj` + `.dds`
+    /// as plain files and take the loose-file path.
     pub fn texture(&self, tobj: &str, max: u32) -> Result<Texture> {
         let from_dds = |b: &[u8]| -> Result<Texture> {
             let (dds, repeat) = texture::loose_tobj(b)?;
@@ -637,22 +641,44 @@ fn open_mod_archives(paths: &[PathBuf], skipped: &mut Vec<(String, String)>) -> 
     out
 }
 
+/// Opens one `.scs` file as the HashFS version its header says, with the
+/// download-truncation check: v1 (the game's own archives before 1.50 and
+/// the mod packs of that era) or v2 (the game since 1.50).
+fn open_hashfs(p: &Path) -> Result<AnyArchive> {
+    let mut file = std::fs::File::open(p).with_context(|| p.display().to_string())?;
+    let mut head = [0u8; 6];
+    file.read_exact(&mut head)
+        .with_context(|| p.display().to_string())?;
+    ensure!(
+        &head[0..4] == b"SCS#",
+        "{}: not a HashFS archive (no SCS# magic)",
+        p.display()
+    );
+    open_hashfs_version(p, le16(&head, 4))
+}
+
+/// Opens `p` as the given HashFS version. Both readers check that every
+/// payload lies inside the file, so an archive that is still being
+/// downloaded is never mounted half-read.
+fn open_hashfs_version(p: &Path, version: u16) -> Result<AnyArchive> {
+    match version {
+        1 => HashFs1::open(p)
+            .and_then(|a| a.complete().map(|()| a))
+            .map(AnyArchive::V1),
+        2 => Archive::open(p)
+            .and_then(|a| a.complete().map(|()| a))
+            .map(AnyArchive::V2),
+        v => bail!("{}: HashFS version {v} (only 1 and 2)", p.display()),
+    }
+}
+
 fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
     let mut file = std::fs::File::open(p).with_context(|| p.display().to_string())?;
     let mut head = [0u8; 6];
     file.read_exact(&mut head)
         .with_context(|| p.display().to_string())?;
     if &head[0..4] == b"SCS#" {
-        let version = u16::from_le_bytes([head[4], head[5]]);
-        match version {
-            1 => HashFs1::open(p)
-                .and_then(|a| a.complete().map(|()| a))
-                .map(|a| (AnyArchive::V1(a), Vec::new())),
-            2 => Archive::open(p)
-                .and_then(|a| a.complete().map(|()| a))
-                .map(|a| (AnyArchive::V2(a), Vec::new())),
-            v => bail!("{}: HashFS version {v} (only 1 and 2)", p.display()),
-        }
+        Ok((open_hashfs_version(p, le16(&head, 4))?, Vec::new()))
     } else if &head[0..2] == b"PK" {
         let z = ZipMod::open(p)?;
         z.complete()?;
@@ -670,6 +696,7 @@ fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn mod_folder_scans_scs_files_in_name_order() {
@@ -702,6 +729,106 @@ mod tests {
         assert!(opened.is_empty());
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].1.contains("no SCS# or ZIP magic"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes one synthetic HashFS v1 archive, the layout `hashfs1` documents:
+    /// `(path, directory, zlib, payload)` entries, where a directory's payload
+    /// is the text listing of the names below it.
+    fn write_v1(
+        dir: &Path,
+        name: &str,
+        salt: u16,
+        entries: &[(&str, bool, bool, &[u8])],
+    ) -> PathBuf {
+        let table_at = 0x1000usize;
+        let hash = |p: &str| {
+            if salt == 0 {
+                rw_hashfs::city_hash64(p.as_bytes())
+            } else {
+                rw_hashfs::city_hash64(format!("{}{}", salt, p).as_bytes())
+            }
+        };
+        let zlib = |data: &[u8]| {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let mut out = vec![0u8; table_at + entries.len() * 32];
+        out[0..4].copy_from_slice(b"SCS#");
+        out[4..6].copy_from_slice(&1u16.to_le_bytes());
+        out[6..8].copy_from_slice(&salt.to_le_bytes());
+        out[8..12].copy_from_slice(b"CITY");
+        out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&(table_at as u32).to_le_bytes());
+        let mut cursor = table_at as u64 + entries.len() as u64 * 32;
+        for (i, (path, is_dir, is_zlib, data)) in entries.iter().enumerate() {
+            let stored = if *is_zlib { zlib(data) } else { data.to_vec() };
+            // Flag bits as `hashfs1` reads them: 1 = directory, 2 = zlib.
+            let flags = *is_dir as u32 | if *is_zlib { 2 } else { 0 };
+            let head = table_at + i * 32;
+            out[head..head + 8].copy_from_slice(&hash(path).to_le_bytes());
+            out[head + 8..head + 16].copy_from_slice(&cursor.to_le_bytes());
+            out[head + 16..head + 20].copy_from_slice(&flags.to_le_bytes());
+            out[head + 20..head + 24].copy_from_slice(&0u32.to_le_bytes()); // crc, unused by the reader
+            out[head + 24..head + 28].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            out[head + 28..head + 32].copy_from_slice(&(stored.len() as u32).to_le_bytes());
+            out.extend_from_slice(&stored);
+            cursor += stored.len() as u64;
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    #[test]
+    fn game_folder_mounts_v1_archives() {
+        let dir = std::env::temp_dir().join(format!("vfs_game_v1_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_v1(
+            &dir,
+            "base.scs",
+            0,
+            &[
+                ("", true, true, b"*sub\nhello.txt\n".as_slice()),
+                ("sub", true, true, b"plain.txt\n".as_slice()),
+                ("hello.txt", false, false, b"from base".as_slice()),
+                ("sub/plain.txt", false, true, b"SiiNunit {}".as_slice()),
+            ],
+        );
+        // A salted DLC archive: it must outrank base.scs for shared paths.
+        write_v1(
+            &dir,
+            "dlc_x.scs",
+            64001,
+            &[("hello.txt", false, false, b"from dlc".as_slice())],
+        );
+        std::fs::write(dir.join("garbage.scs"), b"not an archive at all").unwrap();
+        let vfs = Vfs::open(&dir).unwrap();
+        assert_eq!(vfs.read("hello.txt").unwrap(), b"from dlc");
+        assert_eq!(vfs.read("sub/plain.txt").unwrap(), b"SiiNunit {}");
+        assert_eq!(vfs.archive_of("hello.txt"), Some("dlc_x.scs"));
+        let (files, dirs) = vfs.list("");
+        assert!(files.contains(&"hello.txt".to_string()));
+        assert!(dirs.contains(&"sub".to_string()));
+        assert!(vfs.stamp("hello.txt").is_some());
+        let skipped = vfs.skipped_archives();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "garbage.scs");
+        assert!(skipped[0].1.contains("no SCS# magic"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn game_folder_without_archives_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("vfs_game_none_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("junk.scs"), b"not a hashfs archive").unwrap();
+        let err = match Vfs::open(&dir) {
+            Ok(_) => panic!("a folder without HashFS archives must not open"),
+            Err(e) => e,
+        };
+        assert!(format!("{err:#}").contains("no HashFS archives"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
