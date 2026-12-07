@@ -340,6 +340,9 @@ pub struct RealSamples {
     pub hook_attach: Option<Sample>,
     pub hook_detach: Option<Sample>,
     pub cables: Option<Sample>,
+    /// `start` and `stop` of the truck's own bank (events `engine/engine`, tracks of the engine's play parameter).
+    pub engine_start: Option<Sample>,
+    pub engine_stop: Option<Sample>,
     /// One line for the log: what was found where.
     pub summary: String,
 }
@@ -408,6 +411,12 @@ impl RealSamples {
             }
             None => missing.push("parking brake"),
         }
+        for (slot, sample, name) in [(&mut r.engine_start, "start", "engine start"), (&mut r.engine_stop, "stop", "engine stop")] {
+            if let Some((_, s)) = read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == sample).pop()) {
+                *slot = Some(leveled(s, 0.5));
+                found.push(format!("{name} ({sample}, {})", truck_bank.rsplit('/').next().unwrap_or(truck_bank)));
+            }
+        }
         let ticks = read("sound/truck/interior_blinkers.bank").map(|b| bank_samples(&b, &|n| n == "blinker_on" || n == "blinker_off")).unwrap_or_default();
         match (ticks.iter().find(|t| t.0 == "blinker_on"), ticks.iter().find(|t| t.0 == "blinker_off")) {
             (Some((_, on)), Some((_, off))) if on.rate == off.rate => {
@@ -466,6 +475,7 @@ pub(crate) struct OneShots {
     horn: Option<VoiceId>,
     reverse: Option<VoiceId>,
     last_coupled: bool,
+    last_engine: bool,
     started: bool,
     last_gear: i32,
     last_parking: bool,
@@ -484,6 +494,7 @@ impl OneShots {
             horn: None,
             reverse: None,
             last_coupled: false,
+            last_engine: true,
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -512,7 +523,7 @@ impl OneShots {
         let seat = |out: f32, ins: f32| out + (ins - out) * cab;
         if !self.started {
             self.started = true;
-            (self.last_gear, self.last_parking, self.last_coupled) = (s.gear, s.parking_brake, s.trailer_coupled);
+            (self.last_gear, self.last_parking, self.last_coupled, self.last_engine) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on);
         }
         self.since_hiss += dt;
         if s.gear != self.last_gear {
@@ -553,6 +564,15 @@ impl OneShots {
                 self.blinker = None;
             }
             _ => {}
+        }
+        // Starter and shut-off, when the engine switches on or off (E in ots play).
+        if s.engine_on != self.last_engine {
+            self.last_engine = s.engine_on;
+            let pick = self.real.get().and_then(|r| if s.engine_on { r.engine_start.clone() } else { r.engine_stop.clone() });
+            if let Some((sound, level)) = pick {
+                self.shots.real += 1;
+                audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.7), ..VoiceParams::default() }, false);
+            }
         }
         // Backing-up beeper: loops while reverse is selected and the engine runs. Outside the cab; quieter inside.
         match (s.gear < 0 && s.engine_on, self.reverse) {
