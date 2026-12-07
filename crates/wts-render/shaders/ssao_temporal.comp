@@ -1,0 +1,45 @@
+#version 460
+#include "ssao_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Blend with the reprojected history (spec 1.8): the weight falls with the depth error and the AO change, floors at
+// 0.05 and keeps at most 85 percent of the history. One candidate; the stock pass has two whose second is unread.
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(aodst);
+    if (any(greaterThanEqual(px, sz))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+    vec4 cur = texelFetch(aosrc, px, 0);
+    float z = textureLod(zc, uv, 0.0).r;
+    if (z >= SKY || P.cfg1.w < 0.5) {
+        imageStore(aodst, px, cur);
+        return;
+    }
+    vec3 Pc = view_pos(uv, z);
+    vec3 Pp = vec3(dot(P.prev0.xyz, Pc) + P.prev0.w, dot(P.prev1.xyz, Pc) + P.prev1.w, dot(P.prev2.xyz, Pc) + P.prev2.w);
+    if (Pp.z > -0.05) {
+        imageStore(aodst, px, cur);
+        return;
+    }
+    vec2 ndc = vec2(Pp.x / (P.tan_size.x * -Pp.z), Pp.y / (P.tan_size.y * -Pp.z));
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
+        imageStore(aodst, px, cur);
+        return;
+    }
+    vec2 puv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    float zh = textureLod(zhist, puv, 0.0).r;
+    if (zh >= SKY) {
+        imageStore(aodst, px, cur);
+        return;
+    }
+    vec3 dd = abs(view_pos(puv, zh) - Pp);
+    float dist = 200.0 * max(max(dd.x, dd.y), dd.z) / abs(Pp.z);
+    if (dist >= 1.0) {
+        imageStore(aodst, px, cur);
+        return;
+    }
+    vec4 h = textureLod(aohist, puv, 0.0);
+    float w = (1.0 - dist) * (1.0 - abs(h.a - cur.a));
+    w = max(w * w, 0.05);
+    imageStore(aodst, px, cur + 0.85 * w * (h - cur));
+}

@@ -57,8 +57,9 @@ void headlights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, inout vec3 
         float nl = dot(n, Ls);
         float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
         vec3 Hs = normalize(Ls + V);
-        body += F.spot_col[s].rgb * w * c.rgb * ds;
-        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), spec_exp) * min(10.0 * ds, 1.0);
+        float ao = ao_light(Ls); // the occlusion of this light's direction (effects/ssao.md 2.3)
+        body += F.spot_col[s].rgb * w * c.rgb * ds * ao;
+        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), spec_exp) * min(10.0 * ds, 1.0) * ao;
     }
 }
 
@@ -98,7 +99,7 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
         // fitted to the stock 10:00 pm cab picture at Barstow (dashboard top against the road).
         if (cut > 0.0) body += c.rgb * F.lamp_col[i].rgb * (cone * fall * (1.0 - lamp_reach) * CAB_FILL);
         fall *= lamp_reach;
-        vec3 lit = F.lamp_col[i].rgb * (cone * fall);
+        vec3 lit = F.lamp_col[i].rgb * (cone * fall) * ao_light(Ll);
         body += c.rgb * lit * nl;
         shine += lit * spec_c * pow(clamp(dot(n, normalize(Ll + V)), 0.0, 1.0), spec_exp) * min(10.0 * nl, 1.0);
 // The glowing part is as wide as the light is big: a metre for a tall street lamp, a
