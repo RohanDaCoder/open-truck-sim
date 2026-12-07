@@ -16,8 +16,9 @@ vec4 amod_layer(Material M, vec4 base, vec4 c, float va) {
     return c;
 }
 
+// `va` is the vertex alpha itself, 1 for a mesh with no colour: c = mix(B1, B2, V.a) (specs/effects/weight.md 2; it was twice V.a).
 vec3 weight_layer(Material M, vec4 base, float va) {
-    return M.tint.rgb * mix(base.rgb, tex(M.m.z, i_uv12.xy).rgb, clamp(2.0 * va, 0.0, 1.0));
+    return M.tint.rgb * mix(base.rgb, tex(M.m.z, i_uv12.xy).rgb, clamp(va, 0.0, 1.0));
 }
 
 vec3 over_opac_layer(Material M, vec4 base) {

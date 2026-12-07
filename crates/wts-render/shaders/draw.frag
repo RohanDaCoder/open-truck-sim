@@ -55,7 +55,7 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     } else if (kind == FX_MULT_IAMOD) {
         c *= mult_iamod_layer(M, va);
     } else if (kind == FX_WEIGHT) {
-        c.rgb = weight_layer(M, base, va);
+        c.rgb = weight_layer(M, base, extras ? va : 1.0);
     } else if (kind == FX_WEIGHT_TG) {
         c.rgb = weight_tg_layer(M, extras, base_a).rgb;
     } else if (kind == FX_OVER_OPAC) {
