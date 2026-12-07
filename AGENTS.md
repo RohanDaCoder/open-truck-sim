@@ -74,7 +74,7 @@ the same spot). "Looks good" only when that list is empty. Name what is wrong fi
   worktree. Land small and often. Run `just drive-check` first only when the change touches drawing,
   streaming or the frame loop. If it prints MAIN WATCH FAILED, message the coordinator at once.
   A conflict outside your files goes to the coordinator.
-- A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED`
+- A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED [SECONDS]`
   (throwaway worktree, no window, about 10 min a step) prints the first bad commit and the job's end stage.
 - Done or blocked: (1) write `A:/dev/world-truck-sim/run/done/<branch-name>.md` (slashes become
   dashes); first line `DONE` or `BLOCKED`, the main or commit hash, one sentence; then the report:
