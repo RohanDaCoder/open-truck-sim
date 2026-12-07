@@ -33,6 +33,7 @@ pub mod daylight;
 pub mod dynamic;
 pub mod mirrors;
 mod cube;
+mod ssao;
 pub mod movers;
 pub mod present;
 pub mod ctx;
@@ -256,6 +257,8 @@ struct Pipes {
     /// target, colour left scene-linear (`HDR_OUT` in common.glsl).
     cube_draw: [vk::Pipeline; 3],
     cube_sky: vk::Pipeline,
+    /// The SSAO pre-pass (ssao.rs): depth and the shading normal, opaque and cut-out draws.
+    ao_pre: vk::Pipeline,
 }
 
 struct Arena {
@@ -481,6 +484,8 @@ pub struct Renderer {
     movers: movers::Movers,
     mirrors: mirrors::Mirrors,
     cube: cube::Cube,
+    /// Screen-space occlusion (ssao.rs; env `WTS_SSAO=0` turns it off).
+    ssao: ssao::Ssao,
     sky: sky::SkyState,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
@@ -716,7 +721,7 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 11 + VERT_PAGES - 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 1 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots + 1 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: tex_slots + 2 },
         ];
         let pool_flags = if ctx.update_after_bind { vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND } else { vk::DescriptorPoolCreateFlags::empty() };
         let pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().flags(pool_flags).max_sets(1).pool_sizes(&sizes), None)? };
@@ -821,6 +826,7 @@ impl Renderer {
             movers: movers::Movers::default(),
             mirrors: mirrors::Mirrors::default(),
             cube: cube::Cube::default(),
+            ssao: ssao::Ssao::default(),
             sky: sky::SkyState::default(),
             pass_timer: None,
             band: None,
@@ -829,6 +835,11 @@ impl Renderer {
         };
         drop(load);
         r.write_buffer_descriptors();
+        r.ssao = ssao::Ssao::new(&mut r.ctx, w, h)?;
+        if let Some(view) = r.ssao.result_view() {
+            let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::GENERAL)];
+            unsafe { r.ctx.device.update_descriptor_sets(&[vk::WriteDescriptorSet::default().dst_set(r.set).dst_binding(15).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)], &[]) };
+        }
         let _load = wts_trace::load::scope("reserve scene arrays");
         if let Some(reserve) = r.config.reserve {
             r.reserve_arenas(&reserve)?;
@@ -997,9 +1008,12 @@ impl Renderer {
         bindings.push(n(13, ssbo, all));
         // The vehicle cube (cube.rs), written when the cube is first made.
         bindings.push(n(14, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT));
-        bindings.push(n(15, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
+        // The SSAO result (ssao.rs), written when the effect is first made.
+        bindings.push(n(15, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT));
+        bindings.push(n(16, vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT).descriptor_count(max_textures));
         let mut flags = vec![vk::DescriptorBindingFlags::empty(); 14];
         let uab_flag = if uab { vk::DescriptorBindingFlags::UPDATE_AFTER_BIND } else { vk::DescriptorBindingFlags::empty() };
+        flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | uab_flag);
         flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | uab_flag);
         flags.push(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT | uab_flag);
         let layout_flags = if uab { vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL } else { vk::DescriptorSetLayoutCreateFlags::empty() };
@@ -1191,13 +1205,33 @@ impl Renderer {
             true,
         )?;
         hdr.set(false);
+        // The SSAO pre-pass: the same shader, `PASS` 5, into the float normal target, depth written.
+        hdr.set(true);
+        let ao_pre = {
+            let mut value = [0u8; 8];
+            value[..4].copy_from_slice(&5u32.to_le_bytes());
+            let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4), vk::SpecializationMapEntry::default().constant_id(1).offset(4).size(4)];
+            let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&value);
+            let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main").specialization_info(&spec);
+            let stages: Vec<vk::PipelineShaderStageCreateInfo<'_>> = if mesh {
+                vec![
+                    vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::TASK_EXT).module(task).name(c"main"),
+                    vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::MESH_EXT).module(meshm).name(c"main"),
+                    fs,
+                ]
+            } else {
+                vec![vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"), fs]
+            };
+            graphics(&stages, true, true, false, false, vk::CompareOp::GREATER_OR_EQUAL, true)?
+        };
+        hdr.set(false);
         let (draw, prepass, cube_draw) = ([passes[0], passes[1], passes[2], passes[3]], passes[4], [passes[5], passes[6], passes[7]]);
         unsafe {
             for m in [vert, task, meshm, frag, frag_early, frag_old, shadow_f, sky_v, sky_f, flare_v, flare_f, rain_v, rain_f, gd_v, gd_f] {
                 d.destroy_shader_module(m, None);
             }
         }
-        Ok(Pipes { layout, set_layout, sky, flare, rain, glass_drops, shadow, prepass, draw, cube_draw, cube_sky })
+        Ok(Pipes { layout, set_layout, sky, flare, rain, glass_drops, shadow, prepass, draw, cube_draw, cube_sky, ao_pre })
     }
 
     // ---- scene arrays -------------------------------------------------------
@@ -1321,7 +1355,7 @@ impl Renderer {
 
     fn tex_write_descriptor(&self, slot: u32, view: vk::ImageView) {
         let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(15).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
+        let write = [vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(16).dst_array_element(slot).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)];
         unsafe { self.ctx.device.update_descriptor_sets(&write, &[]) };
     }
 
@@ -2199,6 +2233,74 @@ impl Renderer {
             binds.indirect_draws += cb_binds.indirect_draws;
             binds.direct_draws += cb_binds.direct_draws;
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 5);
+            // Screen-space occlusion (ssao.rs): the pre-pass writes depth and the shading normal for opaque and
+            // cut-out draws, the compute passes turn them into the occlusion, and the camera pass below loads that depth.
+            let ao_on = self.ssao.active();
+            if let (true, Some((gimg, gview))) = (ao_on, self.ssao.gbuf()) {
+                wts_trace::zone!("ssao prepass");
+                image_barrier(
+                    d,
+                    cb,
+                    gimg,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::NONE),
+                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
+                );
+                let g_att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(gview)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+                let g_depth = vk::RenderingAttachmentInfo::default()
+                    .image_view(self.depth.view)
+                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(clear_depth);
+                let g_area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
+                d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(g_area).layer_count(1).color_attachments(&g_att).depth_attachment(&g_depth));
+                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_scissor(cb, 0, &[g_area]);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.ao_pre);
+                for bucket in 0..2u32 {
+                    d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
+                    let offset = u64::from(bucket) * maxd * stride;
+                    if let Some(m) = &self.ctx.mesh {
+                        m.cmd_draw_mesh_tasks_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
+                    } else {
+                        d.cmd_draw_indexed_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
+                    }
+                }
+                binds.pipelines += 1;
+                binds.push_constants += 2;
+                binds.indirect_draws += 2;
+                d.cmd_end_rendering(cb);
+                image_barrier(
+                    d,
+                    cb,
+                    gimg,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
+                );
+                self.ssao.record(d, cb);
+                // The camera pass loads this depth.
+                barrier(
+                    d,
+                    cb,
+                    (vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE),
+                    (
+                        vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                        vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    ),
+                );
+            }
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(self.color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -2207,7 +2309,7 @@ impl Renderer {
             let depth_att = vk::RenderingAttachmentInfo::default()
                 .image_view(self.depth.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .load_op(if ao_on { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR })
                 .store_op(if self.keep_depth { vk::AttachmentStoreOp::STORE } else { vk::AttachmentStoreOp::DONT_CARE })
                 .clear_value(clear_depth);
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
@@ -2239,12 +2341,15 @@ impl Renderer {
                 if bucket == 1 && prepass {
                     // Cut-outs overlap a lot (leaves): lay their depth down first with a
                     // cheap shader, then shade each pixel once with an "equal" depth test.
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.prepass);
-                    draw_bucket(1);
+                    // The SSAO pre-pass has laid it down already, with the same discard rule.
+                    if !ao_on {
+                        d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.prepass);
+                        draw_bucket(1);
+                        binds.pipelines += 1;
+                        binds.push_constants += 1;
+                        binds.indirect_draws += 1;
+                    }
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[3]);
-                    binds.pipelines += 1;
-                    binds.push_constants += 1;
-                    binds.indirect_draws += 1;
                 } else {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.draw[bucket as usize]);
                 }
@@ -2419,6 +2524,9 @@ impl Renderer {
             cube_inv_vp: [[[0.0; 4]; 4]; 6],
             cube_eye: [0.0; 4],
             cube_info: [u32::MAX, 0, 0, 0],
+            ao_info: [0; 4],
+            ao_cam: [[0.0; 4]; 3],
+            ao_apply: ssao::AO_APPLY,
         }
     }
 
@@ -2679,6 +2787,11 @@ impl Renderer {
         let mut frame = self.frame_data(cam, mask);
         self.mirror_frame(cam, &mut frame);
         self.cube_frame(cam, &mut frame);
+        let aspect = self.opts.width as f32 / self.opts.height as f32;
+        if let Some(axes) = self.ssao.prepare(cam, aspect) {
+            frame.ao_info = [1, 0, 0, 0];
+            frame.ao_cam = axes;
+        }
         self.frame_ubo.mapped()[..size_of::<Frame>()].copy_from_slice(bytemuck::bytes_of(&frame));
         wts_trace::threads::section("render: submit");
         self.submit()?;
@@ -2833,6 +2946,7 @@ impl Drop for Renderer {
             d.destroy_sampler(self.shadow_sampler, None);
             d.destroy_pipeline(self.pipes.shadow, None);
             d.destroy_pipeline(self.pipes.prepass, None);
+            d.destroy_pipeline(self.pipes.ao_pre, None);
             for p in self.pipes.draw.into_iter().chain(self.pipes.cube_draw).chain([self.pipes.cube_sky]) {
                 d.destroy_pipeline(p, None);
             }
@@ -2851,6 +2965,7 @@ impl Drop for Renderer {
         self.free_vehicle_cube();
         let no_img = || Img { image: vk::Image::null(), view: vk::ImageView::null(), alloc: None, tag: 0 };
         let no_buf = || Buf { buf: vk::Buffer::null(), alloc: None, size: 0, tag: 0 };
+        self.ssao.destroy(&mut self.ctx);
         for img in [&mut self.color, &mut self.depth, &mut self.shadow] {
             let i = std::mem::replace(img, no_img());
             self.ctx.free_image(i);
