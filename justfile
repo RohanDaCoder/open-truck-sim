@@ -65,16 +65,22 @@ play-update:
 land-self msg:
     #!/usr/bin/env bash
     set -euo pipefail
+    gate_start=$SECONDS; gate_last=$SECONDS
+    gate_mark() { local now=$SECONDS; echo "GATE STEP $1: $((now - gate_last)) s"; gate_last=$now; }
     M=A:/dev/world-truck-sim
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/${b//\//-}}"
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
-    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets
+    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo test --release --workspace --all-targets --no-run
+    gate_mark cargo-check
     just lint
+    gate_mark lint
     cargo run -q --release -p wts-lint --bin bvcheck
+    gate_mark bvcheck
     simout=$(OTS_SIM_JOBS="45:34,3:1" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
+    gate_mark job-simulation
     echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
     echo "$simout" | grep -q "job 3 seed 1: Ok(Delivered)" || { echo "job simulation did not deliver (job 3 seed 1, no window): fix it or tell the coordinator"; exit 1; }
@@ -83,7 +89,7 @@ land-self msg:
     if ! git merge-base --is-ancestor main HEAD; then
         echo "main moved while you checked: merging it under the lock and re-running cargo check only"
         git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
-        GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-recheck -t 580 -- cargo check --workspace --all-targets
+        GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-recheck -t 580 -- cargo test --release --workspace --all-targets --no-run
         cargo run -q --release -p wts-lint --bin bvcheck
     fi
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
@@ -94,8 +100,10 @@ land-self msg:
     trap - EXIT; rmdir "$M/run/land.lock"
     h=$(git -C "$M" log -1 --format=%h)
     GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --release -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed" || true
+    gate_mark desktop-build
     cp "$CARGO_TARGET_DIR/release/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
     # Main watch: the window drive check no longer gates a landing; the first lander after 30 minutes runs it on what it just landed.
+    echo "GATE TOTAL before main watch: $((SECONDS - gate_start)) s"
     last=$(cat "$M/run/main-watch.stamp" 2>/dev/null || echo 0); now=$(date +%s)
     if [ $((now - last)) -ge 1800 ]; then
         echo "$now" > "$M/run/main-watch.stamp"
