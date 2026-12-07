@@ -360,7 +360,7 @@ pane is the model's `eut2.glass` piece. World glass is not drawn as glass: `effe
 `k: [s.kind, 0, 0, 0]`, so the pane is a dark blended texture drawn over the text. Only truck
 models pack glass (`crates/wts-app/src/truck_model.rs`, `pack_env` with `glass_tint_color` and
 `glass_tint_opacity`). This material has tint 0.89 and opacity 0, which the glass shader would
-draw 11 % opaque. Not changed here (renderer file). The NAF and Aron totems have no pane and
+draw 11 % opaque. Not changed here (renderer file). Done 2026-12-06 (`claude/ots-cabexp`): `effect_kind` has a glass case, `MaterialInfo::k` carries the tint and its opacity, and the shader blends world glass by the vehicle rule (the tint multiplies what is behind the pane). The reflection is off for world glass: the material.s own reflection cube is not read yet, and the sky as stand-in turned the boxes gray. Picture `A:/dev/wts-parity/cabexp/glass/totem2.ours.png`: black boxes, white digits, as stock. The NAF and Aron totems have no pane and
 show their digits.
 
 ### 4. The 13 partly drawn sign items within 4000 m of Barstow: 0 left
