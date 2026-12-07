@@ -37,7 +37,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Differential lock, lift axle | V, U | install file | none | none | Missing |
 | Camera 1, cab | 1 | install file | 1 | C switched | Match |
 | Camera 2, behind the truck | 2 | manual | 2 | C switched | Match |
-| Cameras 3 to 8 (top, roof, window, bumper, wheel, drive-by) | 3 to 8 | manual (3 is in the install file) | none | none | Missing: only two cameras exist. |
+| Cameras 3 to 8 (top, roof, window, bumper, wheel, drive-by) | 3 to 8 | manual (3 is in the install file) | 3 to 8 | none | Matches the keys. Heights, offsets, default look and fields of view come from the camera units in `/def/camera/units` (`cameras.rs`). Estimated, not measured against stock: which way is up in camera 3, the roof spot of camera 4, the roadside spot of camera 8, and what camera 6 measures its offset from. None of them rolls, shakes, turns with the mouse or zooms. 9 still switches only between cameras 1 and 2. |
 | Next camera | 9 | install file | 9 (the other of the two) | C | Match for what exists |
 | Look around in the cab | mouse | manual | mouse, raw motion | none | New. Sensitivity (0.08 degrees per count) and limits (150 degrees each side, 35 up, 50 down) are ours, not measured. |
 | Zoom the cab view | middle mouse button | install file | none | none | Missing |
@@ -110,6 +110,7 @@ OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape,48:ArrowDown,49:Arro
 Pause menu run of 2026-12-06 (14 presses, no trailer): Esc stopped the run clock at 6.004 s and Resume restarted itat 6.004 s six seconds later; the Job list row opened the job list; the Quit row ended the run. The picture key workswhile paused. The scripted keys keep their own time through a pause.
 Lights run of 2026-12-06 (20 presses): left signal on and off with [; right signal on with ], cancelled 0.2 s aftera 1.5 s right turn came back to the middle; hazards on and off with F (both arrows and the hazard lamp lit in thepicture); high beam lamp lit with K once L had the lights on; horn on for the 1.5 s H was held. The run was muted:the tick and the horn were not listened to. The left arrow alone is not in a picture (its two pictures fell in thedark half of the flash).
 Cruise run of 2026-12-06: C at a standstill was refused; C at 21.9 mph held it, and 5 s later with the pedal up thetruck did 22.5 mph (it peaked at 24.1 mph just after the press); C let go; C again took 22.4 mph and the brake let go.
+Camera run of 2026-12-06 at Barstow with a trailer (pictures of each): 3 shows truck and trailer from above, noseup; 4 the road over the hood; 5 looks back along the driver's side, with the air cleaner filling the left third ofthe picture; 6 was black on the W900 (the file's offset from the truck's origin is inside the hood) until it waskept 1.6 m ahead of the front axle, and now shows the road with no truck in it; 7 shows the front left wheel andthe road from behind the wheel; 8 stands 60 m ahead by the road and shows the truck small, with no zoom.
 
 Each item is `seconds:Key[:seconds held]`. Run of 2026-12-06 at Barstow with a trailer, 37 presses: lights on;
 wipers to mode 1; cab camera on with 1, off with 2, on and off with 9; parking brake on and off with Space;
@@ -125,7 +126,7 @@ Defects seen in that run:
 ## Not done
 
 - Stock keyboard steering ramp (needs the measurement above).
-- Cameras 3 to 8, engine key: the features
+- Engine key: the features
   do not exist yet; the keys are free for them.
 - Mouse look also turns the head while the world map is open.
 - A real gamepad.

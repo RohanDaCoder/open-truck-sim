@@ -107,8 +107,15 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::KeyK => Act::Signal(3),
         KeyCode::KeyC => Act::Cruise,
         KeyCode::KeyP => Act::Wipers,
-        KeyCode::Digit1 => Act::View(1),
-        KeyCode::Digit2 => Act::View(2),
+        KeyCode::Digit1 | KeyCode::Digit2 => {
+            crate::cameras::select(0);
+            Act::View(if code == KeyCode::Digit1 { 1 } else { 2 })
+        }
+        // Cameras 3 to 8 (cameras.rs) sit on top of the outside view.
+        KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
+            crate::cameras::select(3 + [KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == code).unwrap_or(0) as u8);
+            Act::View(2)
+        }
         KeyCode::KeyM | KeyCode::F5 | KeyCode::F3 => Act::Hud(code),
         KeyCode::F10 | KeyCode::F12 => Act::Shot,
         // Ours: help, saving and test keys, on keys stock leaves alone or uses for things we lack.
@@ -440,7 +447,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 42] = [
+const KEYS: [(&str, KeyCode); 48] = [
     ("Escape", KeyCode::Escape),
     ("Enter", KeyCode::Enter),
     ("KeyW", KeyCode::KeyW),
@@ -468,6 +475,12 @@ const KEYS: [(&str, KeyCode); 42] = [
     ("KeyM", KeyCode::KeyM),
     ("Digit1", KeyCode::Digit1),
     ("Digit2", KeyCode::Digit2),
+    ("Digit3", KeyCode::Digit3),
+    ("Digit4", KeyCode::Digit4),
+    ("Digit5", KeyCode::Digit5),
+    ("Digit6", KeyCode::Digit6),
+    ("Digit7", KeyCode::Digit7),
+    ("Digit8", KeyCode::Digit8),
     ("Digit9", KeyCode::Digit9),
     ("F1", KeyCode::F1),
     ("F3", KeyCode::F3),
