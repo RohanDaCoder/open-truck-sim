@@ -165,6 +165,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --hidden   keeps the window off the screen (the frames are still presented to it).
 --boxes    draws the stand-in boxes instead of the game's truck model.
 --preview-paint   paints the truck as the game's preview truck (the one in the stock comparison pictures), not the dealer's.
+--preview-truck   starts in the truck of the game's preview mode (def/initial_save/preview), with its parts and paint.
 --no-hud   draws no overlay at all (no route advisor, help or notices), for clean pictures.
 --orbit    turns the chase camera around the truck by DEG (180 looks at its front).
 --trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
@@ -929,6 +930,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // For tests: what F2 does, every so many seconds of a scripted run.
     let teleport_every: Option<f64> = take(&mut args, "--teleport-every").map(|s| s.parse()).transpose().context("--teleport-every")?;
     truck_paint::PREVIEW.store(flag(&mut args, "--preview-paint"), std::sync::atomic::Ordering::Relaxed); // preview paint hook (truck_paint.rs)
+    truck_paint::PREVIEW_TRUCK.store(flag(&mut args, "--preview-truck"), std::sync::atomic::Ordering::Relaxed);
     if route_follow && !script {
         bail!("--route-follow goes with --script");
     }
@@ -1084,6 +1086,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("sector index, stores");
 
     // ---- the truck's data and the lanes
+    // preview truck hook (truck_paint.rs): --preview-truck starts in the game's preview-mode truck
+    let truck_name = match truck_paint::preview_truck(&vfs) {
+        Some((name, list)) => {
+            teaser.preset = Some(list);
+            name
+        }
+        None => truck_name,
+    };
     let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
     let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
     let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };

@@ -62,6 +62,9 @@ enum Place {
     /// On the body's loading area of this number (its `larea_s_<n>` and `larea_e_<n>` locators),
     /// this many metres along it from its start, in the middle of its width.
     Area(usize, f32),
+    /// The locator of this name on a model placed earlier, moved and turned by this much in the
+    /// locator's own frame.
+    At(String, Vec3, Quat),
 }
 
 struct Part {
@@ -127,10 +130,24 @@ fn cargo_parts(vfs: &Vfs, body: &Unit, name: &str, count: u32) -> Result<Vec<Par
     for f in files {
         let path = format!("{dir}/{f}");
         let Some(m) = units(vfs, &path).into_iter().find(|u| u.kind == "cargo_model_match") else { continue };
-        let Some(dim) = m.get("dimensions").and_then(triple) else { continue };
         let Some(data) = m.all("data_path").next().map(|d| d.trim().trim_matches('"').trim_start_matches('/').to_string()) else { continue };
         let Some(acc) = units(vfs, &data).into_iter().find(|u| u.kind == "accessory_cargo_data") else { continue };
         let Some(pmd) = text(&acc, "model") else { continue };
+        // The `custom` method: the body's `cargo_custom_loads_path` folder has a
+        // `cargo_custom_load_data` unit for this cargo with its `offset` (metres) and `rotation`
+        // (degrees about X, Y, Z) from the body model's `cargo` locator.
+        if word(&m, "loading_method", "") == "custom" && body.all("cargo_loading_methods").any(|v| v.trim() == "custom") {
+            let loads = text(body, "cargo_custom_loads_path").unwrap_or_default();
+            let load = vfs.list(&loads).0.iter().flat_map(|f| units(vfs, &format!("{loads}/{f}"))).find(|u| u.kind == "cargo_custom_load_data" && word(u, "cargo_token", "") == name);
+            if let Some(load) = load {
+                let offset = load.get("offset").and_then(triple).unwrap_or(Vec3::ZERO);
+                let deg = load.get("rotation").and_then(triple).unwrap_or(Vec3::ZERO);
+                let turn = Quat::from_euler(glam::EulerRot::YXZ, deg.y.to_radians(), deg.x.to_radians(), deg.z.to_radians());
+                println!("trailer model: cargo {name}: {pmd} on the body's cargo locator, offset {offset:?}, rotation {deg:?} degrees ({loads})");
+                return Ok(vec![Part { source: path.clone(), pmd, variant: word(&acc, "variant", "default"), look: word(&acc, "look", "default"), place: Place::At("cargo".into(), offset, turn), brace: false }]);
+            }
+        }
+        let Some(dim) = m.get("dimensions").and_then(triple) else { continue };
         let mut out = Vec::new();
         let mut left = count.max(1);
         for (i, &(width, len)) in areas.iter().enumerate() {
@@ -301,6 +318,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
             }
             let at = match &part.place {
                 Place::Locator(name) => locators.get(name).copied(),
+                Place::At(name, by, turn) => locators.get(name).map(|&(p, r)| (p + r * *by, (r * *turn).normalize())),
                 Place::Area(i, along) => match (locators.get(&format!("larea_s_{i}")), locators.get(&format!("larea_e_{i}"))) {
                     (Some(&(s, r)), Some(&(e, _))) => Some((Vec3::new((s.x + e.x) * 0.5, s.y, s.z + along * (e.z - s.z).signum()), r)),
                     _ => None,
@@ -347,7 +365,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         }
     }
     for part in &waiting {
-        if let Place::Locator(n) = &part.place {
+        if let Place::Locator(n) | Place::At(n, ..) = &part.place {
             notes.push(format!("{}: {} not drawn (no locator '{n}' on the placed models)", part.source, part.pmd));
         }
         if let Place::Area(i, _) = &part.place {
