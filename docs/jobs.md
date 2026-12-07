@@ -763,3 +763,27 @@ American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts
 - Open: the Back leg at the unloading place (-104547.7, 6023.4): the rig stands at -104574.3, 10.1, 6016.3, trailer 3.67 m beside the axis, 14.7 m along, 59.8 degrees off; the yard driver reverses away four times and no way with the trailer is found (search ran out after 10 places). Needs the back-in way (yards' lane).
 - Open: one run of the same command ended with "memory allocation of 5888000 bytes failed" after the minimap picture (the PC was busy with other builds; not repeated in two later runs).
 - The hand driver (`handdrive follow`) stops at -105134.7, 7645.7 against the `wy_rail_supply_depot` prefab (a 2 m high block at -105141.4..-105136.5, 7633.1..7644.0): its pure pursuit cuts the first left turn. A driver limit, not a world fault.
+
+### Backing into the place, planned with the trailer (2026-12-07)
+
+The search can now back the rig. A metre backing costs 2.5 metres forwards, and a change of direction costs 6 m
+more. Into a place, the search starts from the parked rig: in line on the place's axis heading out, its tail 0.5 m
+short of the node. From there it plans a way out forwards towards the truck, ending at least 20 m from the place
+(`rig_way::plan_in`). A second search, which may back, then joins any pose of that way out from where the rig
+stands: rear axles within 1.0 m, tail within 1.5 m, heading within 12 degrees. It heads for the end of the way out,
+with the heading error times the turning radius added. The rig follows the joining way, then the way out backwards
+into the place. The trailer turns about the middle of its axles, taken from the coupling data (fifth wheel, drive
+axles, trailer axles, kingpin); before this, a guess 3 m short of its tail.
+
+Backing follows the yard driver's law (`wts_freight::backing`), measured against the planned rig where the tail
+is. The tail's offset from the planned tail asks a trailer heading, that heading asks an angle between truck and
+trailer, and that angle asks the steering. The plan's own angle and steering at that point are added. A first
+follower searched the steering over the planner's motion model 8 m ahead each frame; its tail drifted 5 m off in
+30 m of backing.
+
+A rig that stands 3 s with the throttle open on the planned way, or reaches the way's end outside the place,
+plans again from where it stands (at most 3 times in all); after that the yard driver takes over.
+
+At 9:1 the yard driver loops twice, then the search plans 28 m forwards and 78 m backing (3 to 5 s on a worker
+thread). The tail stays within 1.7 m of its planned line. The rig ends 1.49 m beside the axis; a second way of
+20 m forwards and 20 m backing puts it in, 0.13 m beside, 1.44 m along, 3.4 degrees off.
