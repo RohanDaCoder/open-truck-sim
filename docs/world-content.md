@@ -195,3 +195,9 @@ streak top left, dark trees.
   b40 that stock fills (car park `-98563,9997`) and compare their flags to an empty residential lot.
 - No moving mover (train) exists in the sectors around b40, so the "railcars" are the one maroon site building
   (which we draw) and the cars above. No railcar item is missing there.
+- Checked 2026-12-07 for the dark train line behind the fence at `b36`, `b39`, `b40`: the sectors around it hold no
+  `Mover` with more than one node or a speed, no `AnimatedModel`, no `Walker`, and no hookup that names a train car
+  (the 99 `traffic.parked.trailer.custom` hooks allow only `truck context`, i.e. a semi trailer; the train cars are
+  `traffic_trailer` units in `def/vehicle/ai/train_cars*.sui`, reached only through `traffic_storage_train*.sii`). So the
+  map data places no railcar: stock draws them from its traffic spawner on the rail `Trajectory` items (38 near b37),
+  which is not world content. Needs the RE answer on how trains are spawned before anything can be built.
