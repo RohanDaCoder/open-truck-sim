@@ -176,6 +176,23 @@ impl Backing {
         self.gate.map_or(0.0, |(v, u_near)| v * ((u_truck - (u_near - 13.0)) / 8.0).clamp(0.0, 1.0))
     }
 
+    /// The turn round the backing takes when nothing says otherwise: right (`true`) or left.
+    pub fn preferred_turn(&self, i: &Input) -> bool {
+        let head = self.ang(i.heading);
+        // The side on which the turn ends nearer to the axis: a turn changes the lane by about two turning radii.
+        let r = 12.0;
+        let rr = [-i.heading[1], i.heading[0]];
+        let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
+        // Up to about three quarters of a half turn the short way round is the way; a truck that
+        // faces the place turns to the side that brings it to the axis.
+        if head.abs() < 2.4 { head < 0.0 } else { end(1.0) <= end(-1.0) }
+    }
+
+    /// Whether the turn round is still to be chosen.
+    pub fn turn_open(&self) -> bool {
+        self.phase == Phase::Turn && self.right_turn.is_none()
+    }
+
     pub fn set_turn(&mut self, right: bool) {
         if self.right_turn.is_none() {
             self.right_turn = Some(right);
@@ -270,13 +287,7 @@ impl Backing {
         match self.phase {
             Phase::Turn => {
                 if self.right_turn.is_none() {
-                    // The side on which the turn ends nearer to the axis: a turn changes the lane by about two turning radii.
-                    let r = 12.0;
-                    let rr = [-i.heading[1], i.heading[0]];
-                    let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
-                    // Up to about three quarters of a half turn the short way round is the way; a truck that
-                    // faces the place turns to the side that brings it to the axis.
-                    self.right_turn = Some(if head.abs() < 2.4 { head < 0.0 } else { end(1.0) <= end(-1.0) });
+                    self.right_turn = Some(self.preferred_turn(i));
                 }
                 let right = self.right_turn.unwrap_or(true);
                 if head.abs() < 0.35 {

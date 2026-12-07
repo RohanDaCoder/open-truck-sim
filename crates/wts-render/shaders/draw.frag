@@ -55,7 +55,7 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     } else if (kind == FX_MULT_IAMOD) {
         c *= mult_iamod_layer(M, va);
     } else if (kind == FX_WEIGHT) {
-        c.rgb = weight_layer(M, base, va);
+        c.rgb = weight_layer(M, base, extras ? va : 1.0);
     } else if (kind == FX_WEIGHT_TG) {
         c.rgb = weight_tg_layer(M, extras, base_a).rgb;
     } else if (kind == FX_OVER_OPAC) {
@@ -292,7 +292,7 @@ void main() {
         // Live cube: the stock paint's reflection is dimmed by m = sat(reflection occlusion x occl x ambient_env.w)
         // (specs vehicle-reflection-numbers.md 5, effects/ssao.md 2.4). The occlusion is the SSAO result's blue
         // channel; occl is 1 in sun without cloud shadow. Without SSAO the constant 0.761 measured at b12 stands in.
-        float paint_gain = cube ? (g_ao_on && !static_cube ? clamp(g_ro, 0.0, 1.0) : uintBitsToFloat(F.cube_info.w)) : 1.0;
+        float paint_gain = cube ? (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0) * (static_cube ? uintBitsToFloat(F.cube_info.w) : (g_ao_on ? 1.0 : uintBitsToFloat(F.cube_info.w))) : 1.0;
         if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a;
         // Every `add.env` reflection is dimmed by the reflection occlusion in the stock compose (spec effects/add_env.md 2, flag 4).
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength * (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0);

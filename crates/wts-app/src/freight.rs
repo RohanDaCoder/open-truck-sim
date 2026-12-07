@@ -1138,7 +1138,7 @@ impl Job {
                 let c = b.step(&BackInput { truck: [s.position[0], s.position[2]], heading: forward_xz(s.orientation), speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
                 if let Some(l) = b.log.take() {
                     println!("job: {l}");
-                    if l.contains("-> Reverse") || l.contains("-> Hold") {
+                    if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
                         if let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
