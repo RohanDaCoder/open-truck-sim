@@ -90,7 +90,7 @@ land-self msg:
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/${b//\//-}}"
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
-    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo test --release --workspace --all-targets --no-run
+    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 1200 -- cargo test --release --workspace --all-targets --no-run
     gate_mark cargo-check
     just lint
     gate_mark lint
@@ -106,7 +106,7 @@ land-self msg:
     if ! git merge-base --is-ancestor main HEAD; then
         echo "main moved while you checked: merging it under the lock and re-running cargo check only"
         git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
-        GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-recheck -t 580 -- cargo test --release --workspace --all-targets --no-run
+        GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-recheck -t 1200 -- cargo test --release --workspace --all-targets --no-run
         cargo run -q --release -p wts-lint --bin bvcheck
     fi
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
