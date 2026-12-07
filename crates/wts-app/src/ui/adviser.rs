@@ -370,6 +370,7 @@ impl Adviser {
         // The job card (specs/hud-driving.md 2.3) and the arrival strip under the map (2.4): texts of this frame.
         let card = super::route::job();
         let job_on = card.is_some();
+        crate::hud_notice::job(job_on);
         let eta = super::route::eta();
         let zone = self.zones.get(&self.country).map_or(String::new(), |z| format!(" {z}"));
         let mut week = String::new();

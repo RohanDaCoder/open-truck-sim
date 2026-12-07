@@ -226,6 +226,8 @@ struct Inner {
     quads_max: u32,
     /// The HUD mirror's picture (hud_mirror.rs).
     mirror: crate::hud_mirror::Picture,
+    /// The notice cards (hud_notice.rs).
+    notices: crate::hud_notice::Notices,
 }
 
 /// The dashboard. Without a font or with `OTS_HUD=0` it is there but draws nothing.
@@ -302,6 +304,7 @@ impl Hud {
                 gpu_ms_sum: 0.0,
                 quads_max: 0,
                 mirror: Default::default(),
+                notices: Default::default(),
             }),
         }
     }
@@ -383,6 +386,8 @@ impl Inner {
             map_open = a.map_open();
         }
         self.mirror.draw(o, (w, h));
+        self.notices.update(dt, crate::brakes::engine_running() && std::env::var_os("OTS_NOTICE_TEST").is_none());
+        self.notices.draw(o, (w, h), SMALL, MEDIUM);
 
         // ---- the plain dashboard, bottom right, when the game's own did not load
         let x0 = w - pad - px(380.0);
