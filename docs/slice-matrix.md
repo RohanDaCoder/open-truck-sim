@@ -56,6 +56,17 @@ when blocked near the node) was tried and dropped: it ended 13.7 m out. Getting 
 (another staging side or turn direction). Row 1:39 (re_train Los Angeles) stops on the road this time, 17.2 km into a
 13.3 km route (searched twice), before any backing.
 
+re_train Bakersfield 3:35 delivers (2026-12-07, branch claude/ots-yards on main 04ba8ab): 0.04 m beside, 0.67 m along,
+0.1 degrees. The new place-frame map (`OTS_YARD_TRACE=1`: u rows, v columns, the truck's and the tail's track) showed
+the cause was not the building: the dock is a bay walled for 14 m on both sides, about 4 m clear, and the rig did reach
+the axis, but a pile 2 to 5 m right of the axis 50 to 55 m out stopped it lining up with the trailer still 12 m off.
+The lane check now wants 2.5 m clear on the axis (the truck stops for anything 1.5 m from its middle and runs up to a
+metre off its line) and may pick a lane on the far side of the axis: the rig straightens 3 m left of it and backs in
+straight. A planned 90-degree approach (across the front of the bays, then a reverse arc) was not needed for this row.
+The other 12 rows: 10 deliver as before; seed:job 1:10, 1:34 and 2:10 (Coastline Mining) now stop against something on
+the way to the staging point (-98063.1, 28.2, 9818.1), before any lining up, and do so without this change too: they
+broke with the obstacle landing 933f753.
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
