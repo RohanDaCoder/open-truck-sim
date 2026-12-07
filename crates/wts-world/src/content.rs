@@ -474,7 +474,7 @@ pub(crate) fn collect(vfs: &Vfs, map: &Loaded, region: Region, placed: &[ModelWa
     if dropped > 0 {
         *pl.out.counts.entry("model not in the cooked store, left out".into()).or_default() += dropped;
         static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| eprintln!("world content: hookup and parked-vehicle models are not in the cooked store and are left out (first sector: {dropped} placements); cook with --defs unit/hookup --defs def/vehicle/ai --defs def/vehicle/ai_wheel --defs def/vehicle/f_wheel --defs def/vehicle/r_wheel --defs def/vehicle/t_wheel"));
+        SAID.call_once(|| eprintln!("world content: hookup and parked-vehicle models are not in the cooked store and are left out (first sector: {dropped} placements); run wts-cook all on the store"));
     }
     if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
         for (pmd, _) in known.iter().filter(|(_, found)| !**found) {
