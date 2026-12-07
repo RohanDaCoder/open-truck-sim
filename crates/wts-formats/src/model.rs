@@ -175,6 +175,7 @@ pub fn collision_mesh(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[
             if sp < 0 || vertex_count == 0 {
                 continue;
             }
+            ensure!(stride > 0 || vertex_count == 1, "piece {k} has {vertex_count} vertices and stride 0");
             let base = points.len() as u32;
             for v in 0..vertex_count {
                 points.push(f32x3(pmg, sp as usize + v * stride)?);
@@ -196,6 +197,7 @@ const PMG_BONE: usize = 200;
 pub fn skeleton(pmg: &[u8]) -> Result<Vec<Bone>> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
     let (count, off) = (u32_at(pmg, 0x0c)? as usize, u32_at(pmg, 0x48)? as usize);
+    ensure!(count <= pmg.len() / PMG_BONE, "bone count {count} does not fit the file");
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let o = off + i * PMG_BONE;
@@ -236,6 +238,7 @@ impl Model {
             bones: skeleton(pmg)?,
             ..Default::default()
         };
+        ensure!(piece_count <= pmg.len() / PMG_PIECE, "{path}: piece count {piece_count} does not fit the file");
         let mut piece_part = vec![0usize; piece_count];
         for i in 0..part_count {
             let p = part_off + i * PMG_PART;
@@ -267,6 +270,8 @@ impl Model {
             let (sp, sn, su) = (streams[0] as usize, streams[1] as usize, streams[2] as usize);
             let end = sp.max(sn).max(su) + vertex_count.saturating_sub(1) * stride + 12;
             ensure!(end <= pmg.len(), "{path}: piece {i} vertices out of range");
+            // A zero stride passes the range check for any count: billions of copies of one vertex.
+            ensure!(stride > 0 || vertex_count <= 1, "{path}: piece {i} has {vertex_count} vertices and stride 0");
             let mut piece = Piece { part, material, uv_mask: u32_at(pmg, p + 8)?, ..Default::default() };
             for v in 0..vertex_count {
                 piece.positions.push(f32x3(pmg, sp + v * stride)?);
@@ -306,9 +311,14 @@ impl Model {
             piece.indices = pmg[index_at..index_at + 2 * index_count]
                 .chunks_exact(2)
                 .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
-                .filter(|&ix| (ix as usize) < vertex_count)
+                .collect::<Vec<u32>>()
+                // A triangle with a corner past the vertices is dropped whole; dropping single
+                // indices would shift every later triangle by one corner.
+                .chunks_exact(3)
+                .filter(|t| t.iter().all(|&ix| (ix as usize) < vertex_count))
+                .flatten()
+                .copied()
                 .collect();
-            piece.indices.truncate(piece.indices.len() / 3 * 3);
             if !piece.indices.is_empty() {
                 m.pieces.push(piece);
             }
@@ -334,5 +344,75 @@ impl Model {
     /// Whether `part` shows in `variant`.
     pub fn shows(&self, variant: usize, part: usize) -> bool {
         self.desc.visible.get(variant).and_then(|v| v.get(part)).copied().unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// A one-part, one-piece pmg with three vertices (stride 32: position, normal, uv) and `indices`.
+    fn pmg(indices: &[u16]) -> Vec<u8> {
+        let (part, piece, verts) = (0x70, 0x88, 0xEC);
+        let index_at = verts + 3 * 32;
+        let mut b = vec![0u8; index_at + 2 * indices.len()];
+        put(&mut b, 0, PMG_MAGIC);
+        put(&mut b, 4, 1);
+        put(&mut b, 8, 1);
+        put(&mut b, 0x4c, part as u32);
+        put(&mut b, 0x54, piece as u32);
+        b[part..part + 8].copy_from_slice(&crate::token("a").to_le_bytes());
+        put(&mut b, part + 8, 1);
+        put(&mut b, piece, indices.len() as u32);
+        put(&mut b, piece + 4, 3);
+        put(&mut b, piece + 12, 1);
+        put(&mut b, piece + 0x3c, 32);
+        for s in 0..8 {
+            let v = match s {
+                0 => verts as i32,
+                1 => verts as i32 + 12,
+                2 => verts as i32 + 24,
+                _ => -1,
+            };
+            put(&mut b, piece + 0x40 + 4 * s, v as u32);
+        }
+        put(&mut b, piece + 0x60, index_at as u32);
+        for (k, i) in indices.iter().enumerate() {
+            b[index_at + 2 * k..index_at + 2 * k + 2].copy_from_slice(&i.to_le_bytes());
+        }
+        b
+    }
+
+    fn pmd() -> Vec<u8> {
+        let mut d = vec![0u8; 64];
+        put(&mut d, 0, 4);
+        d
+    }
+
+    /// One bad index drops its whole triangle; the triangles after it keep their corners.
+    #[test]
+    fn bad_index_drops_its_triangle_only() {
+        let m = Model::parse("t", &pmd(), &pmg(&[0, 1, 9, 2, 1, 0])).unwrap();
+        assert_eq!(m.pieces[0].indices, [2, 1, 0]);
+    }
+
+    /// A piece count no file could hold is an error, not a giant allocation.
+    #[test]
+    fn huge_piece_count_is_an_error() {
+        let mut b = pmg(&[0, 1, 2]);
+        put(&mut b, 4, u32::MAX);
+        assert!(Model::parse("t", &pmd(), &b).is_err());
+    }
+
+    /// A bone count no file could hold is an error, not a giant allocation.
+    #[test]
+    fn huge_bone_count_is_an_error() {
+        let mut b = pmg(&[0, 1, 2]);
+        put(&mut b, 0x0c, u32::MAX);
+        assert!(skeleton(&b).is_err());
     }
 }
