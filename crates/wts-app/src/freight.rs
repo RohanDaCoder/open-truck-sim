@@ -725,6 +725,7 @@ impl Job {
                     );
                     crate::hud::clear_notices(); // "Parked: uncouple the trailer" is stale now
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
+                    crate::ui::status::earned(self.pay); // status hook (ui/status.rs): the advisor's money row
                     shown::set(None, [0.0; 2]);
                     self.line = None;
                     self.delivered_s = Some(time_s);
