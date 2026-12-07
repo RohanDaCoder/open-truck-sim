@@ -75,7 +75,7 @@ texture named by those files are absent from the archives. The durable fix is to
      chosen parts do not overlap in z, and subtract the chosen part's own least z (not the
      variation's) when the copy is laid, so every copy puts its card at the copy's start.
   Not tested: neither change was built, the file belongs to the ground worker.
-- `crates/wts-cook/src/all.rs:217`: add the roots above.
+- `crates/wts-cook/src/billboard.rs:41` (`expand`): leaf-card expansion hits vehicle models; see "Parked trailers" below.
 - Lamp state in stills: `ots parity` and `ots shot` have no signal state; `wts-app/src/traffic.rs`
   owns it.
 
