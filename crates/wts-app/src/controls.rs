@@ -74,6 +74,8 @@ pub enum Act {
     /// Couple or drop the trailer.
     Hitch,
     Lights,
+    /// A signal light key, for `truck_lights::key`: 0 left signal, 1 right signal, 2 hazards, 3 high beam.
+    Signal(u8),
     Wipers,
     /// Camera 1 (cab) or 2 (behind the truck).
     View(u8),
@@ -97,6 +99,10 @@ pub fn act(code: KeyCode) -> Option<Act> {
 
         KeyCode::KeyT => Act::Hitch,
         KeyCode::KeyL => Act::Lights,
+        KeyCode::BracketLeft => Act::Signal(0),
+        KeyCode::BracketRight => Act::Signal(1),
+        KeyCode::KeyF => Act::Signal(2),
+        KeyCode::KeyK => Act::Signal(3),
         KeyCode::KeyP => Act::Wipers,
         KeyCode::Digit1 => Act::View(1),
         KeyCode::Digit2 => Act::View(2),
@@ -222,16 +228,19 @@ struct Button {
 }
 
 /// The gamepad buttons with press-length rules, in the order of [`PAD_BUTTONS`].
-const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 8] = [
+const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 10] = [
     // (gilrs name, short press, long press): stock XInput layout.
     ("DPadUp", Some(Act::ViewNext), Some(Act::View(1))),
     ("DPadDown", Some(Act::Wipers), Some(Act::ParkingBrake)),
-    ("DPadLeft", None, Some(Act::Hitch)),
-    ("West", Some(Act::Lights), None),
+    ("DPadLeft", Some(Act::Signal(0)), Some(Act::Hitch)),
+    ("West", Some(Act::Lights), Some(Act::Signal(3))),
     ("North", Some(Act::Hud(KeyCode::F5)), None),
-    ("Select", Some(Act::Hud(KeyCode::KeyM)), None),
+    ("Select", Some(Act::Hud(KeyCode::KeyM)), Some(Act::Signal(2))),
     ("Start", Some(Act::Menu), None),
     ("South", Some(Act::Activate), None),
+    ("DPadRight", Some(Act::Signal(1)), None),
+    // The horn: held, not a press (see `pad_frame`).
+    ("LeftThumb", None, None),
 ];
 
 struct State {
@@ -247,7 +256,7 @@ struct State {
     gears: (bool, bool),
     script: Vec<(f64, KeyCode, bool)>,
     script_next: usize,
-    watch: [bool; 8],
+    watch: [bool; 13],
     paused: bool,
     menu_row: usize,
     paused_since: Option<std::time::Instant>,
@@ -272,7 +281,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     gears: (false, false),
     script: Vec::new(),
     script_next: 0,
-    watch: [false; 8],
+    watch: [false; 13],
     paused: false,
     menu_row: 0,
     paused_since: None,
@@ -348,6 +357,7 @@ pub fn pad_frame(dt: f32) -> [Option<Act>; PAD_BUTTONS.len()] {
     let mut out = [None; PAD_BUTTONS.len()];
     let mut s = state();
     let s = &mut *s;
+    crate::truck_lights::horn(1, !s.paused && s.raw[PAD_BUTTONS.len() - 1] > 0.5);
     for (i, (_, short, long)) in PAD_BUTTONS.iter().enumerate() {
         let down = s.raw[i] > 0.5;
         let b = &mut s.buttons[i];
@@ -418,7 +428,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 36] = [
+const KEYS: [(&str, KeyCode); 41] = [
     ("Escape", KeyCode::Escape),
     ("Enter", KeyCode::Enter),
     ("KeyW", KeyCode::KeyW),
@@ -436,6 +446,11 @@ const KEYS: [(&str, KeyCode); 36] = [
     ("Space", KeyCode::Space),
     ("KeyT", KeyCode::KeyT),
     ("KeyL", KeyCode::KeyL),
+    ("BracketLeft", KeyCode::BracketLeft),
+    ("BracketRight", KeyCode::BracketRight),
+    ("KeyF", KeyCode::KeyF),
+    ("KeyK", KeyCode::KeyK),
+    ("KeyH", KeyCode::KeyH),
     ("KeyP", KeyCode::KeyP),
     ("KeyM", KeyCode::KeyM),
     ("Digit1", KeyCode::Digit1),
@@ -509,8 +524,10 @@ pub fn observe(time_s: f64, c: &Controls, gear: i32, state_now: [bool; 3]) {
         s.pause_seen = s.paused;
         println!("controls check: run clock {time_s:.3} s, {}", if s.paused { "paused" } else { "resumed" });
     }
-    const NAMES: [&str; 8] = ["throttle", "brake", "steer left", "steer right", "parking brake", "lights", "cab camera", "trailer coupled"];
-    let now = [c.throttle > 0.5, c.brake > 0.5, c.steer < -0.5, c.steer > 0.5, c.parking_brake, state_now[0], state_now[1], state_now[2]];
+    const NAMES: [&str; 13] = ["throttle", "brake", "steer left", "steer right", "parking brake", "lights", "cab camera", "trailer coupled", "left signal", "right signal", "hazards", "high beam", "horn"];
+    let l = crate::truck_lights::last();
+    use wts_audio::truck_sound::TurnSignal as Turn;
+    let now = [c.throttle > 0.5, c.brake > 0.5, c.steer < -0.5, c.steer > 0.5, c.parking_brake, state_now[0], state_now[1], state_now[2], l.signal == Turn::Left, l.signal == Turn::Right, l.hazard, l.high_beam, l.horn];
     for i in 0..now.len() {
         if now[i] != s.watch[i] {
             println!("controls check: {time_s:6.2} s {} {}", NAMES[i], if now[i] { "on" } else { "off" });
@@ -558,12 +575,12 @@ mod tests {
         seen.extend(pad_frame(0.1).into_iter().flatten());
         assert_eq!(seen, vec![Act::ParkingBrake]);
         // A button with no long press still acts when held long, on release.
-        feed(&[("West", 1.0)]);
+        feed(&[("North", 1.0)]);
         for _ in 0..8 {
             assert_eq!(pad_frame(0.1), [None; PAD_BUTTONS.len()]);
         }
-        feed(&[("West", 0.0)]);
-        assert_eq!(pad_frame(0.1)[3], Some(Act::Lights));
+        feed(&[("North", 0.0)]);
+        assert_eq!(pad_frame(0.1)[4], Some(Act::Hud(KeyCode::F5)));
         // LB with the right stick shifts once per push.
         feed(&[("LeftTrigger", 1.0), ("RightStickY", 1.0)]);
         pad_frame(0.1);
@@ -588,7 +605,14 @@ mod tests {
         // Stock keys.
         assert_eq!(act(KeyCode::KeyT), Some(Act::Hitch));
         assert_eq!(act(KeyCode::KeyP), Some(Act::Wipers));
-        assert_eq!(act(KeyCode::KeyH), None);
+        assert_eq!(act(KeyCode::KeyK), Some(Act::Signal(3)));
         assert!(wts_input::Bindings::parse(BINDINGS).is_ok());
+    }
+}
+
+/// A key went down or up (every key, before the menus): the horn sounds while H or N is held.
+pub fn held(code: KeyCode, down: bool) {
+    if matches!(code, KeyCode::KeyH | KeyCode::KeyN) {
+        crate::truck_lights::horn(0, down && !paused());
     }
 }

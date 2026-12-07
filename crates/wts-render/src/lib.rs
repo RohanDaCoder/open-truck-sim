@@ -1478,8 +1478,10 @@ impl Renderer {
         };
         // Indices inside the chunk become indices into the shared arrays.
         for m in &mut flat.materials {
-            if m.m[0] != NO_TEXTURE {
-                m.m[0] = slots.get(m.m[0] as usize).copied().unwrap_or(NO_TEXTURE);
+            for k in [0, 2, 3] {
+                if m.m[k] != NO_TEXTURE {
+                    m.m[k] = slots.get(m.m[k] as usize).copied().unwrap_or(NO_TEXTURE);
+                }
             }
         }
         for i in &mut flat.instances {
@@ -1588,8 +1590,10 @@ impl Renderer {
             .iter()
             .map(|m| {
                 let mut m = *m;
-                if m.m[0] != NO_TEXTURE {
-                    m.m[0] = slots.get(m.m[0] as usize).copied().unwrap_or(NO_TEXTURE);
+                for k in [0, 2, 3] {
+                    if m.m[k] != NO_TEXTURE {
+                        m.m[k] = slots.get(m.m[k] as usize).copied().unwrap_or(NO_TEXTURE);
+                    }
                 }
                 m
             })
