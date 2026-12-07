@@ -50,6 +50,16 @@ pub(crate) struct Items {
     pub missing: HashSet<String>,
 }
 
+/// Curve item flag: the item runs straight from node to node, whatever the nodes' directions.
+///
+/// Read from the map data (`curve_survey` example, ATS 2026-12-06): of the 35,284 curve items with
+/// this bit whose chord and Hermite arc differ by over 2%, the length stored in the item is the chord
+/// for 34,516 and the arc for none; of the 180,455 without it, the arc for 165,726 and the chord for 5.
+/// A fence laid as a chain of such items turns sharply at each node, and the end node of one item
+/// carries the direction of the next: bent as a Hermite curve it swings metres off its line (the
+/// Barstow rail yard gate, -96487, 11858).
+const STRAIGHT: u32 = 1 << 21;
+
 /// Cell size for merging bent curve meshes (metres).
 const CELL: f64 = 256.0;
 
@@ -104,9 +114,6 @@ struct CurveDef {
     start: Vec<Vec<u64>>,
     /// End parts per variation.
     end: Vec<Vec<u64>>,
-    /// Per model piece: its material multiplies a paint texture on a second UV set (house
-    /// walls), in any look. Only those pieces keep colour and UV sets 1 and 2 when bent.
-    painted: Vec<bool>,
 }
 
 impl CurveDef {
@@ -190,6 +197,7 @@ impl CurveDef {
 fn bend_curve(
     a: &Node,
     b: &Node,
+    curve: CurveRec,
     len: f64,
     def: &CurveDef,
     look: u64,
@@ -256,7 +264,6 @@ fn bend_curve(
     let class = if decor { crate::build::MeshClass::Decor } else { crate::build::MeshClass::Item };
     let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));
     // Kept as a recipe (see `bent.rs`): the vertices are bent when the mesh is decoded.
-    let curve = CurveRec::from_nodes(a, b);
     // Height offsets of the item (`height_offsets`, `initial_height_offset` in the map's curve item): the
     // mapper's heights along the curve, on top of the curve's own. Read as a line through evenly spaced
     // points, the first value one step in and the last at the curve's end (ours: at Duisburg -13541, -6076
@@ -274,7 +281,7 @@ fn bend_curve(
         f64::from(before) + f64::from(after - before) * (x - i as f64)
     };
     let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
-    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get_ex(model, i, def.painted[i])).collect();
+    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
     let mut k = 0usize;
     while k < copies {
         let (show, chosen) = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
@@ -392,6 +399,7 @@ fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64
             variant: ONLY_PARTS,
             parts: vec![name],
             tints: Vec::new(),
+            hide: Vec::new(),
             instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::new(1.0, 1.0, stretch as f32)) },
         });
     }
@@ -412,6 +420,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         c: &'a wts_formats::map::items::CurveMulti,
         a: &'a Node,
         d: &'a Node,
+        /// Item flag bit 21: the item is a straight line between its nodes.
+        straight: bool,
     }
     let mut buildings: Vec<Bld<'_>> = Vec::new();
     let mut curves: Vec<Crv<'_>> = Vec::new();
@@ -432,7 +442,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         eprintln!("curve nodes {:?} mask {:#x} subs {}", m.node_uids, m.subcurve_mask, m.subcurves.len());
                     }
                     if area.holds_curve(node_position(a), node_position(d)) {
-                        curves.push(Crv { c: m, a, d });
+                        curves.push(Crv { c: m, a, d, straight: item.header.flags & STRAIGHT != 0 });
                     }
                 }
                 wts_formats::map::items::Curve::Single(s) => single_curves.push(s),
@@ -458,6 +468,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     variant: s.variant.0,
                     parts: Vec::new(),
                     tints: Vec::new(),
+                    hide: Vec::new(),
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
@@ -478,6 +489,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: wts_formats::token(&m.variant),
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        hide: Vec::new(),
                         instance: Instance { position: at.to_array(), basis: basis(rot * m.rotation, Vec3::ONE) },
                     });
                 }
@@ -524,6 +536,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        hide: Vec::new(),
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                     *out.counts.entry("FarModel").or_default() += 1;
@@ -613,6 +626,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 variant: if railing.is_some() { ONLY_PARTS } else { 0 },
                 parts: railing.map_or(Vec::new(), |r| r.drawn.clone()),
                 tints: Vec::new(),
+                hide: Vec::new(),
                 instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             placed = true;
@@ -632,16 +646,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let loaded: Vec<Option<CurveDef>> = jobs.map(&curve_tokens, 1, &|t| {
         let u = defs.curve_models.get(t)?;
         let model = Model::load(vfs, u.get("model_desc")?).ok()?;
-        let needs: HashSet<usize> = model
-            .desc
-            .materials
-            .iter()
-            .flat_map(|look| look.iter().enumerate())
-            .filter(|(_, path)| wts_formats::material::Material::load(vfs, path).is_ok_and(|m| m.effect.contains(".mult.dif") || m.effect.contains(".iamod.")))
-            .map(|(i, _)| i)
-            .collect();
         Some(CurveDef {
-            painted: model.pieces.iter().map(|p| needs.contains(&p.material)).collect(),
             model,
             variations: entries(u, "variation").map(parse_variation).collect(),
             start: entries(u, "start_part").map(parse_parts).collect(),
@@ -649,12 +654,13 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         })
     });
     // Cook every piece of the curve models on the jobs; the bends below then only look them up.
-    let all_pieces: Vec<(&Model, usize, bool)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i, d.painted[i]))).collect();
-    let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i, e)| memo.get_ex(m, *i, *e));
+    let all_pieces: Vec<(&Model, usize)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i))).collect();
+    let _held: Vec<Arc<SourcePiece>> = jobs.map(&all_pieces, 4, &|(m, i)| memo.get(m, *i));
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
     let mut cells: HashMap<(i32, i32, bool), Built> = HashMap::new();
     for c in &curves {
-        let len = arc_length(c.a, c.d);
+        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) };
+        let len = if c.straight { dpos(c.a).distance(dpos(c.d)) } else { arc_length(c.a, c.d) };
         if len < 0.5 {
             continue;
         }
@@ -674,7 +680,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             if debug {
                 eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale);
             }
-            bend_curve(c.a, c.d, len, def, s.look.0, s, memo, &mut cells);
+            bend_curve(c.a, c.d, curve, len, def, s.look.0, s, memo, &mut cells);
             any = true;
         }
         if any {

@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, oct_encode};
-use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, PieceExtra, Submesh, Vertex, VertexExtra, cook_mesh};
+use wts_cook::mesh::{MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
+use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 use wts_formats::map::Node;
 use wts_formats::map::kdop::{node_forward, node_position};
 use wts_formats::model::Model;
@@ -49,6 +49,12 @@ impl CurveRec {
         let chord = p0.distance(p1);
         let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array() }
+    }
+
+    /// The straight line from `p0` to `p1`.
+    pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
+        let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
+        CurveRec { p0, m0: m, p1, m1: m }
     }
 
     /// Point and tangent at `t`.
@@ -155,9 +161,9 @@ pub struct SourcePiece {
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
     pub uv: Vec<[f32; 2]>,
-    /// Colour and UV sets 1 and 2 per vertex, or empty when the model piece has none of them.
-    /// Building walls need them: their paint is a second texture on its own UV set.
-    pub extra: Vec<VertexExtra>,
+    /// Vertex colour and UV sets 1 and 2, one per vertex, or empty when the
+    /// model piece has none of them (then the base layer of its effect is all it needs).
+    pub ext: Vec<VertexExtra>,
     /// Every LOD's triangles, vertex numbers within the piece.
     pub indices: Vec<u32>,
     pub meshlet_vertices: Vec<u32>,
@@ -177,7 +183,9 @@ impl SourcePiece {
         Self::cook_ex(positions, normals, uvs, indices, PieceExtra::default())
     }
 
-    /// [`SourcePiece::cook`] with the piece's colours and further UV sets.
+    /// [`Self::cook`] with the piece's optional streams. The cooker keeps the
+    /// vertex order, so an extra sits at its vertex's number; the defaults for
+    /// a missing stream are the cooker's (`wts_cook::cook_mesh_ex`).
     pub fn cook_ex(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32], e: PieceExtra<'_>) -> Self {
         let n = positions.len();
         let m = cook_mesh(&[MeshInput { material: 0, part: 0, positions, normals, uvs, indices }]);
@@ -185,18 +193,20 @@ impl SourcePiece {
             pos: positions.to_vec(),
             nrm: (0..n).map(|i| normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])).collect(),
             uv: (0..n).map(|i| uvs.get(i).copied().unwrap_or([0.0; 2])).collect(),
-            extra: if e.colors.is_empty() && e.uv1.is_empty() && e.uv2.is_empty() {
-                Vec::new()
-            } else {
-                (0..n)
-                    .map(|i| {
-                        let uv1 = e.uv1.get(i).or(uvs.get(i)).copied().unwrap_or([0.0; 2]);
-                        VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
-                    })
-                    .collect()
-            },
             ..Default::default()
         };
+        if !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty() {
+            out.ext = (0..n)
+                .map(|i| {
+                    let uv1 = e.uv1.get(i).copied().unwrap_or(out.uv[i]);
+                    VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
+                })
+                .collect();
+            // Streams that say what a missing stream says are not kept.
+            if out.ext.iter().zip(&out.uv).all(|(x, uv)| x.color == [128; 4] && x.uv1 == *uv && x.uv2 == *uv) {
+                out.ext = Vec::new();
+            }
+        }
         let Some(sub) = m.submeshes.first() else { return out };
         out.lod_count = sub.lod_count;
         for (l, lod) in sub.lods.iter().enumerate() {
@@ -212,7 +222,7 @@ impl SourcePiece {
     /// Memory the piece holds, bytes.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.extra[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
+        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.ext[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
     }
 }
 
@@ -220,27 +230,45 @@ impl SourcePiece {
 /// uses the same memo. Entries are weak: a piece is freed when the last
 /// package that draws it goes.
 #[derive(Default)]
-pub struct PieceMemo(Mutex<HashMap<(String, u32), Weak<SourcePiece>>>);
+pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>, Mutex<HashMap<usize, (Weak<SourcePiece>, Weak<SourcePiece>)>>);
 
 impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
     /// no live copy exists; the lock is not held while cooking.
     pub fn get(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
-        self.get_ex(model, index, false)
+        self.get_as(model, index, false)
     }
 
-    /// [`PieceMemo::get`]; with `extras` the piece keeps its colour and UV sets 1 and 2
-    /// (curve-model pieces whose material multiplies a paint texture on a second UV set:
-    /// house walls). Everything else stays without and draws its base layer: with the
-    /// streams on road templates the road effects' layers came out too bright at six parity
-    /// spots, and on every curve model the tunnel spot lost 0.4 (2026-12-06).
-    pub fn get_ex(&self, model: &Model, index: usize, extras: bool) -> Arc<SourcePiece> {
-        let key = (model.path.clone(), index as u32 | u32::from(extras) << 31);
+    /// [`Self::get`] without the piece's vertex colour and UV sets 1 and 2,
+    /// for a user that draws its base layer only.
+    pub fn get_plain(&self, model: &Model, index: usize) -> Arc<SourcePiece> {
+        self.get_as(model, index, true)
+    }
+
+    /// `piece` without its vertex colour and UV sets 1 and 2 (itself when it has none).
+    pub(crate) fn plain_of(&self, piece: &Arc<SourcePiece>) -> Arc<SourcePiece> {
+        if piece.ext.is_empty() {
+            return piece.clone();
+        }
+        // Keyed by address; the weak source tells a live entry from an address used again.
+        let mut map = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Arc::as_ptr(piece) as usize;
+        if let Some(p) = map.get(&key).filter(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, piece))).and_then(|(_, plain)| plain.upgrade()) {
+            return p;
+        }
+        let plain = Arc::new(SourcePiece { ext: Vec::new(), ..(**piece).clone() });
+        map.retain(|_, (src, plain)| src.strong_count() > 0 && plain.strong_count() > 0);
+        map.insert(key, (Arc::downgrade(piece), Arc::downgrade(&plain)));
+        plain
+    }
+
+    fn get_as(&self, model: &Model, index: usize, plain: bool) -> Arc<SourcePiece> {
+        let key = (model.path.clone(), index as u32, plain);
         if let Some(p) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
             return p;
         }
         let piece = &model.pieces[index];
-        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, if extras { PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 } } else { PieceExtra::default() }));
+        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, if plain { PieceExtra::default() } else { PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 } }));
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
             return p;
@@ -283,6 +311,43 @@ impl BentBuilder {
             self.by_material.insert(material.to_string(), Vec::new());
         }
         self.by_material.get_mut(material).expect("just inserted").push(Segment { params, piece: id, k });
+    }
+
+    /// Splits off the materials `layered` does not name into a recipe of their
+    /// own, their pieces without vertex colour and UV sets 1 and 2; `self`
+    /// keeps the rest. The renderer takes those streams for every vertex of a
+    /// mesh or for none, so one layered wall would make a whole cell of fences
+    /// pay 24 bytes a vertex. None when the recipe has no such stream at all.
+    pub(crate) fn split_plain(&mut self, layered: &dyn Fn(&str) -> bool, memo: &PieceMemo) -> Option<BentBuilder> {
+        if self.pieces.iter().all(|p| p.ext.is_empty()) {
+            return None;
+        }
+        let all = std::mem::take(&mut self.by_material);
+        let pieces = std::mem::take(&mut self.pieces);
+        self.ids.clear();
+        let mut plain = BentBuilder { params: self.params.clone(), ..Default::default() };
+        for (mat, segs) in all {
+            let keep = layered(&mat);
+            for s in segs {
+                let p = &pieces[s.piece as usize];
+                if keep {
+                    self.add(&mat, s.params, p, s.k);
+                } else {
+                    plain.add(&mat, s.params, &memo.plain_of(p), s.k);
+                }
+            }
+        }
+        if self.pieces.iter().all(|p| p.ext.is_empty()) {
+            // Nothing layered is left with a stream: one plain mesh again.
+            for (mat, segs) in std::mem::take(&mut self.by_material) {
+                for s in segs {
+                    plain.add(&mat, s.params, &self.pieces[s.piece as usize].clone(), s.k);
+                }
+            }
+            *self = plain;
+            return None;
+        }
+        Some(plain).filter(|p| !p.is_empty())
     }
 
     /// The recipe with piece numbers mapped through `piece_id`, and its
@@ -375,8 +440,8 @@ impl BentMesh {
         out.meshlets.clear();
         out.submeshes.clear();
         out.extras.clear();
-        // All vertices or none carry the extra streams (the renderer's rule for a mesh).
-        let extras = self.segments.iter().any(|s| !pieces[s.piece as usize].extra.is_empty());
+        // The renderer takes extras for every vertex of a mesh or for none.
+        let extras = self.segments.iter().any(|s| !pieces[s.piece as usize].ext.is_empty());
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
@@ -394,12 +459,10 @@ impl BentMesh {
                     let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
                     Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
                 }));
-                if extras {
-                    if piece.extra.is_empty() {
-                        out.extras.extend(piece.uv.iter().map(|uv| VertexExtra { color: [128; 4], uv1: *uv, uv2: *uv, spare: 0 }));
-                    } else {
-                        out.extras.extend_from_slice(&piece.extra);
-                    }
+                if extras && piece.ext.is_empty() {
+                    out.extras.extend(piece.uv.iter().map(|uv| VertexExtra { color: [128; 4], uv1: *uv, uv2: *uv, spare: 0 }));
+                } else if extras {
+                    out.extras.extend_from_slice(&piece.ext);
                 }
             }
             let verts = &out.vertices[vertex_base..];
@@ -491,6 +554,15 @@ fn close(out: &mut CookedMesh, vertex_base: usize, o: &Open) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_runs_straight_between_its_ends() {
+        let c = super::CurveRec::line([0.0, 1.0, 0.0], [10.0, 1.0, 20.0]);
+        let (mid, dir) = c.at(0.5);
+        assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
+        assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
+        assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
+    }
+
     use super::*;
 
     /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.
@@ -503,6 +575,41 @@ mod tests {
 
     fn straight(len: f64) -> CurveRec {
         CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len] }
+    }
+
+    /// A piece with colour and a second UV set keeps them through the bend, at
+    /// its vertex numbers; a piece without them in the same mesh gets the
+    /// cooker's stand-ins, and a mesh of plain pieces gets no extras at all.
+    #[test]
+    fn colour_and_uv_sets_follow_the_vertices() {
+        wts_trace::init("test");
+        let plain = Arc::new(strip());
+        let (pos, nrm, uv, idx) = (plain.pos.clone(), plain.nrm.clone(), plain.uv.clone(), [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
+        let colors: Vec<[u8; 4]> = (0..6).map(|i| [i as u8 * 10, 1, 2, 255]).collect();
+        let uv1: Vec<[f32; 2]> = (0..6).map(|i| [i as f32, 7.0]).collect();
+        let tinted = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &uv1, uv2: &[] }));
+        assert!(plain.ext.is_empty());
+        assert_eq!(tinted.ext.len(), 6);
+        let params = BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 2, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(4.0), ..Default::default() };
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &plain, 0);
+        b.add("/m/a.mat", id, &tinted, 1);
+        let pieces = [plain.clone(), tinted.clone()];
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |p| pieces.iter().position(|q| Arc::ptr_eq(p, q)).unwrap() as u32);
+        let mut out = CookedMesh::default();
+        mesh.expand(&pieces, &mut out);
+        assert_eq!((out.vertices.len(), out.extras.len()), (12, 12));
+        for i in 0..6 {
+            assert_eq!((out.extras[i].color, out.extras[i].uv1, out.extras[i].uv2), ([128; 4], uv[i], uv[i]));
+            assert_eq!((out.extras[6 + i].color, out.extras[6 + i].uv1, out.extras[6 + i].uv2), (colors[i], uv1[i], uv1[i]));
+        }
+        let mut b = BentBuilder::default();
+        let id = b.add_params(params);
+        b.add("/m/a.mat", id, &plain, 0);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
+        mesh.expand(&[plain], &mut out);
+        assert_eq!((out.vertices.len(), out.extras.len()), (6, 0));
     }
 
     #[test]

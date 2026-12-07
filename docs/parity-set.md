@@ -487,14 +487,16 @@ shadowed the scene; the last one was never placed. Fixed in `wts-world/src/items
 | mean of 12 | 20.3 | 16.9 | | |
 
 Other spots moved 0.3 or less, except `tunnel` 19.3 to 19.7 (next paragraph).
+After batch 5 was merged (2026-12-06): mean 16.2, `farmland` 18.0, `main_street` 16.7, `tunnel` 19.6.
 
 **House rows had no wall paint (Los Angeles, night and day).** Rows of houses are curve models
 (`/model/building/house/ne_suburb_house_curve_mid.pmd`). Their walls use
 `eut2.dif.spec.mult.dif.iamod.dif.add.env.tsnmap`: a near-white base times a paint texture on
 the second UV set. Bent pieces kept only UV set 0, so the shader drew the base alone: flat pale
-walls. Bent pieces whose material has `.mult.dif` or `.iamod.` in its effect now keep colour and
-UV sets 1 and 2 (`bent.rs`, `PieceMemo::get_ex`). Road templates do not: with the streams the
-road effects' layers came out too bright (mean 19.0). The concrete barrier at `tunnel` has the
+walls. Curve-model pieces now keep colour and UV sets 1 and 2 (`bent.rs`, `SourcePiece.ext`, from
+branch `claude/ots-meshattrs`, which found the same cause; this branch's own copy was dropped in
+the merge). Road templates do not (`PieceMemo::get_plain`): with the streams the road effects'
+layers came out too bright (mean 19.0). The concrete barrier at `tunnel` has the
 same effect family and is now darkened by its vertex colour (0.32); stock's barrier there is
 rust red, which neither version draws, so the spot reads 0.4 worse with no visible change.
 
