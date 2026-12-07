@@ -547,7 +547,7 @@ impl<'a> Cooker<'a> {
     pub fn model(&self, pmd_path: &str) -> (Outcome, Vec<String>) {
         wts_trace::span!("cook model");
         let pmg_path = format!("{}.pmg", pmd_path.trim_end_matches(".pmd"));
-        let Some(stamp) = stamp_hash(&[self.vfs.stamp(pmd_path), self.vfs.stamp(&pmg_path)]) else {
+        let Some(stamp) = stamp_hash(&[self.vfs.stamp(pmd_path), self.vfs.stamp(&pmg_path)]).map(|s| s ^ (u64::from(crate::billboard::REV) << 40)) else {
             return (Outcome::Missing, Vec::new());
         };
         let pmd = match self.vfs.read(pmd_path) {
@@ -574,7 +574,7 @@ impl<'a> Cooker<'a> {
         };
         // The model's own path is part of the key: material paths in the blob
         // are resolved against it.
-        let key = key_of(KIND_MESH, 0, &[pmd_path.as_bytes(), &pmd, &pmg]);
+        let key = key_of(KIND_MESH, crate::billboard::REV, &[pmd_path.as_bytes(), &pmd, &pmg]);
         (self.put(pmd_path, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg)), materials)
     }
 

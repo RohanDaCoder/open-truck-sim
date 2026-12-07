@@ -473,6 +473,27 @@ impl<'a> StandIn<'a> {
 
 /// True when the material at `mat` samples the ground stand-in texture. Read
 /// once per material path and remembered for the run.
+/// Whether the material's effect draws a second layer from vertex colour or
+/// UV sets 1 and 2, so a mesh built at load keeps those streams for it. The
+/// same names as the renderer's `scene::effect_kind` (docs/materials.md section 4;
+/// SCS Blender Tools `eut2/*/__init__.py`, SCS modding wiki "Supported shaders").
+/// A one-layer effect also scales its colour by the vertex colour; that is left
+/// out here: it costs 24 bytes a vertex on every fence and rail.
+pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+        return *v;
+    }
+    let path = mat.split('#').next().unwrap_or(mat);
+    let v = wts_formats::material::Material::load(vfs, path).is_ok_and(|m| {
+        let e = m.effect.as_str();
+        !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k))
+    });
+    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    v
+}
+
 pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
@@ -582,7 +603,9 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         if stand_in.ground_for(mat).is_some() {
             continue;
         }
-        let piece = memo.get(template, i);
+        // Without colour or more UV sets: a road template's second layer is its base texture again
+        // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
+        let piece = memo.get_plain(template, i);
         for k in 0..copies {
             out.bent.add(mat, params, &piece, k as u32);
         }
@@ -832,6 +855,8 @@ pub(crate) struct ModelWant {
     pub(crate) parts: Vec<u64>,
     /// The item's colour variant: (part name pattern, sRGB colour), see [`tinted`].
     pub(crate) tints: Vec<(String, [u8; 3])>,
+    /// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
+    pub(crate) hide: Vec<u32>,
     pub(crate) instance: Instance,
 }
 
@@ -882,6 +907,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
     let mut terrains = Vec::new();
+    let mut model_grounds: Vec<Built> = Vec::new();
     let mut patches = Vec::new();
     let mut clock = StageClock::new();
     let mut stage_ms = Vec::new();
@@ -902,6 +928,19 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     };
                     let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
                     let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
+                    let parts: Vec<u64> = m.additional_parts.iter().map(|t| t.0).collect();
+                    let inst = basis(dquat(node.rotation).as_quat(), s);
+                    // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
+                    let mut hide = Vec::new();
+                    if m.terrain_material.0 != 0 {
+                        let mat = crate::terrain::keyed(&[terrain_mat(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
+                        if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
+                            hide = mats;
+                            if !built.is_empty() {
+                                model_grounds.push(built);
+                            }
+                        }
+                    }
                     wants.push(ModelWant {
                         pmd: lods[0].1.clone(),
                         look: m.look.0,
@@ -909,7 +948,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         // The item's own extra parts (map format: the model item's additional parts list,
                         // TruckLib `Model.AdditionalParts`): brand dressing such as the `_taco` roof and
                         // signs of `co_fastfood1`, which no variant shows. Left out until 2026-12-06.
-                        parts: m.additional_parts.iter().map(|t| t.0).collect(),
+                        parts,
                         // Colour variant: bits 8-15 of the item's flags hold its number, counted from one, in
                         // the model definition's `color_variant` list (measured on the stock map: the
                         // `_cofibreak` fast food has 5 and `adv_cofibreak` is entry 4 from zero; the
@@ -918,7 +957,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             0 => Vec::new(),
                             n => defs.model_colors(&token, n as usize - 1),
                         },
-                        instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
+                        hide,
+                        instance: Instance { position: node_position(node), basis: inst },
                     });
                 }
                 ItemData::Prefab(p) => {
@@ -937,7 +977,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         Some(DataPayload::Prefab(d)) => d.look.0,
                         _ => 0,
                     };
-                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags));
+                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags, item.header.uid));
                 }
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
@@ -977,6 +1017,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
     }
     clock.mark(&mut stage_ms, "collect");
+    let mut stand_in_builds: Vec<Built> = Vec::new();
     // Prefab placement from each descriptor's origin node.
     {
         wts_trace::zone!("world prefabs");
@@ -986,7 +1027,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             .cloned()
             .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
             .collect();
-        for (p, node, pmd, ppd, look, flags) in &prefabs {
+        for (p, node, pmd, ppd, look, flags, uid) in &prefabs {
             let Some(Some(desc)) = descs.get(ppd) else {
                 missing.insert(format!("ppd {ppd}"));
                 continue;
@@ -996,12 +1037,25 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
             let rot = dquat(node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
             let at = dpos(node) - rot * DVec3::from(Vec3::from(origin.position).as_dvec3());
+            // Ground stand-in pieces leave the model and are built as ground (standin.rs).
+            let data = match map.data.get(uid) {
+                Some(DataPayload::Prefab(d)) => Some(&**d),
+                _ => None,
+            };
+            let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot }) {
+                Some((built, hide)) => {
+                    stand_in_builds.push(built);
+                    hide
+                }
+                None => Vec::new(),
+            };
             wants.push(ModelWant {
                 pmd: pmd.clone(),
                 look: *look,
                 variant: p.head.variant.0,
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 tints: Vec::new(),
+                hide,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -1018,6 +1072,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
+                        hide: Vec::new(),
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -1041,6 +1096,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
+                hide: Vec::new(),
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;
@@ -1063,7 +1119,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         let g = crate::sidewalk::collect(vfs, jobs, defs, ground, map, region);
         wants.extend(g.wants);
         missing.extend(g.missing);
-        g.builds
+        let mut builds = g.builds;
+        builds.append(&mut stand_in_builds);
+        builds.append(&mut model_grounds);
+        builds
     };
     clock.mark(&mut stage_ms, "sidewalks");
     // Roads and terrain, one built mesh per item, built on the jobs.
@@ -1093,18 +1152,23 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
-    let road_builds: Vec<Option<(Built, Built, f32)>> = {
+    let road_builds: Vec<Option<((Built, Built, f32), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
             let mut out = Built::new(MeshClass::Road, dpos(a));
             // The side terrain is its own mesh: it is stored another way than the road.
             let mut side_terrain = Built::new(MeshClass::Terrain, dpos(a));
+            // Railings with vertex colour or more UV sets (walls, barriers) are their own mesh: the renderer
+            // takes those streams for every vertex of a mesh or for none, and the road pieces have none.
+            let mut rails = Built::new(MeshClass::Road, dpos(a));
             let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let mut half = [0.0f32; 2];
+            // Inner edges of the two carriageways, for the ground between them (standin.rs).
+            let mut inner = [f32::MAX; 2];
             // Ground stand-in pieces take the ground of their side (the other side's when theirs has none).
             let side_ground = data.as_ref().map_or([None, None], |d| [inner_ground(defs, &d.right.terrain), inner_ground(defs, &d.left.terrain)]);
             let is = |m: &str| is_stand_in(vfs, m);
@@ -1112,15 +1176,23 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             if let Some(t) = right {
                 bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), &mut side_terrain);
                 bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, Side::Right, offset, stand(0), memo, &mut out);
+                inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
             }
             if let Some(t) = left {
                 bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), &mut side_terrain);
                 bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, Side::Left, offset, stand(1), memo, &mut out);
+                inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
                 half = [half[0].max(across), half[1].max(own)];
+            }
+            if let (Some(d), true) = (data.as_ref(), offset > 0.0 && inner.iter().all(|x| *x < f32::MAX)) {
+                let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
+                if let Some(mat) = centre.or_else(|| side_ground[0].clone().or(side_ground[1].clone())) {
+                    crate::standin::median_ground(a, b, length, inner, &mat, &mut side_terrain);
+                }
             }
             if crate::legacy_road::is_legacy(look) {
                 // An old look has no template model: its surface comes from the look's numbers (legacy_road.rs).
@@ -1136,7 +1208,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
                             eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
                         }
-                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, &mut out);
+                        let layered = model.desc.materials.get(model.look_index(*look)).is_some_and(|ms| ms.iter().any(|m| is_layered(vfs, m))) && model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
+                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, if layered { &mut rails } else { &mut out });
                     }
                 }
             }
@@ -1148,9 +1221,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
-            Some((out, side_terrain, half[0].max(half[1])))
+            Some(((out, side_terrain, half[0].max(half[1])), rails))
         })
     };
+    let (road_builds, rail_builds): (Vec<Option<(Built, Built, f32)>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
     for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
@@ -1195,11 +1269,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     };
     clock.mark(&mut stage_ms, "terrain");
     // Grass tufts and small bushes on the ground (see detail.rs): stills only.
+    // Each ground mesh with where its item lets detail plants grow (see `detail::Strip`).
+    let (road_strips, terrain_strips) = crate::detail::strips(&roads, &terrains);
+    let ground = || {
+        let roads = road_builds.iter().zip(&road_strips).filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
+        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().map(|b| (b, None)))
+    };
     let detail_build = region.circle().map(|area| {
         wts_trace::zone!("world detail vegetation");
         let detail = crate::detail::DetailDefs::load(vfs);
-        let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
-        let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground, &road_index, area);
+        let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground(), &road_index, area);
         if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
             eprintln!("detail: {} textures with plants, {} m around {:.0} {:.0}, {plants} plants", detail.len(), detail.reach(), area.center[0], area.center[2]);
             for (k, b) in &mesh.batches { eprintln!("detail batch {k}: {} sprites", b.idx.len() / 6); }
@@ -1212,8 +1291,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         Region::Sector { x0, z0 } => {
             wts_trace::zone!("world detail vegetation");
             let defs = crate::detail::DetailDefs::load(vfs);
-            let ground = road_builds.iter().flatten().map(|(_, t, _)| t).chain(&terrain_builds).chain(&sidewalk_builds);
-            crate::detail::sector_plants(vfs, &defs, ground, &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
+            crate::detail::sector_plants(vfs, &defs, ground(), &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
         }
         _ => Default::default(),
     };
@@ -1235,6 +1313,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .into_iter()
         .flatten()
         .flat_map(|(r, t, _)| [(r, "road"), (t, "roadside")])
+        .chain(rail_builds.into_iter().flatten().map(|b| (b, "road")))
         .chain(terrain_builds.into_iter().map(|b| (b, "terrain")))
         .chain(item_builds.into_iter().map(|b| (b, "items")))
         .chain(sidewalk_builds.into_iter().map(|b| (b, "sidewalk")))
@@ -1242,6 +1321,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .filter(|(b, name)| !b.is_empty() && keep(name))
         .map(|(b, _)| b)
         .collect();
+    let mut builds = builds;
+    // Vertex colour and UV sets 1 and 2 stay only with materials that draw a second layer from them.
+    let mut plain: Vec<Built> = Vec::new();
+    for b in &mut builds {
+        if let Some(bent) = b.bent.split_plain(&|m| is_layered(vfs, m), memo) {
+            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
+        }
+    }
+    builds.extend(plain);
     Gathered { wants, builds, stats, missing, detail }
 }
 
@@ -1289,6 +1377,9 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
         for (si, s) in m.mesh.submeshes.iter().enumerate() {
             let part = s.part as usize;
             if !((w.variant != ONLY_PARTS && m.shows(variant, part)) || extra.contains(&part)) {
+                continue;
+            }
+            if w.hide.contains(&s.material) {
                 continue;
             }
             let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };

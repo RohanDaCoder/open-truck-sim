@@ -87,11 +87,18 @@ pub fn floats(text: &str, n: usize, what: &str) -> Result<Vec<f64>> {
 
 impl Common {
     fn parse(args: &mut Vec<String>) -> Self {
+        if let Some(m) = take(args, "--map-mod") {
+            unsafe { std::env::set_var("OTS_MOD", m) }; // before any thread starts; a loose mod folder in front of the archives (docs/testmap.md)
+        }
         let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
+        let map = take(args, "--map").unwrap_or_else(|| "usa".into());
+        if std::env::var_os("OTS_MOD").is_some() {
+            unsafe { std::env::set_var("OTS_MAP", &map) }; // the lane graph is built from the mod's map
+        }
         Common {
             game: game.into(),
             cache: take(args, "--cache").unwrap_or_else(|| "cache".into()).into(),
-            map: take(args, "--map").unwrap_or_else(|| "usa".into()),
+            map,
             jobs: take(args, "--workers").or_else(|| take(args, "--jobs")).and_then(|j| j.parse().ok()).unwrap_or(0), // job workers; 0 = one per logical core minus one (docs/threads.md, scaling curve)
         }
     }
@@ -186,6 +193,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     n += 1;
                 }
                 let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
+                // UV sets of the pieces with this material: the mask and the span of each set.
+                for p in m.pieces.iter().filter(|p| p.material as usize == index) {
+                    let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
+                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({})", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len());
+                }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
                 match wts_formats::material::Material::load(&vfs, &path) {
@@ -454,6 +466,18 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
+                    ItemData::FarModel(f) => {
+                        println!("FarModel at {:.1} {:.1} {:.1} flags {:#x} half size {:.0} x {:.0}, {} models, {} nodes, {} child items", p[0], p[1], p[2], item.header.flags, f.half_size[0], f.half_size[1], f.models.len(), f.node_uids.len(), f.child_uids.len());
+                        for (i, e) in f.models.iter().enumerate() {
+                            let at = f.node_uids.get(i + usize::from(f.node_uids.len() > f.models.len())).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                            let desc = defs.far_models.get(&e.model.to_string()).and_then(|u| u.get("model_desc")).unwrap_or("?").to_string();
+                            println!("  {} [{desc}] at {:.1} {:.1} {:.1} scale {:.2} {:.2} {:.2}", e.model, at[0], at[1], at[2], e.scale.x, e.scale.y, e.scale.z);
+                        }
+                    }
+                    // Kinds the world build does not place yet (docs/parity-defects.md row 11).
+                    ItemData::Hookup(h) => println!("Hookup {:?} at {:.1} {:.1} {:.1} flags {:#x}", h.name.to_string_lossy(), p[0], p[1], p[2], item.header.flags),
+                    ItemData::Mover(m) => println!("Mover model {} look {} variant {} count {} speed {} nodes {} at {:.1} {:.1} {:.1} flags {:#x}", m.model, m.look, m.variant, m.count, m.speed, m.node_uids.len(), p[0], p[1], p[2], item.header.flags),
+                    ItemData::AnimatedModel(a) => println!("AnimatedModel {} at {:.1} {:.1} {:.1} flags {:#x}", a.model, p[0], p[1], p[2], item.header.flags),
                     other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}{}", other.name(), p[0], p[1], p[2], item.header.flags, wts_world::content::describe(other)),
                 }
             }
