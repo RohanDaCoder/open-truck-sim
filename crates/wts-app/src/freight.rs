@@ -338,6 +338,14 @@ const LEAVE_NOSE_M: f64 = 3.0;
 const LEAVE_STAGES_M: [f64; 6] = [8.0, 12.0, 16.0, 20.0, 25.0, 30.0];
 /// The truck turns up the axis this far from the point (about its turning radius).
 const LEAVE_TURN_M: f64 = 6.0;
+/// Over the route's first this many metres the truck takes the lane's turns wide by the trailer's off-tracking.
+const WIDE_M: f64 = 40.0;
+/// The point it steers for, this far along the line.
+const WIDE_AHEAD_M: f64 = 6.0;
+/// At most this far out from the line.
+const WIDE_MAX_M: f64 = 2.5;
+/// Its speed there, m/s.
+const WIDE_SPEED: f32 = 4.0;
 
 /// Cosine of the largest hitch angle a turn round holds full lock to (55 degrees).
 const HITCH_COS: f64 = 0.57;
@@ -1136,6 +1144,40 @@ impl Job {
                 if left < TURN_IN_M && self.tracker.off < 20.0 {
                     self.leg = Leg::End;
                     println!("job: the lane follower hands over {left:.1} m before the route's end, {:.1} mph", f64::from(s.speed) * super::MPH);
+                }
+                // Out of the pick-up the first lanes can turn hard round a gate post (Elegrid's 38:2: the
+                // trailer's side met the 1.2 m post at the power network yard's gate as the lane turned on to
+                // the road). Over the route's first `WIDE_M` the truck takes the turn wide by the trailer's
+                // off-tracking, as a driver does.
+                if self.tracker.along < WIDE_M {
+                    let me = [s.position[0], s.position[2]];
+                    let lt = ((me[0] - self.tail[0]).hypot(me[1] - self.tail[1]) - TRAILER_OVERHANG_M).max(0.0);
+                    let at = self.tracker.along + WIDE_AHEAD_M;
+                    if let (Some(p0), Some(p1), Some(p2)) = (line.at(at - 5.0), line.at(at), line.at(at + 5.0)) {
+                        // The circle through three points 5 m apart.
+                        let (ax, az, bx, bz) = (p1[0] - p0[0], p1[1] - p0[1], p2[0] - p1[0], p2[1] - p1[1]);
+                        let cross = ax * bz - az * bx;
+                        let chord = (p2[0] - p0[0]).hypot(p2[1] - p0[1]);
+                        let r = if cross.abs() < 1e-6 { f64::INFINITY } else { ax.hypot(az) * bx.hypot(bz) * chord / (2.0 * cross.abs()) };
+                        let off = if r <= lt { lt } else { r - (r * r - lt * lt).sqrt() }.min(WIDE_MAX_M);
+                        if off > 0.3
+                            && let Some(Some(g)) = self.leave_grid.as_ref()
+                        {
+                            // Outwards: away from the side the line bends to.
+                            let (tx, tz) = ((p2[0] - p0[0]) / chord.max(1e-6), (p2[1] - p0[1]) / chord.max(1e-6));
+                            let side = if cross > 0.0 { -1.0 } else { 1.0 };
+                            let out = |p: [f64; 2], m: f64| [p[0] - tz * m * side, p[1] + tx * m * side];
+                            // Only where the trailer's axles, `off` inside the line, would meet something (the
+                            // grid of the way out), and only as far out as the truck's way stays clear: at
+                            // American Lines (1:1) a full swing put the truck's side on a bollard outside the turn.
+                            let behind = line.at((self.tracker.along - 2.0).max(0.0)).unwrap_or(me);
+                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M) {
+                                if let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
+                                    return Some(pursue(target, WIDE_SPEED));
+                                }
+                            }
+                        }
+                    }
                 }
                 Some(ap.drive(graph, s, false))
             }
