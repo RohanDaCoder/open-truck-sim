@@ -30,3 +30,16 @@ float sun_shadow(vec3 rel, vec3 n, bool soft) {
     }
     return 1.0;
 }
+
+// The `mult` blend flavor (docs/materials.md section 5, from SCS Blender Tools flavors/blend_mult.py):
+// the layer's colour multiplies what is behind it; unlit, where its alpha is 0 it changes nothing.
+// The blended pass has one blend state (source over), so the product is written as a source-over
+// pair: cover = 1 - the smallest channel, colour = what is left of the factor above that. That is
+// the exact product for a grey factor or a white surface behind, and close on the pale panels
+// these layers lie on; on a dark surface a coloured factor comes out a little too bright.
+vec4 mult_blend(vec4 c) {
+    vec3 s = mix(vec3(1.0), clamp(c.rgb, 0.0, 1.0), c.a);
+    float lo = min(s.r, min(s.g, s.b));
+    float a = 1.0 - lo;
+    return vec4((s - lo) / max(a, 0.001), a);
+}
