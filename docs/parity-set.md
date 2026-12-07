@@ -66,7 +66,7 @@ through the bridge console. It sets `g_bad_weather_factor 0`, and for each spot 
 waits until the truck stands still at the right place and heading, sets weather and clock
 (`g_set_weather 0`, `g_set_time 13 0`), waits 14 s, and presses the screenshot key. The truck's
 real pose at that moment goes into `<id>.game.json`, and our camera is built from that pose:
-29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 19.9 degrees down, 55 degrees
+29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 21.0 degrees down (fitted again 2026-12-06 on the 68 census and slice poses: mean dE 16.5 to 15.5 on the census, 14.2 to 13.1 on the slice, and the vertical shift of 16 to 28 px at the desert poses went to 0 to 8 px; 19.9 was fitted at town spots; 20.5 and 21.5 both score 13.4 on the slice; nothing depends on road grade or truck pitch), 55 degrees
 vertical field of view.
 
 ## Where the files are
