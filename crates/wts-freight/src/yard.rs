@@ -305,6 +305,8 @@ pub struct YardDriver {
 }
 
 const APPROACH_SPEED: f64 = 4.0;
+/// A short lot's leaning line crosses the place's axis this far out, metres.
+const KNEE_M: f64 = 18.0;
 const UNSTICK_SPEED: f64 = 1.6;
 const STALL_SPEED: f32 = 0.35;
 const STALL_TRIGGER_S: f64 = 1.8;
@@ -315,6 +317,11 @@ impl YardDriver {
     /// Creates a driver from the truck's arrival position (`truck_pos`) to the
     /// unloading place (`origin`, `axis` pointing out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], truck_pos: [f64; 2], params: Params, grid: Option<YardGrid>) -> Self {
+        Self::build(origin, axis, truck_pos, params, grid, None)
+    }
+
+    /// `true_axis`: a short lot's place axis, when `axis` is the line leaning off it that the rig straightens on.
+    fn build(origin: [f64; 2], axis: [f64; 2], truck_pos: [f64; 2], params: Params, grid: Option<YardGrid>, true_axis: Option<[f64; 2]>) -> Self {
         let backing = Backing::new(origin, axis, params);
         let (u, v) = backing.uv(truck_pos);
         let need_approach = v.abs() > 14.0 || u > 45.0;
@@ -322,7 +329,9 @@ impl YardDriver {
         let r = params.wheelbase / (params.max_steer * 0.95).tan().max(0.2) + 1.0;
         let (stage_pt, lead) = Self::pick_stage_point(origin, axis, &backing, grid.as_ref(), u, truck_pos, r);
         let mut backing = backing;
-        if let Some(g) = &grid {
+        if let Some(t) = true_axis {
+            backing.set_bend(t, KNEE_M);
+        } else if let Some(g) = &grid {
             // After its turn the rig needs about 40 m to pull straight. Where the axis is not free
             // that far out, it straightens on a line beside the axis, on the side it turned on,
             // and the backing takes out the rest.
@@ -358,6 +367,26 @@ impl YardDriver {
                 }
                 if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                     println!("yard: something stands within 1.5 m of the axis {u_near:.1} m out; {}", gate.map_or("no line beside it within 2 m is clear".into(), |c| format!("the rig backs through on a line {c:+.2} m beside it")));
+                }
+            }
+            if lane.is_none() && backing.gate_line().is_none() && !g.clear_line(at(16.0, 0.0), at(su + 40.0, 0.0), 1.5) {
+                // A short lot: nothing straight out from the place leaves the rig room to straighten (Angel
+                // City Airport, job 3 seed 3: parked cars on the axis 39 m out, a 22 m rig). Lean the line the
+                // rig straightens on off the axis, into the open, crossing it `KNEE_M` out; the backing bends
+                // back onto the axis round the crossing.
+                let knee = at(KNEE_M, 0.0);
+                let lean = [20.0f64, 30.0, 40.0, 50.0].into_iter().flat_map(|d| [d, -d]).find(|&deg| {
+                    let (s, c) = deg.to_radians().sin_cos();
+                    let a = [axis[0] * c + right[0] * s, axis[1] * c + right[1] * s];
+                    g.clear_line(at(4.0, 0.0), knee, 1.5) && g.clear_line(knee, [knee[0] + a[0] * 34.0, knee[1] + a[1] * 34.0], 2.0)
+                });
+                if let Some(deg) = lean {
+                    let (s, c) = deg.to_radians().sin_cos();
+                    let a = [axis[0] * c + right[0] * s, axis[1] * c + right[1] * s];
+                    if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                        println!("yard: the axis leaves no room to straighten; the rig straightens on a line {deg:+.0} degrees off it, crossing it {KNEE_M:.0} m out");
+                    }
+                    return Self::build(origin, a, truck_pos, params, grid, Some(axis));
                 }
             }
         }
