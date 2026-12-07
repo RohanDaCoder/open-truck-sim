@@ -21,13 +21,24 @@
 //! - the scale type indexes the nine (min, max) pairs of the spec.
 //!
 //! Placeholders and approximations:
+//! - the side index is left 0, right 1 (spec section 8.2): right seeds `i = 1`, so the first
+//!   slot of a right side seeds 222111 and the second 222444 at item seed 0;
+//! - hi-poly or sprite is decided once, here, at build time: the reference is the 3D midpoint
+//!   of the column-0 edge vertices of the row and the next row (one point per row, any
+//!   column); a plant inside `high_poly_distance` metres (3D, squared compare) takes the hi
+//!   model, any other the sprite. Item flag bit 13 turns the rule off for the item (all
+//!   sprite); a cell word `0x4000_0000` turns it off for that cell and `0x6000_0000` forces
+//!   it on again. Sphere kind 2 forces the sprite, kind 3 the hi model. Item flag bits 29
+//!   and 6 are collider booleans, not hi-poly bits. (Whether stock then fades by camera
+//!   distance inside a batch is not recovered.) A model without a sprite keeps its hi model;
+//! - a set with a distribution map (`.dmd`, 128x128 bytes, 44-byte header) picks the model
+//!   from the map at the point (section 8.1): byte 0 drops the point and draws no random
+//!   numbers, otherwise model `min((byte + 1) >> 5, count - 1)` and the occurrence weights
+//!   are not used;
+//! - detail vegetation (grass tufts) skips cells whose word has bit 28 set; this module
+//!   places no grass;
 //! - the lattice point table is our own generated set ([`crate::veg_pool`]), so plant counts
 //!   match stock but plant positions do not. One function swaps it;
-//! - which engine side index is left and which right is unconfirmed: `WTS_VEG_SIDES=swap`
-//!   flips it; the default has left as 0 and right as 1;
-//! - the high-poly distance is carried on each plant ([`Placement::hi_distance`], [`Placement::low_at`]) but the world build does not apply it: stock measures it from a reference point that is not recovered, and the build has no camera. We read it as the camera (open question); every plant not forced low by a sphere takes the set's hi-poly model;
-//! - sphere kind 2 draws the set model's sprite card, kind 3 the hi-poly model;
-//! - the distribution map some sets carry is not read;
 //! - the start and end distances are measured from the road edge on a road item (where the
 //!   road look's template models end on that side, [`road_half`]; a look without templates
 //!   takes [`ROAD_HALF_WIDTH`]); a terrain item is measured from its own curve;
@@ -65,16 +76,12 @@ const STEP: f64 = 2.0;
 /// One plant: model file, world position, rotation about +Y, uniform scale.
 ///
 /// `model_pmd` is the hi-poly model. `sprite_pmd` is the set model's sprite card, when it has
-/// one. `low` is set when a kind-2 vegetation sphere forces the low-detail model there
-/// ([`Placement::drawn_pmd`] then gives the sprite). `hi_distance` is the entry's hi-poly
-/// distance in metres: past it, and when no sphere decides, stock draws the sprite. Which point
-/// that distance is measured from is not known (see the module doc), so the world build keeps
-/// every unforced plant hi-poly and a renderer that switches by distance can read it here.
+/// one. `low` is set when the build decided the low-detail model for this plant (outside the
+/// hi-poly distance of its row, or a kind-2 sphere); [`Placement::drawn_pmd`] then gives the sprite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
     pub model_pmd: String,
     pub sprite_pmd: Option<String>,
-    pub hi_distance: f32,
     pub low: bool,
     pub position: [f64; 3],
     pub yaw: f32,
@@ -82,17 +89,12 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// The model the world build draws: the sprite where a sphere forces low detail, else the hi-poly model.
+    /// The model the world build draws: the sprite where the plant is low detail, else the hi-poly model.
     pub fn drawn_pmd(&self) -> &str {
         match (&self.sprite_pmd, self.low) {
             (Some(s), true) => s,
             _ => &self.model_pmd,
         }
-    }
-
-    /// Stock's distance rule with the camera as the reference point (an open choice): low detail past `hi_distance`.
-    pub fn low_at(&self, distance: f64) -> bool {
-        self.low || distance >= f64::from(self.hi_distance)
     }
 }
 
@@ -164,6 +166,12 @@ impl Curve {
 struct Band<'a> {
     veg: &'a Vegetation,
     models: &'a [Plant],
+    /// The set's models once each, in file order (what a distribution map indexes).
+    unique: &'a [Plant],
+    /// The set's distribution map, when it has one.
+    dmap: Option<&'a DistMap>,
+    /// The terrain item's header flags (bit 13: no distance hi-poly).
+    item_flags: u32,
     /// +1 right, -1 left.
     side: f64,
     /// Where the strip starts: the road's half width for roads, 0 for terrain items.
@@ -183,16 +191,46 @@ const SCALES: [(f32, f32); 9] = [(0.8, 1.2), (0.6, 1.0), (0.5, 0.8), (1.0, 1.4),
 
 /// Quad word bits 30:29 equal to this: the cell grows nothing.
 const NO_VEGETATION: u32 = 0x2000_0000;
+/// Cell word bits 30:29 equal to this: no distance hi-poly in the cell; [`FORCE_DISTANCE`] turns it back on.
+const NO_DISTANCE: u32 = 0x4000_0000;
+const FORCE_DISTANCE: u32 = 0x6000_0000;
+/// Item flag bit 13: no distance hi-poly for the whole item.
+const ITEM_NO_DISTANCE: u32 = 1 << 13;
+
+/// A distribution map (`.dmd`): one 8-bit channel, row-major, repeating every `tex_gen` metres.
+pub struct DistMap {
+    w: u32,
+    h: u32,
+    data: Vec<u8>,
+    tex_gen: [f64; 2],
+}
+
+impl DistMap {
+    /// Parse a `.dmd` file: 44-byte header (u16 width at 12, u16 height at 14), then width x height bytes.
+    pub fn parse(bytes: &[u8], tex_gen: [f64; 2]) -> Option<DistMap> {
+        let w = u32::from(u16::from_le_bytes([*bytes.get(12)?, *bytes.get(13)?]));
+        let h = u32::from(u16::from_le_bytes([*bytes.get(14)?, *bytes.get(15)?]));
+        let data = bytes.get(44..44 + (w * h) as usize)?.to_vec();
+        let fix = |v: f64| if v < 0.001 { 1.0 } else { v };
+        (w > 0 && h > 0).then_some(DistMap { w, h, data, tex_gen: [fix(tex_gen[0]), fix(tex_gen[1])] })
+    }
+
+    /// The byte under world (x, z): nearest texel, repeating, modulo taken on the 32-bit unsigned wrap.
+    pub fn at(&self, x: f64, z: f64) -> u8 {
+        let iu = ((x / self.tex_gen[0]) * f64::from(self.w)).floor() as i64 as u32;
+        let iv = ((z / self.tex_gen[1]) * f64::from(self.h)).floor() as i64 as u32;
+        self.data[((iv % self.h) * self.w + iu % self.w) as usize]
+    }
+}
 
 /// Seed of the (side, slot) stream: `((side + 666 + slot + item_seed) * 333) mod 2^32`.
 fn stream_seed(side: u32, slot: u32, item_seed: u32) -> u32 {
     side.wrapping_add(666).wrapping_add(slot).wrapping_add(item_seed).wrapping_mul(333)
 }
 
-/// The engine's side index of a side: left 0, right 1 (unconfirmed; `WTS_VEG_SIDES=swap` flips it).
+/// The engine's side index of a side: left 0, right 1 (spec section 8.2).
 fn side_index(side: f64) -> u32 {
-    let right = u32::from(side > 0.0);
-    if std::env::var("WTS_VEG_SIDES").is_ok_and(|v| v == "swap") { 1 - right } else { right }
+    u32::from(side > 0.0)
 }
 
 /// Barycentric weights of `p` in the triangle (x, z of the corners), when inside.
@@ -211,11 +249,14 @@ fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> 
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
     let cell = band.veg.density.to_f64();
     let length = curve.length();
-    if cell <= 0.0 || band.models.is_empty() || length <= 0.0 {
+    if cell <= 0.0 || (if band.dmap.is_some() { band.unique.is_empty() } else { band.models.is_empty() }) || length <= 0.0 {
         return;
     }
     let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64());
     let (s2, e2) = (start * start, end * end);
+    // The stored byte is metres as it stands (50 at the Barstow item), not tenths.
+    let hi_dist = f64::from(band.veg.high_poly_distance.0);
+    let hi_d2 = hi_dist * hi_dist;
     // The grid: the item's own, or an even one of about 4 m cells when the item stores none.
     let (qx, qy, stride, words): (usize, usize, usize, &[u32]) = match (usize::from(band.quads.size_x), usize::from(band.quads.size_y)) {
         (0, _) | (_, 0) => ((band.width / 4.0).ceil().clamp(1.0, 64.0) as usize, (length / 4.0).ceil().clamp(1.0, 4000.0) as usize, 0, &[]),
@@ -247,11 +288,19 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     let mut made = 0usize;
     for r in 0..qy {
         for c in 0..qx {
-            if stride > 0 && words.get(r * stride + c).is_some_and(|w| w & 0x6000_0000 == NO_VEGETATION) {
+            let word = if stride > 0 { words.get(r * stride + c).copied().unwrap_or(0) } else { 0 };
+            if word & 0x6000_0000 == NO_VEGETATION {
                 continue;
             }
+            // Distance rule: on unless the item or the cell turns it off (the cell can force it back on).
+            let distance_rule = match word & 0x6000_0000 {
+                FORCE_DISTANCE => true,
+                NO_DISTANCE => false,
+                _ => band.item_flags & ITEM_NO_DISTANCE == 0,
+            };
             let (mut v0, mut v1, mut v2, mut v3) = (vertex(r, c), vertex(r + 1, c), vertex(r, c + 1), vertex(r + 1, c + 1));
             let (e0, e1) = (vertex(r, 0), vertex(r + 1, 0));
+            let mid = (e0 + e1) * 0.5;
             let (d0, d1, d2, d3) = (v0.distance_squared(e0), v1.distance_squared(e1), v2.distance_squared(e0), v3.distance_squared(e1));
             if d0 > e2 || d1 > e2 || d2 < s2 || d3 < s2 {
                 continue;
@@ -298,8 +347,17 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         }
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
-                        let n = band.models.len();
-                        let plant = &band.models[((mt.unit() * n as f64) as usize).min(n - 1)];
+                        // A distribution map picks the model from its byte (0 drops the point before any draw).
+                        let plant = if let Some(m) = band.dmap {
+                            let byte = m.at(p.0, p.1);
+                            if byte == 0 {
+                                continue;
+                            }
+                            &band.unique[((usize::from(byte) + 1) >> 5).min(band.unique.len() - 1)]
+                        } else {
+                            let n = band.models.len();
+                            &band.models[((mt.unit() * n as f64) as usize).min(n - 1)]
+                        };
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
                         let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
@@ -313,7 +371,14 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                             continue;
                         }
-                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), hi_distance: band.veg.high_poly_distance.to_f64() as f32, low: held.is_some_and(|s| s.2 == 2), position: pos.to_array(), yaw, scale });
+                        // Hi or sprite, decided once: inside the hi-poly distance of the row's reference point (3D); kinds 2 and 3 override.
+                        let inside = (pos - mid).length_squared() < hi_d2;
+                        let low = match held.map(|s| s.2) {
+                            Some(2) => true,
+                            Some(3) => false,
+                            _ => !(distance_rule && inside),
+                        };
+                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low, position: pos.to_array(), yaw, scale });
                     }
                 }
             }
@@ -321,12 +386,21 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     }
 }
 
-fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<Plant>>, name: &str) -> Vec<Plant> {
+/// A vegetation set's models: each once (file order), each repeated per its occurrence weight,
+/// and its distribution map file with the tile side in metres.
+#[derive(Clone, Default)]
+struct Models {
+    unique: Vec<Plant>,
+    weighted: Vec<Plant>,
+    dmap: Option<(String, [f64; 2])>,
+}
+
+fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) -> Models {
     if let Some(v) = cache.get(name) {
         return v.clone();
     }
     let short = |n: &str| n.split_once('.').map_or(n.to_string(), |x| x.1.to_string());
-    let mut pmds = Vec::new();
+    let mut out = Models::default();
     if let Some(u) = defs.vegetation.get(name) {
         // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
         let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
@@ -334,12 +408,22 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<Plant>>, name: &str
             let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
             if let Some(hi) = vm.get("hi_poly_model") {
                 let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
-                pmds.extend(std::iter::repeat_n(plant, weights.get(i).copied().unwrap_or(1)));
+                out.weighted.extend(std::iter::repeat_n(plant.clone(), weights.get(i).copied().unwrap_or(1)));
+                out.unique.push(plant);
             }
         }
+        if let Some(path) = u.get("distribution_map_path") {
+            let nums: Vec<f64> = u.get("distribution_tex_gen").map(|t| t.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
+            let tex = match nums.as_slice() {
+                [a, b, ..] => [*a, *b],
+                [a] => [*a, *a],
+                [] => [1.0, 1.0],
+            };
+            out.dmap = Some((path.trim().trim_matches('"').trim_start_matches('/').to_string(), tex));
+        }
     }
-    cache.insert(name.to_string(), pmds.clone());
-    pmds
+    cache.insert(name.to_string(), out.clone());
+    out
 }
 
 fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64, u32)>) {
@@ -393,6 +477,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         }
     }
     let mut cache = HashMap::new();
+    let mut dmaps: HashMap<String, Option<DistMap>> = HashMap::new();
     let mut out = Vec::new();
     let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_VEG").ok().and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 3);
     for item in &map.items {
@@ -462,10 +547,12 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 if veg.name.0 == 0 {
                     continue;
                 }
-                let models = resolve(defs, &mut cache, &veg.name.to_string());
+                let set = resolve(defs, &mut cache, &veg.name.to_string());
+                let dmap = set.dmap.as_ref().and_then(|(path, tex)| dmaps.entry(format!("{path}|{tex:?}")).or_insert_with(|| vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))).as_ref());
+                let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed: stream, quads, cols: &cols }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -520,12 +607,16 @@ mod tests {
 
     /// A 100 m item with a side grid of `qx` columns of 10 m by 25 rows; `words` per cell.
     fn run(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32) -> Vec<Placement> {
+        run_full(v, words, qx, spheres, seed, 0, None)
+    }
+
+    fn run_full(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: v, models: &models, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -594,10 +685,68 @@ mod tests {
         assert_eq!(first.len(), hi.len());
     }
 
+    fn hi_veg(dist: u8) -> Vegetation {
+        Vegetation { high_poly_distance: wts_formats::map::primitives::Fixed(dist), ..veg(20.0, 0.0, 100.0, 5) }
+    }
+
+    /// Reference of row r: the midpoint of its column-0 edge vertices (x = 0 curve, z from -4r to -4(r+1) here).
+    fn row_mid(p: &Placement) -> [f64; 3] {
+        let r = (-p.position[2] / 4.0).floor();
+        [0.0, 0.0, -(r * 4.0 + 2.0)]
+    }
+
     #[test]
-    fn the_distance_rule_is_available_to_a_renderer() {
-        let p = Placement { model_pmd: "/h.pmd".into(), sprite_pmd: Some("/s.pmd".into()), hi_distance: 50.0, low: false, position: [0.0; 3], yaw: 0.0, scale: 1.0 };
-        assert!(!p.low_at(49.9) && p.low_at(50.0));
+    fn hi_poly_is_decided_at_build_time_by_the_row_midpoint() {
+        let a = run(&hi_veg(5), vec![0; 25], 1, &[], 1);
+        assert!(a.iter().any(|p| p.low) && a.iter().any(|p| !p.low));
+        for p in &a {
+            let m = row_mid(p);
+            let d2: f64 = (0..3).map(|i| (p.position[i] - m[i]).powi(2)).sum();
+            assert_eq!(!p.low, d2 < 25.0, "{:?}", p.position);
+        }
+        // A larger distance holds more plants hi.
+        let b = run(&hi_veg(8), vec![0; 25], 1, &[], 1);
+        assert_eq!(a.len(), b.len());
+        assert!(b.iter().filter(|p| !p.low).count() > a.iter().filter(|p| !p.low).count());
+    }
+
+    #[test]
+    fn item_bit_13_and_the_cell_words_switch_the_rule() {
+        let v = hi_veg(250);
+        assert!(run(&v, vec![0; 25], 1, &[], 1).iter().all(|p| !p.low));
+        // Item bit 13: everything is low.
+        assert!(run_full(&v, vec![0; 25], 1, &[], 1, ITEM_NO_DISTANCE, None).iter().all(|p| p.low));
+        // Cell word 0x40000000: low in that cell only (row 0 here).
+        let mut w = vec![0u32; 25];
+        w[0] = NO_DISTANCE;
+        let a = run(&v, w.clone(), 1, &[], 1);
+        assert!(a.iter().any(|p| p.low) && a.iter().any(|p| !p.low));
+        assert!(a.iter().filter(|p| p.low).all(|p| p.position[2] > -4.0 && p.position[2] <= 0.0));
+        // Cell word 0x60000000 forces the rule on over the item bit.
+        w[0] = FORCE_DISTANCE;
+        let b = run_full(&v, w, 1, &[], 1, ITEM_NO_DISTANCE, None);
+        assert!(b.iter().filter(|p| p.position[2] > -4.0).all(|p| !p.low));
+        assert!(b.iter().filter(|p| p.position[2] < -4.0).all(|p| p.low));
+    }
+
+    #[test]
+    fn a_distribution_map_picks_the_model_and_zero_drops_the_point() {
+        // 128 x 128 map: x 5..64 byte 0, the rest byte 40 (model (41 >> 5) = 1), tile 128 m so a texel is 1 m.
+        let mut bytes = vec![0u8; 44];
+        bytes[12..14].copy_from_slice(&128u16.to_le_bytes());
+        bytes[14..16].copy_from_slice(&128u16.to_le_bytes());
+        for _ in 0..128 {
+            bytes.extend((0..128).map(|x| if (5..64).contains(&x) { 0u8 } else { 40 }));
+        }
+        let m = DistMap::parse(&bytes, [128.0, 128.0]).unwrap();
+        assert_eq!((m.at(10.0, 5.0), m.at(70.0, 5.0)), (0, 40));
+        // Negative world x wraps on the unsigned 32-bit value.
+        assert_eq!(m.at(-128.0 + 70.0, 5.0), 40);
+        let a = run_full(&hi_veg(100), vec![0; 25], 1, &[], 1, 0, Some(&m));
+        let free = run(&hi_veg(100), vec![0; 25], 1, &[], 1);
+        assert!(!a.is_empty() && a.len() < free.len());
+        // Item x runs 0 to 10 m: texels 5..64 are empty, so only x < 5 m keeps plants; byte 40 maps to model 1.
+        assert!(a.iter().all(|p| p.position[0] >= 0.0 && p.position[0] < 5.0 && p.model_pmd == "/b.pmd"));
     }
 
     #[test]
