@@ -47,7 +47,7 @@ use super::WheelDraw;
 use super::truck_model::{Cooked, Finished, Materials, cook, frame, triple};
 
 /// The fifth wheel has to be this close to the kingpin to couple, metres (ours).
-const COUPLE_REACH: f32 = 0.6;
+const COUPLE_REACH: f32 = 1.0;
 /// Coupling and uncoupling wait for the truck to be slower than this, m/s (ours).
 const COUPLE_SPEED: f32 = 1.5;
 
@@ -457,11 +457,13 @@ pub(super) struct Hitch {
     coupled: bool,
     parked: TrailerState,
     saved: Option<(bool, [f64; 3], [f32; 4])>,
+    /// Set by an uncouple: the truck is held until the driver touches a pedal or the gear keys.
+    hold: bool,
 }
 
 impl Hitch {
     pub fn new(spec: TrailerSpec, cargo_kg: f32) -> Hitch {
-        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None }
+        Hitch { spec, cargo_kg, initial_orientation: None, coupled: false, parked: TrailerState::default(), saved: None, hold: false }
     }
 
     /// Sets the starting world orientation (xyzw quaternion) for road starts so a
@@ -505,6 +507,20 @@ impl Hitch {
         (self.parked, true)
     }
 
+    /// Before a step. After an uncouple the truck stands in neutral with no brake and rolled off on
+    /// any slope (0.8 m/s at the drop at the Barstow spot, 1.8 m from the kingpin 2 s later), so
+    /// a second press could not couple again. The hold keeps the parking brake on until the
+    /// driver presses a pedal or a gear key.
+    pub fn hold(&mut self, c: &mut wts_input::Controls) {
+        if self.hold {
+            if c.throttle > 0.05 || c.brake > 0.05 || c.gear_up || c.gear_down {
+                self.hold = false;
+            } else {
+                c.parking_brake = true;
+            }
+        }
+    }
+
     /// After a step. `toggle` asks to couple or uncouple. Returns the
     /// trailer as it is and whether it is coupled.
     pub fn tick(&mut self, truck: &mut Truck, state: &TruckState, toggle: bool) -> (TrailerState, bool) {
@@ -513,13 +529,15 @@ impl Hitch {
         }
         if toggle && state.speed.abs() > COUPLE_SPEED {
             println!("ots play: the trailer coupling waits for the truck to stop ({:.1} m/s)", state.speed);
+            crate::hud::notice("Stop the truck to couple or uncouple the trailer");
         } else if toggle && self.coupled {
             truck.detach_trailer();
+            self.hold = true;
             self.coupled = false;
             self.parked.velocity = [0.0; 3];
             self.parked.angular_velocity = [0.0; 3];
             self.parked.wheel_speed = [0.0; MAX_WHEELS];
-            println!("ots play: trailer uncoupled at {:.1}, {:.1}, {:.1}", self.parked.position[0], self.parked.position[1], self.parked.position[2]);
+            println!("ots play: trailer uncoupled at {:.1}, {:.1}, {:.1} (truck {:.2} m/s, gear {}, brake {:.2}, throttle {:.2})", self.parked.position[0], self.parked.position[1], self.parked.position[2], state.speed, state.gear, state.brake, state.throttle);
         } else if toggle {
             let rot = Quat::from_array(state.orientation);
             let fifth = DVec3::from(state.position) + (rot * Vec3::from(truck.spec().fifth_wheel)).as_dvec3();
@@ -534,7 +552,12 @@ impl Hitch {
                 self.parked = truck.trailer_state().unwrap_or(self.parked);
                 println!("ots play: trailer coupled (the fifth wheel was {level:.2} m from the kingpin)");
             } else {
-                println!("ots play: not coupled: the fifth wheel is {level:.2} m from the kingpin ({:.2} m up), within {COUPLE_REACH} m couples{}", gap.y, if facing > 0.0 { "" } else { "; the truck faces the trailer's tail" });
+                println!("ots play: not coupled: the fifth wheel is {level:.2} m from the kingpin ({:.2} m up), within {COUPLE_REACH} m couples{}; truck {:.2} m/s, gear {}, throttle {:.2}", gap.y, if facing > 0.0 { "" } else { "; the truck faces the trailer's tail" }, state.speed, state.gear, state.throttle);
+                if facing > 0.0 {
+                    crate::hud::notice_fmt(format_args!("Not coupled: the fifth wheel is {:.1} ft from the kingpin; back under the trailer", level * 3.280_84));
+                } else {
+                    crate::hud::notice("Not coupled: the truck faces the trailer; back under it");
+                }
             }
         }
         (self.parked, self.coupled)
