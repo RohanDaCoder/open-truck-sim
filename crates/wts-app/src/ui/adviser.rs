@@ -209,8 +209,16 @@ impl Adviser {
                             // A template written over several lines (the money row's) can come with its opening quote: text
                             // before the first tag would start the line before the alignment is set.
                             let text = text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
+                            // The game file breaks the string over two lines and our parser keeps the first: the right-hand string (%1, one pixel lower) is the second.
+                            let fixed;
+                            let text = if template == "txt.adviser.finances" && !text.contains("%1") {
+                                fixed = format!("{text}<offset vshift=1><align hstyle=right vstyle=center>%1</align>");
+                                fixed.as_str()
+                            } else {
+                                text
+                            };
                             if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") && e.id == 4020 {
-                                println!("ots ui: money row template {text:?}");
+                                println!("ots ui: money row template {template:?} {text:?}");
                             }
                             Kind::Text(assets.compile(vfs, o, r, text), value)
                         } else {
