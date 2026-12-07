@@ -27,7 +27,7 @@ use anyhow::Result;
 use ash::vk;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 
-use crate::ctx::Img;
+use crate::ctx::{Buf, Img};
 use crate::gpu_types::{Frame, MAX_MIRRORS};
 use crate::mirrors::{MIRROR_BUCKET, MIRROR_CMDS, Pass};
 use crate::timing::BindCounts;
@@ -37,6 +37,8 @@ use crate::{BUCKETS, Camera, DEPTH, Renderer};
 pub(crate) const CUBE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 /// Face size, pixels (stock: 512).
 const DEFAULT_SIZE: u32 = 512;
+/// Bytes of one face in the stats buffer (8x8 RGBA16F).
+const STATS_FACE: u64 = 8 * 8 * 8;
 const NEAR_M: f32 = 0.1;
 /// Far plane of every face, metres (stock: 80).
 const FAR_M: f32 = 80.0;
@@ -75,6 +77,8 @@ struct Gpu {
     pipes: [vk::Pipeline; 2],
     size: u32,
     mips: u32,
+    /// Env `WTS_CUBE_STATS=1`: the 8x8 mip of every face, RGBA16F, copied each frame for `cube_stats`.
+    stats: Option<Buf>,
 }
 
 #[derive(Default)]
@@ -212,6 +216,17 @@ impl Cube {
                 d.cmd_blit_image(cb, g.cube.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, g.cube.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &blit, vk::Filter::LINEAR);
                 barrier(d, cb, g.cube.image, color, layers, (mip, 1), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, xfer_write, xfer_read);
             }
+            if let Some(s) = &g.stats {
+                let m = g.mips.saturating_sub(4);
+                let regions: [vk::BufferImageCopy; 3] = std::array::from_fn(|i| {
+                    let layer = first_layer + i as u32;
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(u64::from(layer) * STATS_FACE)
+                        .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(color).mip_level(m).base_array_layer(layer).layer_count(1))
+                        .image_extent(vk::Extent3D { width: 8, height: 8, depth: 1 })
+                });
+                d.cmd_copy_image_to_buffer(cb, g.cube.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, s.buf, &regions);
+            }
             barrier(d, cb, g.cube.image, color, layers, (0, g.mips), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, ro, xfer_read, sampled);
         }
         binds
@@ -327,7 +342,12 @@ impl Renderer {
             })?;
             let info = [vk::DescriptorImageInfo::default().image_view(cube_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             d.update_descriptor_sets(&[vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(14).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)], &[]);
-            self.cube.gpu = Some(Gpu { cube, depth, small, cube_view, face_views, level0, small_view, sampler, set_layout, layout, pool, sets, pipes, size, mips });
+            let stats = if std::env::var("WTS_CUBE_STATS").is_ok_and(|v| v.trim() == "1") {
+                Some(self.ctx.buffer(6 * STATS_FACE, vk::BufferUsageFlags::TRANSFER_DST, gpu_allocator::MemoryLocation::GpuToCpu, "cube stats")?)
+            } else {
+                None
+            };
+            self.cube.gpu = Some(Gpu { cube, depth, small, cube_view, face_views, level0, small_view, sampler, set_layout, layout, pool, sets, pipes, size, mips, stats });
         }
         Ok(())
     }
@@ -349,6 +369,9 @@ impl Renderer {
         }
         for img in [g.cube, g.depth, g.small] {
             self.ctx.free_image(img);
+        }
+        if let Some(s) = g.stats {
+            self.ctx.free_buffer(s);
         }
     }
 
@@ -395,4 +418,37 @@ impl Renderer {
         }
         f.cube_info = info;
     }
+}
+
+impl Renderer {
+    /// Env `WTS_CUBE_STATS=1`: the vehicle cube's mean scene-linear luminance per face (layer order
+    /// +X, -X, +Y, -Y, +Z, -Z), as (whole face, top half, bottom half) of its 8x8 mip; read after
+    /// the frame's fence. For side faces the top half is above the horizon (sky), the bottom below.
+    pub fn cube_stats(&mut self) -> Option<[[f32; 3]; 6]> {
+        let g = self.cube.gpu.as_mut()?;
+        let s = g.stats.as_mut()?;
+        let m = s.mapped();
+        Some(std::array::from_fn(|face| {
+            let mut sums = [0.0f32; 2];
+            for y in 0..8 {
+                for x in 0..8 {
+                    let o = face * STATS_FACE as usize + (y * 8 + x) * 8;
+                    let h = |k: usize| f16_to_f32(u16::from_le_bytes([m[o + 2 * k], m[o + 2 * k + 1]]));
+                    sums[y / 4] += 0.2126 * h(0) + 0.7152 * h(1) + 0.0722 * h(2);
+                }
+            }
+            [(sums[0] + sums[1]) / 64.0, sums[0] / 32.0, sums[1] / 32.0]
+        }))
+    }
+}
+
+/// IEEE half to f32 (no `half` crate in this workspace's renderer).
+fn f16_to_f32(h: u16) -> f32 {
+    let (s, e, f) = ((h >> 15) as u32, ((h >> 10) & 31) as i32, (h & 1023) as f32);
+    let v = match e {
+        0 => f * (-24f32).exp2(),
+        31 => f32::INFINITY,
+        _ => (1.0 + f / 1024.0) * ((e - 15) as f32).exp2(),
+    };
+    if s == 1 { -v } else { v }
 }
