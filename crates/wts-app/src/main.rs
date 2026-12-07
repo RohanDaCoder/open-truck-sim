@@ -96,6 +96,19 @@ impl Common {
         if let Some(m) = take(args, "--map-mod") {
             unsafe { std::env::set_var("OTS_MOD", m) }; // before any thread starts; a loose mod folder in front of the archives (docs/testmap.md)
         }
+        if let Some(m) = take(args, "--mod-scs") {
+            // Mod archives (HashFS v1 or v2, ZIP) in front of the game's own;
+            // a folder is scanned for .scs files. Repeatable across invocations
+            // of the parser through the path list.
+            let joined = match std::env::var_os("OTS_MOD_SCS") {
+                Some(existing) => std::env::join_paths(
+                    std::env::split_paths(&existing).chain(std::iter::once(PathBuf::from(m))),
+                )
+                .expect("building OTS_MOD_SCS"),
+                None => PathBuf::from(m).into(),
+            };
+            unsafe { std::env::set_var("OTS_MOD_SCS", joined) };
+        }
         let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
         let map = take(args, "--map").unwrap_or_else(|| "usa".into());
         if std::env::var_os("OTS_MOD").is_some() {

@@ -1,18 +1,23 @@
-//! The game's files as one read-only tree over memory-mapped HashFS v2
-//! archives, plus loose folders (mods) in front of them.
+//! The game's files as one read-only tree over memory-mapped archives: the
+//! game's HashFS v2 plus mod archives mounted in front of them — HashFS v1
+//! or v2, or ZIP, the formats ETS2/ATS mods ship in — and loose folders.
 //!
 //! Format sources (public):
 //! - HashFS v2 layout: the doc comment of `rw-hashfs` (Roadwright), which
 //!   follows the open readers in sk-zk's TruckLib (`TruckLib.HashFs`, MIT)
 //!   and the SCS modding wiki page "Game file system".
+//! - HashFS v1 layout (mods before game 1.50): `hashfs1`, sources cited
+//!   there.
+//! - ZIP mods: `zipmod`, a minimal central-directory reader.
 //! - Packed texture entries (image, sample and pixel chunks, GDeflate tiles):
 //!   TruckLib's `HashFsV2Reader` and DirectStorage's GDeflate tile stream
 //!   description (Microsoft DirectStorage, MIT).
 //!
 //! Lookup order (which archive wins when several hold one path) follows how
-//! the game mounts them: DLC archives over the base ones, so DLC map sectors
-//! replace the base copies at state borders. Within each group, later names
-//! win. This is an assumption checked only by the pictures so far.
+//! the game mounts them: mod archives above everything, then DLC archives
+//! over the base ones, so DLC map sectors replace the base copies at state
+//! borders. Within each group, later names win. This is an assumption
+//! checked only by the pictures so far.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -21,7 +26,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use memmap2::Mmap;
 
+use crate::hashfs1::HashFs1;
 use crate::texture::{self, Texture};
+use crate::zipmod::ZipMod;
 
 const CHUNK_IMAGE: u8 = 0x01;
 const CHUNK_SAMPLE: u8 = 0x02;
@@ -184,13 +191,111 @@ fn priority(name: &str) -> i32 {
     }
 }
 
+/// One mounted archive: the game's own HashFS v2, a v1 mod pack or a
+/// ZIP-packed mod. All three answer the same path queries; v1 and ZIP mods
+/// store textures as plain `.tobj` + `.dds` files instead of packed chunks.
+enum AnyArchive {
+    V2(Archive),
+    V1(HashFs1),
+    Zip(ZipMod),
+}
+
+impl AnyArchive {
+    pub fn name(&self) -> &str {
+        match self {
+            AnyArchive::V2(a) => &a.name,
+            AnyArchive::V1(a) => &a.name,
+            AnyArchive::Zip(z) => &z.name,
+        }
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        match self {
+            AnyArchive::V2(a) => a.entries.contains_key(&a.hash(path)),
+            AnyArchive::V1(a) => a.contains(path),
+            AnyArchive::Zip(z) => z.contains(path),
+        }
+    }
+
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        match self {
+            AnyArchive::V2(a) => {
+                let e = a.entries.get(&a.hash(path)).copied().ok_or_else(|| anyhow!("{path}: not found"))?;
+                let at = a
+                    .chunks(e)
+                    .into_iter()
+                    .find(|(k, _)| *k == CHUNK_PLAIN || *k == CHUNK_DIRECTORY)
+                    .map(|(_, at)| at)
+                    .ok_or_else(|| anyhow!("{path}: not a plain file"))?;
+                a.bytes(a.payload(at)?).with_context(|| path.to_string())
+            }
+            AnyArchive::V1(a) => a.read(path),
+            AnyArchive::Zip(z) => z.read(path),
+        }
+    }
+
+    /// Names directly under `dir`: (files, subdirectories).
+    fn listing(&self, dir: &str) -> Option<(Vec<String>, Vec<String>)> {
+        match self {
+            AnyArchive::V2(a) => {
+                let e = a.entries.get(&a.hash(dir)).copied()?;
+                let at = a.chunks(e).into_iter().find(|(k, _)| *k == CHUNK_DIRECTORY).map(|(_, at)| at)?;
+                let data = a.payload(at).and_then(|p| a.bytes(p)).ok()?;
+                if data.len() < 4 {
+                    return None;
+                }
+                let count = le32(&data, 0) as usize;
+                let lengths = data.get(4..4 + count)?;
+                let mut pos = 4 + count;
+                let (mut files, mut dirs) = (Vec::new(), Vec::new());
+                for &len in lengths {
+                    let b = data.get(pos..pos + usize::from(len))?;
+                    pos += usize::from(len);
+                    let name = String::from_utf8_lossy(b).into_owned();
+                    match name.strip_prefix('/') {
+                        Some(d) => dirs.push(d.to_string()),
+                        None => files.push(name),
+                    }
+                }
+                Some((files, dirs))
+            }
+            AnyArchive::V1(a) => a.listing(dir),
+            AnyArchive::Zip(z) => z.listing(dir),
+        }
+    }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        match self {
+            AnyArchive::V2(a) => {
+                let e = a.entries.get(&a.hash(path)).copied()?;
+                let mut s = a.name.clone();
+                for (kind, at) in a.chunks(e) {
+                    if let Ok(p) = a.payload(at) {
+                        s += &format!(":{kind:x}@{:x}+{:x}/{:x}", p.offset, p.stored, p.size);
+                    }
+                }
+                Some(Stamp(s))
+            }
+            AnyArchive::V1(a) => a.stamp(path),
+            AnyArchive::Zip(z) => z.stamp(path),
+        }
+    }
+
+    fn as_v2(&self) -> Option<&Archive> {
+        match self {
+            AnyArchive::V2(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
 pub struct Vfs {
     /// Archives that could not be mounted: (file name, reason).
     skipped: Vec<(String, String)>,
     /// Loose folders first (mods).
     dirs: Vec<PathBuf>,
     /// Highest priority first.
-    archives: Vec<Archive>,
+    archives: Vec<AnyArchive>,
 }
 
 /// A stable identity for a file's content, used by the cooker to see which
@@ -201,7 +306,9 @@ pub struct Vfs {
 pub struct Stamp(pub String);
 
 impl Vfs {
-    /// Opens every `.scs` archive in the game folder.
+    /// Opens every `.scs` archive in the game folder, then mounts mod
+    /// archives from `OTS_MOD_SCS` (path list; a folder is scanned for
+    /// `.scs` files, a file is mounted as one archive) in front of them.
     pub fn open(game: &Path) -> Result<Self> {
         wts_trace::zone!("vfs open");
         let mut paths: Vec<PathBuf> = std::fs::read_dir(game)
@@ -210,11 +317,11 @@ impl Vfs {
             .filter(|p| p.extension().is_some_and(|e| e == "scs"))
             .collect();
         paths.sort();
-        let mut archives = Vec::new();
+        let mut stock = Vec::new();
         let mut skipped = Vec::new();
         for p in &paths {
             match Archive::open(p).and_then(|a| a.complete().map(|()| a)) {
-                Ok(a) => archives.push(a),
+                Ok(a) => stock.push(AnyArchive::V2(a)),
                 // Old HashFS v1 archives (none in current releases) and archives
                 // still being downloaded are skipped and named.
                 Err(e) => {
@@ -223,13 +330,25 @@ impl Vfs {
                 }
             }
         }
-        ensure!(!archives.is_empty(), "no HashFS v2 archives in {}", game.display());
+        ensure!(!stock.is_empty(), "no HashFS v2 archives in {}", game.display());
         // Stable sort: equal priority keeps name order; reverse so later names win.
-        archives.reverse();
-        archives.sort_by_key(|a| -priority(&a.name));
+        stock.reverse();
+        stock.sort_by_key(|a| -priority(a.name()));
+        // Mod archives (HashFS v1 or v2, ZIP) from OTS_MOD_SCS sit in front of
+        // the game's own: a mod overrides everything, as in the game.
+        let mut mod_paths: Vec<PathBuf> = Vec::new();
+        if let Some(list) = std::env::var_os("OTS_MOD_SCS") {
+            for entry in std::env::split_paths(&list) {
+                collect_mod_archives(&entry, &mut mod_paths);
+            }
+        }
+        let mut mods = open_mod_archives(&mod_paths, &mut skipped);
+        // Later mod archives win, and `find` takes the first match.
+        mods.reverse();
+        mods.extend(stock);
         // A map mod folder (`ots --map-mod DIR`, docs/testmap.md) sits in front of the archives.
         let dirs = std::env::var_os("OTS_MOD").map(|d| vec![PathBuf::from(d)]).unwrap_or_default();
-        Ok(Vfs { skipped, dirs, archives })
+        Ok(Vfs { skipped, dirs, archives: mods })
     }
 
     /// Puts a loose folder (a mod) in front of the archives.
@@ -237,8 +356,19 @@ impl Vfs {
         self.dirs.insert(0, dir.to_path_buf());
     }
 
-    /// Archives in the game folder that were not mounted, with the reason
-    /// (not HashFS v2, or cut short: a download in progress).
+    /// Mounts mod archives (`.scs` files, or folders of them) in front of
+    /// everything, in the same order `OTS_MOD_SCS` uses: later paths win.
+    pub fn mount_mods(&mut self, paths: &[PathBuf]) {
+        let mut opened = open_mod_archives(paths, &mut self.skipped);
+        opened.reverse();
+        for a in opened {
+            self.archives.insert(0, a);
+        }
+    }
+
+    /// Archives in the game folder or mod list that were not mounted, with
+    /// the reason (unknown format, not a HashFS or ZIP archive, or cut
+    /// short: a download in progress).
     pub fn skipped_archives(&self) -> &[(String, String)] {
         &self.skipped
     }
@@ -248,15 +378,15 @@ impl Vfs {
         if self.loose(path).is_some() {
             return Some("(loose)");
         }
-        self.find(path).map(|(a, _)| a.name.as_str())
+        self.find(path).map(|a| a.name())
     }
 
     pub fn archive_names(&self) -> Vec<&str> {
-        self.archives.iter().map(|a| a.name.as_str()).collect()
+        self.archives.iter().map(|a| a.name()).collect()
     }
 
-    fn find(&self, path: &str) -> Option<(&Archive, Entry)> {
-        self.archives.iter().find_map(|a| a.entries.get(&a.hash(path)).map(|e| (a, *e)))
+    fn find(&self, path: &str) -> Option<&AnyArchive> {
+        self.archives.iter().find(|a| a.contains(path))
     }
 
     fn loose(&self, path: &str) -> Option<PathBuf> {
@@ -275,14 +405,7 @@ impl Vfs {
             let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
             return Some(Stamp(format!("loose:{}:{}", m.len(), t)));
         }
-        let (a, e) = self.find(path)?;
-        let mut s = a.name.clone();
-        for (kind, at) in a.chunks(e) {
-            if let Ok(p) = a.payload(at) {
-                s += &format!(":{kind:x}@{:x}+{:x}/{:x}", p.offset, p.stored, p.size);
-            }
-        }
-        Some(Stamp(s))
+        self.find(path).and_then(|a| a.stamp(path))
     }
 
     /// A plain file.
@@ -290,14 +413,8 @@ impl Vfs {
         if let Some(p) = self.loose(path) {
             return Ok(std::fs::read(p)?);
         }
-        let (a, e) = self.find(path).ok_or_else(|| anyhow!("{path}: not found"))?;
-        let at = a
-            .chunks(e)
-            .into_iter()
-            .find(|(k, _)| *k == CHUNK_PLAIN || *k == CHUNK_DIRECTORY)
-            .map(|(_, at)| at)
-            .ok_or_else(|| anyhow!("{path}: not a plain file"))?;
-        a.bytes(a.payload(at)?).with_context(|| path.to_string())
+        let a = self.find(path).ok_or_else(|| anyhow!("{path}: not found"))?;
+        a.read(path)
     }
 
     /// Names directly under `dir` (files, and subfolders without the leading
@@ -306,27 +423,9 @@ impl Vfs {
         let mut files = std::collections::BTreeSet::new();
         let mut dirs = std::collections::BTreeSet::new();
         for a in &self.archives {
-            let Some(e) = a.entries.get(&a.hash(dir)) else { continue };
-            let Some((_, at)) = a.chunks(*e).into_iter().find(|(k, _)| *k == CHUNK_DIRECTORY) else { continue };
-            let Ok(data) = a.payload(at).and_then(|p| a.bytes(p)) else { continue };
-            if data.len() < 4 {
-                continue;
-            }
-            let count = le32(&data, 0) as usize;
-            let Some(lengths) = data.get(4..4 + count) else { continue };
-            let mut pos = 4 + count;
-            for &len in lengths {
-                let Some(b) = data.get(pos..pos + usize::from(len)) else { break };
-                pos += usize::from(len);
-                let name = String::from_utf8_lossy(b).into_owned();
-                match name.strip_prefix('/') {
-                    Some(d) => {
-                        dirs.insert(d.to_string());
-                    }
-                    None => {
-                        files.insert(name);
-                    }
-                }
+            if let Some((a_files, a_dirs)) = a.listing(dir) {
+                files.extend(a_files);
+                dirs.extend(a_dirs);
             }
         }
         for d in &self.dirs {
@@ -346,7 +445,9 @@ impl Vfs {
 
     /// The texture a `.tobj` path stands for: a loose `.tobj` + `.dds`, or a
     /// packed archive entry. Top mips are skipped while the long side is over
-    /// `max`, and split entries only decode the chunks needed.
+    /// `max`, and split entries only decode the chunks needed. HashFS v1 and
+    /// ZIP mods store `.tobj` + `.dds` as plain files and take the
+    /// loose-file path.
     pub fn texture(&self, tobj: &str, max: u32) -> Result<Texture> {
         let from_dds = |b: &[u8]| -> Result<Texture> {
             let (dds, repeat) = texture::loose_tobj(b)?;
@@ -358,7 +459,12 @@ impl Vfs {
         if self.loose(tobj).is_some() {
             return from_dds(&self.read(tobj)?);
         }
-        let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let a = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let Some(v2) = a.as_v2() else {
+            return from_dds(&self.read(tobj)?);
+        };
+        let e = v2.entries.get(&v2.hash(tobj)).copied().ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let a = v2;
         let chunks = a.chunks(e);
         let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
         let Some(image) = at(CHUNK_IMAGE) else {
@@ -405,5 +511,106 @@ impl Vfs {
         };
         t.cap(max);
         Ok(t)
+    }
+}
+
+/// Adds `path` (one archive file, or a folder of them) to `out`. A folder is
+/// scanned for `.scs` files in name order.
+fn collect_mod_archives(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_dir() {
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(path) {
+            Ok(rd) => rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "scs"))
+                .collect(),
+            Err(_) => return,
+        };
+        files.sort();
+        out.extend(files);
+    } else if path.is_file() {
+        out.push(path.to_path_buf());
+    }
+}
+
+/// Opens each path as the archive its magic bytes say it is: HashFS v1, v2 or
+/// ZIP. Failures are named in `skipped`, not fatal: one bad mod does not
+/// block the rest.
+fn open_mod_archives(paths: &[PathBuf], skipped: &mut Vec<(String, String)>) -> Vec<AnyArchive> {
+    let mut out = Vec::new();
+    for p in paths {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match open_one_mod(p) {
+            Ok((a, notes)) => {
+                out.push(a);
+                skipped.extend(notes);
+            }
+            Err(e) => {
+                eprintln!("skipping {}: {e:#}", p.display());
+                skipped.push((name, format!("{e:#}")));
+            }
+        }
+    }
+    out
+}
+
+fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
+    let mut file = std::fs::File::open(p).with_context(|| p.display().to_string())?;
+    let mut head = [0u8; 6];
+    file.read_exact(&mut head).with_context(|| p.display().to_string())?;
+    if &head[0..4] == b"SCS#" {
+        let version = u16::from_le_bytes([head[4], head[5]]);
+        match version {
+            1 => HashFs1::open(p).and_then(|a| a.complete().map(|()| a)).map(|a| (AnyArchive::V1(a), Vec::new())),
+            2 => Archive::open(p).and_then(|a| a.complete().map(|()| a)).map(|a| (AnyArchive::V2(a), Vec::new())),
+            v => bail!("{}: HashFS version {v} (only 1 and 2)", p.display()),
+        }
+    } else if &head[0..2] == b"PK" {
+        let z = ZipMod::open(p)?;
+        z.complete()?;
+        let notes = z
+            .skipped
+            .iter()
+            .map(|(entry, reason)| (format!("{}:{entry}", z.name), reason.clone()))
+            .collect();
+        Ok((AnyArchive::Zip(z), notes))
+    } else {
+        bail!("{}: not an archive (no SCS# or ZIP magic)", p.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mod_folder_scans_scs_files_in_name_order() {
+        let dir = std::env::temp_dir().join(format!("vfs_mods_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("b.scs"), b"PK\x05\x06" as &[u8]).unwrap(); // zip EOCD-less, still collected
+        std::fs::write(dir.join("a.scs"), b"whatever").unwrap();
+        std::fs::write(dir.join("not.txt"), b"ignored").unwrap();
+        let mut out = Vec::new();
+        collect_mod_archives(&dir, &mut out);
+        let names: Vec<&str> = out.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["a.scs", "b.scs"]);
+        let mut single = Vec::new();
+        collect_mod_archives(&dir.join("a.scs"), &mut single);
+        assert_eq!(single.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_magic_is_rejected_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!("vfs_badmod_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("garbage.scs");
+        std::fs::write(&p, b"not an archive at all").unwrap();
+        let mut skipped = Vec::new();
+        let opened = open_mod_archives(&[p], &mut skipped);
+        assert!(opened.is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].1.contains("no SCS# or ZIP magic"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
