@@ -153,15 +153,20 @@ Keys in `ots play`:
 | Key | Action |
 |---|---|
 | W / S, A / D | Throttle and brake, steer |
-| C | Switch between chase and cab camera |
-| P | Parking brake |
-| H | Couple or uncouple the trailer |
+| 1, 2, 9 | Cab camera, camera behind the truck, next camera. The mouse looks around in the cab |
+| Left Shift / Left Ctrl | Range up, down |
+| Space | Parking brake |
+| P | Wipers |
+| T | Couple or uncouple the trailer |
 | L | Lights |
-| T / G, Y | Clock forward and back 30 minutes, run or stop the clock |
+| . / , and / | Clock forward and back 30 minutes, run or stop the clock |
 | M, F5 | World map, map zoom |
-| F2 | Next city |
-| F3, F4 | Frame time, collision view |
-| F12 | Save a picture |
+| F1 | Key list |
+| F7, F9 | Back on the road, next city |
+| F3, F8 | Frame time, collision view |
+| F10 | Save a picture |
+
+The keys follow the stock game's defaults; `docs/controls.md` has the full table and the gamepad layout.
 
 Run `ots` with no arguments to see all commands.
 

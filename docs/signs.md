@@ -371,3 +371,67 @@ nothing can be drawn there; `ots probe signs` lists them and counts the sign as 
 `ots probe signs -95800 12500 4000`: fully 1610, partly 0, not at all 0 (before: 1597 / 13 / 0
 of 1610; the count was 1612 in pass 1). No stock picture of an Aron totem: both poses tried
 ended behind trees. Ours: `preview/aron_and_blueback.ours.jpg`, left half, four price lines.
+
+## Signs on the job routes (2026-12-06, branch `claude/ots-signs3`)
+
+The owner's finish line is a hand-driven job at Barstow (`docs/slice.md`). This pass looks at every
+sign a driver passes on jobs 9 and 11 of `ots jobs --city barstow --seed 1` (Bitumen to American
+Lines, 1985 m; Bitumen to Coastline Mining, 6585 m).
+
+Tool: `ots probe route-signs N [--city C] [--seed S] [--r M] [--back M] [--gap M] [--spots FILE]`
+(`crates/wts-app/src/sign_route.rs`). It lists each Sign item within `--r` metres (40) of the
+route, in driving order, with whether it faces the driver and what of it builds, and writes a
+spot file: one truck pose `--back` metres (30) before each sign that faces the driver, poses
+closer than `--gap` metres to the one before left out. `bench/sign-route9.json` (22 spots) and
+`bench/sign-route11.json` (40 spots) were written with `--gap 70`.
+
+What the probe counts: job 9 passes 244 sign items (85 face the driver), job 11 passes 247 (121
+face the driver). All 491 build whole (no template item or text missing).
+
+Pictures: stock and ours at all 62 spots, `A:/dev/wts-parity/route9` and
+`A:/dev/wts-parity/route11` (`<id>.side.png`; sheets in `preview/`). Mean score 24.4 on route 9
+(22 spots, one stock picture black) and 21 to 22 on route 11.
+
+Sign defects found, by position:
+
+1. Route 9 at 1465 m, right side, the JD Motel board (`/model/advert/motel_sign/jd_motel`, a
+   model item, not a Sign item): its face is black in ours, beige with the motel's name in stock
+   (`route9/preview/j9_1465.top.jpg`). Cause, from `ots pick`: the face's material is
+   `eut2.unlit.tex.decal.mult` with vertex colour 0. The renderer has no case for `unlit.tex`
+   (`effect_kind` in `wts-render/src/scene.rs` falls to the lit diffuse kind, which multiplies
+   by the vertex colour), so the face is texture times zero. `docs/materials.md` section 4.26
+   already has the math: `rgb = diffuse * base.rgb * L(aux[5])`, no vertex colour, no sun or
+   ambient. The `.mult` ending is a blend flavor (SCS Blender Tools `shader.py`: the layer
+   multiplies what is behind it), which the renderer does not have either. Not changed here
+   (renderer files belong to another worker). The change: a kind for `unlit.tex` that skips the
+   vertex colour and the lighting, and a blend state of destination colour times source for
+   names with `.mult` that is not `.mult.dif` or `.mult2`.
+2. Route 9 at 420 m and route 11 at 420 m, right side: the lane arrow sign and a street name
+   sign stand behind a tree whose crown hangs lower and wider in ours than in stock, so they
+   cannot be seen from the pose. The probe counts both as built.
+
+Everything else a driver reads on the two routes is there and reads the same at picture scale:
+street names on the signal masts, speed limits, the freeway entrance boards, the green overhead
+and roadside guide boards (San Bernardino, Bakersfield, Borax Rd, Rocket Site Rd), exit and
+advisory speed signs, the yellow warning diamonds, stop and yield signs, the railroad crossing
+signs, the Chemso arrow board, the price totem at the drive-through, billboards.
+
+Seen on the routes and not signs (for the owners of those parts), by position:
+
+- Route 11 from 4400 m to about 5900 m: a dark surface hangs over the road and covers most of
+  the sky. `ots pick` at `j11_4570`: the hill model `/model/rock/hills/mountains1_semidry`, 60 m
+  from the camera.
+- Route 11 at 6435 m and 6550 m (the Coastline Mining plant, the job's destination): bright
+  green ground patches. `ots pick`: a generated ground mesh whose own material samples
+  `ter_trans_placeholder.tobj`.
+- Both routes, at most crossings: large worn yellow and white paint patches on the asphalt that
+  stock does not have; route 9 from 1835 m, the rail yard road: manhole covers, grates and
+  patches drawn several times too large.
+- Both routes, right kerb in town: light blue strips along the sidewalk.
+- Route 9 at 590 m and 675 m, right side: bushes on the road edge that stock does not have.
+
+Not checked: the stock picture at `j9_1060` is black (the game's driver fell asleep), so that
+spot has no comparison; ours shows no sign near it. Text was compared at picture scale
+(1920x1080 frames read as 1280 px previews, four crops at full size), not letter by letter.
+The camera of our picture sits a few metres further back than the game's at these spots, so a
+sign right beside the truck can be in ours and outside the stock frame.

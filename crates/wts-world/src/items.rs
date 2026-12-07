@@ -19,7 +19,7 @@
 //!   and height; `start_offset`/`end_offset` slide the model sideways and up.
 //! - Sign: the sign model at its node, turned by the node's rotation. No boards,
 //!   no text.
-//! - FarModel: each far model at the item's matching node.
+//! - FarModel: model `i` at the item's node `i + 1` (node 0 is the item's own centre).
 //!
 //! Approximated: heights offsets, stretch coefficient, fixed steps beyond the
 //! spacing rule above, terrain under curves, board text.
@@ -516,8 +516,13 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 if !area.holds(node_position(anchor)) {
                     continue;
                 }
+                // Node 0 is the item's own node, the centre of the rectangle the models are meant
+                // to be seen from (`half_size`); model `i` stands at node `i + 1`. Every far-model
+                // item of the stock map has one node more than models. Read as node `i`, the first
+                // model stood on the centre, over the road, and the last one was never placed.
+                let own = usize::from(f.node_uids.len() > f.models.len());
                 for (i, e) in f.models.iter().enumerate() {
-                    let node = f.node_uids.get(i).and_then(|u| map.node(*u)).unwrap_or(anchor);
+                    let Some(node) = f.node_uids.get(i + own).and_then(|u| map.node(*u)) else { continue };
                     let token = e.model.to_string();
                     let Some(pmd) = defs.far_models.get(&token).and_then(|u| u.get("model_desc")) else {
                         out.missing.insert(format!("far model {token}"));
