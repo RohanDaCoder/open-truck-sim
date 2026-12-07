@@ -95,7 +95,7 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
-    if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
+    if (kind != FX_UNLIT && !(kind == FX_DIF && PASS == 2u && (M.m.y & MAT_DECAL) != 0u)) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
     if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a : base.a * clamp(2.0 * va, 0.0, 1.0);
@@ -211,6 +211,8 @@ void main() {
     float add_amb = is_cube_view() ? 0.0 : M.tint.a;
     float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
+    // Card vertices bend their normal to the camera (effects/leaves.md 3), as the G-buffer pass above already does.
+    if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
     if (M.k.x == FX_LEAVES) leaves_shading(M, L, dist, n, spec_c, add_amb, graze);
     float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.

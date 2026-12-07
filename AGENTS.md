@@ -54,6 +54,7 @@ the same spot). "Looks good" only when that list is empty. Name what is wrong fi
   rw-runner README on branch `ots-control`).
 - Heavy runs at BelowNormal, 10 minutes max; kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
+- Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
 - Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`).
 - Commit a small step at a time. Never push: the coordinator publishes with `just publish` (never
   `git push origin main`), and only when the owner asks. No Slack.

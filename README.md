@@ -43,7 +43,7 @@ The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 3 of 7, M5 1 of 6](docs/media/progress.svg)
 
-You can drive the stock truck around the stock ATS map today and take a first cargo job at Barstow: pick it from a list on screen, couple the trailer, drive, deliver. It is not a game yet: one of six Barstow yard pairs delivers in scripted runs, nobody has driven a job by hand, and there are no saves or economy.
+You can drive the stock truck around the stock ATS map today and take a first cargo job at Barstow: pick it from a list on screen, couple the trailer, drive, deliver. It is not a game yet. All 20 scripted test jobs deliver, and the Barstow starter job has been played by hand from the job list to coupling; the drive after that waits on building collision in the pick-up yard. There are no saves or economy.
 
 | | Item | State |
 |---|---|---|
@@ -67,12 +67,12 @@ You can drive the stock truck around the stock ATS map today and take a first ca
 | **M3** | Day and night clock, headlights | Partly: night is too dark and street lamps cast no light |
 | | Sky and clouds | Partly |
 | | Lit lamps on vehicles, signals and signs | Partly |
-| | Traffic cars and working traffic lights | Partly: first version, no long run yet |
+| | Traffic cars and working traffic lights | Partly: parked cars and people from map data, signals on the measured stock clock; no long run yet |
 | | Sound from the game's own sound banks | Partly: plays, not yet compared with stock by ear |
 | | Weather | Partly: rain with wipers and droplets on the glass; the sky stays sunny and the wet road is blotchy |
 | **M4** | Trailers: drawn, coupled, towed | Partly: no comparison with stock yet |
-| | Route advisor, mini-map and world map | Partly: clock and speed dial are wrong |
-| | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; one of six Barstow yard pairs delivers in scripted runs |
+| | Route advisor, mini-map and world map | Partly: clock fixed and the stock rear-view mirror inset added; the speed dial scale and several HUD cards differ from stock |
+| | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; all 20 scripted test jobs deliver |
 | | Economy | Not started |
 | | Saves | Not started |
 | | Mod loading | Not started |
@@ -106,7 +106,8 @@ Performance work waits until the pictures and the truck match the stock game at 
 | Same drive at night with trailer and headlights | 295 fps mean, 99th percentile frame 5.69 ms | Same conditions |
 | Truck behavior rows within 2.5% of stock | 269 of 336 | Speed, braking and turning traces recorded in the real game |
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 16.2 | Lower is closer. A perfect match is 0 |
-| Automated tests | 203 | |
+| Picture difference from the game, 54 Barstow job-route spots | mean dE 8.5 | Chase camera, sky and time pinned to match the stock stills |
+| Automated tests | 340 | |
 
 These come from one PC. The one frame-time comparison with the stock game so far is in [docs/optimizations.md](docs/optimizations.md): stock was faster at that spot, and a run at matched settings is owed.
 
@@ -119,7 +120,7 @@ It is written for SCS engineers, modders and other engine writers. The ideas and
 
 ![Bar chart of lines of Rust per crate: wts-app 9,671, wts-world 7,868, wts-render 7,278, wts-audio 7,096, wts-drive 6,441 and fifteen smaller crates](docs/media/code-by-crate.svg)
 
-About 76,000 lines of Rust in 20 crates, plus about 950 lines of GLSL.
+About 118,000 lines of Rust in 24 crates, plus about 2,650 lines of GLSL.
 
 ## What is Open Truck Sim?
 
