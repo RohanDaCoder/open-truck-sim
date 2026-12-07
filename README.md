@@ -77,7 +77,7 @@ You can drive the stock truck around the stock ATS map today and take a first ca
 | | Saves | Not started |
 | | Mod loading | Not started |
 | | Two-player sessions | Not started |
-| **M5** | ETS2 content | Partly: 9 of 12 scripted drives pass across ten cities; Berlin to Dresden, Berlin lane-follow and Stockholm to Gavle fail |
+| **M5** | ETS2 content | Partly: 13 of 14 scripted drives pass; Berlin lane-follow fails on a map-data case |
 | | ATS and ETS2 in one world | Not started |
 | | Community maps | Not started |
 | | Variable map scale | Not started |
