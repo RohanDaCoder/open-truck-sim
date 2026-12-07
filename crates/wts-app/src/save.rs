@@ -160,6 +160,7 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
         }
         game.set_game_time(minutes).map_err(err)?;
     }
+    crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     profile.write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(dir.join("save").join(STOCK_QUICKSAVE))

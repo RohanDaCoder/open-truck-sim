@@ -80,7 +80,7 @@ impl Account {
     /// Writes the balance and the XP into a stock save.
     fn write(&self, game: &mut GameSave) -> Result<()> {
         let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
-        game.set_money(self.money.bank.money).map_err(err)?;
+        game.set_money(self.money.bank.balance).map_err(err)?;
         let unit = game.first("economy").map_err(err)?;
         let xp = self.money.xp;
         let v = match game.get(unit, "experience_points").map_err(err)? {
@@ -109,8 +109,8 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
         .transpose()?;
     let a = Account::new(defs, save.as_ref());
     let m = &a.money;
-    println!("econ: bank {} | xp {} level {} | skills {:?}", m.bank.money, m.xp, m.level(&a.defs), m.skills);
-    crate::ui::status::set_balance(m.bank.money);
+    println!("econ: bank {} | xp {} level {} | skills {:?}", m.bank.balance, m.xp, m.level(&a.defs), m.skills);
+    crate::ui::status::set_balance(m.bank.balance);
     *account() = Some(a);
     Ok(())
 }
@@ -128,15 +128,15 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     let Some(t) = ticket.filter(|t| delivered && !t.booked) else { return };
     let mut guard = account();
     let Some(a) = guard.as_mut() else { return };
-    let (before, xp_before, minute) = (a.money.bank.money, a.money.xp, a.game_min(hours));
+    let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
     let Some(r) = a.book(t, minute) else { return };
     // The balance as booked, over the job's own addition to the money row.
-    crate::ui::status::set_balance(a.money.bank.money);
+    crate::ui::status::set_balance(a.money.bank.balance);
     println!(
         "econ: delivery paid ${}: bank {before} -> {} ({:+}), xp {xp_before} -> {} ({:+}), level {}",
         r.payout,
-        a.money.bank.money,
-        a.money.bank.money - before,
+        a.money.bank.balance,
+        a.money.bank.balance - before,
         a.money.xp,
         r.xp.gained(),
         a.money.level(&a.defs)
@@ -173,17 +173,17 @@ mod tests {
         assert_eq!(t.pay, pay(&a.defs, &inputs, a.money.level(&a.defs), &a.money.skills).total());
         let r = a.book(&mut t, 700).unwrap();
         assert_eq!(r.payout, t.pay);
-        assert_eq!(a.money.bank.money, 1000 + t.pay);
+        assert_eq!(a.money.bank.balance, 1000 + t.pay);
         assert_eq!(a.money.xp, 450 + r.xp.gained() as u64);
         assert!(r.xp.gained() > 0);
         assert!(a.book(&mut t, 700).is_none());
-        assert_eq!(a.money.bank.money, 1000 + t.pay);
+        assert_eq!(a.money.bank.balance, 1000 + t.pay);
     }
 
     #[test]
     fn without_a_save_the_account_starts_empty() {
         let a = Account::new(defs(), None);
-        assert_eq!((a.money.bank.money, a.money.xp, a.game_min(None)), (0, 0, 0));
+        assert_eq!((a.money.bank.balance, a.money.xp, a.game_min(None)), (0, 0, 0));
     }
 
     #[test]
