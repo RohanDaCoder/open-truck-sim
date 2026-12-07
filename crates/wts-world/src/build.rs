@@ -246,6 +246,8 @@ pub(crate) struct Batch {
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
+    /// Vertex colour (RGBA bytes), per vertex, or empty (detail plants only).
+    pub(crate) col: Vec<[u8; 4]>,
     pub(crate) idx: Vec<u32>,
 }
 
@@ -324,7 +326,9 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
+        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, ..Default::default() }).collect();
+        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
+        (mesh, self.batches.keys().cloned().collect())
     }
 }
 
