@@ -1295,6 +1295,17 @@ it); until then the Volvo rows compare ours on either clock with stock on an unk
 ours is now 1.6 % under stock's 107.9 ft (was 0.7 % over); the stop starts one frame earlier, worth about 1.4 ft
 at 60 mph.
 
+### 2026-12-07, starting gear from the spec (branch `claude/ots-brakeline`)
+
+The fitted pull-away rule (highest gear reaching 1500 rpm within 0.5 s, commit 71917e4) is replaced by stock's
+(brakes-shifts-coupling 2.5): the highest gear with `0.5 * T_max * final drive * ratio / (r * M) - 0.04905 -
+9.81 sin(grade)` above 3 m/s2 with a trailer, 5 without; M is 32,000 kg with a trailer on the flat, the
+truck's kerb mass (no fuel) without one. W900 without a trailer: 5th (stock 5>9), 0 to 60 mph 21.81 s and
+60 to 0 106.2 ft as before the change; its fifth gear is only just over the 5 threshold (4.93 with fuel), so the kerb mass
+(not the mass with fuel, which gave 4th) matters. Loaded Volvo (both cargo readings): 2nd, 2>5 at 2.22 s and
+2.08 s as before. The job `27:2` (`OTS_SIM_JOBS=27:2`, 1500 simulated seconds) delivers again. The spec's
+"rpm-match" gear, the other half of the max, is not implemented: from rest it is gear 1 in every case here.
+
 ## Run it again
 
 ```text
