@@ -765,6 +765,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("  edges rr {} rl {} lr {} ll {} flags {:08x}", road.right_edge_right, road.right_edge_left, road.left_edge_right, road.left_edge_left, item.header.flags);
                 if let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) {
                     println!("  seed {} profiles {} x{} / {} x{} spheres {:?}", d.random_seed, road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, d.vegetation_spheres.iter().map(|s| (s.center.x, s.center.z, s.radius, s.kind)).collect::<Vec<_>>());
+                    fn names<T: ToString>(v: &[T]) -> Vec<String> {
+                        v.iter().map(ToString::to_string).collect()
+                    }
+                    println!(
+                        "  overlay {} added parts right {:?} left {:?} | variant overrides right {:?} left {:?} | edge overrides right {:?} left {:?}",
+                        d.overlay_scheme,
+                        names(&d.right_additional_parts),
+                        names(&d.left_additional_parts),
+                        d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.to_string())).collect::<Vec<_>>(),
+                        d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.to_string())).collect::<Vec<_>>(),
+                        d.right_edge_overrides.iter().map(|o| (o.position, o.count, o.edge.to_string())).collect::<Vec<_>>(),
+                        d.left_edge_overrides.iter().map(|o| (o.position, o.count, o.edge.to_string())).collect::<Vec<_>>()
+                    );
                     for (name, s) in [("right", &d.right), ("left", &d.left)] {
                         let mut vals: Vec<u32> = s.terrain.quads.clone();
                         vals.sort_unstable();
