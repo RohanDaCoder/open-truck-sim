@@ -1,10 +1,20 @@
 //! The chase camera (key 2): where it sits behind the truck, and the pull-in when something stands
 //! between it and the truck.
 //!
-//! Numbers, truck alone: fitted against the 68 stock pictures of camera 2 at the slice's spots
-//! (coordinator, 2026-12-06): 29.5 ft (9.0 m) behind the truck's origin, 16.5 ft (5.03 m) up,
-//! yawed 2.0 degrees to the right of the truck's heading, 21.0 degrees down, 55 degrees vertical
-//! field of view. No dependence on the grade or the truck's pitch was found.
+//! Field of view: 48.517 degrees vertical, read from the projection matrix of the running stock game
+//! at 1280x720 (wts-re `specs/runtime-measured.md` section 1). It is the unit's `camera_fov: 62` taken
+//! as the horizontal angle of a 4:3 picture ([`crate::cameras::vertical_fov`]), the same rule every
+//! measured camera follows.
+//!
+//! Place, truck alone: fitted against the 68 stock pictures of camera 2 at the slice's spots
+//! (coordinator, 2026-12-06) as 9.0 m behind the truck's origin and 5.03 m up at a 55 degree field of
+//! view, yawed 2.0 degrees to the right of the truck's heading, 21.0 degrees down. That fit's field of
+//! view was 13 % too wide against the measured one, so the place is moved back along the line of sight,
+//! about the point it looks at over the origin (1.58 m up), by tan(27.5) / tan(24.26) = 1.155: the
+//! truck keeps the size it had in the fitted pictures. 10.40 m behind, 5.57 m up. The chase distance
+//! the stock game showed with a trailer (12.3 m in a yard, 21.2 m after a drive, measured from the
+//! SDK truck placement) is not explained yet and is not used here. No dependence on the grade or the
+//! truck's pitch was found.
 //!
 //! The game's own unit (`/def/camera/units/behind_rotation_basic.sui`, read at start by nobody here;
 //! the numbers below are copied as data): distance 9.0 m alone and 10.5 m with a trailer, elevation
@@ -27,11 +37,12 @@ use glam::{DVec3, Vec3};
 /// Metres the camera keeps from what is in the way (the unit's `validation_radius`).
 const RADIUS: f64 = 0.3;
 /// Truck alone: behind the origin, up, yaw to the right and pitch down in degrees, vertical field of view.
-const BACK: f64 = 9.0;
-const UP: f64 = 5.03;
+const BACK: f64 = 10.40;
+const UP: f64 = 5.57;
 const YAW_RIGHT: f64 = 2.0;
 const PITCH: f64 = 21.0;
-pub const FOV: f32 = 55.0;
+/// The unit's `camera_fov`, horizontal degrees of a 4:3 picture; 48.517 degrees vertical.
+const FILE_FOV: f32 = 62.0;
 /// The unit's pivot offset height, and the extra distance and lower elevation with a trailer.
 const PIVOT_UP: f64 = 1.5;
 const TRAILER_EXTRA_M: f64 = 1.5;
@@ -79,7 +90,7 @@ impl Chase {
         let free = clear_length(pivot, to / len, len).map_or(1.0, |d| ((d - RADIUS).max(LEAST.min(len)) / len).clamp(0.0, 1.0));
         self.fraction = if free < self.fraction { free } else { self.fraction + (free - self.fraction) * (1.0 - (-1.5 * dt).exp()) };
         let at = pivot + to * self.fraction;
-        (at.to_array(), heading_deg + YAW_RIGHT, pitch, FOV)
+        (at.to_array(), heading_deg + YAW_RIGHT, pitch, crate::cameras::vertical_fov(FILE_FOV))
     }
 }
 
@@ -145,7 +156,8 @@ mod tests {
     fn truck_alone_sits_where_stock_does() {
         let mut c = Chase::default();
         let (at, yaw, down, fov) = c.place(DVec3::ZERO, 0.0, 5.5, 0.0, 0.016);
-        assert!((at[2] - 9.0).abs() < 1e-9 && (at[1] - 5.03).abs() < 1e-9);
-        assert!((yaw - 2.0).abs() < 1e-9 && (down - 21.0).abs() < 1e-9 && (fov - 55.0).abs() < 1e-6);
+        assert!((at[2] - 10.40).abs() < 1e-9 && (at[1] - 5.57).abs() < 1e-9);
+        // The measured stock projection: 48.517 degrees vertical.
+        assert!((yaw - 2.0).abs() < 1e-9 && (down - 21.0).abs() < 1e-9 && (fov - 48.517).abs() < 1e-3);
     }
 }
