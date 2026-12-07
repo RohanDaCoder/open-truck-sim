@@ -497,3 +497,54 @@ node flag bits (both nodes):
     println!("curve items of two nodes over 5 m: {n}; stored length fits both {same}, only the straight line {straight}, only our bend {bent}, neither {neither}");
     jobs.shutdown();
 }
+
+/// `OTS_SIM_MAP="x,y,z,half;..."`: the obstacles from 0.5 m to 4 m over `y` around a point, 1 m a cell
+/// (X right, Z down): R the game's collision file, V visible walls, B bent along a curve, P the point.
+#[test]
+#[ignore]
+fn kind_map_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
+    let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", Path::new(&cache))?;
+    let obstacles = Streamer::start(builder, vfs, Arc::new(wts_cook::Store::open(store_index)?));
+    for spec in std::env::var("OTS_SIM_MAP").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let v: Vec<f64> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        let (center, half) = ([v[0], v[1], v[2]], v[3]);
+        let obs = obstacles.view_complete(center);
+        let n = (half * 2.0) as usize;
+        let mut grid = vec![vec!['.'; n]; n];
+        for sec in obs.sectors() {
+            let lo = glam::Vec3::new((center[0] - half - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (center[2] - half - sec.origin[2]) as f32);
+            let hi = glam::Vec3::new((center[0] + half - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half - sec.origin[2]) as f32);
+            sec.query(lo, hi, &mut |kind, tri| {
+                let (a, b, c) = (tri[0], tri[1], tri[2]);
+                let m = ((f64::from((b - a).length().max((c - a).length())) / 0.5).ceil() as usize).clamp(1, 256);
+                for i in 0..=m {
+                    for j in 0..=(m - i) {
+                        let p = a + (b - a) * (i as f32 / m as f32) + (c - a) * (j as f32 / m as f32);
+                        let gx = (f64::from(p.x) + sec.origin[0] - (center[0] - half)).floor();
+                        let gz = (f64::from(p.z) + sec.origin[2] - (center[2] - half)).floor();
+                        if gx >= 0.0 && gz >= 0.0 && (gx as usize) < n && (gz as usize) < n {
+                            let ch = ['R', 'V', 'B'][kind as usize];
+                            let cell = &mut grid[gz as usize][gx as usize];
+                            if *cell == '.' || ch == 'R' {
+                                *cell = ch;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        grid[n / 2][n / 2] = 'P';
+        println!("\n=== MAP {spec}");
+        for (gz, row) in grid.iter().enumerate() {
+            println!("{:8.0} {}", center[2] - half + gz as f64, row.iter().collect::<String>());
+        }
+    }
+    jobs.shutdown();
+    Ok(())
+}

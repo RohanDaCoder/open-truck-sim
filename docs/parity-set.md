@@ -635,29 +635,45 @@ that should move when the group is fixed.
 
 ## Cab view and night windows (2026-12-06, branch `claude/ots-cabexp`)
 
-Stock picture from the W900's cab at Barstow, 1:00 pm (`look2-cab/barstow.game.png`), against ours
-(`ots play --spot barstow --script --seconds 5`, `interior.png`). Road ahead through the windshield, sRGB:
+Measured, not specified (2026-12-06, second pass). Stock cab (`cam1`) and chase (`cam2`) pictures of
+the same pose and minute, taken in one launch with `wts-baseline shots --also cam1`:
+eight poses on the Barstow job routes at 1:00 pm (`A:/dev/wts-parity/slice/<id>.game.png` and
+`<id>.also1.game.png`) and six of them again at 5:30 pm (`A:/dev/wts-parity/cabexp/eve/`).
 
-| | road ahead | notes |
+The mirror widget (top right, the same rear view in both pictures) gives the exposure of the cab picture
+against the chase picture: its road, linear, cab over chase.
+
+| Pose | 1:00 pm | 5:30 pm |
 |---|---|---|
-| stock | 85 | the same road in the mirror widget is 100; in the chase picture both are about 125 |
-| ours before | 128 | the meter saw the dark cab and raised the exposure; the windshield passed 0.93 |
-| ours now | 109 | meter skips the cab; windshield passes 0.63 |
+| `a00` | 1.30 | - |
+| `a01` | 1.25 | 1.27 |
+| `a05` | 1.12 | 0.98 |
+| `a13` | 1.14 | 1.06 |
+| `b12` | 1.47 | 1.05 |
+| `b20` | 1.21 | 1.00 |
+| `b27` | 1.37 | 1.09 |
+| `b43` | 1.85 | - |
+| mean (geometric) | 1.32 | 1.07 |
 
-What changed:
-- The meter reads the depth image with the picture and leaves out everything nearer than four times the
-  near plane (the cab, a hood, a mirror arm). When under an eighth of the grid is left it meters all of it.
-- Vehicle glass passes its tint times its vertex colour times `VEHICLE_GLASS` (0.675, fitted). The file
-  values alone (tint 0.933, vertex colour 0.76 to 1 on the W900's windshield piece) pass 0.7 to 0.93. The
-  0.63 total is the ratio of the road through the windshield to the road in the mirror widget in the
-  one stock cab picture we have.
+So the stock cab view is exposed the same or higher than the chase view, never lower: the dark cab is in
+the metered picture. There is no interior-camera offset and no separate lower bound to fit. Our meter
+already does this (it meters the whole frame): at Barstow it gives the cab view about 1.2 times the
+chase exposure.
 
-Still open: the stock cab picture is about 0.6 darker again (linear) everywhere outside, mirror widget
-included, than its chase picture at the same minute. That reads as a lower exposure in the cab view. Ours
-picks 0.134 in both views here and the hour's lower bound is 0.110, so the meter cannot reach it. The rule
-is not in any public source; it needs a behaviour spec (what the game meters in the interior camera, and
-its bounds there). One stock picture is thin evidence for both numbers: a second cab picture at another
-spot and hour would confirm or correct the 0.63.
+The road through the windshield against the road in the chase picture, divided by the widget ratio,
+is what the glass passes: 0.69, 0.79, 0.87, 0.58, 0.79 at 1:00 pm and 0.68, 0.81, 0.67 at 5:30 pm (five
+poses where a clean road patch exists in both), median 0.74. The file values give 0.7 to 0.93 (tint
+0.933 times the windshield piece's vertex colour 0.76 to 1), so vehicle glass uses the file values with
+no fitted factor: tint times vertex colour (SCS Blender Tools glass, `Cd = diffuse * tint * vc2`).
+
+What this corrects: the first pass (landed as `b9fcd9b`) fitted a 0.63 glass factor and took the cab out
+of the meter, from the single picture `look2-cab/barstow.game.png`, where the outside is 1.3 stops
+darker in the cab than in the chase picture. The fourteen pairs above do not show that; the picture was
+most likely taken while the exposure was still adapting after the camera change. Both changes are
+taken back. Barstow cab road ahead, sRGB: 128 before the first pass, 109 with it, 136 now.
+
+Still open: ours is brighter than stock in both views (road at `a01`, linear: chase 0.26 against 0.20,
+cab 0.28 against 0.18), so the gap is the day exposure and road shade, not the cab.
 
 Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
 the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was

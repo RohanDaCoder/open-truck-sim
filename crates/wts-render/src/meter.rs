@@ -31,17 +31,10 @@ pub const GRID: (u32, u32) = (64, 36);
 /// ran into the upper bound at ten spots and scored worse than the fixed 0.165.
 pub const KEY: f32 = 0.175;
 pub const STRENGTH: f32 = 0.46;
-/// Samples nearer than this are not metered, metres: the cab around the driver's eye (dash,
-/// pillars, roof, mirrors). The stock picture from the cab is darker outside than the one from
-/// behind the truck (Barstow: road sRGB 81 against 127), so its meter cannot be counting the
-/// dark cab, which would raise the exposure (docs/parity-set.md, "Cab view").
-pub const NEAR_SKIP: f32 = 4.0;
 
 pub struct Meter {
     pub buf: Buf,
     pub regions: Vec<vk::BufferImageCopy>,
-    /// The same grid of the depth image, stored after the colours in `buf`.
-    pub depth_regions: Vec<vk::BufferImageCopy>,
     to_lin: [f32; 256],
     /// Natural logarithm of the level the exposure follows (adapted), and of the last frame's.
     ln_level: Option<f32>,
@@ -54,7 +47,7 @@ pub struct Meter {
 impl Meter {
     /// `w`, `h`: size of the color image the grid is taken from.
     pub fn new(buf: Buf, w: u32, h: u32) -> Meter {
-        let regions: Vec<vk::BufferImageCopy> = (0..GRID.0 * GRID.1)
+        let regions = (0..GRID.0 * GRID.1)
             .map(|i| {
                 let (gx, gy) = (i % GRID.0, i / GRID.0);
                 let (x, y) = (((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1), ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1));
@@ -65,38 +58,22 @@ impl Meter {
                     .image_extent(vk::Extent3D { width: 1, height: 1, depth: 1 })
             })
             .collect();
-        let depth_regions = regions.iter().map(|r: &vk::BufferImageCopy| {
-            let mut d = *r;
-            d.buffer_offset += u64::from(GRID.0 * GRID.1) * 4;
-            d.image_subresource.aspect_mask = vk::ImageAspectFlags::DEPTH;
-            d
-        }).collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, depth_regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false }
+        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false }
     }
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
     /// `speeds`: shares per second when the picture gets brighter and darker.
-    /// `near`: the camera's near plane (reverse-Z depth with an infinite far plane: distance = near / depth).
-    pub fn read(&mut self, exposure: f32, speeds: [f32; 2], near: f32) {
+    pub fn read(&mut self, exposure: f32, speeds: [f32; 2]) {
         let n = (GRID.0 * GRID.1) as usize;
-        let m: &[u8] = self.buf.mapped();
-        let depth = |i: usize| f32::from_le_bytes([m[n * 4 + i * 4], m[n * 4 + i * 4 + 1], m[n * 4 + i * 4 + 2], m[n * 4 + i * 4 + 3]]);
-        // Too little left (a wall in front of the camera): meter everything.
-        let far = (0..n).filter(|i| depth(*i) * NEAR_SKIP <= near).count();
-        let all = far < n / 8;
-        let (mut sum, mut count) = (0.0f32, 0usize);
+        let mut sum = 0.0f32;
         for i in 0..n {
-            if !all && depth(i) * NEAR_SKIP > near {
-                continue;
-            }
-            count += 1;
-            let px = &m[i * 4..i * 4 + 3];
+            let px = &self.buf.mapped()[i * 4..i * 4 + 3];
             let (r, g, b) = (px[0] as usize, px[1] as usize, px[2] as usize);
             let shown = 0.2126 * self.to_lin[r] + 0.7152 * self.to_lin[g] + 0.0722 * self.to_lin[b];
             sum += (untone(shown) / exposure.max(1e-6)).max(1e-5).ln();
         }
-        let seen = sum / count.max(1) as f32;
+        let seen = sum / n as f32;
         self.ln_seen = seen;
         let dt = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = std::time::Instant::now();

@@ -238,6 +238,7 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
 }
 
 /// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
+#[allow(dead_code)]
 pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
     let obs = OBSTACLES.get()?.view_complete(center);
     Some(sample_yard_grid(&obs, center, half_m, step_m))

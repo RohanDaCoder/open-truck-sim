@@ -339,6 +339,9 @@ impl Job {
         let ahead = f64::from(center_z - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + pickup.heading[0] * ahead, pickup.position[1], pickup.position[2] + pickup.heading[1] * ahead], pickup.heading);
         let cargo_kg = o.cargo_kg.min(trailer.max_cargo_kg());
+        if let Ok(mut c) = super::trailer_model::CARGO.lock() {
+            *c = Some((o.cargo.clone(), o.units));
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");
@@ -577,7 +580,7 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            let grid = crate::fly::play::collide_view::yard_grid(spot.position, 60.0, 2.0);
+                            let grid = crate::fly::play::collide_view::yard_grid_fine(spot.position, 100.0, 0.5);
                             if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                                 if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
@@ -720,6 +723,7 @@ impl Job {
                         fit.yaw_deg,
                         self.pay
                     );
+                    crate::hud::clear_notices(); // "Parked: uncouple the trailer" is stale now
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     shown::set(None, [0.0; 2]);
                     self.line = None;

@@ -77,6 +77,8 @@ pub struct Backing {
     origin: [f64; 2],
     axis: [f64; 2],
     right_turn: Option<bool>,
+    /// The line the rig straightens on before backing: metres to the right of the axis.
+    lane: f64,
     since: f64,
     travelled: f64,
     stalled_s: f64,
@@ -97,6 +99,9 @@ const PSI_MAX: f64 = 0.62;
 const PHI_MAX: f64 = 0.7;
 /// Beyond this articulation the rig is folding up: pull forward, radians.
 const PHI_FOLD: f64 = 1.1;
+/// Beyond this angle between the trailer and the place's axis backing is given up, radians.
+/// A lot too short to straighten the rig in leaves the trailer up to about 70 degrees off.
+const NOSE_MAX: f64 = 1.35;
 
 fn wrap(a: f64) -> f64 {
     let t = std::f64::consts::TAU;
@@ -106,7 +111,7 @@ fn wrap(a: f64) -> f64 {
 impl Backing {
     /// `origin` is the node, `axis` the way it faces (out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], p: Params) -> Backing {
-        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, log: None }
+        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, log: None }
     }
 
     fn v_axis(&self) -> [f64; 2] {
@@ -137,6 +142,11 @@ impl Backing {
     }
 
     /// Sets the turn direction explicitly (e.g. from an obstacle-clearance check).
+    /// Straighten the rig on a line `v` metres to the right of the axis (the axis itself is not free far enough out).
+    pub fn set_lane(&mut self, v: f64) {
+        self.lane = v;
+    }
+
     pub fn set_turn(&mut self, right: bool) {
         if self.right_turn.is_none() {
             self.right_turn = Some(right);
@@ -165,6 +175,18 @@ impl Backing {
     pub fn reverse_after_unstick(&mut self, i: &Input) -> bool {
         if matches!(self.phase, Phase::Align | Phase::Recover) && self.uv(i.tail).0 > 10.0 {
             self.enter(Phase::Reverse, "reversing after unstick", i);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transitions to `Reverse` when there is no more room ahead, if the truck points out of
+    /// the place and the rig is not folded; lining up further is not possible.
+    pub fn reverse_out_of_room(&mut self, i: &Input) -> bool {
+        let (head, nose) = (self.ang(i.heading), self.ang(i.nose));
+        if matches!(self.phase, Phase::Align | Phase::Recover) && self.uv(i.tail).0 > 10.0 && head.abs() < 0.5 && wrap(head - nose).abs() < 0.9 && nose.abs() < NOSE_MAX - 0.1 {
+            self.enter(Phase::Reverse, "no more room ahead", i);
             true
         } else {
             false
@@ -216,7 +238,9 @@ impl Backing {
                     let r = 12.0;
                     let rr = [-i.heading[1], i.heading[0]];
                     let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
-                    self.right_turn = Some(end(1.0) <= end(-1.0));
+                    // Up to about three quarters of a half turn the short way round is the way; a truck that
+                    // faces the place turns to the side that brings it to the axis.
+                    self.right_turn = Some(if head.abs() < 2.4 { head < 0.0 } else { end(1.0) <= end(-1.0) });
                 }
                 let right = self.right_turn.unwrap_or(true);
                 if head.abs() < 0.35 {
@@ -231,14 +255,16 @@ impl Backing {
                 self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
                 // Along the axis, drifting towards it.
                 let (u_truck, v_truck) = self.uv(i.truck);
-                let aim_u = u_truck + 14.0;
-                let aim_v = v_truck * 0.4;
+                let aim_u = u_truck + 12.0;
+                let aim_v = self.lane + (v_truck - self.lane) * 0.2;
                 let v = self.v_axis();
                 let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
                 let steer = self.pursue(i, target);
                 let (throttle, brake) = Self::speed_to(i, 2.0, true);
-                let straight = (phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3)
-                    || (u_tail > 26.0 && phi.abs() < 0.22 && head.abs() < 0.35 && nose.abs() < 0.4);
+                // Straight, and the tail near enough to the axis for the backing to take out the rest.
+                let near = (v_tail - self.lane).abs() < 0.15 * u_tail && v_tail.abs() < 0.3 * u_tail;
+                let straight = (phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3 && near)
+                    || (u_tail > 26.0 && phi.abs() < 0.22 && head.abs() < 0.35 && nose.abs() < 0.4 && near);
                 if self.travelled > 8.0 && straight && u_tail > 12.0 {
                     // Stand still, then shift to reverse.
                     if i.speed.abs() > 0.25 {
@@ -254,7 +280,7 @@ impl Backing {
                     self.enter(Phase::Hold, "tail on the node", i);
                     return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
                 }
-                if phi.abs() > PHI_FOLD || nose.abs() > 1.0 {
+                if phi.abs() > PHI_FOLD || nose.abs() > NOSE_MAX {
                     self.folds += 1;
                     self.enter(Phase::Recover, "the rig folded", i);
                     return self.step(i);
