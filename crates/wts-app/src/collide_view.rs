@@ -49,6 +49,11 @@ const REACH: f32 = 80.0;
 const MOST: usize = 12_000;
 const WIDTH: f32 = 0.03;
 
+/// The obstacles around a world position, for a ray (the chase camera's pull-in). None before they are loading.
+pub fn obstacles(pos: [f64; 3]) -> Option<wts_drive::truck::contact::ObstacleView> {
+    Some(OBSTACLES.get()?.view(pos))
+}
+
 /// F8: lines on or off.
 pub fn toggle() {
     SHOW.fetch_xor(true, Ordering::Relaxed);
