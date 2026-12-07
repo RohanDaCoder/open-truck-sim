@@ -1,4 +1,4 @@
-//! License plates on the truck in `ots play` (docs/truck-model.md, "Dash screens and license
+//! License plafind(|u| u.get("type").is_some_and(|t| t.trim() == kind));es on the truck in `ots play` (docs/truck-model.md, "Dash screens and license
 //! plates").
 //!
 //! The chassis has two locators, `f_lp` and `r_lp`, with the hookups `license.plate` and
@@ -71,8 +71,8 @@ pub fn text(vfs: &Vfs, state: &str, kind: &str) -> String {
         .collect()
 }
 
-/// The plate picture, `front` or `rear`.
-pub fn texture(vfs: &Vfs, front: bool) -> CookedTexture {
+/// The plate picture of a plate type of the state's `license_plates.sii` (`truck`, `trailer`).
+pub fn texture_kind(vfs: &Vfs, front: bool, kind: &str) -> CookedTexture {
     let state = state();
     let units = wts_formats::defs::units(vfs, &format!("/def/country/{state}/license_plates.sii"));
     let unit = units.iter().find(|u| u.get("type").is_some_and(|t| t.trim() == "truck"));
@@ -85,7 +85,7 @@ pub fn texture(vfs: &Vfs, front: bool) -> CookedTexture {
         let pic = ui.pic_ref(p);
         canvas.pic(pic, [0.0, 0.0, canvas.w as f32, canvas.h as f32], [0.0, 0.0, 1.0, 1.0], [255; 4]);
     }
-    let s = text(vfs, &state, "truck");
+    let s = text(vfs, &state, kind);
     let font = format!("/font/license_plate/{state}.font");
     if let Some((span, _)) = ui.font_info(vfs, &font) {
         let (w, h) = (canvas.w as f32, canvas.h as f32);

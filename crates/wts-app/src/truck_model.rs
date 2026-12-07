@@ -697,7 +697,7 @@ impl Materials {
         tobjs.dedup();
         let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| match t.strip_prefix("/play/plate/") {
             // Plate pictures and the dash screen are made here, not read (plates.rs, dash.rs).
-            Some(side) => Ok(super::plates::texture(vfs, side.starts_with("front"))),
+            Some(side) => Ok(super::plates::texture_kind(vfs, side.starts_with("front"), if side.starts_with("trailer") { "trailer" } else { "truck" })),
             None if t.ends_with("/truck/share/dashboard.tobj") && super::dash::enabled() && !foreign => Ok(super::dash::placeholder()),
             None if t.ends_with("/truck/share/gps.tobj") && super::gps::enabled() && !foreign => Ok(super::gps::placeholder()),
             None => texture(vfs, t),

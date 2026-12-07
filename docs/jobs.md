@@ -318,6 +318,8 @@ from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text.
 
 ### Still failing: backing in at the far yard
 
+(Superseded by "Pass 5" below: both yards are backed into now.)
+
 No job to Bitumen or Coastline Mining is delivered; all stop in the backing leg (`wts-freight/src/yard.rs`).
 - Bitumen, place at -95856.0, 13106.3: a fence crosses the place's axis 11 m in front of it and another
   stands 18 m behind it, so a 21 m truck and trailer has no straight run onto the axis from either
@@ -342,3 +344,82 @@ Defects in the pictures, by position:
 Not done in this pass: cargo on the dropdeck, rear plates, and the "Parked: uncouple the trailer (H)"
 notice that stays up after delivery. The notice is a timed queue in `wts-app/src/hud.rs`; it needs a
 call that drops the showing notice when "Delivery complete" is queued, and that file was not mine.
+
+## Pass 5 (2026-12-06): backing in at Bitumen and Coastline Mining, the notice, cargo, rear plate
+
+What the real game shows at the two places (`ots parity --spots`, stock pictures, not in the repo):
+- Bitumen (-95856.0, 13106.3): a gap 4.4 m wide and 11 m deep between a canopy shed and a building,
+  closed by an iron gate at its end. The trailer stands in the gap, tail at the gate, nose west.
+- Coastline Mining (-98037.2, 9790.0): a dock door on the building's west wall, nose west. A curved
+  barrier crosses the place's axis 53 to 56 m out, and a slanted wing wall leaves 20 to 23 m south of it.
+
+So both places are right as placed and directed (`Spot::axis` is the parked trailer's nose direction;
+the "facing" the job line prints is the opposite vector). What failed was our yard driving. All of the
+following is ours, not the game's:
+- The yard's obstacles are sampled in half-metre cells over 100 m (`yard_grid_fine`; it was 2 m cells
+  over 60 m, which closed the 4.4 m gap and every lane beside a fence).
+- Staging (`YardDriver::pick_stage_point`): the truck turns round at nearly full lock (radius 10.2 m
+  for the W900) before backing. Candidate points lie 18 to 80 m out along the axis, beside it by
+  `r (1 - cos angle)` on the side the truck comes from, 0, 2 or 4 m short. One is taken when nothing
+  stands within 2.5 m and the swept turn is clear (`YardGrid::turn_clear`: the truck's middle line
+  from 6 m behind to 7 m ahead with 1.5 m to spare, and the inside of the circle where the trailer
+  cuts the corner). The truck comes to it through a point 10 m before, so it arrives straight.
+- A lane beside a blocked axis (`Backing::set_lane`): after the turn the rig needs about 40 m to pull
+  straight. Where the axis is not free that far out, it straightens on a line 3 to 15 m beside the axis
+  (the first with 3.5 m to spare) and the backing takes out the rest. Coastline Mining: 12 m beside,
+  backing starts with the tail 46 m out and 6 m beside the axis.
+- Backing starts early when nothing more can be gained ahead (`reverse_out_of_room`: an obstacle 7 m
+  ahead, the truck pointing out of the place, the rig not folded). A trailer up to 77 degrees
+  (1.35 rad) off the axis may still back (`NOSE_MAX`; it was 57).
+- Aligning aims 12 m ahead at a fifth of the offset, and "straight" also needs the tail within
+  15 percent of its distance out.
+
+Results. CPU sim (`sim_jobs_env`, 55 mph, cache with the straight-curve patch):
+
+| job | result |
+| --- | --- |
+| 45 seed 34 (SellGoods to Bitumen) | Delivered at 150 s: 0.63 m beside the axis, 0.71 m along, 2.3 degrees |
+| 37 (Elegrid to Coastline Mining) | Delivered at 525 s: 0.13 m, 0.69 m, 4.7 degrees |
+| 11 (Bitumen to Coastline Mining) | Delivered at 505 s: 0.13 m, 0.70 m, 4.7 degrees |
+| 26 seed 34 and 26 seed 2 (Coastline Mining to Bitumen) | Delivered at 530 s and 537 s: 0.63 m, 0.69 m, 2.0 and 2.2 degrees |
+| 9 seed 1 (Bitumen to American Lines) | Delivered at 241 s: 0.04 m, 0.70 m, 0.7 degrees |
+
+Window runs (`ots play --city barstow --job N --script --hidden --mute --vsync`, shared GPU):
+
+| run | result |
+| --- | --- |
+| job 11 at 55 mph, before merging main | PLAY PASS: Delivered in 8 min 42 s, 0.12 m beside the axis, 0.69 m along, 5.0 degrees |
+| job 11 at 55 mph again (build with the cargo) | Delivered, same figures; PLAY FAIL on one check: 6 checked frames had a needed sector not drawn (the GPU was at 98 percent from other queued jobs) |
+| job 26 seed 34 at 60 mph, before merging main, twice | Delivered at Bitumen in 9 min 22 s, 0.65 and 0.62 m beside, 1.9 and 2.1 degrees; PLAY FAIL on the same check (6 and 36 frames) |
+| job 26 seed 34 at 55 mph, GPU busy (24 frames a second) | out of time on the road at 570 s, 6904 m of 7270 |
+| job 26 seed 34 at 60 mph, after merging main | out of time on the road at 570 s, 6986 m of 7270: on main the truck now pulls away more slowly (501 m after 90 s against 895 m before the merge). Not from this branch's files; the 7 km jobs no longer fit one scripted run |
+| job 45 seed 34 (SellGoods to Bitumen), after merging main | PLAY PASS: Delivered in 2 min 41 s, 0.70 m beside, 0.68 m along, 2.6 degrees; truss on the deck, rear plate, "Delivery complete" on screen |
+
+Defects in the pictures, by position:
+- Coastline Mining, parked and delivered (job 11): the chase camera is inside the building; the top half
+  is the underside of its roof, the bottom half its dock doors from inside, and neither truck nor trailer
+  is in the picture. The camera is `play.rs`, not this branch's files.
+- Bitumen, parked and delivered (jobs 26 and 45): the trailer stands 0.6 to 0.7 m left of the gap's
+  middle (centre); the truck is hidden behind the left shed's roof corner; three dark flat shapes hang in
+  the sky at the left edge and upper left (light banks without their poles).
+- Start pictures: the mix tank and the truss sit on the lower deck with no chains or straps (centre); the
+  rear plate is there but 0.32 m wide, its text not readable from the chase camera; at SellGoods a jumble
+  of dark parts stands left of centre by the cones, and blue strips lie on the sand at the right.
+
+
+The uncouple notice: before "Delivery complete" is posted, `hud::clear_notices` (the job-menu worker's)
+drops the waiting lines and takes down the one on screen.
+
+Cargo on the deck (`trailer_model::cargo_parts`), read from the game's files: the body states
+`cargo_areas[]` (width, length) and its model has the areas' corners as `larea_s_<n>` and
+`larea_e_<n>` locators; `/def/vehicle/cargo/<name>/` has `cargo_model_match` units (the model's
+`dimensions`, and the `accessory_cargo_data` file that names the model, variant and look). Ours: as
+many models as the job counts and fit end to end, the first area first, each row in the middle of its
+area; the first match file that fits is taken. Not read: lashing chains and straps
+(`cargo_lashing_mounts`, `lashing_method`), `loading_method: custom` loads
+(`cargo_custom_loads_path`), the cargo's collision model. Which way round the game puts a model and
+where along the area it starts were not compared with the game.
+
+Rear plate: the chassis locator whose hookup is `license.plate_rear` gets the truck's plate quad with
+a picture of the state's `trailer` plate type (`plates::texture_kind`; California: "California Perm
+Trailer" background, template `3210000`).
