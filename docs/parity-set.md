@@ -674,6 +674,7 @@ taken back. Barstow cab road ahead, sRGB: 128 before the first pass, 109 with it
 
 Still open: ours is brighter than stock in both views (road at `a01`, linear: chase 0.26 against 0.20,
 cab 0.28 against 0.18), so the gap is the day exposure and road shade, not the cab.
+Checked again 12-06 (renderer) on the slice census pictures at `5454ef0` and later: over all 54 poses the mean exposure difference (`stops`, log2 of the mean linear luminance ratio) is -0.003, with five poses above +0.25 and five below -0.25; `a01` itself scores -0.06. So the still path (`ots parity`) has no day exposure bias. The gap above was measured on `ots play` shots (`--shots`, truck in view, the meter adapting over the drive); what differs between the two paths is not traced.
 
 Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
 the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was
