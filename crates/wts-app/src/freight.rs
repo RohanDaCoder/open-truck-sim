@@ -672,6 +672,8 @@ impl Job {
             dest.company,
             aim.map_or("none".into(), |s| format!("{:.1}, {:.1}, {:.1} facing {:.2}, {:.2}", s.position[0], s.position[1], s.position[2], s.heading[0], s.heading[1]))
         );
+        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until it is delivered.
+        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
         let mut job = Job {
             graph: graph.clone(),
             city: a.city,
@@ -1318,6 +1320,7 @@ impl Job {
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     crate::ui::status::earned(self.pay); // status hook (ui/status.rs): the advisor's money row
                     shown::set(None, [0.0; 2]);
+                    shown::set_job(None); // the job card goes with the delivery
                     self.line = None;
                     self.delivered_s = Some(time_s);
                 }

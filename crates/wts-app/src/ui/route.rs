@@ -38,6 +38,8 @@ struct Shown {
     row: TextBuf<64>,
     /// False once the truck has parked: the lanes behind it are no longer the way, only the mark stays.
     show_line: bool,
+    /// Time left on the game clock (hours), what is left of the way (in `unit`) and its unit: the arrival strip.
+    left: (f64, f64, &'static str),
     /// The destination's place on the map (x, z).
     target: [f64; 2],
 }
@@ -58,7 +60,7 @@ pub fn set_count() -> u64 {
 pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
     SET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut g) = SHOWN.lock() {
-        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true });
+        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true, left: (0.0, 0.0, "mi") });
     }
 }
 
@@ -78,6 +80,7 @@ pub fn progress(segment: usize, hours: f64, distance: f64, unit: &str, name: &st
         && let Some(s) = g.as_mut()
     {
         s.segment = segment;
+        s.left = (hours, distance, if unit == "km" { "km" } else { "mi" });
         s.row.clear();
         let minutes = (hours * 60.0).round().max(0.0) as u64;
         let _ = write!(s.row, " {}h {:02}min   {distance:.1} {unit}   {name}", minutes / 60, minutes % 60);
@@ -304,5 +307,81 @@ mod tests {
         let p = collect(&pts, 0, [0.0, 0.0, 70_000.0, 100.0]);
         assert!(p.len() <= super::MAX_PIECES, "{}", p.len());
         assert!(!p.is_empty());
+    }
+}
+
+/// What the job card shows (specs/hud-driving.md 2.3): set when a job begins, cleared when it ends.
+#[derive(Clone, Debug, Default)]
+pub struct JobCard {
+    /// The cargo's token, which names its icon `/material/ui/cargo_icons/<token>.mat`.
+    pub cargo: String,
+    pub mass_kg: f32,
+    pub pay: f64,
+    pub city: String,
+    pub company: String,
+}
+
+static JOB: Mutex<Option<JobCard>> = Mutex::new(None);
+
+/// A job begins (or ends, with none).
+pub fn set_job(card: Option<JobCard>) {
+    if let Ok(mut g) = JOB.lock() {
+        *g = card;
+    }
+}
+
+/// The job card, when a job is on.
+pub fn job() -> Option<JobCard> {
+    JOB.lock().ok().and_then(|g| g.clone())
+}
+
+/// Time left, distance left and its unit on the shown route: the arrival strip's numbers.
+pub fn eta() -> Option<(f64, f64, &'static str)> {
+    SHOWN.lock().ok().and_then(|g| g.as_ref().map(|s| s.left))
+}
+
+/// "5 h 21 min": hours omitted below one (the game's `hours_short` and `minutes_short`).
+pub fn duration_text(hours: f64) -> String {
+    let minutes = (hours * 60.0).round().max(0.0) as u64;
+    if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{minutes} min") }
+}
+
+/// A cargo token as a name: `clothes` to `Clothes`, `hay_bales` to `Hay bales`. PLACEHOLDER: the game's own display
+/// names live in its locale files, which are not read yet.
+pub fn cargo_name(token: &str) -> String {
+    let mut s = token.replace('_', " ");
+    if let Some(c) = s.get(..1).map(str::to_uppercase) {
+        s.replace_range(..1, &c);
+    }
+    s
+}
+
+/// The cargo's mass as the card writes it: pounds with grouping in the US, whole tonnes with metric units.
+pub fn mass_text(kg: f32, metric: bool) -> String {
+    if metric {
+        format!("{} t", (kg / 1000.0).round() as i64)
+    } else {
+        let mut s = String::new();
+        super::status::amount(&mut s, (f64::from(kg) * 2.204_622_6).round() as i64, "");
+        format!("{s} lb")
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    #[test]
+    fn durations_follow_the_games_short_form() {
+        assert_eq!(duration_text(5.0 + 21.0 / 60.0), "5 h 21 min");
+        assert_eq!(duration_text(0.5), "30 min");
+        assert_eq!(duration_text(66.0 + 35.0 / 60.0), "66 h 35 min");
+    }
+
+    #[test]
+    fn mass_and_names() {
+        assert_eq!(mass_text(19_958.0, false), "44,000 lb");
+        assert_eq!(mass_text(9_000.0, true), "9 t");
+        assert_eq!(cargo_name("hay_bales"), "Hay bales");
     }
 }
