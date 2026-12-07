@@ -409,3 +409,14 @@ The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_b
 are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
 `medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
 screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
+
+### Row 14 (terrain-item trees) rewritten to the stock rules, 2026-12-07
+
+`crates/wts-world/src/vegetation.rs` now places plants as stock does (spec `yard-rows-14-17.md` section 7): one quad per grid cell with the bit-29 "no vegetation" mask,
+density as the side in metres of a 616-point lattice cell aligned to world x/z, two-triangle quads with the start/end clip, one MT19937 stream per side and slot
+(`((side+666+slot+item_seed)*333)`), draw order model, scale, rotation, first-sphere kind 1 removal, the nine scale pairs. `veg_pool.rs` holds the stream and the lattice cell.
+**The 616-point table is a placeholder** of our own (a seeded jittered 22 x 28 grid), so counts match stock but plant positions do not; the real table is not in the repo
+(owner decision) and one function (`veg_pool::point`) swaps it. Unconfirmed: which engine side index is left (default left 0, right 1; `WTS_VEG_SIDES=swap` flips it).
+Not done: the hi-poly distance rule, sphere kinds 2 and 3, distribution maps, detail vegetation (grass). BUILDER_VERSION 59.
+At the `sb_whs` item (right side) the pines are now 3 within 70 m of the gate, scale 0.35 to 0.5, with tamarisks at 0.6, 40 within the same radius; the 78 open cells of the grid are the only ones planted.
+The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by more than 0.2.
