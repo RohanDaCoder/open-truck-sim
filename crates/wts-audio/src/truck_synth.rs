@@ -333,6 +333,13 @@ pub struct RealSamples {
     pub blinker: Option<Sample>,
     /// The first sample named `*horn*` in the bank `sound/truck/default/horn_default.soundref` points at.
     pub horn: Option<Sample>,
+    /// `reverse` of `sound/truck/effects.bank` (event `effects/reverse`): the backing-up beeper, looped.
+    pub reverse: Option<Sample>,
+    /// `clunk`, `clunk_off` and `trailer_cables_connecting` of the same bank
+    /// (events `effects/hook_attach`, `effects/hook_detach`, `effects/trailer_cables`).
+    pub hook_attach: Option<Sample>,
+    pub hook_detach: Option<Sample>,
+    pub cables: Option<Sample>,
     /// One line for the log: what was found where.
     pub summary: String,
 }
@@ -379,6 +386,13 @@ impl RealSamples {
             let numbered = |name: &str, stem: &str, max: u32| name.strip_prefix(stem).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=max).contains(&n));
             r.air = bank_samples(&bank, &|n| numbered(n, "air_brake_", 7)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
             r.gear = bank_samples(&bank, &|n| numbered(n, "gear_air_", 3)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
+            // No synthesized stand-in for these four: silent when the bank lacks them.
+            for (slot, sample, name) in [(&mut r.reverse, "reverse", "reverse beeper"), (&mut r.hook_attach, "clunk", "trailer couple"), (&mut r.hook_detach, "clunk_off", "trailer uncouple"), (&mut r.cables, "trailer_cables_connecting", "trailer cables")] {
+                if let Some((_, s)) = bank_samples(&bank, &|n| n == sample).pop() {
+                    *slot = Some(leveled(s, 0.5));
+                    found.push(format!("{name} ({sample}, effects.bank)"));
+                }
+            }
         }
         for (list, name) in [(&r.air, "air release"), (&r.gear, "gear change")] {
             if list.is_empty() {
@@ -450,6 +464,8 @@ pub(crate) struct OneShots {
     real: Arc<OnceLock<RealSamples>>,
     blinker: Option<VoiceId>,
     horn: Option<VoiceId>,
+    reverse: Option<VoiceId>,
+    last_coupled: bool,
     started: bool,
     last_gear: i32,
     last_parking: bool,
@@ -466,6 +482,8 @@ impl OneShots {
             real,
             blinker: None,
             horn: None,
+            reverse: None,
+            last_coupled: false,
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -494,7 +512,7 @@ impl OneShots {
         let seat = |out: f32, ins: f32| out + (ins - out) * cab;
         if !self.started {
             self.started = true;
-            (self.last_gear, self.last_parking) = (s.gear, s.parking_brake);
+            (self.last_gear, self.last_parking, self.last_coupled) = (s.gear, s.parking_brake, s.trailer_coupled);
         }
         self.since_hiss += dt;
         if s.gear != self.last_gear {
@@ -536,6 +554,28 @@ impl OneShots {
             }
             _ => {}
         }
+        // Backing-up beeper: loops while reverse is selected and the engine runs. Outside the cab; quieter inside.
+        match (s.gear < 0 && s.engine_on, self.reverse) {
+            (true, None) => {
+                if let Some((sound, level)) = self.real.get().and_then(|r| r.reverse.clone()) {
+                    self.reverse = audio.play(&sound, VoiceParams { gain: 0.6 * level * seat(1.0, 0.35), ..VoiceParams::default() }, true);
+                }
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.03).ok();
+                self.reverse = None;
+            }
+            _ => {}
+        }
+        // Trailer: the fifth wheel's clunk and the cables on coupling, the release clunk on uncoupling.
+        if s.trailer_coupled != self.last_coupled {
+            self.last_coupled = s.trailer_coupled;
+            let picks = self.real.get().map(|r| if s.trailer_coupled { [r.hook_attach.clone(), r.cables.clone()] } else { [r.hook_detach.clone(), None] });
+            for (sound, level) in picks.into_iter().flatten().flatten() {
+                self.shots.real += 1;
+                audio.play(&sound, VoiceParams { gain: 0.9 * level * seat(1.0, 0.45), ..VoiceParams::default() }, false);
+            }
+        }
         match (s.horn, self.horn) {
             (true, None) => {
                 let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
@@ -550,7 +590,7 @@ impl OneShots {
     }
 
     pub fn stop(&mut self, audio: &mut Handle) {
-        for id in self.blinker.take().into_iter().chain(self.horn.take()) {
+        for id in self.blinker.take().into_iter().chain(self.horn.take()).chain(self.reverse.take()) {
             audio.stop(id, 0.05).ok();
         }
     }
