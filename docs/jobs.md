@@ -404,6 +404,18 @@ still waits on the question below. 35:3 stopped on the road at -102413.9, 15656.
 delivered in others (see below). With the switch off all 14 deliver (the Coastline rows since the road
 roll landed on main).
 
+Why 35:3 differed between runs: the job test waited for two worker results by polling them each tick,
+the route search (`Handle::is_done`) and the drive ground's steps (`JoinHandle::is_finished`). The truck
+stood until both were in, so the frame it started on depended on how busy the machine was. Three runs of
+35:3 alone matched line for line except that one started 3 ticks (0.75 s) later; with other rows running
+beside it, the start moved further. Everything else in the run blocks until it is complete (sector loads,
+`view_complete`). The test now sets `Job::set_lockstep`, which joins both results on the frame after
+they are asked for; play still polls, so its main thread never waits. With lockstep 35:3 gives the same
+log alone, twice in one process and beside three busy rows. It now fails every time. So does 34:1: both
+turn round in Eddy's bay (30 m ahead, then right), and as the truck nears its staging point and turns on
+to the lane at full lock, the trailer's right side meets a 5.2 m post near -96750, 11917. With lockstep,
+11 of 14 deliver with the switch on and all 14 with it off.
+
 Rows with the switch on (2026-12-07, second round, after `fa7839e`; job numbers change with the switch,
 because the pick-up changes each route's length and offers are sorted by it): 10 of 14 deliver: 45:34,
 1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 25:3 and 35:3. Not delivered:

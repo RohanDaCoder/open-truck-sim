@@ -80,6 +80,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
 
     let args = Args::from_save("barstow".into(), seed, job_num);
     let mut job = Job::setup(args, &c, &vfs, &jobs, &graph, &spec, true)?;
+    job.set_lockstep(true);
 
     // Load ground around start and dest.
     let start_pos = job.start.0;
