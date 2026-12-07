@@ -41,7 +41,7 @@ pub const ROOT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
 /// Most bytes the root instructions may hold together. Raise it only with the owner's yes; the
 /// usual fix is to turn a rule into a check in this crate and delete its prose.
-pub const ROOT_BUDGET: usize = 14_000;
+pub const ROOT_BUDGET: usize = 9_000;
 
 fn ext(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -111,7 +111,8 @@ pub fn check_python_calls(path: &str, text: &str) -> Vec<Violation> {
             continue;
         }
         let hit = if rust {
-            ["\"python\"", "\"python3\"", "\"python.exe\"", "\"py\"", "\"pip\""].iter().any(|s| l.contains(s))
+            // Only a spawned process: a tool that looks for Python in transcripts may name it.
+            l.contains("command::new(") && ["\"python\"", "\"python3\"", "\"python.exe\"", "\"py\"", "\"pip\""].iter().any(|s| l.contains(s))
         } else {
             words(&l).any(|w| matches!(w, "python" | "python3" | "python.exe" | "pip" | "pip3" | "pipx"))
                 || l.contains("py -3")
@@ -309,6 +310,7 @@ mod tests {
         assert!(got[0].to_string().starts_with("justfile:2: [rust-only]"));
         assert_eq!(check_python_calls("crates/x/build.rs", "Command::new(\"python\")").len(), 1);
         assert!(check_python_calls("crates/x/src/a.rs", "// python is not used here").is_empty());
+        assert!(check_python_calls("tools/x/src/main.rs", "matches!(w, \"python\" | \"pip\")").is_empty());
         assert!(check_python_calls("docs/a.md", "python3 x.py").is_empty());
         assert!(check_python_calls("justfile", "cargo run -p pythonic-name").is_empty());
     }
