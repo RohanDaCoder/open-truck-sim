@@ -45,7 +45,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     air_horn: false,
     armed: false,
     phase: 0.0,
-    last: Frame { signal: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false },
+    last: Frame { signal: TurnSignal::Off, stalk: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false },
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -57,6 +57,8 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 pub struct Frame {
     /// What the sound plays: the stalk's side, or hazard.
     pub signal: TurnSignal,
+    /// The stalk's own side (not hazard), for the stalk click.
+    pub stalk: TurnSignal,
     /// The left and right arrows are lit this frame (they flash).
     pub left: bool,
     pub right: bool,
@@ -154,6 +156,7 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
     let lit = flashing && (steady || s.phase < PERIOD * 0.5);
     let f = Frame {
         signal: if s.hazard { TurnSignal::Hazard } else { s.side },
+        stalk: s.side,
         left: lit && (s.hazard || s.side == TurnSignal::Left),
         right: lit && (s.hazard || s.side == TurnSignal::Right),
         hazard: s.hazard,

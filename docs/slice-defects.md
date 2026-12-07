@@ -333,3 +333,79 @@ paint/chrome/mirror reflection terms". That is the spec-backed live vehicle cube
 light to chrome and paint, so the cab picture is brighter than the version with a clipped cube. It is not reverted. What stays open for the
 renderer owner: stock is dimmer than ours by 0.43 stops at b27 with the cube in, so a term of the reflection (cube gain, mip blur or
 the sky level at 1:00 pm) is still too bright; the picture before the cube was closer (+2.8). Run log: `A:/dev/wts-parity/slice/bis/drive.log`.
+
+## hm-1207 stills: exact cameras and cab pairs at reflection quality 1 (2026-12-07, main with `919ebe2`)
+
+New stock stills (`<id>.hm.png` chase, `<id>.cab.hm.png` cab, 1280x720, no trailer, preview truck, 13:00). Ours drawn with
+`WTS_REFLECTION_QUALITY=1` (the stills' static cube; parity defaults to it). Sky is a random draw in stock, so a sky band (top 16% of
+the picture, the horizon of cam2 sits near 14%) is masked in both rows on top of the file mask; truck box unmasked.
+
+| Camera, 54 poses | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old (9.0 m back, 5.03 m up, pitch 21, yaw 2, fov 48.517) | 18.8 | 13 | 15 | +10.7 | 15 |
+| `--cameras slice-cameras.json` (cam2, vfov 48.517) | **13.6** | **4** | **6** | +8.7 | 12 |
+
+The corrected file wins, so the camera is no longer defect row 13. `--cameras` stays opt-in only because the file lives outside the repo
+(`A:/dev/wts-re/specs/`, and lint forbids user paths); run it with that path. Brightness is still high (dL +8.7 over the whole picture; poses
+over dE 20 are the terrain/sky-band ones, see the rows above).
+
+Cab pairs (cam1 stand and heading from the file, HUD box blanked, ours scaled to 1280x720 with area filter, quality 1):
+
+| Pose | dE | dL | stops |
+|---|---|---|---|
+| a00 | 11.5 | +0.5 | +0.08 |
+| a01 | 11.2 | +3.6 | +0.40 |
+| a05 | 10.7 | +2.1 | +0.26 |
+| a10 | 10.5 | +2.7 | +0.34 |
+| a13 | 9.1 | +3.1 | +0.30 |
+| b12 | 15.7 | +5.1 | +0.42 |
+| b20 | 11.1 | +4.9 | +0.45 |
+| b27 | 12.3 | +2.8 | +0.26 |
+| b36 | 11.0 | +3.5 | +0.30 |
+| b43 | 9.0 | +2.9 | +0.25 |
+| **mean** | **11.2** | **+3.1** | **+0.31** |
+
+Quality 1 takes the cab from +0.43 to +0.31 stops but not to zero: ours is still brighter than stock in every cab pose (b12, b20 worst, red hood
+too bright). Owner: renderer (SSAO/reflection), not changed here. Run dir `A:/dev/wts-parity/slice/cab3` and `hmc`, `hmo`.
+
+### Row 14 (sb_whs pines) probe, 2026-12-07
+
+At the item (terrain `5371fcf3e91a00df`, right side, sets `76` 0 to 90 m and `ut_8` 0 to 130 m) the pines stand 0 to 90 m from the curve with painted band
+value 0 at 26 of 27 probed plants (one has 4), so neither the quad flag bits nor start/end remove them. The spec gives no lattice layout or PRNG seed,
+so the lattice rule cannot be implemented as stock does it.
+
+## Census at main `61418b5`, default camera = spec rest pose (2026-12-07)
+
+`ots parity` now defaults to the spec's rest camera (main `bafb3db`), so the old camera is gone from the default. All 54 poses against the hm-1207
+chase stills (1280x720), `WTS_REFLECTION_QUALITY=1`, the file mask plus a sky band (top 16%) masked; truck box unmasked.
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old camera (9.0 m back, 5.03 m up, pitch 21) | 18.8 | 13 | 15 | +10.7 | 15 |
+| New default (spec rest pose) | **13.5** | **4** | **6** | +8.5 | 12 |
+| Sky band only (random sky draw, not comparable) | 17.6 | | | +7.2 | |
+
+Camera rows: row 13 is closed (the framing matches in every picture I read, edges missing 4%, shift 0,0 on nearly all poses).
+
+Top five (dE, dL, edges extra): `b25` 34.3 +32.1 21%; `b38` 31.7 +28.6 11%; `b34` 29.4 +26.1 18%; `b18` 26.9 +23.6 16%; `b30` 26.6 +24.1 7%.
+All five are far brighter than stock (dL +24 to +32) with the framing right: stock's hm-1207 stills for these poses show an overcast or hazy
+sky and flat, grey light (b25 a dark cloud deck, b38 and b34 a pale haze), ours a clear blue sky and full sun. The sky entry is a random draw in the
+stills and was not pinned, so part of this is the stills' weather, not our lighting. To tell the two apart the stills need a pinned sky (owner: camera
+harness), or ours must be drawn with the sky the still shows. Until then these five are not renderer defects.
+
+New rows from this pass:
+
+| # | Owner | Defect | Position |
+|---|---|---|---|
+| 18 | ground | Thin blue hairline across the lane after the gore fix | `b05` camera view (coordinator's report; not re-read here) |
+| 19 | truck | Pale blue-lilac frame/chassis between the cab and the rear wheels in every chase view; stock's is dark grey | all poses (b25, b38, b34 pictures); seen at the lower middle of the picture, below the cab |
+
+### Row 16 hedges, checked at main `edd2ac9` (2026-12-07)
+
+The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_buxus1_concrete`), not prefab meshes: for example 111 at -106413, 13762 (len 33.7),
+-106470, 13785 (49.7), -106407, 13803 (48.3), all with centre variation `medium`, first/last part `med_start1`/`med_end1`, no height offsets, scale 1; the item at
+-106487, 13776 (122.7 m, flags 0x200000) has look, first and last part empty. `items.rs` already builds curves by the item's variation name with the
+`curve_model.sii` weights and start/end lists, so the part choice is the spec's. The part heights read from the model: `medium` parts (`cen_sml*`, `sw_cent1..5`, `med_start*`, `med_end*`)
+are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
+`medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
+screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
