@@ -45,6 +45,9 @@ pub struct Shading {
     /// The normal map (`tsnmap` family, `texture_nmap`) and its UV set (0, or 1 for `tsnmapuv`).
     pub nmap: Option<Arc<CookedTexture>>,
     pub nmap_uv: u32,
+    /// Single-layer `heightmap` ground: the height texture and (range max - min) / world-to-uv scale (effects/heightmap.md 6 and 7).
+    pub height: Option<Arc<CookedTexture>>,
+    pub height_k: f32,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -116,6 +119,9 @@ pub struct MaterialInfo {
     /// The normal map (`.tobj` path) of a `tsnmap`-family effect, and its UV set. `WTS_NMAP=0`: none.
     pub nmap: Option<String>,
     pub nmap_uv: u32,
+    /// See [`Shading::height`]: the `.tobj` path.
+    pub height: Option<String>,
+    pub height_k: f32,
     pub add_ambient: f32,
     pub specular: [f32; 3],
     pub shininess: f32,
@@ -126,7 +132,7 @@ pub struct MaterialInfo {
 impl MaterialInfo {
     /// What a material that will not load becomes.
     pub fn hidden() -> Self {
-        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], nmap: None, nmap_uv: 0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], nmap: None, nmap_uv: 0, height: None, height_k: 0.0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
     }
 
     /// The kind to draw with once the layers were loaded: a layered effect
@@ -147,6 +153,13 @@ impl MaterialInfo {
 pub fn nmap_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WTS_NMAP").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The single-layer ground bump from `texture_heightmap` (effects/heightmap.md 6). `WTS_HEIGHT_BUMP=1` turns it on
+/// while it is measured on the census.
+pub fn height_bump_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_HEIGHT_BUMP").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// The texture slots of a kind's second and third layer.
@@ -244,6 +257,18 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         let flavor = p.iter().enumerate().any(|(i, x)| *x == "mult" && p.get(i + 1) != Some(&"dif"));
         if flavor && class & MAT_BLEND != 0 { MAT_MULT } else { 0 }
     };
+    // Single-layer `heightmap` ground (effects/heightmap.md 6): the bump normal from the height texture. Height step
+    // (range max - min) over the world-to-uv scale: `heightmap_world_to_uv_scale` when both are above 0, else
+    // `texgen_0_gen` when both are above 0, else 3 m (heightmap.md 7). The two-layer effect uses its heights for the blend.
+    let height = (height_bump_on() && kind != FX_WEIGHT_TG && m.effect.split('.').any(|p| p == "heightmap"))
+        .then(|| m.texture("texture_heightmap"))
+        .flatten()
+        .and_then(|t| {
+            let pair = |k: &str| m.attribute(k).filter(|v| v.len() >= 2 && v[0] > 0.0 && v[1] > 0.0).map(|v| v[0]);
+            let s = pair("heightmap_world_to_uv_scale").or_else(|| pair("texgen_0_gen")).unwrap_or(3.0);
+            let range = m.attribute("heightmap_height_range").filter(|v| v.len() >= 2)?;
+            Some((t.to_string(), (range[1] - range[0]) / s))
+        });
     MaterialInfo {
         flags: class | veg | mult | if hex == Some("detail") { crate::gpu_types::MAT_DETAIL } else { 0 } | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
@@ -254,6 +279,8 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md); `tsnmapuv` reads UV set 1.
         nmap: if nmap_on() && ["tsnmap", "tsnmapuv", "tsnmapcalc"].iter().any(|f| m.effect.split('.').any(|p| p == *f)) { m.texture("texture_nmap").map(str::to_string) } else { None },
         nmap_uv: u32::from(m.effect.split('.').any(|p| p == "tsnmapuv")),
+        height: height.as_ref().map(|h| h.0.clone()),
+        height_k: height.map_or(0.0, |h| h.1),
         add_ambient: one("add_ambient", 0.0),
         specular,
         shininess: if kind == FX_MSDF { range } else { one("shininess", 1.0) },
@@ -273,12 +300,13 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
         let layers = [0, 1].map(|l| i.layers[l].as_deref().and_then(|t| cache.texture(vfs, t)));
         let kind = i.settled_kind(layers[0].is_some());
         let nmap = i.nmap.as_deref().and_then(|t| cache.texture(vfs, t));
+        let height = i.height.as_deref().and_then(|t| cache.texture(vfs, t));
         if std::env::var_os("WTS_MATDUMP").is_some() {
             let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
             eprintln!("mat {p} | tint {:?} | tex {:?} {t}", i.tint, i.texture);
             eprintln!("    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}", layers.iter().map(Option::is_some).collect::<Vec<_>>(), i.add_ambient, i.specular, i.shininess);
         }
-        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, nmap, nmap_uv: i.nmap_uv, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
+        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, nmap, nmap_uv: i.nmap_uv, height_k: if height.is_some() { i.height_k } else { 0.0 }, height, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
     })
 }
 
@@ -304,25 +332,53 @@ fn is_vegetation(effect: &str, texture: Option<&str>) -> bool {
 /// The whole scene with 64-bit world positions split into two floats per
 /// instance. For the static scene of `Renderer::set_scene`.
 pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
-    let materials = resolve(vfs, jobs, cache, &scene.materials);
+    let mut materials = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten");
-    assemble(&scene.meshes, &scene.instances, &scene.draws, &materials, None)
+    let draws = ground_casts_none(scene, &mut materials, &scene.draws);
+    assemble(&scene.meshes, &scene.instances, &draws, &materials, None)
+}
+
+/// Terrain, road and sidewalk ground casts no sun shadow (spec terrain-edges.md 4): a draw of such a generated mesh whose
+/// effect has no `.shadow` token takes a copy of its material with `MAT_NOCAST`, as the sector loader does for `ots play`
+/// (`wts-app` fly.rs). Returns the draws with their materials moved; the copies are pushed onto `materials`.
+pub fn ground_casts_none(scene: &Scene, materials: &mut Vec<MaterialDesc>, draws: &[wts_world::Draw]) -> Vec<wts_world::Draw> {
+    use wts_world::MeshClass;
+    let mut copies: HashMap<u32, u32> = HashMap::new();
+    draws
+        .iter()
+        .map(|d| {
+            let class = d.mesh.checked_sub(scene.first_generated_mesh).and_then(|g| scene.generated_classes.get(g as usize));
+            let ground = matches!(class, Some(MeshClass::Terrain | MeshClass::Road | MeshClass::Sidewalk | MeshClass::Patch));
+            if !ground || materials[d.material as usize].flags & crate::gpu_types::MAT_NO_SHADOW_FX == 0 {
+                return *d;
+            }
+            let material = *copies.entry(d.material).or_insert_with(|| {
+                let mut m = materials[d.material as usize].clone();
+                m.flags |= crate::gpu_types::MAT_NOCAST;
+                materials.push(m);
+                materials.len() as u32 - 1
+            });
+            wts_world::Draw { material, ..*d }
+        })
+        .collect()
 }
 
 /// The scene for the ID view of `ots parity --ids`: every distinct (mesh, submesh, material) of the
 /// draws gets a material slot of its own (a copy of the material), so the material index a pixel
 /// shows names the draw. Returns the flat scene and, per slot, `(mesh, submesh, scene material)`.
 pub fn flatten_ids(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> (Flat, Vec<(u32, u32, u32)>) {
-    let base = resolve(vfs, jobs, cache, &scene.materials);
+    let mut base = resolve(vfs, jobs, cache, &scene.materials);
+    let ground = ground_casts_none(scene, &mut base, &scene.draws);
     let mut slots: HashMap<(u32, u32, u32), u32> = HashMap::new();
     let (mut keys, mut materials) = (Vec::new(), Vec::new());
     let draws: Vec<wts_world::Draw> = scene
         .draws
         .iter()
-        .map(|d| {
+        .zip(&ground)
+        .map(|(d, g)| {
             let slot = *slots.entry((d.mesh, d.submesh, d.material)).or_insert_with(|| {
                 keys.push((d.mesh, d.submesh, d.material));
-                materials.push(base[d.material as usize].clone());
+                materials.push(base[g.material as usize].clone());
                 keys.len() as u32 - 1
             });
             wts_world::Draw { material: slot, ..*d }
@@ -360,12 +416,13 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         }
         let s = &m.shading;
         let nmap = s.nmap.as_ref().map(&mut id).unwrap_or(NO_TEXTURE);
+        let height = s.height.as_ref().map(&mut id).unwrap_or(NO_TEXTURE);
         f.materials.push(Material {
             m: [tex.unwrap_or(NO_TEXTURE), m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
-            n: [nmap, if nmap == NO_TEXTURE { 0 } else { s.nmap_uv }, 0, 0],
+            n: [nmap, if nmap == NO_TEXTURE { 0 } else { s.nmap_uv }, height, if height != NO_TEXTURE { s.height_k.to_bits() } else { 0 }],
         });
     }
     // Meshes, one after another.
