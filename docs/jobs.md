@@ -455,6 +455,29 @@ drives out of the lot and down the route. It does not deliver yet: in the Back l
 -96436.6, 20.1, 11864.2) it stalls forward four times at -96479.5, 11864.6 and gives up. The same happens
 with `OTS_LOAD_POINTS=0`, so this predates the change. The other 14 rows deliver.
 
+### 9:1 at American Lines: the Back leg (2026-12-07)
+
+9:1 now delivers: the tail stops 0.06 m beside the axis and 0.71 m along it, 1.4 degrees off. The plan, the
+controller and the grid each had a share:
+
+- The grid is right. A logo sign (`american_lines_building_logo.pmd`, -96483.3, 11851.4) and a portable
+  construction light (-96480.1, 11844.8) stand either side of the place's axis 45 to 52 m out. The gap between them
+  is 4 m wide and its middle lies a metre right of the axis. A rig backing straight down the axis brushes the
+  sign with the truck's left side once the trailer is through. That was the last stall.
+- The plan picked the wrong turn. For a truck coming 15 degrees off head-on, the staging search checked the turn
+  away from the axis, but the backing drives the turn towards it, and that turn's trailer cut through the cone row
+  15 m left of the axis. A staging point beside the axis is now checked on the turn towards it.
+- The controller started the turn early. The approach handed over within 5 m of the staging point, which shifted
+  the whole circle by up to 5 m and ran the cab into a cone that the planned circle clears. It now hands over at
+  1.5 m, or where the truck draws level with the point.
+- The fix for the gap: when something stands within 1.5 m of the axis between the place and the turn, the yard
+  driver looks for the nearest line up to 2 m beside the axis that is clear. The rig backs on that line until the
+  truck is 5 m past the nearest obstacle, then moves back onto the axis over 8 m (`Backing::set_gate`). At American
+  Lines the line is 1 m right of the axis.
+
+The approach still stalls forward three times in the cone corridor before the rig stages, but it recovers each
+time. No matrix row uses the gate. All 14 still deliver.
+
 Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
 by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
 trailer stands ahead of the node, clear of the building. The correction moves every rig 8 to 13 m further

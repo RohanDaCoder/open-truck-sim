@@ -59,7 +59,7 @@ const TRUCK_ACCEL: f32 = 0.8;
 const PLAYER_HALF_WIDTH: f32 = 1.3;
 /// The trailer's nose ahead of the tractor's last axle, meters.
 const TRAILER_NOSE: f32 = 2.2;
-const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
+pub(super) const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
 
 /// One model instance of a pool slot's vehicle.
 struct PartInst {
@@ -147,7 +147,7 @@ fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
 }
 
 /// A flat disc of radius 1 around the origin, facing +Z and -Z.
-fn disc() -> CookedMesh {
+pub(super) fn disc() -> CookedMesh {
     const N: usize = 16;
     let mut positions = vec![[0.0f32; 3]];
     for k in 0..N {
