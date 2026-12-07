@@ -88,7 +88,8 @@ pub(crate) struct Mirrors {
     size: (u32, u32),
     slot: u32,
     views: [MirrorView; MAX_MIRRORS],
-    n: usize,
+    /// The app's mirror views. Slot `n` culls for the vehicle cube when it is on (cube.rs).
+    pub(crate) n: usize,
     range_m: f32,
     /// Bit v: view v is drawn this frame.
     pub(crate) drawn: u32,
@@ -131,7 +132,7 @@ impl Mirrors {
     /// descriptor set (and, on the classic path, the index buffer) is bound.
     pub(crate) unsafe fn record(&self, p: &Pass<'_>) -> BindCounts {
         let mut binds = BindCounts::default();
-        let (Some(color), Some(depth), true) = (&self.color, &self.depth, self.drawn != 0) else { return binds };
+        let (Some(color), Some(depth), true) = (&self.color, &self.depth, self.drawn & ((1 << self.n) - 1) != 0) else { return binds };
         let (d, cb) = (p.d, p.cb);
         let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
         let color_write = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ);
@@ -253,9 +254,10 @@ impl Renderer {
 
     /// Picks the views to draw this frame: those whose glass is inside the camera's frustum.
     pub(crate) fn plan_mirrors(&mut self, cam: &Camera) {
+        self.mirrors.drawn = 0;
+        self.plan_cube();
         let m = &mut self.mirrors;
-        m.drawn = 0;
-        if m.n == 0 || m.color.is_none() {
+        if m.color.is_none() || m.n == 0 {
             return;
         }
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
@@ -275,10 +277,12 @@ impl Renderer {
     /// The mirror part of the frame's uniforms, for the views as planned.
     pub(crate) fn mirror_frame(&self, cam: &Camera, f: &mut Frame) {
         let m = &self.mirrors;
-        f.mirror_n = [m.n as u32, m.slot, MIRROR_CMDS, m.drawn];
-        f.mirror_view = [m.range_m, self.view.min_pixels, 0.0, 0.0];
+        let all = m.n;
+        f.mirror_n = [all as u32, m.slot, MIRROR_CMDS, m.drawn];
+        let range = if m.n == 0 || m.range_m <= 0.0 { 150.0 } else { m.range_m };
+        f.mirror_view = [range, self.view.min_pixels, 0.0, 0.0];
         let eye = DVec3::from_array(cam.position);
-        for v in 0..m.n {
+        for v in 0..all {
             let mv = &m.views[v];
             let e = (DVec3::from_array(mv.position) - eye).as_vec3();
             let (r, u, fw) = (mv.right, mv.up, mv.forward);
@@ -307,7 +311,7 @@ impl Renderer {
     /// Adds this frame's mirror counts (read back with the other counts) to the sums.
     pub(crate) fn tally_mirrors(&mut self, counts: &[u32]) {
         let m = &mut self.mirrors;
-        if m.n == 0 {
+        if m.drawn == 0 {
             return;
         }
         let first = 2 * BUCKETS as usize;

@@ -56,6 +56,8 @@ use wts_formats::map::kdop::node_position;
 use crate::build::{Instance, ModelWant, Region, basis, dquat};
 use crate::map::Loaded;
 
+mod train;
+
 /// The hour the static world is dressed for, in minutes (the parity pictures are taken at 1 pm).
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
 const DRESS_MINUTE: f32 = 13.0 * 60.0;
@@ -74,6 +76,13 @@ struct Vehicle {
     front_wheel: Option<String>,
     rear_wheels: Vec<(usize, String)>,
     colors: Vec<[u8; 3]>,
+    /// Rail: the `traffic_spawn_condition` units (`type: area`) of the definition, each its `str_param[]` list.
+    spawn_area: Vec<Vec<String>>,
+    /// Rail: the unit name of the car coupled behind this one (`slave_trailer`).
+    slave: Option<String>,
+    /// Rail: `trailer_chains[]` of a locomotive.
+    #[allow(dead_code)] // read by the moving-train step
+    chains: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -276,7 +285,7 @@ impl Registry {
         for u in units(vfs, "def/data_context.sii") {
             let tags: Vec<String> = u.all("tags").map(|t| t.trim().trim_matches('"').to_string()).collect();
             for rule in u.all("target_data") {
-                context.entry(rule.trim().trim_matches('"').to_string()).or_default().extend(tags.iter().cloned());
+                context.entry(rule.trim().trim_matches('"').trim_start_matches("traffic_rule.").to_string()).or_default().extend(tags.iter().cloned());
             }
         }
         let mut conds = HashMap::new();
@@ -321,7 +330,12 @@ impl Registry {
         for f in files {
             let all = units(vfs, &format!("def/vehicle/{f}"));
             for v in all.iter().filter(|u| u.kind == "traffic_vehicle" || u.kind == "traffic_trailer") {
-                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new() };
+                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), spawn_area: Vec::new(), slave: v.get("slave_trailer").map(|s| s.trim().to_string()), chains: v.all("trailer_chains").map(|c| c.trim().trim_matches('"').to_string()).collect() };
+                for cond in v.all("spawn_condition") {
+                    if let Some(c) = all.iter().find(|u| u.kind == "traffic_spawn_condition" && u.name == cond.trim()).filter(|u| u.get("type").is_some_and(|t| t.trim() == "area")) {
+                        def.spawn_area.push(c.all("str_param").map(|s| s.trim().trim_matches('"').to_string()).collect());
+                    }
+                }
                 def.tags.push(format!("file:{f}"));
                 def.tags.push(v.name.trim().to_string());
                 for c in v.all("color") {
@@ -695,6 +709,7 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
             pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation), None);
         }
     }
+    pl.trains(map, &|p| region.holds(p));
     // A streamed sector draws from the cooked store, which holds what `def/world` names. Hookup models and
     // AI vehicles are named under `unit/hookup` and `def/vehicle/ai*`; until the store is cooked with those
     // roots they are left out here and said once, so they do not count as missing world models.

@@ -43,7 +43,7 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::gpu_types::{ENV_FLIP, ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
 use wts_render::scene::{effect_kind, material_info};
 use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
@@ -531,6 +531,11 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         c.test_camera(&mut out.eye, &mut out.fov, &mut out.pitch_down); // cab instruments hook: OTS_CAB_TEST close-up camera
     }
 
+    if std::env::var_os("OTS_TRUCK_PARTS").is_some() {
+        for p in &parts {
+            println!("truck part: {} | {} | {} | {}", p.source, p.pmd, p.variant, p.look);
+        }
+    }
     println!(
         "truck model: {} parts of {} definition files, {mesh_count} models, {material_count} materials, {} textures ({:.0} MiB), {} instances, {draws} draws; triangles always {} / outside {} / inside {}; paint {:.2} {:.2} {:.2}; read and cooked in {:.2} s (models {t_models:.2} s)",
         parts.len(),
@@ -657,12 +662,20 @@ impl Materials {
                 fresnel[0] = attr(&["fresnel"]).and_then(|v| v.first().copied()).unwrap_or(0.07);
             }
             if painted {
-                // SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`: the material's own
-                // bias only when its scale is -1, else 0.025.
-                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.025 };
+                // Truck paint takes a Fresnel bias of 0.035 (behaviour spec of the stock game, measured on the
+                // Peterbilt 389 paint, whose file says 0.2, 0.9); the material's own bias when its scale is -1
+                // (SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`).
+                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.035 };
             }
-            let t = three(&["glass_tint_color", "tint"], [1.0; 3]);
-            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], one(&["glass_tint_opacity", "tint_opacity"], 0.0)]);
+            let mut t = three(&["glass_tint_color", "tint"], [1.0; 3]);
+            let mut t_a = one(&["glass_tint_opacity", "tint_opacity"], 0.0);
+            if painted && has("flipflake") {
+                // Flip-flake: the flip colour (times diffuse) and flip_strength (defaults from the effect's input list).
+                flags |= ENV_FLIP;
+                t = (Vec3::from_array(three(&["flip_color"], [0.0, 0.0, 1.0])) * Vec3::from_array(info.tint)).to_array();
+                t_a = one(&["flip_strength"], 0.27);
+            }
+            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], t_a]);
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
@@ -674,7 +687,7 @@ impl Materials {
         // By day: `luminance_output` in nits, stored over 10 (the W900's gauges and screens carry 2000).
         let lum_day = if glows { (one(&["luminance_output"], 0.0) / 10.0).clamp(0.0, 255.0) as u32 } else { 0 };
         // Bit 512 (`MAT_GLOW_ON` in common.glsl): lit with the lights off too. A screen always is.
-        let glow_on = if glows && (backlight_always || screen) { 512 } else { 0 };
+        let glow_on = if glows && screen { 512 } else if glows && backlight_always { 4096 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
         materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });

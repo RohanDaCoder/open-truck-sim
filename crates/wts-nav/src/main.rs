@@ -265,6 +265,28 @@ fn run() -> Result<()> {
             }
             pool.shutdown();
         }
+        "rails" => {
+            // Rail lanes and prefab curves with a rail or train rule: totals by name, and those near x,z within r.
+            let (g, _) = open(&game, jobs, false)?;
+            let (p, _) = position(&take(&mut args, "--near").unwrap_or_else(|| "0,0".into()))?;
+            let r: f64 = take(&mut args, "--r").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let mut totals = std::collections::BTreeMap::<String, usize>::new();
+            for (i, e) in g.edges.iter().enumerate() {
+                let lane = if e.lane_type == u16::MAX { "" } else { g.name(u32::from(e.lane_type)) };
+                let rule = if e.traffic_rule == u16::MAX { "" } else { g.name(u32::from(e.traffic_rule)) };
+                if !(lane.contains("rail") || rule.contains("rail") || rule.contains("train")) {
+                    continue;
+                }
+                *totals.entry(format!("kind {} lane {lane} rule {rule}", e.kind)).or_default() += 1;
+                let (a, b) = (g.point(i as u32, 0), g.point(i as u32, usize::from(e.point_count) - 1));
+                if r > 0.0 && (a[0] - p[0]).hypot(a[2] - p[2]) < r {
+                    println!("edge {i} kind {} lane {lane} rule {rule} item {} len {:.1} from {:.1},{:.1},{:.1} to {:.1},{:.1},{:.1} succ {}", e.kind, e.item, e.length, a[0], a[1], a[2], b[0], b[1], b[2], g.successors(i as u32).len());
+                }
+            }
+            for (k, n) in totals {
+                println!("{n:6}  {k}");
+            }
+        }
         "cat" => {
             let vfs = Vfs::open(&game)?;
             let path = take(&mut args, "--path").context("--path FILE")?;
