@@ -118,7 +118,10 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
-    if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
+    // Detail tufts (effects/leaves.md 7, yard-rows-14-17.md 11.1): the instance tint I is the vertex rgb, V.r rides in alpha;
+    // colour handed on is C = 2 I V.r and the albedo is texture x diffuse x 2C. Other leaves use 2 V.r on all three channels.
+    if (kind == FX_LEAVES && extras && (M.m.y & MAT_DETAIL) != 0u) c.rgb *= 4.0 * i_col.rgb * i_col.a;
+    else if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
     if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a * (extras ? i_col.a : 1.0) : base.a * clamp(2.0 * va, 0.0, 1.0);
