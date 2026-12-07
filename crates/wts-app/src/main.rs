@@ -55,6 +55,7 @@ mod fly;
 mod gputimes;
 mod hud;
 mod hud_mirror; // the stock HUD mirror (row 13)
+mod hud_notice; // the stock notice cards (rows 14, 15)
 mod flares;
 mod maplights;
 mod parity;

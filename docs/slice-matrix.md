@@ -82,6 +82,17 @@ two parked cars, so the rig straightens on a line 40 degrees off the axis and cu
 short-lot back-in, `docs/jobs.md`, "Job 3, seeds 1 to 6"). It also delivers at 40, 50, 60 and 65 mph, but not at
 45, where the route's hand-over clips an object before the turn.
 
+Prefab collision from `coll` parts (2026-12-07, `docs/jobs.md`, "Collision from coll parts"): 12 of the 20 rows
+deliver (45:34, 1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 25:3, 3:2, 3:5 and 3:3). Eight stall where the scripted driver used
+to pass through buildings, walls and posts that now stand:
+
+| Rows | Where it stands | Leg | What it meets |
+|---|---|---|---|
+| 34:1, 34:3, 35:3 | -96748.7, 24.5, 11857.8 (supermarket depot) | Leave | the trailer waits in a 10 m bay between 1.5 m barriers; the first lane starts 49 m behind it past a kerb line, and no turn round is found |
+| 10:2, 9:1 | -95871, 26.9, 13104 (Bitumen pick-up) | Leave | no turn round; the lane lies behind the buildings, through gaps of 3 to 4 m |
+| 38:2 | -95871.3, 26.9, 13387.7 | Road | the `elegrid_entrance_small_basic` sign's `coll` part |
+| 3:4, 3:6 | -102026.5, 7.9, 17620 (`re_train`) | Back | `us_rail_bumper_end` and a cabin |
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,

@@ -16,7 +16,7 @@
 //! `force_mirror_views` keeps that view drawn while the glass is out of sight.
 //!
 //! Measured (specs/hud-mirrors.md 4, 6): the HUD view is the cab main-mirror camera itself, 30 x 56.37 degrees, near
-//! 0.1 m, far 80 m; the box shows v 0.15 to 0.85 of the target at full width; frame RGB 78, 97, 128.
+//! 0.1 m, far 80 m; the box shows v 0.15 to 0.85 of the target at full width; frame BF191817 (near-black, 75% alpha).
 //! Still open: the tonemap on the target, the FOV formula per truck, and the key (stock F2 is the city list here, F4).
 
 use std::sync::Mutex;
@@ -37,8 +37,9 @@ const INSET: f32 = 4.0;
 /// Left edge of the right window's group in the design space (pinned to the right edge) and of the left one's.
 const RIGHT_X: f32 = 1224.0;
 const LEFT_X: f32 = 15.0;
-/// The frame's colour: a pixel sample of the stock picture (RGB 78, 97, 128), measured; 4 design units wide.
-const FRAME_TINT: [u8; 4] = [78, 97, 128, 255];
+/// The frame: `clr_mirror_frame` = BF191817 (ABGR: near-black, 75% alpha; specs/hud-driving.md). The 78, 97, 128 seen in
+/// a stock picture is that over the scene.
+const FRAME_TINT: [u8; 4] = [0x17, 0x18, 0x19, 0xBF];
 /// The part of the target the 1 x 2 group shows, v from 0.15 to 0.85 at full width (specs/hud-mirrors.md 4).
 const V_SHOWN: [f32; 2] = [0.15, 0.85];
 

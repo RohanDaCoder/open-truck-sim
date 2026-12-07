@@ -936,3 +936,158 @@ fn ground_line_env() -> anyhow::Result<()> {
     jobs.shutdown();
     Ok(())
 }
+
+/// `OTS_SIM_DRIVE="x,z,hx,hz,mph;..."`: the truck alone starts at each point facing (hx, hz) and
+/// drives straight at `mph` for 20 s. It prints where it stops, its lowest height and the contacts.
+/// For walls the obstacle set must hold, e.g. Bitumen's depot building
+/// (`-95838,13112,-1,0,10`; stock stops at x -95852.4, spec item-collision-and-curves 9.3).
+#[test]
+#[ignore]
+fn drive_at_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
+    let sector_cache = Path::new(&sector_cache);
+    let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, "usa", sector_cache)?;
+    let obstacles = Streamer::start(builder, vfs.clone(), Arc::new(wts_cook::Store::open(store_index)?));
+    let builder_ground = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", sector_cache)?;
+    let store = Arc::new(wts_cook::open(store_index)?);
+    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
+    let dt = 1.0 / f64::from(TICK_HZ);
+    for run in std::env::var("OTS_SIM_DRIVE").unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()) {
+        let v: Vec<f64> = run.split(',').map(|s| s.trim().parse().unwrap_or(0.0)).collect();
+        anyhow::ensure!(v.len() == 5, "OTS_SIM_DRIVE wants x,z,hx,hz,mph: {run}");
+        let (start, heading, mph) = ([v[0], 0.0, v[1]], [v[2], v[3]], v[4]);
+        let mut ground = CollisionWorld::new();
+        ground.set_known(builder_ground.sectors());
+        for id in ground.missing(start).collect::<Vec<SectorId>>() {
+            if let Ok(pkg) = builder_ground.build(id) {
+                let pkg = Arc::new(pkg);
+                ground.submit(&jobs, id, Some(store.clone()), move || Ok(pkg));
+            }
+        }
+        while ground.pending() > 0 {
+            ground.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let view0 = ground.view(start).expect("ground view");
+        let y0 = standing_height(&view0, start, heading).unwrap_or(30.0);
+        let mut truck = Truck::new(spec.clone(), Tuning::default(), [start[0], y0, start[2]], heading);
+        truck.set_steering_mode(SteeringMode::Absolute);
+        let mut report = ContactReport::default();
+        let mut last = truck.tick(Default::default(), &view0);
+        let (mut low, mut first_touch) = (f64::MAX, None);
+        println!("\n=== drive from {:.1}, {:.1}, {:.1} facing {:+.2}, {:+.2} at {mph} mph", start[0], y0, start[2], heading[0], heading[1]);
+        for step in 0..(20.0 / dt) as usize {
+            let t = step as f64 * dt;
+            let Some(view) = ground.view(truck.position()) else { break };
+            let obs = obstacles.view_complete(truck.position());
+            let speed = f64::from(last.speed) * MPH;
+            let c = wts_input::Controls { throttle: if speed < mph { 0.6 } else { 0.0 }, gear_up: last.gear == 0 && step % 30 == 0, ..Default::default() };
+            last = truck.tick_with_obstacles(c, &view, &obs, &ContactTuning::default(), &mut report);
+            low = low.min(last.position[1]);
+            if report.last_contacts > 0 && first_touch.is_none() {
+                first_touch = Some((t, last.position));
+                println!("  first touch at t {t:.2} s: x {:.2}, y {:.2}, z {:.2}, {:.1} mph", last.position[0], last.position[1], last.position[2], speed);
+                // What is there: obstacle triangles within 6 m, by kind, with their box.
+                for s in obs.sectors() {
+                    let o = s.origin;
+                    let c = glam::Vec3::new((last.position[0] - o[0]) as f32, (last.position[1] - o[1]) as f32, (last.position[2] - o[2]) as f32);
+                    let mut by: std::collections::BTreeMap<String, (usize, glam::Vec3, glam::Vec3)> = Default::default();
+                    s.query(c - glam::Vec3::splat(6.0), c + glam::Vec3::splat(6.0), &mut |k, tri| {
+                        let e = by.entry(format!("{k:?}")).or_insert((0, glam::Vec3::MAX, glam::Vec3::MIN));
+                        e.0 += 1;
+                        for p in tri {
+                            e.1 = e.1.min(p);
+                            e.2 = e.2.max(p);
+                        }
+                    });
+                    for (k, (n, lo, hi)) in by {
+                        println!("    {k}: {n} triangles, x {:.1}..{:.1}, y {:.2}..{:.2}, z {:.1}..{:.1}", f64::from(lo.x) + o[0], f64::from(hi.x) + o[0], f64::from(lo.y) + o[1], f64::from(hi.y) + o[1], f64::from(lo.z) + o[2], f64::from(hi.z) + o[2]);
+                    }
+                }
+            }
+            if step % (TICK_HZ as usize * 2) == 0 {
+                println!("  t {t:5.1} s  pos ({:.2}, {:.2}, {:.2})  {:.1} mph  gear {}  contacts {}", last.position[0], last.position[1], last.position[2], speed, last.gear, report.last_contacts);
+            }
+        }
+        println!("  end: x {:.2}, y {:.2}, z {:.2}; lowest y {low:.2} (start {y0:.2}); touched: {}", last.position[0], last.position[1], last.position[2], first_touch.is_some());
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
+/// `OTS_SIM_COLL="x,z,r;..."`: every placed model whose `coll` part (spec item-collision-and-curves 9)
+/// has a triangle within `r` m of each point (in x and z), with how many, their height span and how many
+/// face up (ground) or stand (walls). Ground height under the point from the drive ground, for comparison.
+#[test]
+#[ignore]
+fn coll_near_env() {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game)).unwrap());
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
+    let builder = SectorBuilder::new(vfs.clone(), defs, Path::new("A:/dev/cache/wts-cook-3002/index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
+    let mut meshes: std::collections::HashMap<String, (Vec<[f32; 3]>, Vec<[u32; 3]>)> = Default::default();
+    for spec in std::env::var("OTS_SIM_COLL").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
+        let pkg = builder.build(SectorId::new((v[0] / 4000.0).floor() as i32, (v[1] / 4000.0).floor() as i32)).unwrap();
+        println!("\n=== coll triangles within {} m of {:.1}, {:.1}", v[2], v[0], v[1]);
+        let mut seen = std::collections::BTreeSet::new();
+        for d in &pkg.draws {
+            if (d.mesh as usize) >= pkg.models.len() || !seen.insert((d.mesh, d.instance)) {
+                continue;
+            }
+            let path = &pkg.models[d.mesh as usize];
+            let (pts, tris) = meshes
+                .entry(path.clone())
+                .or_insert_with(|| vfs.read(&format!("{}.pmg", path.trim_end_matches(".pmd"))).ok().and_then(|b| wts_formats::model::collision_mesh(&b, &|_| true).ok()).unwrap_or_default());
+            if tris.is_empty() {
+                continue;
+            }
+            let inst = &pkg.instances[d.instance as usize];
+            let at = pkg.world(inst);
+            let b = glam::Mat3::from_cols_array_2d(&inst.basis);
+            let w = |i: u32| at + (b * glam::Vec3::from(pts[i as usize])).as_dvec3();
+            let (mut n, mut up, mut lo, mut hi) = (0, 0, f64::MAX, f64::MIN);
+            for t in tris.iter() {
+                let [a, bb, c] = t.map(w);
+                let (mn, mx) = (a.min(bb).min(c), a.max(bb).max(c));
+                if mn.x > v[0] + v[2] || mx.x < v[0] - v[2] || mn.z > v[1] + v[2] || mx.z < v[1] - v[2] {
+                    continue;
+                }
+                n += 1;
+                let nrm = (bb - a).cross(c - a);
+                if nrm.y.abs() > 0.7 * nrm.length() {
+                    up += 1;
+                }
+                if std::env::var_os("OTS_SIM_COLL_TRIS").is_some() {
+                    println!("    tri ({:.1}, {:.2}, {:.1}) ({:.1}, {:.2}, {:.1}) ({:.1}, {:.2}, {:.1}) normal {:+.2}, {:+.2}, {:+.2} in {path}", a.x, a.y, a.z, bb.x, bb.y, bb.z, c.x, c.y, c.z, nrm.x / nrm.length(), nrm.y / nrm.length(), nrm.z / nrm.length());
+                }
+                (lo, hi) = (lo.min(mn.y), hi.max(mx.y));
+            }
+            if n > 0 {
+                println!("  {path} at {:.1}, {:.1}, {:.1}: {n} triangles ({up} face up), heights {lo:.2}..{hi:.2}", at.x, at.y, at.z);
+                if std::env::var_os("OTS_SIM_COLL_VIS").is_some() {
+                    if let Ok(m) = wts_formats::model::Model::load(&vfs, path) {
+                        let drawn: std::collections::BTreeSet<u32> = pkg.draws.iter().filter(|e| e.mesh == d.mesh && e.instance == d.instance).map(|e| e.submesh).collect();
+                        println!("    drawn submeshes {drawn:?}; scale/basis {:?}", inst.basis);
+                        for (k, pc) in m.pieces.iter().enumerate() {
+                            let (mut lo, mut hi) = (glam::DVec3::MAX, glam::DVec3::MIN);
+                            for p in &pc.positions {
+                                let q = at + (b * glam::Vec3::from(*p)).as_dvec3();
+                                (lo, hi) = (lo.min(q), hi.max(q));
+                            }
+                            println!("    visible piece {k} part {} {}: x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}", pc.part, wts_formats::token_text(m.part_names[pc.part]), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    jobs.shutdown();
+}
