@@ -225,6 +225,11 @@ fn clear_frame(r: &mut Renderer) -> Result<()> {
 
 /// `ots menu`.
 pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
+    if let Some(i) = args.iter().position(|a| a == "--inventory") {
+        let out = args.get(i + 1).cloned();
+        inventory(c, out)?;
+        return Ok(Outcome::Quit);
+    }
     let shot = take(&mut args, "--shot");
     let size = take(&mut args, "--size").map_or((1920, 1080), |s| parse_size(&s));
     let hidden = args.iter().any(|a| a == "--hidden");
@@ -332,4 +337,49 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     o.destroy(&mut r);
     let _ = menu_main::QUIT;
     Ok(outcome)
+}
+
+/// `ots menu --inventory [FILE]`: every layout script of the game's `/ui` (and `/ui/options`, `/ui/online`, ...)
+/// as markdown: its buttons with id, label, look and place, and its text count. Which screen a button opens is
+/// stock's code, not the script: the flow notes are written by hand next to this list.
+pub fn inventory(c: &Common, out: Option<String>) -> Result<()> {
+    use std::fmt::Write as _;
+    let vfs = Vfs::open(&c.game).with_context(|| c.game.display().to_string())?;
+    let locale = Locale::load(&vfs);
+    let mut text = String::from("# Stock UI screens (layout scripts of the player's install)\n\nButton: id = label (look template) [left right top bottom].\n");
+    let mut dirs = vec!["/ui".to_string()];
+    let mut i = 0;
+    while i < dirs.len() {
+        let dir = dirs[i].clone();
+        i += 1;
+        let (files, subs) = vfs.list(&dir);
+        for s in subs {
+            let s = s.trim_end_matches('/');
+            if !matches!(s, "template" | "editor" | "desc" | "dashboard" | "license_plate") {
+                dirs.push(format!("{dir}/{s}"));
+            }
+        }
+        let mut files: Vec<String> = files.into_iter().filter(|f| f.ends_with(".sii") && !f.starts_with("tpl_")).collect();
+        files.sort();
+        for f in files {
+            let path = format!("{dir}/{f}");
+            let Ok(script) = super::Script::load(&vfs, &path) else { continue };
+            let buttons: Vec<_> = script.elements.iter().filter(|e| e.kind == "ui::button_common").collect();
+            let texts = script.elements.iter().filter(|e| e.kind.starts_with("ui::text")).count();
+            let _ = writeln!(text, "\n## {path}\n{} buttons, {texts} texts", buttons.len());
+            for b in buttons {
+                let label = locale.expand(b.unit.get("value").unwrap_or("")).replace('\n', " ");
+                let label: String = label.chars().take(60).collect();
+                let _ = writeln!(text, "- {} = {label} ({}) [{} {} {} {}]", b.id, b.unit.get("look_template").unwrap_or(""), b.coords[0], b.coords[1], b.coords[2], b.coords[3]);
+            }
+        }
+    }
+    match out {
+        Some(p) => {
+            std::fs::write(&p, &text)?;
+            println!("ots menu: wrote {p} ({} lines)", text.lines().count());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
 }
