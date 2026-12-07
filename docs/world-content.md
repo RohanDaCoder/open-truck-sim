@@ -275,3 +275,6 @@ Without `WTS_FORCE_TRAIN`, each sector holding at least 300 m of cargo rail roll
 
 ### Mover hookups (people on model locators)
 `mover_hookup.<suffix>` units place one standing or sitting person at the locator: group `<suffix>` (the same group table the standing Mover items use), body and variant drawn from the group's tags (`world-content-2.md` 2). The world is dressed for 1 pm, so `active_during_night: false` ones stand. Missing: groups with no matching body (`electrician`, `m_angry01`), walking Movers.
+
+### Signal lamps in parity stills
+`ots parity` lights the lenses of the signals within 700 m at `SIGNAL_TIME_S` seconds after load (`crates/wts-app/src/parity_signals.rs`; the phase is `(t + cycle) mod total`, spec `world-content-2.md` 3.2; `WTS_NO_SIGNALS=1` leaves them out). `SIGNAL_TIME_S = 25` is a marked placeholder (spec says 18 to 25 s): the live delay from teleport to still has to be measured. `ots play --traffic` is unchanged.
