@@ -436,7 +436,36 @@ fn score_json(id: &str, cam: &Camera, s: &Score) -> Value {
     })
 }
 
+/// `ots parity --cab DIR --out OUT`: scores the cab pairs. Stock's seat view is `OUT/<id>.also1.game.png`, ours
+/// `DIR/<id>.png` (`ots play --stand POSE --cam seat --preview-truck --still DIR --still-name ID`). The game's HUD
+/// stands in the right of the still (x 0.62 to 1.0, y 0.1 to 0.65) and is left out of both sides; nothing else is masked.
+fn cab_pairs(args: &mut Vec<String>, dir: &Path) -> Result<()> {
+    let out = PathBuf::from(take(args, "--out").context("--out DIR (holds the <id>.also1.game.png stills)")?);
+    let mut rows: Vec<(String, Score)> = Vec::new();
+    let mut ids: Vec<String> = std::fs::read_dir(&out)?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str()?.strip_suffix(".also1.game.png").map(str::to_string)).collect();
+    ids.sort();
+    for id in ids {
+        let ours = dir.join(format!("{id}.png"));
+        if !ours.is_file() {
+            continue;
+        }
+        let (game, o) = (read(&out.join(format!("{id}.also1.game.png")))?, read(&ours)?);
+        let mask = mask_of(game.w, game.h, &[[0.62, 0.1, 1.0, 0.65]]);
+        let s = score(&game, &o, &mask, &[])?;
+        side(&game, &o, &mask, &out.join(format!("{id}.cab.side.png")))?;
+        println!("{id}	de {:.1}	dL {:+.1}	db {:+.1}	stops {:+.2}	edges missing {:.0}%	extra {:.0}%	shift {},{}", s.de, s.dl, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
+        rows.push((id, s));
+    }
+    ensure!(!rows.is_empty(), "no pairs: want {}/<id>.png next to {}/<id>.also1.game.png", dir.display(), out.display());
+    let n = rows.len() as f64;
+    println!("mean of {}	de {:.1}	edges missing {:.0}%	extra {:.0}%", rows.len(), rows.iter().map(|r| r.1.de).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_missing).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_extra).sum::<f64>() / n);
+    Ok(())
+}
+
 pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
+    if let Some(dir) = take(&mut args, "--cab") {
+        return cab_pairs(&mut args, Path::new(&dir));
+    }
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
     let out = PathBuf::from(take(&mut args, "--out").context("--out DIR (outside the repository: it holds game pictures)")?);
     let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
