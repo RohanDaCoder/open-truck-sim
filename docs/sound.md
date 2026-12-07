@@ -15,8 +15,8 @@ opt-in until its pitch check passes.
 
 | Sound | Stock source | Ours today | State |
 |---|---|---|---|
-| Engine start | the truck bank's `engine/engine` with `engine/play` going 0 to 1 (sample `start`), `engine/start_bad` | nothing: `engine_on` is always true, the engine is already running when the run starts | missing |
-| Engine stop | `engine/play` going 1 to 0 | nothing: no engine key | missing |
+| Engine start | the truck bank sample `start` (event `engine/engine`, `engine/play` 0 to 1) | real sample when the engine switches on (E); added 12-06, not heard | plays |
+| Engine stop | the truck bank sample `stop` | real sample when the engine switches off; added 12-06, not heard | plays |
 | Engine idle and load | `engine/engine` and `engine/exhaust`, by `engine/rpm` and `engine/load` | synthesized loops by rpm and load; pitch checked against rpm in every scripted sound run | plays, not the truck's samples |
 | Turbo | `engine/turbo` by `turbo` | synthesized, boost estimated from load and rpm (the physics has no turbo) | plays, estimated |
 | Engine brake | `engine/engine` by `engine/brake` | nothing: the state field is never set, and there is no engine brake key | missing |
