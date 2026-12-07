@@ -90,6 +90,9 @@ enum Hook {
     Trailer { allowed: Vec<String>, rear_align: bool, day: f32 },
     /// A scene (`/map/scenes/prefab/*.sbd`) set down at the hookup: the cutscene tags it names.
     Scene { names: Vec<String> },
+    /// A standing or sitting person (`mover_hookup.<suffix>`): the mover group is `mover.<suffix>` (keyed by the suffix); seated and leaning
+    /// ones are off at night (`world-content-2.md` 2).
+    Mover { group: String, night: bool },
     /// A class this file does not place; the name is kept for the counts.
     Other(&'static str),
 }
@@ -266,7 +269,10 @@ impl Registry {
                         rear_align: u.get("rear_align").is_some_and(|v| v.trim() == "true"),
                         day: u.get("probability_day").and_then(|v| v.trim().parse().ok()).unwrap_or(1.0),
                     },
-                    "mover_hookup" => Hook::Other("mover_hookup"),
+                    "mover_hookup" => match u.get("mover_suffix") {
+                        Some(s) => Hook::Mover { group: s.trim().to_string(), night: u.get("active_during_night").is_none_or(|v| v.trim() != "false") },
+                        None => Hook::Other("mover_hookup"),
+                    },
                     "passenger_hookup" => Hook::Other("passenger_hookup"),
                     // The scene file carries the unit name: `cutscene.instance.wy.railroad.construction` is
                     // `/map/scenes/prefab/wy_railroad_construction.sbd` (read off the two listings).
@@ -621,6 +627,19 @@ impl Placer<'_> {
                     self.count("scene placed");
                     *self.out.counts.entry("scene models placed".into()).or_default() += pieces.len();
                 }
+            }
+            Some(Hook::Mover { group, night }) => {
+                // The world is dressed for 1 pm: every person is active by day (`night` only matters after dark).
+                let _ = night;
+                let Some((pmd, variant)) = self.reg.people.pick(group, chance(p, 5), chance(p, 6)) else {
+                    if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
+                        eprintln!("mover hookup: no body for {group}");
+                    }
+                    return self.count(format!("mover hookup: no body for {group}"));
+                };
+                let variant = variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
+                self.out.wants.push(ModelWant { hide: Vec::new(), pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                self.count("mover hookup person placed");
             }
             Some(Hook::Other(kind)) => self.count(format!("{kind} hookup not built")),
             None => self.count("hookup with no unit this file reads"),
