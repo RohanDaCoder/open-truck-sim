@@ -83,6 +83,7 @@ mod truck_model;
 mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors show the world behind
 #[path = "truck_paint.rs"]
 mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
+mod nmap_uv;
 mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_job.rs)
 mod lift_axle; // trailer lift axles, key U (lift_axle.rs)
 #[path = "traffic.rs"]
@@ -2065,7 +2066,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let wall_s = wall.elapsed().as_secs_f64();
-    if save_hook.save_path.is_some() {
+    if save_hook.save_path.is_some() || save_hook.stock.is_some() { // save hook: --save, or --profile writes its stock quicksave
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
         save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
