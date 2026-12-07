@@ -98,7 +98,13 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         vec3 nn = normalize(i_nrm);
         if (dot(nn, i_rel) > 0.0) nn = -nn;
         float cf = clamp(dot(nn, -normalize(i_rel)), 0.0, 1.0), g = 1.0 - cf, s = flip.a;
-        c.rgb = base.rgb * ((cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb);
+        vec3 p = (cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb;
+        // Airbrush with flip-flake (spec effects/truckpaint.md 4): the airbrush mask is mixed in after the flip colour.
+        if ((M.m.y & MAT_PAINTMASK) != 0u && (M.m.y & MAT_AIRBRUSH) != 0u && M.m.z != 0xFFFFFFFFu) {
+            vec4 pm = tex(M.m.z, extras ? ((M.m.y & MAT_ALTUV) != 0u ? i_uv12.zw : i_uv12.xy) : i_uv);
+            p += pm.a * (pm.rgb - p);
+        }
+        c.rgb = base.rgb * p;
     } else if (kind == FX_PAINT && (M.m.y & MAT_PAINTMASK) != 0u && M.m.z != 0xFFFFFFFFu) {
         // Paint mask sheet (spec paint-and-lift-axle 1.2, 1.3), on UV set 1 (i_uv12.xy), or 2 (i_uv12.zw) with MAT_ALTUV. Colormask: blue, then
         // green, then red blend from the base (tint, the colours are premultiplied by the diffuse). Airbrush: the
