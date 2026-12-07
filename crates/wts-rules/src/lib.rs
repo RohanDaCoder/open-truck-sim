@@ -6,8 +6,8 @@
 //!
 //! Numbers come from the player's install at run time ([`defs::RulesDefs`]: `def/police_data.sii`,
 //! `def/damage_data.sii`, `def/economy_data.sii`, `def/service_data.sii`, `def/game_data.sii`).
-//! Fuel follows the spec `rules.md`; a stock rule that no spec has described yet is a named placeholder in [`placeholder`]; each one
-//! has a line in `run/lanes/re-questions.md`. A placeholder never carries a fitted number.
+//! The rules follow the behavior spec `rules.md`. What the spec leaves open has a line in
+//! `run/lanes/re-questions.md` and is left out, never filled with a fitted number.
 
 pub mod damage;
 pub mod defs;
@@ -16,7 +16,7 @@ pub mod fatigue;
 pub mod fines;
 pub mod fuel;
 pub mod input;
-pub mod placeholder;
+pub mod service;
 pub mod stations;
 
 pub use events::{MoneyReason, RulesEvent};
@@ -44,8 +44,8 @@ pub struct Rules {
 pub struct RulesView {
     pub fuel_liters: f32,
     pub tank_liters: f32,
-    pub fatigue_minutes_driven: f32,
-    pub minutes_until_break: f32,
+    pub fatigue_minutes: u32,
+    pub minutes_until_break: u32,
     pub truck_damage: f32,
     pub trailer_damage: f32,
     pub cargo_damage: f32,
@@ -65,8 +65,8 @@ impl Rules {
         self.odometer_m += f64::from(i.speed_mps.abs() * i.dt);
         self.fuel.step(i, events);
         self.damage.step(&self.defs, i, events);
-        self.fatigue.step(&self.defs, i, events);
-        self.offences.break_overdue = self.fatigue.max_min > 0.0 && self.fatigue.minutes_until_break() <= 0.0 && !self.fatigue.sleeping();
+        self.fatigue.step(i, events);
+        self.offences.break_overdue = self.fatigue.break_due;
         self.offences.step(&self.defs, i, events);
     }
 
@@ -78,7 +78,7 @@ impl Rules {
         RulesView {
             fuel_liters: self.fuel.liters(),
             tank_liters: self.fuel.defs.tank_liters,
-            fatigue_minutes_driven: self.fatigue.driven_min,
+            fatigue_minutes: self.fatigue.fatigue,
             minutes_until_break: self.fatigue.minutes_until_break(),
             truck_damage: self.damage.truck_total(),
             trailer_damage: self.damage.trailer_total(),
