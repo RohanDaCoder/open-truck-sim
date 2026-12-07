@@ -1296,6 +1296,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        stages: std::collections::HashMap::with_capacity(1024),
+        paced: false,
+        driving: false,
+        route_seen: 0,
         stream_worst: [0.0; 4],
         ring: super::detail_ring::Ring::new(),
     };
@@ -1508,6 +1512,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut last_coupled = false;
     let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
+    let stream_old = std::env::var_os("OTS_STREAM_OLD").is_some(); // test switch: the streaming of before 2026-12-07 (velocity look-ahead only, chunks handed over in arrival order)
+    f.driving = true;
+    f.paced = !stream_old; // stream2 hook 2 of 2: from here on chunks go to the renderer nearest-first, a few at a time
     let (mut late_frames, mut late_checks, mut waits, mut top_speed) = (0u64, 0u64, 0u64, 0.0f32);
     // Late sectors in run time (the time since the check before, so checks every 16th frame count
     // their whole span). Late frames within 16 s of a frame over 250 ms (a busy GPU queue holds
@@ -1734,6 +1741,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 in_cab: view_mode == View::Interior,
                 turn_signal: signal_lights.signal,
                 horn: signal_lights.horn,
+                air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
                 ..Default::default()
             },
@@ -1847,6 +1855,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(1, &mut part_sum, &mut part_max);
         // ---- the world and the picture
         crate::spikes::section("play: stream");
+        if !stream_old {
+            f.follow_shown_route(); // stream2 hook 1 of 2: the streamer plans along the shown route
+        }
         f.stream(cam_pos, DVec3::new(f64::from(cur.velocity[0]), f64::from(cur.velocity[1]), f64::from(cur.velocity[2])), dt)?;
         lap(2, &mut part_sum, &mut part_max);
         crate::spikes::section("play: render");
@@ -2055,6 +2066,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("materials not in the store, by name: {}", names.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
         }
     }
+    println!("{}", f.head_start_line()); // stream2: how far ahead of need the sectors were drawn
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
     println!("peak RAM {:.0} MiB, GPU memory held {:.0} MiB", mib(os::peak_memory_bytes()), mib(f.renderer.gpu_bytes()));

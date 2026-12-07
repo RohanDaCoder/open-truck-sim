@@ -72,6 +72,8 @@ pub struct TruckSoundState {
     pub air_release: bool,
     pub turn_signal: TurnSignal,
     pub horn: bool,
+    /// The air horn key is down.
+    pub air_horn: bool,
     pub surface: Surface,
     /// The listener sits in the cab (the game's `cabin_out` is the opposite).
     pub in_cab: bool,
@@ -102,6 +104,7 @@ impl Default for TruckSoundState {
             air_release: false,
             turn_signal: TurnSignal::Off,
             horn: false,
+            air_horn: false,
             surface: Surface::Asphalt,
             in_cab: false,
             trailer_coupled: false,
