@@ -62,10 +62,6 @@ mod train;
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
 const DRESS_MINUTE: f32 = 13.0 * 60.0;
 
-/// `Hookup` item flags that name its local area. Read off the stock map at six spots (a house street
-/// has 0x100, shop car parks 0x200, a rail yard 0x1000, port and depot lots 0x2000): not confirmed
-/// by a public source.
-const AREAS: [(u32, &str); 4] = [(0x100, "residential"), (0x200, "commercial"), (0x1000, "industrial"), (0x2000, "company")];
 
 #[derive(Clone, Debug)]
 struct Vehicle {
@@ -89,11 +85,14 @@ struct Vehicle {
 enum Hook {
     Model { model: String, looks: Vec<String> },
     Parked { allowed: Vec<String>, conditions: Vec<String> },
-    /// A parked trailer: the trailers it may be (none: any semi trailer), whether the locator is the
+    /// A parked trailer: the `allowed_trailer[]` lines (a unit name `traffic.trailer.x`, or a type word and tags; none: any trailer), whether the locator is the
     /// trailer's rear end (else its middle), and the chance it stands there by day.
     Trailer { allowed: Vec<String>, rear_align: bool, day: f32 },
     /// A scene (`/map/scenes/prefab/*.sbd`) set down at the hookup: the cutscene tags it names.
     Scene { names: Vec<String> },
+    /// A standing or sitting person (`mover_hookup.<suffix>`): the mover group is `mover.<suffix>` (keyed by the suffix); seated and leaning
+    /// ones are off at night (`world-content-2.md` 2).
+    Mover { group: String, night: bool },
     /// A class this file does not place; the name is kept for the counts.
     Other(&'static str),
 }
@@ -226,6 +225,8 @@ struct Registry {
     /// Local-area tags by traffic rule (`def/data_context.sii`: `target_data[]` -> `tags[]`).
     context: HashMap<String, Vec<String>>,
     movers: HashMap<String, String>,
+    /// Storage file of each trailer type word (`trailer_type_files`).
+    trailer_files: HashMap<String, String>,
     /// Standing people: groups, bodies and clips (`wts_cook::posed`).
     people: wts_cook::posed::People,
     types: Mutex<HashMap<String, Arc<Vec<Vehicle>>>>,
@@ -266,11 +267,14 @@ impl Registry {
                     },
                     "parked_vehicle" => Hook::Parked { allowed: u.all("allowed_vehicle").map(|s| s.trim().trim_matches('"').to_string()).collect(), conditions: u.all("condition_data").map(|s| s.trim().trim_matches('"').to_string()).collect() },
                     "parked_trailer" => Hook::Trailer {
-                        allowed: u.all("allowed_trailer").map(|s| s.trim().trim_matches('"').to_string()).filter(|s| s.starts_with("traffic.")).collect(),
+                        allowed: u.all("allowed_trailer").map(|s| s.trim().trim_matches('"').to_string()).collect(),
                         rear_align: u.get("rear_align").is_some_and(|v| v.trim() == "true"),
                         day: u.get("probability_day").and_then(|v| v.trim().parse().ok()).unwrap_or(1.0),
                     },
-                    "mover_hookup" => Hook::Other("mover_hookup"),
+                    "mover_hookup" => match u.get("mover_suffix") {
+                        Some(s) => Hook::Mover { group: s.trim().to_string(), night: u.get("active_during_night").is_none_or(|v| v.trim() != "false") },
+                        None => Hook::Other("mover_hookup"),
+                    },
                     "passenger_hookup" => Hook::Other("passenger_hookup"),
                     // The scene file carries the unit name: `cutscene.instance.wy.railroad.construction` is
                     // `/map/scenes/prefab/wy_railroad_construction.sbd` (read off the two listings).
@@ -317,7 +321,20 @@ impl Registry {
                 }
             }
         }
-        Self { hooks, conds, context, movers, people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+        Self { hooks, conds, context, movers, trailer_files: Self::trailer_type_files(vfs), people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+    }
+
+    /// The storage file (`traffic_storage_trailer_semi.sii`) of each trailer type word (`truck_semi`), from the `storage_path`
+    /// of `traffic.trailer_type.<word>` in `def/vehicle/traffic_trailer_type.sii` (`world-content-2.md` 16c). A path that
+    /// names no single file (a folder or pattern) is left out.
+    fn trailer_type_files(vfs: &Vfs) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for u in units(vfs, "def/vehicle/traffic_trailer_type.sii") {
+            let Some(path) = u.get("storage_path").map(clean) else { continue };
+            let Some(file) = path.rsplit('/').next().filter(|f| f.ends_with(".sii") && !f.contains('*')) else { continue };
+            out.insert(u.short_name().to_string(), file.to_string());
+        }
+        out
     }
 
     /// Every vehicle of one type (`car`, `truck_light`): all `def/vehicle/traffic_storage_<type>*.sii`.
@@ -453,19 +470,21 @@ impl Registry {
         out
     }
 
-    fn holds(&self, cond: &str, area: &[String], chance: f32) -> bool {
+    fn holds(&self, cond: &str, area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
         match self.conds.get(cond) {
             Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
-            Some(Cond::Not(inner)) => !self.holds(inner, area, chance),
+            Some(Cond::Not(inner)) => !self.holds(inner, area, roll),
             Some(Cond::Area(names)) => names.iter().any(|n| area.iter().any(|a| a == n)),
-            Some(Cond::Prob(p)) => chance * 100.0 < *p,
+            Some(Cond::Prob(p)) => roll(cond) * 100.0 < *p,
             None => false,
         }
     }
 
     /// Whether a parked vehicle with these condition lines stands there (a line is terms joined by `&`).
-    fn shown(&self, conditions: &[String], area: &[String], chance: f32) -> bool {
-        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, chance)))
+    /// Each probability unit rolls on its own (`roll` takes the unit name), so a slot with two matching lines fills with
+    /// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
+    fn shown(&self, conditions: &[String], area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
+        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, roll)))
     }
 }
 
@@ -533,8 +552,8 @@ impl Placer<'_> {
         }
     }
 
-    /// One hookup at a world position and rotation. `area` is the local area of a `Hookup` item.
-    fn place(&mut self, hook: &str, position: DVec3, rot: Mat3, area: Option<&str>) {
+    /// One hookup at a world position and rotation. The zone is the Traffic Areas covering it, nothing else (`world-content-2.md` 1.3).
+    fn place(&mut self, hook: &str, position: DVec3, rot: Mat3) {
         let p = position.to_array();
         match self.reg.hooks.get(hook) {
             Some(Hook::Model { model, looks }) => {
@@ -543,9 +562,8 @@ impl Placer<'_> {
                 self.count("hookup model placed");
             }
             Some(Hook::Parked { allowed, conditions }) => {
-                let mut tags = zone_tags(&self.zones, position.x, position.z);
-                tags.extend(area.map(String::from));
-                if !self.reg.shown(conditions, &tags, chance(p, 2)) {
+                let tags = zone_tags(&self.zones, position.x, position.z);
+                if !self.reg.shown(conditions, &tags, &|unit| chance(p, 100 + xxhash_rust::xxh3::xxh3_64(unit.as_bytes()) % 1000)) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
                 if allowed.is_empty() {
@@ -579,11 +597,10 @@ impl Placer<'_> {
                     return self.count("parked trailer: chance not met by day");
                 }
                 let all = self.reg.vehicles(self.vfs, TRAILERS);
-                let fit: Vec<&Vehicle> = all.iter().filter(|v| allowed.is_empty() || v.tags.last().is_some_and(|n| allowed.iter().any(|a| a == n))).collect();
-                // A line that names no trailer this file knows (`truck context`): any semi trailer.
-                let fit: Vec<&Vehicle> = if fit.is_empty() { all.iter().filter(|v| v.tags.iter().any(|t| t.starts_with("file:traffic_storage_trailer_semi"))).collect() } else { fit };
+                let area = zone_tags(&self.zones, position.x, position.z);
+                let fit: Vec<&Vehicle> = all.iter().filter(|v| trailer_allowed(allowed, v, &self.reg.trailer_files) && spawn_area_holds(&v.spawn_area, &area)).collect();
                 if fit.is_empty() {
-                    return self.count("parked trailer: no trailer definitions");
+                    return self.count("parked trailer: no trailer fits the area");
                 }
                 // A trailer on a skeleton (car transporter ramps) draws as loose parts without its pose.
                 let rigid: Vec<&Vehicle> = fit.iter().copied().filter(|v| self.reg.model(self.vfs, &v.chassis).bones <= 1).collect();
@@ -627,6 +644,19 @@ impl Placer<'_> {
                     *self.out.counts.entry("scene models placed".into()).or_default() += pieces.len();
                 }
             }
+            Some(Hook::Mover { group, night }) => {
+                // The world is dressed for 1 pm: every person is active by day (`night` only matters after dark).
+                let _ = night;
+                let Some((pmd, variant)) = self.reg.people.pick(group, chance(p, 5), chance(p, 6)) else {
+                    if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
+                        eprintln!("mover hookup: no body for {group}");
+                    }
+                    return self.count(format!("mover hookup: no body for {group}"));
+                };
+                let variant = variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
+                self.out.wants.push(ModelWant { hide: Vec::new(), pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                self.count("mover hookup person placed");
+            }
             Some(Hook::Other(kind)) => self.count(format!("{kind} hookup not built")),
             None => self.count("hookup with no unit this file reads"),
         }
@@ -651,9 +681,8 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
                 if !region.holds(p) {
                     continue;
                 }
-                let area = AREAS.iter().find(|(bit, _)| item.header.flags & bit != 0).map(|a| a.1);
                 let name = h.name.to_string_lossy();
-                pl.place(name.split('#').next().unwrap_or(&name), DVec3::from(p), Mat3::from_quat(dquat(node.rotation).as_quat()), area);
+                pl.place(name.split('#').next().unwrap_or(&name), DVec3::from(p), Mat3::from_quat(dquat(node.rotation).as_quat()));
             }
             ItemData::Mover(m) => {
                 let Some(node) = m.node_uids.first().and_then(|u| map.node(*u)) else { continue };
@@ -714,7 +743,7 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
             if !region.holds(position.to_array()) {
                 continue;
             }
-            pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation), None);
+            pl.place(&l.hook, position, parent * Mat3::from_quat(l.rotation));
         }
     }
     pl.trains(map, &|p| region.holds(p));
@@ -791,4 +820,38 @@ fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether a trailer fits the `allowed_trailer[]` lines of a hookup (`world-content-2.md` 7.2). A line is a unit name
+/// (`traffic.trailer.x`) or a type word followed by tags (`truck context`, `truck_semi basic`; a `!` tag must be absent).
+/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
+/// custom slot]. The type word selects the trailers of its `storage_path` file (`type_files`, 16c); `truck`, the group of
+/// all remaining truck trailers, takes the trailers of no other listed type file (`semi`, `long`) [spec 16c].
+fn trailer_allowed(lines: &[String], v: &Vehicle, type_files: &HashMap<String, String>) -> bool {
+    let in_file = |f: &str| v.tags.iter().any(|t| t.strip_prefix("file:") == Some(f));
+    let word_fits = |w: &str| match type_files.get(w) {
+        Some(f) => in_file(f),
+        None if w == "truck" => !["truck_semi", "truck_long"].iter().any(|o| type_files.get(*o).is_some_and(|f| in_file(f))),
+        None => true,
+    };
+    let has = |t: &str| v.tags.iter().any(|x| x == t);
+    if lines.is_empty() {
+        return !has("context");
+    }
+    lines.iter().any(|line| {
+        if line.starts_with("traffic.") {
+            return v.tags.last().is_some_and(|n| n == line);
+        }
+        let tags: Vec<&str> = line.split_whitespace().skip(1).collect();
+        line.split_whitespace().next().is_none_or(word_fits) && (tags.contains(&"context") || !has("context")) && tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
+    })
+}
+
+/// A trailer's `spawn_condition` units of type `area` against the local area tags (`world-content-2.md` 7.2): every
+/// unit must hold; a list starting with `!` holds when none of the rest is a tag, any other list when one of them is.
+fn spawn_area_holds(conditions: &[Vec<String>], area: &[String]) -> bool {
+    conditions.iter().all(|c| match c.split_first() {
+        Some((first, rest)) if first == "!" => !rest.iter().any(|t| area.contains(t)),
+        _ => c.iter().any(|t| area.contains(t)),
+    })
 }

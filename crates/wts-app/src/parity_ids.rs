@@ -28,7 +28,7 @@ use serde_json::json;
 use wts_formats::material::Material as Mat;
 use wts_formats::vfs::Vfs;
 use wts_render::gpu_types::{
-    FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LAMP, FX_LEAVES, FX_MSDF, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_PAINT, FX_SIGN, FX_WEIGHT, MAT_GLOW, MAT_LAMP, MAT_LIGHT, MAT_VEG, MAT_WATER,
+    FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LAMP, FX_LEAVES, FX_MSDF, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_PAINT, FX_SIGN, FX_WEIGHT, FX_WEIGHT_TG, MAT_GLOW, MAT_LAMP, MAT_LIGHT, MAT_VEG, MAT_WATER,
 };
 use wts_render::scene::Flat;
 use wts_render::{Camera, Renderer};
@@ -69,7 +69,7 @@ fn family(kind: u32, flags: u32, effect: &str) -> &'static str {
     } else {
         match kind {
             FX_GLASS => "glass",
-            FX_AMOD | FX_WEIGHT | FX_OVER_OPAC => "layered",
+            FX_AMOD | FX_WEIGHT | FX_WEIGHT_TG | FX_OVER_OPAC => "layered",
             FX_MULT | FX_MULT_IAMOD | FX_OCLU => "mult",
             FX_SIGN | FX_MSDF => "signs",
             FX_PAINT => "paint",

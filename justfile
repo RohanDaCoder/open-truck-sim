@@ -17,7 +17,7 @@ land branch msg:
 # Repo rules as code (crates/wts-lint): clean room, Rust only, user paths, parser sources, root-instruction budget.
 # Part of the land-self gate (no queue: one small std-only crate, seconds). Prints `path:line: [rule] message` per violation.
 lint:
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint --bin wts-lint
 
 # Compile check of the whole workspace in a throwaway target dir on A:.
 check:
@@ -74,14 +74,18 @@ land-self msg:
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
     GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets
     just lint
-    simout=$(OTS_SIM_JOBS="45:34" OTS_JOB_MPH=55 OTS_SIM_SECONDS=570 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
+    cargo run -q --release -p wts-lint --bin bvcheck
+    simout=$(OTS_SIM_JOBS="45:34,3:1" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
     echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
+    # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
+    echo "$simout" | grep -q "job 3 seed 1: Ok(Delivered)" || { echo "job simulation did not deliver (job 3 seed 1, no window): fix it or tell the coordinator"; exit 1; }
     until mkdir "$M/run/land.lock" 2>/dev/null; do sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
         echo "main moved while you checked: merging it under the lock and re-running cargo check only"
         git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
         GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-recheck -t 580 -- cargo check --workspace --all-targets
+        cargo run -q --release -p wts-lint --bin bvcheck
     fi
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
@@ -116,15 +120,16 @@ parity-score note="":
 
 # First commit where the no-window job simulation stops delivering a job. Runs `git bisect run` in a
 # throwaway worktree (never this checkout), reusing A:/dev/wts-targets/bisect between steps.
-# Usage: just bisect-job f305504 bdb6c0b 9 1
-bisect-job good bad job seed:
+# Usage: just bisect-job f305504 bdb6c0b 9 1 [seconds]: simulated seconds a run, default 570. A row that reaches
+# its yard late needs more (hms_con_svc 2:27 arrives at 782 s; its bisect used 1500).
+bisect-job good bad job seed seconds="570":
     #!/usr/bin/env bash
     set -uo pipefail
     R=$PWD; T=A:/dev/wts-bisect/$(date +%Y%m%d-%H%M%S); export CARGO_TARGET_DIR=A:/dev/wts-targets/bisect
     git worktree add --detach "$T" {{bad}} >/dev/null && trap 'cd "$R"; git worktree remove --force "$T"; git worktree prune; rm -rf "$T" "$T.step.sh" "$T.out" "$T.out.build"' EXIT
-    printf '%s\n' '#!/usr/bin/env bash' 'export OTS_SIM_JOBS="$1:$2" OTS_JOB_MPH=55 OTS_SIM_SECONDS=570 OTS_SIM_CACHE=A:/dev/wts-targets/bisect/sector-cache GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe' \
+    printf '%s\n' '#!/usr/bin/env bash' 'export OTS_SIM_JOBS="$1:$2" OTS_JOB_MPH=55 OTS_SIM_SECONDS={{seconds}} OTS_SIM_CACHE=A:/dev/wts-targets/bisect/sector-cache GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe' \
       'spira-tool heavy --cpu -n bisect-build -t 580 -- cargo test --release -p wts-app --no-run >"$3.build" 2>&1 || exit 125' \
-      'spira-tool heavy --cpu -n bisect -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture >"$3" 2>&1' \
+      'spira-tool heavy --cpu -n bisect -t 590 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture >"$3" 2>&1' \
       'grep -q "job $1 seed $2: Ok(Delivered)" "$3"' >"$T.step.sh"
     cd "$T"; S="bash $T.step.sh {{job}} {{seed}} $T.out"
     $S; rc=$?; test $rc -eq 1 || { echo "BAD {{bad}} gives rc=$rc (0 = it delivers, 125 = no build): wrong pair, no bisect"; exit 2; }

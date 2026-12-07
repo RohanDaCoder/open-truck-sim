@@ -406,4 +406,40 @@ impl Vfs {
         t.cap(max);
         Ok(t)
     }
+
+    /// A packed cube texture (six faces) of the archives: the size, format, sRGB flag and, per face,
+    /// the tight mip chain (top first). Face-major layout, each (face, mip) aligned as in a DDS array.
+    pub fn cube(&self, tobj: &str) -> Result<texture::CubeTexture> {
+        let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let chunks = a.chunks(e);
+        let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
+        let image = at(CHUNK_IMAGE).ok_or_else(|| anyhow!("{tobj}: not a packed texture"))?;
+        ensure!(image + 1 < a.metadata.len(), "{tobj}: image chunk out of range");
+        let meta = texture::ImageMeta::parse(a.metadata[image], a.metadata[image + 1]);
+        let skip = 0u32;
+        let (blob, first) = if at(CHUNK_MIP0).is_some() {
+            let (kind, first) = match skip {
+                0 => (CHUNK_MIP0, 0),
+                1 => (CHUNK_MIP1, 1),
+                _ => (CHUNK_MIPTAIL, 2),
+            };
+            let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
+            let mut blob = a.packed(p)?;
+            for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
+                if k > kind {
+                    if let Some(c) = at(k) {
+                        let pad = blob.len().next_multiple_of(meta.image_align);
+                        blob.resize(pad, 0);
+                        blob.extend(a.packed(a.payload(c)?)?);
+                    }
+                }
+            }
+            (blob, first)
+        } else {
+            let c = at(CHUNK_MIPTAIL).or(at(CHUNK_PLAIN)).ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
+            (a.packed(a.payload(c)?)?, 0)
+        };
+        ensure!(meta.faces == 6, "{tobj}: not a cube texture");
+        texture::unpack_cube(&meta, &blob, first)
+    }
 }

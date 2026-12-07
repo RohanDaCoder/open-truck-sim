@@ -22,6 +22,18 @@ use crate::rail::{Kind, RailLane, rail_lanes};
 
 /// `s_train_dp`: chance per area and at most one train alive per area.
 const DEPOT_FREQUENCY: f32 = 0.02;
+/// Spawn-timer interval constants `P_lo`, `P_hi`, measured in a live stock run (`runtime-measured.md`); the
+/// timer uses `lerp(P_LO, P_HI, u)` with `u` a 15-bit random over 32767 (0..1 inclusive).
+const P_LO: f64 = 0.5;
+const P_HI: f64 = 1.5;
+/// `s_train_crg` frequency (`def/world/traffic_rules_spawn.sui`).
+const CARGO_FREQUENCY: f64 = 0.015;
+/// Seconds a train stays alive near the player: from 600 m ahead (where it spawns) to 250 m behind (where it
+/// despawns) at the locomotive's 72 km/h.
+const CARGO_LIFETIME_S: f64 = 850.0 / 20.0;
+/// Sectors with rail one train is spread over: stock allows one live train of a type in the whole world, and a
+/// view reaches about this many rail sectors. A guess.
+const RAIL_SECTORS_IN_VIEW: f64 = 3.0;
 /// Lane ends closer than this are one track continuing (the navigation graph's strict link distance).
 const JOIN_M: f64 = 2.25;
 /// Space between two coupled units, meters. Not read from any file.
@@ -279,7 +291,7 @@ impl Placer<'_> {
             let (x, z) = (it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?);
             Some((x, z, if it.next().is_some_and(|r| r.trim() == "depot") { Rule::Depot } else { Rule::Cargo }))
         });
-        if std::env::var_os("WTS_NO_TRAINS").is_some() || (forced.is_none() && self.zones.iter().all(|z| !z.tags.iter().any(|t| t == "company"))) {
+        if std::env::var_os("WTS_NO_TRAINS").is_some() {
             return;
         }
         let lanes: Vec<RailLane> = rail_lanes(self.defs, map).into_iter().filter(|l| l.kind == Kind::Cargo).collect();
@@ -296,6 +308,7 @@ impl Placer<'_> {
                 self.stand_consist(&lanes, i, s, &area, at.to_array(), rule);
             }
         }
+        self.natural_cargo(&lanes, holds);
         // One depot consist per company area at most, rolled once at the area's center.
         let areas: Vec<usize> = (0..self.zones.len()).filter(|k| self.zones[*k].tags.iter().any(|t| t == "company")).collect();
         for k in areas {
@@ -314,5 +327,42 @@ impl Placer<'_> {
             let area = super::zone_tags(&self.zones, center[0], center[2]);
             self.stand_consist(&lanes, i, s, &area, center, Rule::Depot);
         }
+    }
+}
+
+impl Placer<'_> {
+    /// A train alive at stock settings, frozen where a snapshot catches it. The `s_train_crg` rule fires every
+    /// `P / frequency` seconds on average when no train of its type is alive (limit 1 per type), and the train
+    /// lives `CARGO_LIFETIME_S` near the player, so the chance that one is alive is `L / (L + T)`; it is
+    /// spread over the rail sectors in view. The roll is a hash of the sector's first rail lane (stock rolls at
+    /// spawn time and the train drives: `docs/world-content.md`, known differences).
+    fn natural_cargo(&mut self, lanes: &[RailLane], holds: &dyn Fn([f64; 3]) -> bool) {
+        let mine: Vec<usize> = (0..lanes.len()).filter(|&i| lanes[i].points.first().is_some_and(|p| holds(p.to_array()))).collect();
+        let total: f64 = mine.iter().map(|&i| lanes[i].length).sum();
+        if mine.is_empty() || total < 300.0 {
+            return;
+        }
+        // `WTS_TRAIN_SEED=<n>` re-rolls every natural train, as stock does at each load.
+        let seed = std::env::var("WTS_TRAIN_SEED").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 7919;
+        let key = lanes[mine[0]].points[0].to_array();
+        let u = f64::from(chance(key, 43 + seed));
+        let wait = (P_LO + (P_HI - P_LO) * u) / CARGO_FREQUENCY;
+        let alive = CARGO_LIFETIME_S / (CARGO_LIFETIME_S + wait) / RAIL_SECTORS_IN_VIEW;
+        if f64::from(chance(key, 40 + seed)) >= alive {
+            return self.count("train: none alive in this sector (natural roll)");
+        }
+        let mut pick = f64::from(chance(key, 41 + seed)) * total;
+        let mut chosen = mine[0];
+        for &i in &mine {
+            if pick <= lanes[i].length {
+                chosen = i;
+                break;
+            }
+            pick -= lanes[i].length;
+        }
+        let s = lanes[chosen].length * f64::from(chance(key, 42 + seed));
+        let at = lanes[chosen].at(s).0;
+        let area = super::zone_tags(&self.zones, at.x, at.z);
+        self.stand_consist(lanes, chosen, s, &area, key, Rule::Cargo);
     }
 }

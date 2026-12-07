@@ -152,7 +152,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     let Some(obstacles) = OBSTACLES.get() else { return (0, None) };
     let view = obstacles.view(pos);
     // Triangles by kind, relative to the truck; a smaller reach when there are too many.
-    let mut tris: [Vec<[Vec3; 3]>; 3] = Default::default();
+    let mut tris: [Vec<[Vec3; 3]>; 4] = Default::default();
     for reach in [REACH, 50.0, 30.0, 18.0] {
         tris.iter_mut().for_each(Vec::clear);
         for s in view.sectors() {
@@ -165,7 +165,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
         }
     }
     let edges: usize = tris.iter().map(|t| 3 * t.len()).sum();
-    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0]];
+    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0], [1.0, 0.2, 0.8]];
     let (mut meshes, mut materials) = (Vec::new(), Vec::new());
     for (kind, list) in tris.iter().enumerate() {
         if list.is_empty() {
@@ -193,7 +193,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
                 }
             }
         }
-        let name = ["real", "visible", "bent"][kind];
+        let name = ["real", "visible", "bent", "coll"][kind];
         materials.push(SharedMaterial { key: path_hash(&format!("/play/collide/{name}")), flags: 0, tint: tints[kind], texture: None, hidden: false, shading: Default::default() });
         meshes.push(SharedMesh { key: path_hash(&format!("/play/collide/{serial}/{name}")), data: Arc::new(cook_mesh(&[MeshInput { material: 0, part: 0, positions: &pos, normals: &nrm, uvs: &uvs, indices: &idx }])) });
     }
@@ -220,6 +220,9 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
         let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
         let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
         sec.query(lo, hi, &mut |_, tri| {
+            if is_floor(&tri) {
+                return;
+            }
             let mut tlo = [f32::MAX; 2];
             let mut thi = [f32::MIN; 2];
             for v in tri {
@@ -242,6 +245,59 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
     wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked)
 }
 
+/// The drive ground's steps on a yard grid's cells (`n` by `n` of `step_m` from `origin_xz`): a
+/// cell is marked where the ground under its centre stands `GROUND_STEP_M` over a neighbour's
+/// (posts, dock edges) or rises more than `GROUND_GRADE` over `GROUND_BASE_M` (a bank too steep to
+/// drive up). A kerb is neither: a truck drives over one. These are drive ground, not obstacles
+/// (Eddy's in Barstow lines its bays with 2.3 m posts above a 24-degree bank), so the obstacle
+/// grid alone misses them. A hole in the drive ground (no ground under a cell and its eight
+/// neighbours, in a stretch the ground closes round) is marked too: the truck would fall through it.
+/// Rays start `GROUND_RAY_M` over `base_y`, so a roof a truck drives under is not ground. About 40 000 rays for a 100 m grid of half-metre cells: run it off the frame thread.
+pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: usize, base_y: f64) -> Vec<bool> {
+    const GROUND_STEP_M: f64 = 0.4;
+    const GROUND_GRADE: f64 = 0.3;
+    const GROUND_BASE_M: f64 = 2.0;
+    const GROUND_RAY_M: f64 = 4.0;
+    let top = base_y + GROUND_RAY_M;
+    let heights: Vec<f64> = (0..n * n)
+        .map(|i| {
+            let (gx, gz) = (i % n, i / n);
+            let (x, z) = (origin_xz[0] + (gx as f64 + 0.5) * step_m, origin_xz[1] + (gz as f64 + 0.5) * step_m);
+            view.cast([x, top, z], [0.0, -1.0, 0.0], 2.0 * GROUND_RAY_M as f32 + 8.0).map_or(f64::NAN, |h| top - f64::from(h.distance))
+        })
+        .collect();
+    // A hole in the drive ground: no ground under a cell and the eight around it, in a stretch without ground
+    // that the ground closes round (one that runs to the grid's edge is land outside the drive ground, open
+    // as before). Elegrid's lot at 9:1 has one 12 by 11 m east of the load place; the truck fell through it.
+    let mut outside = vec![false; n * n];
+    let mut todo: Vec<usize> = (0..n * n).filter(|&i| (i % n == 0 || i % n == n - 1 || i / n == 0 || i / n == n - 1) && heights[i].is_nan()).collect();
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut outside[i], true) {
+            continue;
+        }
+        let (gx, gz) = (i % n, i / n);
+        let next = [(gx > 0).then(|| i - 1), (gx + 1 < n).then(|| i + 1), (gz > 0).then(|| i - n), (gz + 1 < n).then(|| i + n)];
+        todo.extend(next.into_iter().flatten().filter(|&j| heights[j].is_nan() && !outside[j]));
+    }
+    let hole = |gx: usize, gz: usize| {
+        gx > 0 && gz > 0 && gx + 1 < n && gz + 1 < n && !outside[gz * n + gx] && (gz - 1..=gz + 1).all(|z| (gx - 1..=gx + 1).all(|x| heights[z * n + x].is_nan()))
+    };
+    let far = ((GROUND_BASE_M / step_m).round() as usize).max(1);
+    // The heights `k` cells away along x and z, both ways, where the grid has them.
+    let around = |gx: usize, gz: usize, k: usize| {
+        [(gx >= k).then(|| gz * n + gx - k), (gx + k < n).then(|| gz * n + gx + k), (gz >= k).then(|| (gz - k) * n + gx), (gz + k < n).then(|| (gz + k) * n + gx)]
+            .into_iter()
+            .flatten()
+            .map(|j| heights[j])
+    };
+    (0..n * n)
+        .map(|i| {
+            let (gx, gz, h) = (i % n, i / n, heights[i]);
+            hole(gx, gz) || !h.is_nan() && (around(gx, gz, 1).any(|o| o < h - GROUND_STEP_M) || around(gx, gz, far).any(|o| o < h - GROUND_GRADE * GROUND_BASE_M))
+        })
+        .collect()
+}
+
 /// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
 #[allow(dead_code)]
 pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
@@ -261,6 +317,9 @@ pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_
         let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
         let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
         sec.query(lo, hi, &mut |_, tri| {
+            if is_floor(&tri) {
+                return;
+            }
             let (a, b, c) = (tri[0], tri[1], tri[2]);
             let m = ((f64::from((b - a).length().max((c - a).length())) / (step_m * 0.5)).ceil() as usize).clamp(1, 256);
             for i in 0..=m {
@@ -276,4 +335,12 @@ pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_
         });
     }
     Some(wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked))
+}
+
+/// A triangle facing up more than 45 degrees: ground a truck drives on. The game's `coll` parts
+/// hold the drive surface of a prefab as well as its walls (spec item-collision-and-curves 9.2);
+/// the yard grids want what blocks a truck, and the ground's own steps come from `ground_steps`.
+pub fn is_floor(tri: &[Vec3; 3]) -> bool {
+    let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+    n.y.abs() > 0.7 * n.length()
 }

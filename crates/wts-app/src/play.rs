@@ -90,7 +90,7 @@ mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals be
 #[path = "collide_view.rs"]
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
-mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
+pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
 #[path = "frame_trace.rs"]
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
@@ -105,11 +105,14 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[path = "freight_yard.rs"]
 mod freight_yard;
 mod yard_way; // the scripted job menu run's way through a yard
+mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "parity_truck.rs"]
 pub(crate) mod parity_truck; // `ots parity` hook (parity_truck.rs): the preview truck in the parity pictures
+#[path = "parity_signals.rs"]
+pub(crate) mod parity_signals; // `ots parity` hook (parity_signals.rs): lit signal lamps in the parity pictures
 #[path = "cpu_ui.rs"]
 mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
@@ -870,10 +873,6 @@ enum View {
     Interior,
 }
 
-fn wrap(a: f64) -> f64 {
-    (a + 180.0).rem_euclid(360.0) - 180.0
-}
-
 /// The height of the ground at `p`, from the collision the truck feels. The
 /// ray starts 2.5 m above `p` so a bridge over the road is not taken for the
 /// road; where that finds nothing (the lane lies under the ground it was
@@ -1258,6 +1257,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
     let peak_torque = spec.engine.torque_nm.max(1.0);
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -1417,6 +1417,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_only = menu.as_ref().and_then(|_| shape.chunk.as_ref().map(SharedChunk::duplicate)); // job menu hook 6 of 9: the truck's chunk again, for a taken job's trailer
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
+    crate::reflection::ensure(&mut f.renderer, &vfs); // reflection quality hook: the static cube at quality 1
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let mut gps_screen = gps::Gps::new(&vfs, c.game.join("bin/win_x64/eurotrucks2.exe").is_file()); // GPS screen hook
@@ -1461,7 +1462,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
-    if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
+    let ground_y = start_view.as_ref().and_then(|v| standing_height(v, lane, heading));
+    if let Some(y) = job.as_ref().filter(|_| save_hook.loaded.is_none()).map_or(ground_y, |j| j.start_height(ground_y)) { // freight hook: a load point starts at its node's height
         if save_hook.loaded.is_none() || (spawn[1] - y).abs() > 2.0 {
             spawn[1] = y + 0.02;
         }
@@ -1519,7 +1521,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") { View::Interior } else { View::Chase };
     let mut last_tcur = TrailerState::default();
     let mut last_coupled = false;
-    let mut chase_yaw = heading[0].atan2(-heading[1]).to_degrees();
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
     let stream_old = std::env::var_os("OTS_STREAM_OLD").is_some(); // test switch: the streaming of before 2026-12-07 (velocity look-ahead only, chunks handed over in arrival order)
     f.driving = true;
@@ -1639,6 +1640,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        if let Some(j) = job.as_mut() {
+            j.give_ground(ground_view.as_ref(), last.position); // freight hook: the drive ground for the way out of a pick-up place
+        }
         collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
@@ -1647,7 +1651,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 // The truck (and the camera with it) goes there at once and waits; the world streams in around it.
                 reset = Some(([p[0], p[1] + 0.5, p[2]], h));
                 settle = Some((p, h, true, asked));
-                chase_yaw = h[0].atan2(-h[1]).to_degrees();
             } else if let Some(v) = ground_view.as_ref()
                 && f.not_drawn(WorldPos::new(p[0], p[1] + 4.0, p[2])) == 0
             {
@@ -1752,7 +1755,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 horn: signal_lights.horn,
                 air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
-                ..Default::default()
+                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode)) // torque scale and stalk positions (sound_extra.rs)
             },
             app.window.as_ref().is_some_and(Window::has_focus),
             dt as f32,
@@ -1831,12 +1834,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         crate::spikes::section("play: trailer, camera, flares");
         let mut trailer_pose = None; // flares hook
+        let mut chase_trailer = None; // chase camera hook
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
             let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
             let turned = Quat::from_array(tprev.orientation).slerp(Quat::from_array(tcur.orientation), t as f32).normalize();
             tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
             trailer_pose = Some((at, turned));
+            chase_trailer = coupled.then(|| chase_cam::Trailer { forward: (turned * Vec3::NEG_Z).as_dvec3(), length: f64::from(tr.length) }); // chase_cam.rs
             trailer_watch.see(&tcur, coupled);
             // The chase camera backs off to take the trailer in while it is coupled or right behind.
             let near = coupled || (at - pos).length() < f64::from(tr.reach) + 10.0;
@@ -1845,10 +1850,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // ---- the camera
         let fwd = rot * Vec3::NEG_Z;
         let truck_yaw = f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees();
-        chase_yaw = wrap(chase_yaw + wrap(truck_yaw - chase_yaw) * (1.0 - (-5.0 * dt).exp()));
         let cam = match view_mode {
             View::Chase => {
-                let (p, y, d, f) = chase.place(pos, chase_yaw + orbit, f64::from(wheels.iter().map(|w| w.center.z + 1.0).fold(0.0, f32::max)), trailer_view, dt); // chase_cam.rs
+                let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
@@ -2011,7 +2015,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
-            let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt };
+            // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.
+            let bodies = |at: [f64; 3], reach: f64, out: &mut Vec<spawn_sweep::Body>| {
+                spawn_sweep::parked_bodies(&ground.store, at, reach, &|id| f.loader.package(id).cloned(), out);
+                traffic.as_ref().inspect(|t| t.bodies(out));
+            };
+            let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt, bodies: &bodies };
             match m.frame(&mut ctx)? {
                 job_menu::Act::Shot(name) => {
                     hud.shot(&mut f.renderer)?;

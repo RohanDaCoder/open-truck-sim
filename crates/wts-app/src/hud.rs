@@ -49,6 +49,18 @@ static HIDE: AtomicBool = AtomicBool::new(false);
 /// The world clock's hour as `f32` bits (a NaN while the clock is off), and whether the truck's lights are on.
 static WORLD_HOURS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static WORLD_LIGHTS: AtomicBool = AtomicBool::new(false);
+/// The hour the route advisor's clock shows (its own clock while the world clock is off), as `f32` bits; NaN before the first frame.
+static SHOWN_HOURS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+
+/// The advisor publishes the hour it shows, so the dash screen reads the same clock.
+pub(crate) fn clock_shown(hours: f32) {
+    SHOWN_HOURS.store(hours.to_bits(), Ordering::Relaxed);
+}
+
+/// The hour the advisor's clock shows now, once it has drawn a frame.
+pub(crate) fn shown_hours() -> Option<f32> {
+    Some(f32::from_bits(SHOWN_HOURS.load(Ordering::Relaxed))).filter(|h| !h.is_nan())
+}
 
 /// `--no-hud`: the overlay draws nothing, for clean pictures. Call before [`Hud::new`].
 pub fn hide(on: bool) {
@@ -169,6 +181,7 @@ pub fn key(code: KeyCode) {
         KeyCode::PageDown => ui(|i| i.wheel -= 1.0),
         KeyCode::F1 => drop(SHOW_HELP.fetch_xor(true, Ordering::Relaxed)),
         KeyCode::F3 => drop(SHOW_TIMES.fetch_xor(true, Ordering::Relaxed)),
+        KeyCode::F4 => crate::hud_mirror::cycle(),
         _ => {}
     }
 }
@@ -211,6 +224,8 @@ struct Inner {
     build_us: u64,
     gpu_ms_sum: f64,
     quads_max: u32,
+    /// The HUD mirror's picture (hud_mirror.rs).
+    mirror: crate::hud_mirror::Picture,
 }
 
 /// The dashboard. Without a font or with `OTS_HUD=0` it is there but draws nothing.
@@ -286,6 +301,7 @@ impl Hud {
                 build_us: 0,
                 gpu_ms_sum: 0.0,
                 quads_max: 0,
+                mirror: Default::default(),
             }),
         }
     }
@@ -305,6 +321,10 @@ impl Hud {
         if window.1 != h.height {
             h.overlay.set_text_sizes(r, &text_sizes(window.1))?;
             h.height = window.1;
+        }
+        h.mirror.prepare(r, &mut h.overlay);
+        if let Some(a) = h.adviser.as_mut() {
+            a.sync_job(&mut h.overlay, r);
         }
         wts_trace::span!("hud build");
         let started = Instant::now();
@@ -362,6 +382,7 @@ impl Inner {
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
+        self.mirror.draw(o, (w, h));
 
         // ---- the plain dashboard, bottom right, when the game's own did not load
         let x0 = w - pad - px(380.0);

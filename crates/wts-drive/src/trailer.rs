@@ -127,6 +127,29 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
     }
 }
 
+/// The hard lock of spec 3.3: after the sub-steps both bodies have moved, and the pivot's
+/// position error of the step is taken out once, by direct projection, split by the bodies'
+/// effective inverse masses (`Body::inv_m`, `inv_i`; a few passes since the lever arms turn).
+/// `la`, `lb`: each body's pivot point from its centre of mass, body frame. Moves `com_w` and `rot`.
+pub(crate) fn project(a: &mut Body, b: &mut Body, la: Vec3, lb: Vec3) {
+    for _ in 0..PASSES {
+        let (ra, rb) = (a.rot * la, b.rot * lb);
+        let gap = (b.com_w + rb) - (a.com_w + ra);
+        if gap.length_squared() < 1e-12 {
+            return;
+        }
+        let k = |e: Vec3| a.inv_m(e) + b.inv_m(e) + a.inv_i(ra.cross(e)).cross(ra) + b.inv_i(rb.cross(e)).cross(rb);
+        let (c0, c1, c2) = (k(Vec3::X), k(Vec3::Y), k(Vec3::Z));
+        let det = c0.dot(c1.cross(c2));
+        let rhs = -gap;
+        let p = Vec3::new(rhs.dot(c1.cross(c2)), c0.dot(rhs.cross(c2)), c0.dot(c1.cross(rhs))) / det;
+        a.com_w -= a.inv_m(p);
+        a.rot = (Quat::from_scaled_axis(-a.inv_i(ra.cross(p))) * a.rot).normalize();
+        b.com_w += b.inv_m(p);
+        b.rot = (Quat::from_scaled_axis(b.inv_i(rb.cross(p))) * b.rot).normalize();
+    }
+}
+
 /// A coupled semi-trailer.
 pub(crate) struct Trailer {
     pub spec: TrailerSpec,
@@ -305,12 +328,12 @@ impl Trailer {
 
     /// The forces of a sub-step, taken into the velocities. The pose waits
     /// for the joint.
-    pub fn substep(&mut self, frame_origin: &[f64; 3], view: &CollisionView, pedal: f32, parking: bool) {
+    pub fn substep(&mut self, frame_origin: &[f64; 3], view: &CollisionView, pedal: f32, parking: bool, fade: f32) {
         let n = self.wheel_count;
         let pose = Pose::new(*frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.com);
         let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: pose.com_w };
         let normal = wheels::suspension(&mut self.wheels[..n], &pose, view, &self.wheel, &mut acc);
-        let input = WheelInput { pedal, parking, fade: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
+        let input = WheelInput { pedal, parking, fade, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
         wheels::tires(&mut self.wheels[..n], &pose, &self.wheel, &input, &normal, &mut acc);
         acc.force += Vec3::new(0.0, -self.mass * G, 0.0);
         if wheels::body_contacts(&self.body_points, &self.ground, &pose, self.mass, self.body.0, self.body.1, &mut acc) {

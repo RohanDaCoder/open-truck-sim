@@ -1234,6 +1234,225 @@ What still differs:
   nothing was fitted.
 - The first shift comes 0.10 to 0.24 s after stock's; the cause was not looked into.
 
+### 2026-12-07, brakes and shifts (branch `claude/ots-brakeshift`)
+
+Spec: wts-re `brakes-shifts-coupling.md`. Light cargo reading (16,721 kg), same `drive_scripts` command as above.
+
+Trailer coupling (landed `8c500c1`): `just drive-check "--trailer"` kingpin gap 0.187 m -> 0.000 m. The gap was
+opened by the obstacle contact step (`truck/contact.rs`), which pushed the truck and trailer by different amounts
+(up to 0.1 m a tick). Fix: the hard lock of spec 3.3, a direct projection of the pivot error (a few passes, split
+by effective inverse mass) after the three sub-steps and again after the contact pushes.
+
+Shifts: the throttle target while the gearbox waits for the gear and closes the clutch is now the spec's rev-match
+(2.1): `clamp(0.01 * (driveshaft rpm * target ratio - engine rpm) + 0.06, 0, 0.2)`, through the existing filter
+that halves the gap each step. Before, it was 0 for the whole shift.
+
+| Measure | Stock | Before | After |
+|---|---|---|---|
+| W900 0 to 60 mph | 21.95 s | 22.24 | 21.81 |
+| W900 60 to 0 | 107.9 ft | 108.5 | 108.7 |
+| W900 shifts 9>11, 11>13, 13>15, 15>17, 17>18 | 4.6, 6.9, 10.4, 15.4, 24.3 s | 4.70, 7.08, 10.48, 15.67, 24.55 | 4.60, 6.92, 10.23, 15.32, 24.12 |
+| Volvo 0 to 10 / 20 / 30 mph | 4.08 / 10.03 / 17.88 s | 4.16 / 10.40 / 19.04 | 4.06 / 10.13 / 18.57 |
+| Volvo shifts 5>8, 8>10, 10>12, 12>14, 14>16 | 4.20, 6.95, 10.05, 15.05, 23.93 s | 4.43, 7.32, 10.58, 15.97, 25.43 | 4.33, 7.12, 10.32, 15.62, 24.97 |
+| Volvo stop from 19.82 mph | 15.9 ft, 1.07 s | 15.4 ft, 0.90 s | 15.5 ft, 0.92 s |
+| Volvo stop from 15.70 mph | 11.4 ft, 0.95 s | 10.6 ft, 0.77 s | 10.6 ft, 0.77 s |
+
+Decision to engage is 0.683 s in ours (clutch opens 0.167 s, waits 0.5 s, one step). Stock's 0.775 s was tried as
+0.09 s extra wait: every shift then came 0.1 to 0.4 s late and W900 0 to 60 went to 22.34 s, so it is not in.
+The W900 60 to 0 is 0.2 ft longer because the stop now starts a little earlier in a slightly different engine state.
+
+Brakes: nothing changed. Ours has no pedal smoothing or air-pressure term (`brake_rise` is 0), and the trailer
+gets the same level in the same step. Per wheel the trace shows the build-up the spec's tire model gives:
+bristle deflection rises with the 0.32 s time constant toward brake torque over load, the force passes
+1.5 times the load before any wheel dives, and the ABS gate (0.8 / 0.4) first closes 0.5 to 0.6 s after the
+pedal. The W900 full stop, which matches stock to 0.8 ft, has the same 0.35 s build-up. Stock's "flat 0.86 g"
+is two numbers (4.85 m, 1.07 s) fitted with a first-order lag, not a measured curve. With a trailer wheel at
+1.4 times the load in torque (spec 1.6), the spec's own equations cannot reach the 0.9 grip in 0.05 s (they need
+a torque of 6 times the load), so the spec does not explain a flat 0.86 g here. Open question for the next
+stock capture: the per-frame speed of the loaded stop and the cargo mass, not just distance and time.
+
+### 2026-12-07, brake line removed (branch `claude/ots-brakeline`)
+
+Spec: wts-re `brakes-shifts-coupling.md`, "Follow-up 2026-12-07" (F3: stock has no brake-line delay, only the
+one-frame hand-over). `Truck::tick` had a two-tick brake line; it is now one tick (the pedal logged in frame N
+moves the speed in frame N+1). The 0.32 s tire relaxation and the brake torque are unchanged.
+
+Two clocks, same `drive_scripts` commands as above (W900 `--scripts brake_full`; Volvo with the trailer at
+16,721 kg cargo, `--scripts brake_20,brake_16`). "From 1 m/s2" starts at the frame before the first one whose
+deceleration passes 1 m/s2 (spec item 4); `wts-baseline` now reports it as "stopping distance/time from 1 m/s2".
+
+| Measure | Stock | Before (2 ticks) | After (1 tick) |
+|---|---|---|---|
+| W900 60 to 0, from the pedal: distance, time | 107.9 ft, 2.43 s | 108.7 ft, 2.38 s | 106.2 ft, 2.34 s |
+| W900 60 to 0, from 1 m/s2: distance, time | 103.5 ft, 2.38 s | 105.8 ft, 2.35 s | 104.7 ft, 2.32 s |
+| Volvo from 19.82 mph, from the pedal | 15.9 ft, 1.07 s | 15.5 ft, 0.92 s | 15.0 ft, 0.90 s |
+| Volvo from 19.82 mph, from 1 m/s2 | not re-measured | 14.6 ft, 0.89 s | 14.5 ft, 0.89 s |
+| Volvo from 15.70 mph, from the pedal | 11.4 ft, 0.95 s | 10.6 ft, 0.77 s | 10.2 ft, 0.74 s |
+| Volvo from 15.70 mph, from 1 m/s2 | not re-measured | 9.4 ft, 0.72 s | 9.4 ft, 0.70 s |
+
+The stock Volvo stop (15.9 ft, 1.07 s) still needs re-measuring from the 1 m/s2 clock (the hook harness is doing
+it); until then the Volvo rows compare ours on either clock with stock on an unknown clock. W900 from the pedal:
+ours is now 1.6 % under stock's 107.9 ft (was 0.7 % over); the stop starts one frame earlier, worth about 1.4 ft
+at 60 mph.
+
+### 2026-12-07, starting gear from the spec (branch `claude/ots-brakeline`)
+
+The fitted pull-away rule (highest gear reaching 1500 rpm within 0.5 s, commit 71917e4) is replaced by stock's
+(brakes-shifts-coupling 2.5): the highest gear with `0.5 * T_max * final drive * ratio / (r * M) - 0.04905 -
+9.81 sin(grade)` above 3 m/s2 with a trailer, 5 without; M is 32,000 kg with a trailer on the flat, the
+truck's kerb mass (no fuel) without one. W900 without a trailer: 5th (stock 5>9), 0 to 60 mph 21.81 s and
+60 to 0 106.2 ft as before the change; its fifth gear is only just over the 5 threshold (4.93 with fuel), so the kerb mass
+(not the mass with fuel, which gave 4th) matters. Loaded Volvo (both cargo readings): 2nd, 2>5 at 2.22 s and
+2.08 s as before. The job `27:2` (`OTS_SIM_JOBS=27:2`, 1500 simulated seconds) delivers again. The spec's
+"rpm-match" gear, the other half of the max, is not implemented: from rest it is gear 1 in every case here.
+
+### 2026-12-07, brake fade, trailer brakes and the loaded Volvo at 16,100 kg (branch `claude/ots-brakefade`)
+
+Specs: wts-re `brake-torque.md` 2 and 3, `brakes-shifts-coupling.md` follow-ups 1 and 2, `runtime-measured.md` 9.
+Cargo is now 16,100 kg (the live capture's), not 25,172 or 16,721. All runs cold (brakes at the 31.5 C ambient),
+`drive_scripts --scripts brake_20,brake_full`; Volvo with `--cargo-kg 16100` and the bottom-dump trailer. Stock
+columns are read from the per-step CSVs of `runtime-measured.md` 9 (`bp2-brake.csv`, `bc1-brake.csv`) on the same two
+clocks as ours (hookmatch needs a hookmatch CSV, which `drive_scripts` does not write).
+
+What brake-torque.md 2 and 3 need, against our code (nothing was missing, so no behavior change landed):
+- Wheel-speed factor `C(w) = 1 + (peak - 1) / (1 + n / rpm)` with the wheel's own speed: in `wheels::tires`, on truck and trailer wheels alike.
+- Fade `P`, one brake temperature per truck, advanced once per tick from chassis speed times the pedal (4 degrees a metre),
+  cooling 0.01/s toward the ambient value, clamped at 200; starts at ambient at spawn; carried through a stop, and between
+  scripts with `--carry-heat`. Ambient is 31.5 C (measured in pass 7), less 6 C per 1000 m above 250 m.
+- Fitted, not spec: `brake_fade_power` 0.85 (spec is linear, power 1). With power 1 the W900 60 to 0 is 104.7 ft (stock 107.9,
+  power 0.85 gives 106.2) and 20 mph 13.5 ft, so the fit stays (pass 7); it should be dropped once the real ambient is known.
+- Trailer wheels: same A (21,000 N m a wheel), same `C(w)`, same pedal in the same step, same ABS gate, balance 1.
+  The only difference from the truck is fade: the spec (`brakes-shifts-coupling` 1.3) gives the trailer `P = 1`.
+  New `Tuning::trailer_brake_fade` (default off, `--tune trailer_brake_fade=1`) puts the truck's `P` on the trailer too.
+  Measured on, the loaded build-up gets slower (1.0 3.2 5.0 6.6 against 1.1 3.4 5.4 7.0 m/s2 per 50 ms) and the 60 mph stop longer
+  (124.2 ft against 118.7), away from stock, so it stays off.
+
+Stops, cold (stock from the per-step CSVs; ours reached from 8.91 / 8.88 m/s, stock from 9.07 / 8.93, so ours is 1.7 % and 0.6 %
+slower at the pedal and distances scaled by v squared are +3.5 % and +1.2 %):
+
+| Stop | Stock, pedal clock | Ours, pedal clock | Stock, 1 m/s2 clock | Ours, 1 m/s2 clock |
+|---|---|---|---|---|
+| W900, no trailer, 20 mph | 4.37 m, 0.917 s | 4.20 m, 0.817 s | 4.22 m, 0.900 s | 4.05 m, 0.800 s |
+| Volvo + 16,100 kg, 20 mph, stop 1 | 4.92 m, 1.050 s | 4.57 m, 0.883 s | 4.78 m, 1.033 s | 4.42 m, 0.867 s |
+| Volvo, stop 2 (warm) | 5.16 m, 1.083 s | not run warm | 5.01 m, 1.067 s | |
+| W900, 60 mph | 107.9 ft, 2.43 s (hook run) | 106.2 ft, 2.34 s | 103.5 ft, 2.38 s | 104.7 ft, 2.32 s |
+| Volvo + 16,100 kg, 60 mph | no stock run | 118.7 ft, 2.58 s | | 117.2 ft, 2.57 s |
+
+(Stock's own distance by the CSV differs a little from the table in `runtime-measured.md` 9, 4.45 m and 5.00 m: that
+table integrates to the step the speed reads under 0.05, the CSV rows are summed here by the trapezoid rule.)
+W900 0 to 60: 21.81 s (stock 21.95), unchanged.
+
+Build-up from the speed column (deceleration per 50 ms from the pedal frame, m/s2, first six bins):
+
+| | Bin 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| W900 stock | 1.2 | 5.2 | 8.6 | 11.0 | 9.3 | 10.2 |
+| W900 ours | 1.1 | 4.7 | 7.8 | 10.3 | 10.0 | 8.8 |
+| Volvo stock, stop 1 | 1.2 | 3.8 | 5.9 | 7.7 | 9.3 | 10.6 |
+| Volvo ours | 1.1 | 3.4 | 5.4 | 7.0 | 8.5 | 9.7 |
+
+- Jerk (bins 2 to 3): W900 stock 68 m/s3, ours 62 (ratio 0.91); Volvo stock 42, ours 40 (0.95). Our simulated jerk already
+  matches the measurement; the spec's own estimate (94 and 63 m/s3, "ratio 0.7 to 0.8") is the number that is off, so the gap
+  is in the spec's hand estimate of R, not missing torque or an extra delay in ours.
+- Build-up is 8 to 10 % slower than stock on both trucks, then ours does not stop building: the loaded Volvo goes 11 to 14 m/s2
+  between 0.3 and 0.6 s while stock holds 10 to 11 and ends its stop at 7 to 8. That is why ours stops 7 % short in distance and
+  16 % short in time. The cause is the one the spec lists as unknown (the rolling wheel's 1.2 to 1.4 grip over the spring load,
+  `tire-slip.md` 7), and the rise of `C(w)` as the wheels slow. Nothing was fitted to close it.
+
+### 2026-12-07, tire cap and ABS against `tire-slip` third pass (branch `claude/ots-tirecap`)
+
+Question: does `wts-drive` follow the spec's bristle cap (`k z = mu_k^2 |s_new| / q`, q from the slip at the start of the
+sub-step, no road multiplier, load term or slip-velocity term, same k, d, c, W on tractor and trailer) and its ABS (one
+all-or-nothing gate a wheel, closes under 0.8 or 0.4 by yaw sign, reopens over 0.95, cuts the wheel's whole torque, once a
+physics step)? Answer: yes already, nothing to change. `wheels::tires` reads q from the entry slip, solves
+`z_new = (z + h s_new) / (1 + h sigma)` with `sigma = k q / mu_k^2` (so a steady slip gives the curve, and a slip that grows
+in a step raises the cap by the same ratio), and the trailer reuses the truck's `WheelConsts`. `abs_gates` is the gate above and
+`tires` zeroes `pressure` when it is closed. Two unit tests in `wheels.rs` pin this: a wheel held at a steady slip of 0.05, 0.5, 1
+and 4 m/s ends at `k z` within 0.01 of `mu_k + (mu_s - mu_k) exp(-s/4)` for loads 20 to 100 kN, and the gate closes at 0.75,
+stays closed through 0.94 and reopens at 0.96.
+
+Bench, cold, defaults, from the pedal frame (`drive_scripts`, W900 `brake_20,brake_full,accel`; Volvo with the bottom dump at
+16,100 kg `brake_20,brake_full`). Before and after are the same code. Stock from the table above.
+
+| Measure | Stock | Ours (before = after) |
+|---|---|---|
+| W900 20 mph: distance, time | 4.37 m, 0.917 s | 4.32 m, 0.833 s |
+| Volvo 16,100 kg, 20 mph: distance, time | 4.92 m, 1.050 s | 4.69 m, 0.900 s |
+| W900 60 to 0, from the pedal | 107.9 ft, 2.43 s | 107.7 ft, 2.350 s |
+| W900 0 to 60 | 21.95 s | 21.81 s |
+| Volvo 20 mph deceleration, 0.3 to 0.6 s and 0.6 to 0.9 s | plateau 10 to 11, tail 7 to 8 | 12.4, 11.8 (no tail) |
+| ABS dive period, trailer wheels (60 mph Volvo stop) | 0.25 to 0.32 s | 0.5 to 1.0 s; 20 mph stop: one dive, no second |
+| ABS dive period, W900 rear wheels, 20 mph | not measured | 0.30 s |
+| Closed time of a trailer gate | 0.02 to 0.12 s | about 0.11 s (7 frames) |
+
+What differs from stock, found in a per-sub-step print of the wheel step (temporary, not kept):
+- Ours trailer wheels climb along `kz' = (k/d)(f - kz)` (4 per second at first, `f = T/(r N)` about 2.4) to 1.9 times load, then dive and the
+  gate closes: the same 1.9 as stock's 1.8 to 2.0. The tractor wheels in ours never dive: a steer wheel sits at `k z` 1.3 and a drive wheel
+  creeps 0.6 to 1.5 at 0.01 to 0.03 m/s slip with the slip before the step near 0 (spec 3rd pass item 3 describes the same creep), and
+  they roll to the end of the stop. Stock's tractor wheels 1 and 5 cycle with periods of 0.18 to 0.38 s. So the Volvo's tractor carries
+  1.3 to 1.5 times load for the whole stop in ours, where stock's cut wheels pull the vehicle total to 0.9 to 1.07 times load. That is the 12.4 against 10 to 11.
+- After the trailer gate reopens, `k z` starts again at 0.6 (the zero-crossing preset 0.8, decayed while the wheel spins up) and needs
+  about 0.3 s to climb to 1.9 again, so a period is 0.5 s or more.
+
+Tried and not kept (local edits, reverted):
+- A hard cap `|z| <= |s_new| / sigma` after the solve: W900 0 to 60 25.6 s (stock 21.95). With slip near 0 the ratio `s_new / s_old` is noise, so
+  the cap throws away the drive force. The spec's relation holds only "at equilibrium" (change per step under 15 % of slip), not as a clamp.
+- The same with `max(|s_new|, |s_old|)`: 0 to 60 21.9 s (worse than 21.81), W900 60 to 0 108.1 ft, Volvo 4.69 m unchanged, tractor wheels still
+  never dive. Invented rule, nothing in the spec supports it.
+
+Open questions for the spec (nothing was fitted):
+1. What makes stock's tractor wheel break away at `k z` 1.2 to 1.4 while ours rolls on to 1.5 at the same load and torque? Log, on a steady
+   tractor wheel: |s| before and after the step, z, sigma and the wheel torque at the step where its gate closes.
+2. What is the bristle state right after a trailer gate reopens, and how long is the gate closed? Ours restarts at 0.6 times load and stays closed 7 frames.
+3. Which speed does a trailer wheel's ratio use: the trailer's own contact velocity (ours) or the truck's?
+
+Update after `tire-slip` fourth pass (same branch): the ABS speed is already per vehicle (`abs_gates` takes the trailer's own pose and
+`radius_data`). Implemented: a wheel that is fully locked (ratio under 0.02) has its longitudinal bristle zeroed in the step its gate closes.
+Result, cold: W900 60 to 0 108.9 ft (107.7 before, stock 107.9), 0 to 60 21.81 s (unchanged), Volvo 20 mph 4.74 m, 0.917 s (4.69, 0.900), Volvo 60 mph
+121.5 ft; trailer dive period still 0.6 to 0.8 s, because the climb from zero follows `kz' = (k/d)(f - kz)` (0.5 s to 1.9 at f 2.4) and
+stock's trailer wheels carry 18 to 20 kN where ours carry 23 kN (stock trailer total 107 to 121 kN, ours 138 kN: a mass and pin-load
+question, not tire). Why our tractor wheel holds `kz` 1.5 at 0.03 m/s: the entry slip of each sub-step is the exit slip of the last one
+plus the chassis' own change in that sub-step (about 0.07 m/s at 12 m/s2, against the wheel's), so entry slip is 0.6 of the exit slip every step and the
+cap `g * s_new / s_old` stays at 1.5 at any slip size, a steady state the backward Euler solve allows. Stock rows under 0.1 m/s hold 0.86 to 0.95. A hard cap
+(`|z| <= max(|s_new|, |s_old|) / sigma`, three passes) makes the W900 rears cycle at 0.18 s but leaves the Volvo tractor wheels rolling, and 0 to 60 goes to 21.9 s:
+not kept. The solve against the chassis velocity of the previous step (spec 8.3, the 0.018 s offset) is the untried candidate. Load transfer: ours
+puts the steer axle from 26 to 39 kN per wheel (+50 %) and takes 35 to 24 kN off a drive wheel; stock gains 29 % on the steer axle and loses 9 to 12 kN on drive 2.
+
+Fifth pass (`tire-slip` fifth update): the trailer's weight is the chassis `trailer_mass` (5,600 kg for the bottom dump), not the definition's
+`chassis_mass` plus `body_mass` (8,451 kg). `data.rs` read the second; it now reads the chassis field first and falls back to the definition only
+when the chassis has none, for every trailer. Velocity order checks out already (contact velocity from the body's current velocity at each
+sub-step start). Truck y_cg 0.45 m and trailer y_cg 0.98 m (cargo offset 0.6 k, H 1.0, stability 0.5) already match the spec.
+Rolling at 8.9 m/s ours loads tractor axles 50 / 66 / 66 kN (stock rolling 50.4 / 68.8 / 72.6) and trailer axles 42 each (stock 42.4 / 40.9 / 37.8), 308 kN in all
+(stock 311.6). Cold bench after the change: Volvo 20 mph 4.65 m, 0.900 s (before 4.74, 0.917; stock 4.92, 1.050); 60 mph 119.4 ft (was 121.5); W900 0 to 60 21.81 s,
+60 to 0 108.9 ft (both unchanged); Volvo deceleration 0.3 to 0.6 s 11.7 (was 12.4); trailer dive period at 60 mph 0.50 to 0.65 s (was 0.6 to 0.8; stock 0.25 to 0.32);
+the Volvo tractor wheels still do not dive. By 1 m/s the steer axle carries 76 kN (+52 %, stock +29 %) and drive axle 2 carries 44 (-22 kN, stock -9 to -12), in a harder stop than stock's.
+
+Per-sub-step log of a Volvo drive wheel (20 mph stop, `OTS_TIREDBG` print, not kept) against the fourth pass. Ours: `kz` climbs 0.6 to 1.5 over 0.4 s with
+entry slip s0 +0.02 falling to about 0 and exit slip s1 -0.03 to -0.01, so |s1| / |s0| rises from 1.1 (kz 0.6 to 1.0, cap `g |s1|/|s0|` about 1.0) to 3 (kz 1.4, cap 2.7)
+and the cap never binds; f = Tb / (r N) goes 1.4 to 2.0 and the gate stays open to the end of the stop. Stock holds kz 0.86 to 0.95 below 0.1 m/s and breaks away
+at 0.25 to 0.9 m/s with kz 1.1 to 1.34, f 1.5 to 2.4, z fixed at its cap while slip grows 1.4 to 1.9 times a sub-step. First quantity that diverges: the entry slip s0 of ours
+shrinks toward 0 (the chassis slows 0.055 m/s a sub-step against a steady exit slip of -0.03) while stock's ratio stays near the cap's 1.0 to 1.4; whether stock's s0 does
+the same needs rows we do not have. Question to RE: for one stock tractor drive wheel on road in the 20 mph stop, the 40 sub-steps from kz first over 0.9 to the gate close:
+entry slip s0 and exit slip s1 (same fresh velocity, old and new wheel speed), the contact-velocity slot at entry and exit, z before and after, q, N, Tb, wheel speed before and after.
+Is s1/s0 near 1 to 1.4 while kz climbs from 0.9 to 1.3, or does s0 go to 0 as in ours?
+Suspension fields (spec fifth update A6) against ours, all read right: residual travel 0.1 / 0.088 / 0.088, damping scaling front 1.0, rear 0.5, trailer 0.5, free length
+travel / (1 - work) with work 0.5 (0.2, 0.176), the trailer's 0.12 m travel. Spring F0 differs, not the fields: ours 26.5 / 30.8 / 30.8 kN a wheel (kerb plus a pin load of 8,697 kg = 85 kN) against
+the spec's 29.0 / 33.2 / 33.2 (measured, with 92 kN on the kingpin and the fuel); the pin comes from the trailer lever rule (trailer axle group mean against the kingpin, z_cg 0),
+the 7 kN gap being the 43 % against our 40 % share. Cabin springs are not simulated (`Tuning::cabin_suspension_stiffness` is inert), and the spec ties part of the steer gain to the cabin joint.
+
+Sixth pass (`tire-slip` sixth update), three changes landed:
+1. Fifth wheel velocity solve once per physics step, after the three sub-steps (`Tuning::joint_per_step`, default on; `brakes-shifts-coupling` 3.3 says one solve per 60 Hz step
+   after the three sub-steps). Ours solved it every sub-step, so the tractor body slowed a smooth 0.055 m/s a sub-step and the entry slip s0 of a drive wheel collapsed to 0.
+   Now the tractor alone slows 0.1 to 0.2 m/s a sub-step and the joint takes it back at the step's end: the contact-velocity slot is the spec's period-3 sawtooth, and the
+   tractor wheels break away.
+2. A trailer chassis that sets no `cog_cargo_mass_max` gets 20,000 kg (fifth pass A4). Ours read 0, so cargo never raised the centre of mass (y_cg 0.50 m, spec 0.98 m).
+3. A cabin with `suspension: false` (the Volvo VNL) adds no cabin mass to the chassis (sixth pass 3); the W900 keeps its 650 kg.
+Cold bench, before (60e17c2) and after: Volvo 16,100 kg 20 mph 4.65 m, 0.900 s to 4.84 m, 1.017 s (stock 4.92 m, 1.050 s); Volvo deceleration 0.3 to 0.6 s 11.7 to 11.1 and 0.6 to 0.9 s 12.3 to 9.9
+(stock 10 to 11, tail 7 to 8); Volvo tractor wheels now dive (one dive in the 20 mph stop); trailer wheel period 0.30 s on one pair at 20 mph, 0.38 to 0.48 s at 60 mph
+(stock 0.25 to 0.32); Volvo 60 mph 126.2 ft (119.4); W900 20 mph 4.31 m, 0.817 s, 60 to 0 108.9 ft, 0 to 60 21.81 s: unchanged.
+Open: our kingpin share is 0.401 = (z_ax - z_cg) / (z_ax - z_kp) with z_ax 4.165 m, z_kp -6.227 m and z_cg 0; the spec's 0.431 needs z_cg = -0.31 m. Which locator or rule
+puts the trailer's centre of mass 0.31 m ahead of the frame origin, or does the share include something else (a kingpin height term)?
+4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 
 ```text

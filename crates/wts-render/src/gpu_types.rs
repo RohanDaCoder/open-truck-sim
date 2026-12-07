@@ -68,6 +68,8 @@ pub const FX_LEAVES: u32 = 7;
 /// `grass`: lit as the ground under it (normal straight up).
 pub const FX_GRASS: u32 = 8;
 
+/// `dif.spec.weight.weight.dif.spec.weight...tg0.tg1`: both layers tiled from the world position (`k[1]`, `k[2]` hold the tile sizes in metres as f32 bits), mixed by vertex alpha.
+pub const FX_WEIGHT_TG: u32 = 15;
 /// `glass`: see-through, tinted, with the environment reflection (always has `ENV_ON`).
 pub const FX_GLASS: u32 = 9;
 /// `truckpaint`: base times vertex colour times the paint colour (already in `tint`).
@@ -125,17 +127,21 @@ pub const MAT_DECAL: u32 = 1024;
 /// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
 pub const MAT_MULT: u32 = 2048;
 /// Truck paint with a mask sheet (second layer); colours in `n[2]`, `n[3]`, `k[3]` ([`pack_paint`]).
-pub const MAT_PAINTMASK: u32 = 8192;
+pub const MAT_PAINTMASK: u32 = 65536;
 /// With `MAT_PAINTMASK`: airbrush flavor.
-pub const MAT_AIRBRUSH: u32 = 16384;
+pub const MAT_AIRBRUSH: u32 = 131072;
 /// With `MAT_PAINTMASK`: the mask sheet is on UV set 2.
-pub const MAT_ALTUV: u32 = 32768;
+pub const MAT_ALTUV: u32 = 262144;
 
 /// A paint mask colour in 10 bits a channel, square root coded so dark paints keep their steps (`unpack_paint` in common.glsl).
 pub fn pack_paint(c: [f32; 3]) -> u32 {
     let q = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 1023.0).round() as u32;
     q(c[0]) | q(c[1]) << 10 | q(c[2]) << 20
 }
+/// Cast no sun shadow: terrain, road and sidewalk ground (spec terrain-edges.md 4). Set per draw by the sector loader.
+pub const MAT_NOCAST: u32 = 8192;
+/// The effect name has no `.shadow` token: the stock effect has no shadow-map program, so it cannot cast.
+pub const MAT_NO_SHADOW_FX: u32 = 16384;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
@@ -254,10 +260,16 @@ pub struct Frame {
     /// x: the mirror view slot that culls for the cube (~0 = none this frame), y: bit f = face f is
     /// drawn this frame, z: 1 once every face holds a picture, w: -
     pub cube_info: [u32; 4],
+    /// Screen-space occlusion (`ssao.rs`): x = 1 when the camera passes read the SSAO texture, y -, z -, w -.
+    pub ao_info: [u32; 4],
+    /// The camera's right, up and forward in world axes (xyz), to turn the bent normal from view space.
+    pub ao_cam: [[f32; 4]; 3],
+    /// `deferred_param_ao_apply_params`: power, direction strength, reflection strength, floor.
+    pub ao_apply: [f32; 4],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
-pub const MAX_MIRRORS: usize = 4;
+pub const MAX_MIRRORS: usize = 5;
 /// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = the mirror on the driver's side.
 pub const MAT_MIRROR: u32 = 256;
 
@@ -294,7 +306,7 @@ mod tests {
         assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5);
     }
 
     #[test]

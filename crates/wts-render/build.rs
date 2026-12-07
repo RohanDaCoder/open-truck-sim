@@ -28,8 +28,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     println!("cargo:rerun-if-changed=shaders/common.glsl");
     println!("cargo:rerun-if-changed=shaders/compact.glsl");
+    println!("cargo:rerun-if-changed=shaders/ssao_common.glsl");
     // The effect families of draw.frag.
-    for f in ["base", "layered", "mult", "glass", "water", "lamps", "veg"] {
+    for f in ["base", "layered", "mult", "glass", "water", "lamps", "veg", "ao"] {
         println!("cargo:rerun-if-changed=shaders/fx_{f}.glsl");
     }
     // (output name, source, extra define): cull_mask.comp is cull.comp with the measuring mask.
@@ -57,6 +58,10 @@ fn main() {
         ("rain.frag", "rain.frag", None),
         ("glass_drops.vert", "glass_drops.vert", None),
         ("glass_drops.frag", "glass_drops.frag", None),
+        ("ssao_z.comp", "ssao_z.comp", None),
+        ("ssao_gtao.comp", "ssao_gtao.comp", None),
+        ("ssao_blur.comp", "ssao_blur.comp", None),
+        ("ssao_upscale.comp", "ssao_upscale.comp", None),
         ("overlay.vert", "overlay.vert", None),
         ("overlay.frag", "overlay.frag", None),
         ("overlay_lines.vert", "overlay_lines.vert", None),

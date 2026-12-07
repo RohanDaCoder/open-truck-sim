@@ -9,6 +9,10 @@
 //! - `Real`: the model ships a `.pmc` (`wts_formats::collision`). Its boxes,
 //!   cylinders, spheres and convex pieces are turned into triangles. The
 //!   variant is the one whose visible parts match what the sector draws.
+//! - `Coll`: the model's `.pmg` has parts named `coll*` (5,035 of 6,151 prefab
+//!   models). Their triangles, never drawn, are the item's trimesh as
+//!   authored, placed like the picture (`wts_formats::model::collision_mesh`;
+//!   spec item-collision-and-curves section 9). A model can have this and `Real`.
 //! - `Visible`: the model ships no `.pmc`. No public source says how the game
 //!   keeps a truck out of such a model (most buildings, barriers, parked cars
 //!   and prefabs are in this state), so the walls of the visible model stand
@@ -42,7 +46,9 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 9;
+/// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
+const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
 
 /// A visible triangle is a wall when its normal is further than this from
@@ -71,6 +77,8 @@ pub enum Kind {
     Visible = 1,
     /// Walls of a mesh bent along a curve.
     Bent = 2,
+    /// The model's `coll` part, as authored (prefabs, buildings, map models).
+    Coll = 3,
 }
 
 /// A node of a shape's tree. `count > 0`: a leaf holding triangles
@@ -107,8 +115,8 @@ pub struct Placed {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
     /// Placed copies and their triangles (a shared shape counted per copy), by [`Kind`].
-    pub placed: [u32; 3],
-    pub triangles: [u64; 3],
+    pub placed: [u32; 4],
+    pub triangles: [u64; 4],
     /// Model instances left out on purpose (plants, decals, far scenery).
     pub skipped: u32,
     /// Model instances with nothing to collide with (no walls found, model not in the store).
@@ -197,7 +205,8 @@ impl SectorCollide {
         let kind = match p.kind {
             0 => Kind::Real,
             1 => Kind::Visible,
-            _ => Kind::Bent,
+            2 => Kind::Bent,
+            _ => Kind::Coll,
         };
         let mut stack = [0u32; 64];
         let mut top = 1;
@@ -653,6 +662,42 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
             None
         });
         let view = decoder.as_mut().and_then(|dec| store.mesh(path, dec)).and_then(MeshView::new);
+        // The model's `coll` parts shown in the drawn variant: one trimesh per variant, placed like
+        // the picture (spec item-collision-and-curves section 9). A model can have them and a `.pmc` both.
+        let pmg = format!("{}.pmg", path.trim_end_matches(".pmd"));
+        let bytes = vfs.read(&pmg).ok();
+        let mut coll = false;
+        if let Some(bytes) = &bytes {
+            let mut by_variant: BTreeMap<usize, Option<u32>> = BTreeMap::new();
+            instances(&mut |inst, subs| {
+                let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
+                let shape = *by_variant.entry(drawn).or_insert_with(|| {
+                    let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
+                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
+                        eprintln!("collide: {pmg}: {e:#}");
+                        Default::default()
+                    });
+                    // A `coll` part holds the drive surface as well as the walls (spec section 9.2). Our wheels
+                    // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
+                    // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
+                    // Barstow's supermarket (34:1).
+                    ct.retain(|t| {
+                        let [a, b, c] = t.map(|i| Vec3::from(cp[i as usize]));
+                        let n = (b - a).cross(c - a);
+                        n.y.abs() <= 0.7 * n.length()
+                    });
+                    (!ct.is_empty()).then(|| {
+                        steps.push(Step::Shape(Made::of(cp.into_iter().map(Vec3::from).collect(), ct)));
+                        shapes += 1;
+                        shapes - 1
+                    })
+                });
+                if let Some(shape) = shape {
+                    coll = true;
+                    steps.push(Step::Place { shape, kind: Kind::Coll, inst, quiet: false });
+                }
+            });
+        }
         match (&pmc, &view) {
             (Some(c), _) => {
                 let mut real: BTreeMap<usize, u32> = BTreeMap::new();
@@ -670,22 +715,15 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                     steps.push(Step::Place { shape, kind: Kind::Real, inst, quiet: false });
                 });
             }
-            (None, Some(v)) => {
-                let mut seen: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
-                instances(&mut |inst, subs| {
-                    let shape = *seen.entry(subs).or_insert_with_key(|k| {
-                        let (points, tris) = walls(v.vertices(), v.indices(), v.submeshes(), k, 0.0);
-                        steps.push(Step::Shape(Made::of(points, tris)));
-                        shapes += 1;
-                        shapes - 1
-                    });
-                    steps.push(Step::Place { shape, kind: Kind::Visible, inst, quiet: false });
-                });
-            }
+            // No `.pmc` and no `coll` part: drive-through (specs item-collision-and-curves 1.1, 9).
+            _ if coll => {}
+            (None, Some(_)) => instances(&mut |_, _| steps.push(Step::Empty)),
             (None, None) => instances(&mut |_, _| steps.push(Step::Empty)),
         }
     } else if let Some(i) = pkg.generated_index(mesh) {
-        if !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
+        // Roads, terrain and curve items (fences, rails, walls, banks) have no collision file: ground or drive-through.
+        // Kept for the day a curve model with a `.pmc` is bent (2 of 1,255; unknown whether the bent copy gets a shape).
+        if !WALLS_FROM_VISIBLE || !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
             return steps;
         }
         // Tree walls, hedges and grass strips are pictures of plants: nothing to run into.

@@ -149,6 +149,8 @@ pub struct BendCurve {
     pub offset: f32,
     pub start_off: [f32; 2],
     pub end_off: [f32; 2],
+    /// Roll at the start and the end (radians).
+    pub roll: [f32; 2],
 }
 
 /// One draw for [`SharedChunk::draw_bent`]: every copy of one straight
@@ -292,7 +294,7 @@ impl SharedChunk {
             c1: [b.tangent0[0], b.tangent0[1], b.tangent0[2], b.cover_copies],
             c2: [b.tangent1[0], b.tangent1[1], b.tangent1[2], b.z_hi],
         });
-        f.instances.push(Instance { hi: [b.div, b.scale, b.offset, 0.0], lo: [0.0; 4], c0: [b.start_off[0], b.start_off[1], b.end_off[0], b.end_off[1]], c1: [0.0; 4], c2: [0.0; 4] });
+        f.instances.push(Instance { hi: [b.div, b.scale, b.offset, 0.0], lo: [0.0; 4], c0: [b.start_off[0], b.start_off[1], b.end_off[0], b.end_off[1]], c1: [b.roll[0], 0.0, 0.0, 0.0], c2: [b.roll[1], 0.0, 0.0, 0.0] });
     }
 
     /// Adds the middle of the bounds of bent draws of the mesh at instance

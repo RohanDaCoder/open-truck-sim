@@ -47,12 +47,13 @@ const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on w
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAT_GLOW_ENG = 4096u; // with MAT_CABGLOW: glows with the engine only, not the light switch (`backlight_with_lights: false`)
 const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
-const uint MAT_PAINTMASK = 8192u; // truck paint with a mask sheet in the second layer (m.z); colours packed in n.z (red), n.w (green), k.w (blue), see unpack_paint
-const uint MAT_AIRBRUSH = 16384u; // with MAT_PAINTMASK: airbrush flavor (mask rgb is the colour, mask alpha the weight)
-const uint MAT_ALTUV = 32768u; // with MAT_PAINTMASK: the mask sheet is on UV set 2
+const uint MAT_PAINTMASK = 65536u; // truck paint with a mask sheet in the second layer (m.z); colours packed in n.z (red), n.w (green), k.w (blue), see unpack_paint
+const uint MAT_AIRBRUSH = 131072u; // with MAT_PAINTMASK: airbrush flavor (mask rgb is the colour, mask alpha the weight)
+const uint MAT_ALTUV = 262144u; // with MAT_PAINTMASK: the mask sheet is on UV set 2
+const uint MAT_NOCAST = 8192u; // casts no sun shadow (terrain, road and sidewalk ground)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u, FX_WEIGHT_TG = 15u;
 // Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
 const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
@@ -101,13 +102,13 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     uvec4 mirror_n;         // x: views, y: texture slot of the mirror picture sheet, z: commands per mirror bucket,
                             // w: bit v set = view v is drawn this frame
     vec4 mirror_view;       // x: draw distance (m), y: smallest radius drawn (px)
-    mat4 mirror_vp[4];      // relative to the main camera, to the view's clip space
-    mat4 mirror_inv_vp[4];
-    vec4 mirror_planes[20]; // five per view, as `planes`
-    vec4 mirror_eye[4];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
-    vec4 mirror_face[4];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
-    vec4 mirror_uv[4];      // mesh UV to the picture sheet: xy scale, zw offset
-    vec4 mirror_rect[4];    // the view's part of the sheet, half a texel in: min xy, max zw
+    mat4 mirror_vp[5];      // relative to the main camera, to the view's clip space
+    mat4 mirror_inv_vp[5];
+    vec4 mirror_planes[25]; // five per view, as `planes`
+    vec4 mirror_eye[5];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
+    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
+    vec4 mirror_uv[5];      // mesh UV to the picture sheet: xy scale, zw offset
+    vec4 mirror_rect[5];    // the view's part of the sheet, half a texel in: min xy, max zw
     uvec4 flare_n;      // x: flares drawn this frame
     vec4 flare_pos[256];  // lamp flares: xyz centre relative to the camera; w texture slot
     vec4 flare_rect[256]; // xy the quad's centre on the flare's plane, zw its half size (m)
@@ -129,6 +130,9 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cube_eye;        // xyz: the cube's centre relative to the main camera; w: its far plane (m)
     uvec4 cube_info;      // x: the mirror view slot that culls for the cube (~0 = none), y: bit f = face f
                           // drawn this frame, z: 1 once every face holds a picture
+    uvec4 ao_info;        // x: 1 when the camera passes read the SSAO texture (src/ssao.rs)
+    vec4 ao_cam[3];       // camera right, up, forward in world axes
+    vec4 ao_apply;        // SSAO constants: power, direction strength, reflection strength, floor
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -156,7 +160,8 @@ layout(set = 0, binding = 12, std430) readonly buffer Chunks { vec4 chunk_off[];
 layout(set = 0, binding = 13, std430) readonly buffer GlassDrops { GlassDrop glass_drops[]; };
 // The live vehicle reflection cube (src/cube.rs): scene-linear radiance before exposure, HDR.
 layout(set = 0, binding = 14) uniform textureCube env_cube;
-layout(set = 0, binding = 15) uniform texture2D textures[];
+layout(set = 0, binding = 15) uniform texture2D ssao_tex; // RGBA8: bent normal rg, reflection occlusion b, AO a (src/ssao.rs)
+layout(set = 0, binding = 16) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
@@ -207,7 +212,7 @@ uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
 // Push values 19.. draw a face of the vehicle cube (src/cube.rs): 19 + 3 x face + pass. They have no
 // commands of their own: every face drawn in a frame reads the buckets of the one mirror view slot
 // that culled for the cube (F.cube_info.x), with the face's own view.
-const uint CUBE_BUCKET = MIRROR_BUCKET + 4u * MIRROR_PASSES;
+const uint CUBE_BUCKET = MIRROR_BUCKET + 5u * MIRROR_PASSES;
 bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
 uint cube_face_of(uint bucket) { return (bucket - CUBE_BUCKET) / MIRROR_PASSES; }
 
@@ -459,7 +464,23 @@ vec3 tonemap(vec3 c) {
     else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
     // `color_saturation` of the climate file (F.sky_amb.w), round the shown luminance.
     float shown = exp2(y);
-    return clamp(mix(vec3(shown), c * (shown / lum), F.sky_amb.w), 0.0, 1.0);
+    // Hue handling (behaviour spec effects/tonemap.md 3, peak W = 1): where scaling the colour to the shown luminance
+    // would push its largest channel past 1, the colour bends toward a hue-dependent near-white instead of clipping.
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    vec3 hued = c * (shown / lum);
+    float lr = lum / mx;
+    if (lr < shown) {
+        float s = clamp((shown - lr) / (1.0 - lr), 0.0, 1.0);
+        float nf = mix(s, pow(s, 8.0), clamp(lr, 0.0, 1.0));
+        float sat_ = clamp((mx - mn) / mx, 0.0, 1.0);
+        float k = nf * clamp(1.0 - 0.65 * sat_ * sat_, 0.0, 1.0);
+        vec3 ch = (c - mn) / mx;
+        float red = clamp(ch.r - ch.g - ch.b, 0.0, 1.0), green = clamp(ch.g - ch.r - ch.b, 0.0, 1.0);
+        vec3 tint = red > 0.0 ? vec3(1.0, 0.4, 0.35) : vec3(0.6, 1.0, 0.4);
+        vec3 target = mix(vec3(1.0), tint, red > 0.0 ? red : green);
+        hued = mix(c / mx, target, k);
+    }
+    return clamp(mix(vec3(shown), hued, F.sky_amb.w), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {
@@ -497,7 +518,7 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
 //   the mesh's: hi = mesh centre (sector-local), 1; then two per curve:
 //   curve 0: hi = start - mesh centre, copies along the curve;  c0 = end - start, kind;
 //           c1 = start tangent, cover * copies;  c2 = end tangent, z_hi
-//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset
+//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset;  c1.x, c2.x = roll at the start, the end
 // The math is wts-world/src/bent.rs (BendParams::bend) in 32-bit, relative to
 // the mesh centre; wts-world/src/bent_gpu.rs (bend_f32) is its Rust twin.
 // Copies of a bent draw; 0 for every other draw.
@@ -544,6 +565,15 @@ void bend_vertex(uint mesh, uint e, vec3 v, vec3 n, out vec3 pos, out vec3 nrm) 
     vec3 up = cross(right, fwd);
     float ul = length(up);
     up = ul > 1e-12 ? up / ul : vec3(0.0, 1.0, 0.0);
+    if (B.c1.x != 0.0 || B.c2.x != 0.0) {
+        // Roll eased by 3t^2 - 2t^3, positive = right side up (spec road-node-roll 3.2). Roads and templates
+        // keep their heights on the unrolled up; curve items use the rolled one.
+        float rl = mix(B.c1.x, B.c2.x, t * t * (3.0 - 2.0 * t));
+        float sr = sin(rl), cr = cos(rl);
+        vec3 r2 = right * cr + up * sr;
+        if (A.c0.w == 0.0) up = up * cr - right * sr;
+        right = r2;
+    }
     pos = p + right * x + up * y;
     nrm = right * nn.x + up * nn.y - fwd * nn.z;
 }

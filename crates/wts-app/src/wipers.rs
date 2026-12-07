@@ -608,6 +608,11 @@ pub struct Wipers {
 impl Wipers {
     pub const HELP: &'static str = "Wipers: V cycle modes (off / intermittent / slow / fast)\n";
 
+    /// The wiper stalk position for the sound (0 off, then the modes): the stalk click follows its changes.
+    pub fn stalk_mode(&self) -> u8 {
+        self.state.mode.min(255) as u8
+    }
+
     /// Sweep phase for the sound: 0 parked, 0.5 at the outer edge, 1 back (the same value then reads 0 again).
     pub fn sweep_phase(&self) -> f32 {
         self.state.phase()

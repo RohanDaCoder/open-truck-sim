@@ -20,6 +20,33 @@ use wts_world::SectorBuilder;
 use super::freight::{Args, Job};
 use super::{Autopilot, Common, LanePoint, MPH, SIGHT, standing_height};
 
+/// The parking spec's L5 box (`trailer-parking.md`: the trailer's width, height and length where it
+/// waits) against the static world, as a measurement: the spec leaves open whether static geometry
+/// counts, so nothing is refused on it. Columns a metre apart along the body at its two sides and middle,
+/// each a ray from the box's top down to 0.3 m over `origin`'s height: it meets something there, or
+/// meets nothing at all (it starts inside a solid). The trailer faces `f`, its +z is the rear. The
+/// count, of how many, and the span along the body (model z) of the columns that meet something.
+fn box_in_static(view: &wts_drive::CollisionView, origin: [f64; 3], f: [f64; 2], min: [f32; 3], max: [f32; 3]) -> (usize, usize, Option<(f64, f64)>) {
+    let right = [-f[1], f[0]];
+    let top = origin[1] + f64::from(max[1]);
+    let (mut inside, mut total, mut span) = (0, 0, None::<(f64, f64)>);
+    let mut z = f64::from(min[2]);
+    while z <= f64::from(max[2]) {
+        for x in [f64::from(min[0]) * 0.9, 0.0, f64::from(max[0]) * 0.9] {
+            let (px, pz) = (origin[0] - f[0] * z + right[0] * x, origin[2] - f[1] * z + right[1] * x);
+            let reach = (top - origin[1]) as f32 + 1.0;
+            let meets = view.cast([px, top, pz], [0.0, -1.0, 0.0], reach).is_none_or(|h| top - f64::from(h.distance) > origin[1] + 0.3);
+            total += 1;
+            if meets {
+                inside += 1;
+                span = Some(span.map_or((z, z), |(a, b)| (a.min(z), b.max(z))));
+            }
+        }
+        z += 1.0;
+    }
+    (inside, total, span)
+}
+
 fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let c = Common { game: game.into(), cache: "cache".into(), map: "usa".into(), jobs: 0 };
@@ -53,6 +80,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
 
     let args = Args::from_save("barstow".into(), seed, job_num);
     let mut job = Job::setup(args, &c, &vfs, &jobs, &graph, &spec, true)?;
+    job.set_lockstep(true);
 
     // Load ground around start and dest.
     let start_pos = job.start.0;
@@ -82,10 +110,21 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    let y0 = standing_height(&view0, start_pos, job.start.1).unwrap_or(start_pos[1]);
+    let y0 = job.start_height(standing_height(&view0, start_pos, job.start.1)).unwrap_or(start_pos[1]);
     let mut truck = Truck::new(spec.clone(), Tuning::default(), [start_pos[0], y0, start_pos[2]], job.start.1);
     let tc = job.trailer_choice().unwrap_or(TrailerChoice::ATS_DRY_VAN);
     let tr = TrailerSpec::load(&vfs, &tc).or_else(|_| TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN))?;
+    let (inside, total, span) = box_in_static(&view0, job.stand.0, job.start.1, tr.body_min, tr.body_max);
+    println!("job: the trailer's box where it waits: {inside} of {total} columns meet the static world{}", span.map_or(String::new(), |(a, b)| format!(", {a:.1} to {b:.1} m along it (+ is the rear)")));
+    // The game's vehicle-body sweep before it makes the trailer (spawn_sweep.rs, trailer-parking spec L5);
+    // the sim has no traffic, so only parked hookup vehicles count.
+    let mut near = Vec::new();
+    super::spawn_sweep::parked_bodies(&store, job.stand.0, 40.0, &|id| builder_ground.build(id).ok().map(Arc::new), &mut near);
+    let swept = super::spawn_sweep::Body::of_model(job.stand.0, job.start.1, tr.body_min, tr.body_max);
+    match super::spawn_sweep::first_hit(&swept, &near) {
+        Some(i) => anyhow::bail!("job: the trailer could not be created: a vehicle body at {:?} stands in its box ({} within 40 m)", near[i].center, near.len()),
+        None => println!("job: the vehicle-body sweep where the trailer is made: no hit ({} bodies within 40 m)", near.len()),
+    }
     truck.attach_trailer(tr, job.cargo_kg);
     truck.set_steering_mode(SteeringMode::Absolute);
 
@@ -107,6 +146,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let steps = (max_s / dt) as usize;
     let mut report = ContactReport::default();
     let mut last_print = -5.0;
+    // OTS_SIM_FINE="t0,t1": print every half second between t0 and t1.
+    let fine = std::env::var("OTS_SIM_FINE").ok().and_then(|s| s.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))).unwrap_or((50.0, 62.0));
         let mut last = truck.tick(Default::default(), &view0);
     let mut last_tcur = truck.trailer_state().unwrap_or_else(TrailerState::default);
     let mut coupled = true;
@@ -128,6 +169,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
                 ground.view(pos).expect("ground view")
             }
         };
+        job.give_ground(Some(&view), pos);
         let c_step = job.drive(&graph, &last, &mut ap).unwrap_or_default();
         if (t < 12.0 && step % 15 == 0) || (t > 54.0 && t < 57.0 && step % 6 == 0) || (ap_from.is_some_and(|f| t > f && t < f + 3.0) && step % 15 == 0) {
             println!("    [ap] t={t:.2} edge={} at={} off={:.2} steer={:+.2} throttle={:.2} brake={:.2} pos=({:.1},{:.1})", ap.edge, ap.at, ap.off, c_step.steer, c_step.throttle, c_step.brake, last.position[0], last.position[2]);
@@ -195,7 +237,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
         }
         last = cur;
 
-        if t - last_print >= 10.0 || (t > 50.0 && t < 62.0 && t - last_print >= 0.5) || (report.last_contacts > 0 && t - last_print >= 2.0) {
+        if t - last_print >= 10.0 || (t > fine.0 && t < fine.1 && t - last_print >= 0.5) || (report.last_contacts > 0 && t - last_print >= 2.0) {
             last_print = t;
             println!(
                 "  t {:5.1} s  pos ({:8.1}, {:5.1}, {:8.1})  {:4.1} mph  gear {:2}  steer {:+.2}  contacts {} (depth {:.3})",
@@ -448,6 +490,181 @@ fn what_mesh_env() {
     jobs.shutdown();
 }
 
+/// `OTS_SIM_GROUND="x,z;x,z"`: every triangle of a ground model (`wts_drive::collision::is_ground_model`) whose
+/// outline covers each point, with its submesh, its model-space heights, its world height there and whether the
+/// ground build keeps it (slope, depot roof).
+#[test]
+#[ignore]
+fn ground_tris_env() {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game)).unwrap());
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
+    let index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    // `OTS_SIM_PMC=<model>`: the model's collision shapes (first variant), in the model's frame.
+    if let Ok(model) = std::env::var("OTS_SIM_PMC") {
+        match wts_formats::collision::load(&vfs, &model) {
+            Ok(Some(c)) => {
+                for (name, shapes) in &c.variants {
+                    println!("pmc variant {name}: {} shapes", shapes.len());
+                    for s in shapes {
+                        let ext = match &s.form {
+                            wts_formats::collision::Form::Convex { piece } => {
+                                let p = &c.pieces[*piece];
+                                let lo = p.vertices.iter().fold([f32::MAX; 3], |a, v| [a[0].min(v[0]), a[1].min(v[1]), a[2].min(v[2])]);
+                                let hi = p.vertices.iter().fold([f32::MIN; 3], |a, v| [a[0].max(v[0]), a[1].max(v[1]), a[2].max(v[2])]);
+                                format!("convex {lo:.1?}..{hi:.1?}")
+                            }
+                            f => format!("{f:?}"),
+                        };
+                        println!("  {} at {:.1?} rot {:.2?}: {ext}", s.name, s.position, s.rotation);
+                    }
+                }
+            }
+            Ok(None) => println!("pmc: {model} has none"),
+            Err(e) => println!("pmc: {e:#}"),
+        }
+    }
+    let builder = SectorBuilder::new(vfs, defs, index, &jobs, "usa", Path::new(&cache)).unwrap();
+    let store = wts_cook::open(index).unwrap();
+    let mut dec = wts_cook::Decoder::new().unwrap();
+    for spec in std::env::var("OTS_SIM_GROUND").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
+        let pkg = builder.build(SectorId::new((v[0] / 4000.0).floor() as i32, (v[1] / 4000.0).floor() as i32)).unwrap();
+        println!("\n=== ground triangles over {:.1}, {:.1}", v[0], v[1]);
+        // Down rays from 5 m over the yard's 26.9, a metre apart over 30 m round the point: # ground, . none.
+        let ground = wts_drive::collision::SectorCollision::build_on(&pkg, Some(&store), Some(&jobs));
+        for dz in -15..=15 {
+            let row: String = (-15..=15).map(|dx| if ground.cast([v[0] + f64::from(dx), 31.9, v[1] + f64::from(dz)], [0.0, -1.0, 0.0], 10.0).is_some() { '#' } else { '.' }).collect();
+            println!("  z {:+3} {row}", dz);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        // Generated meshes (roads, terrain, prefab ground): the triangles over the point, with the mesh's class.
+        for d in &pkg.draws {
+            let Some(gi) = pkg.generated_index(d.mesh) else { continue };
+            if !seen.insert((d.mesh, d.submesh, d.instance)) {
+                continue;
+            }
+            let m = pkg.shared_mesh(gi);
+            let Some(sub) = m.submeshes.get(d.submesh as usize) else { continue };
+            let inst = &pkg.instances[d.instance as usize];
+            let at = pkg.world(inst);
+            let b = glam::Mat3::from_cols_array_2d(&inst.basis);
+            let lod = sub.lods[0];
+            let Some(ix) = m.indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { continue };
+            let local = ix.iter().all(|&i| i < sub.vertex_count);
+            let base = if local { sub.vertex_base as usize } else { 0 };
+            for t in ix.chunks_exact(3) {
+                let Some(w) = t.iter().map(|&i| m.vertices.get(base + i as usize).map(|vx| at + (b * glam::Vec3::from(vx.pos)).as_dvec3())).collect::<Option<Vec<_>>>() else { continue };
+                let (p0, p1, p2) = (w[0], w[1], w[2]);
+                let den = (p1.z - p2.z) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.z - p2.z);
+                if den.abs() < 1e-9 {
+                    continue;
+                }
+                let l0 = ((p1.z - p2.z) * (v[0] - p2.x) + (p2.x - p1.x) * (v[1] - p2.z)) / den;
+                let l1 = ((p2.z - p0.z) * (v[0] - p2.x) + (p0.x - p2.x) * (v[1] - p2.z)) / den;
+                if l0 < -1e-6 || l1 < -1e-6 || 1.0 - l0 - l1 < -1e-6 {
+                    continue;
+                }
+                let y = l0 * p0.y + l1 * p1.y + (1.0 - l0 - l1) * p2.y;
+                println!("  generated mesh {gi} {:?} sub {} material {}: world y {y:.2}", pkg.mesh_classes.get(gi), d.submesh, pkg.materials.get(d.material as usize).map_or("?", String::as_str));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut walls: Vec<(glam::DVec3, glam::DVec3, glam::DVec3)> = Vec::new();
+        for d in &pkg.draws {
+            let Some(path) = pkg.models.get(d.mesh as usize) else { continue };
+            if !seen.insert((d.mesh, d.submesh, d.instance)) {
+                continue;
+            }
+            let inst = &pkg.instances[d.instance as usize];
+            let at = pkg.world(inst);
+            if (at.x - v[0]).hypot(at.z - v[1]) > 400.0 {
+                continue;
+            }
+            let Some(view) = store.mesh(path, &mut dec).and_then(wts_cook::blob::MeshView::new) else {
+                println!("  {path} at {:.1}, {:.1}: NOT IN THE STORE", at.x, at.z);
+                continue;
+            };
+            let (verts, idx, subs) = (view.vertices(), view.indices(), view.submeshes());
+            let Some(sub) = subs.get(d.submesh as usize) else { continue };
+            let b = glam::Mat3::from_cols_array_2d(&inst.basis);
+            for (li, lod) in sub.lods.iter().enumerate().take(1) {
+                let Some(ix) = idx.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { continue };
+                let local = ix.iter().all(|&i| i < sub.vertex_count);
+                let base = if local { sub.vertex_base as usize } else { 0 };
+                for t in ix.chunks_exact(3) {
+                    let Some(q) = t.iter().map(|&i| verts.get(base + i as usize)).collect::<Option<Vec<_>>>() else { continue };
+                    let w: Vec<glam::DVec3> = q.iter().map(|vx| at + (b * glam::Vec3::from(vx.pos)).as_dvec3()).collect();
+                    // Steep triangles reaching below 3 m over the yard: walls, for the map below.
+                    let nn = (w[1] - w[0]).cross(w[2] - w[0]);
+                    if nn.y.abs() < 0.35 * nn.length() && w.iter().any(|p| p.y < 29.9) && w.iter().any(|p| (p.x - v[0]).abs() < 16.0 && (p.z - v[1]).abs() < 16.0) {
+                        walls.push((w[0], w[1], w[2]));
+                    }
+                    // Point in the triangle's outline (x, z), and the height there.
+                    let (p0, p1, p2) = (w[0], w[1], w[2]);
+                    let den = (p1.z - p2.z) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.z - p2.z);
+                    if den.abs() < 1e-9 {
+                        continue;
+                    }
+                    let l0 = ((p1.z - p2.z) * (v[0] - p2.x) + (p2.x - p1.x) * (v[1] - p2.z)) / den;
+                    let l1 = ((p2.z - p0.z) * (v[0] - p2.x) + (p0.x - p2.x) * (v[1] - p2.z)) / den;
+                    let l2 = 1.0 - l0 - l1;
+                    if l0 < -1e-6 || l1 < -1e-6 || l2 < -1e-6 {
+                        continue;
+                    }
+                    let y = l0 * p0.y + l1 * p1.y + l2 * p2.y;
+                    let n = (p1 - p0).cross(p2 - p0);
+                    let ny = n.y.abs() / n.length().max(1e-9);
+                    let roof = path.contains("/prefab/depots/") && q.iter().all(|vx| vx.pos[1] > wts_drive::collision::DEPOT_ROOF_Y);
+                    println!(
+                        "  {path}{} sub {} lod {li}: local y {:.2} {:.2} {:.2}, world y {y:.2}, normal y {ny:.2}{}{}",
+                        if wts_drive::collision::is_ground_model(path) { "" } else { " (no ground model)" },
+                        d.submesh,
+                        q[0].pos[1],
+                        q[1].pos[1],
+                        q[2].pos[1],
+                        if ny < f64::from(wts_drive::collision::MAX_SLOPE_COS) { ", DROPPED (steep)" } else { "" },
+                        if roof { ", DROPPED (depot roof)" } else { "" }
+                    );
+                }
+            }
+        }
+        // Walls of the models from above, a metre a cell: W where a wall reaching below 3 m crosses the cell,
+        // # ground, . neither (the same grid as the ground map).
+        let mut cells = vec![false; 31 * 31];
+        for (a, b, c) in &walls {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let n = ((q.x - p.x).hypot(q.z - p.z) / 0.25).ceil().max(1.0) as usize;
+                for k in 0..=n {
+                    let t = k as f64 / n as f64;
+                    let (x, z) = (p.x + (q.x - p.x) * t - v[0], p.z + (q.z - p.z) * t - v[1]);
+                    let (cx, cz) = ((x.round() + 15.0) as i64, (z.round() + 15.0) as i64);
+                    if (0..31).contains(&cx) && (0..31).contains(&cz) {
+                        cells[cz as usize * 31 + cx as usize] = true;
+                    }
+                }
+            }
+        }
+        for dz in -15..=15i64 {
+            let row: String = (-15..=15i64)
+                .map(|dx| {
+                    if cells[((dz + 15) * 31 + dx + 15) as usize] {
+                        'W'
+                    } else if ground.cast([v[0] + dx as f64, 31.9, v[1] + dz as f64], [0.0, -1.0, 0.0], 10.0).is_some() {
+                        '#'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            println!("  w {dz:+3} {row}");
+        }
+    }
+    jobs.shutdown();
+}
+
 /// Curve items of the sectors around Barstow: the length the map stores against the straight
 /// distance between the two nodes and against the length of our bend through the nodes' rotations.
 #[test]
@@ -630,7 +847,7 @@ fn arrive_env() -> anyhow::Result<()> {
                 println!("  arrive: place {i:?}, lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", hit.position[0], hit.position[1], hit.position[2], hit.distance, lane(hit.edge));
             }
             for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| offers::is_unload(s)) {
-                println!("  place {i} kind {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.kind(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
+                println!("  place {i} {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.name(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
                 for m in [-offers::APPROACH_M, 0.0, offers::APPROACH_M] {
                     let p = [s.position[0] + s.axis()[0] * m, s.position[1], s.position[2] + s.axis()[1] * m];
                     if let Some(h) = graph.nearest_with(p, 1.0, wts_nav::eflag::FROM_MAIN) {
@@ -718,4 +935,159 @@ fn ground_line_env() -> anyhow::Result<()> {
     }
     jobs.shutdown();
     Ok(())
+}
+
+/// `OTS_SIM_DRIVE="x,z,hx,hz,mph;..."`: the truck alone starts at each point facing (hx, hz) and
+/// drives straight at `mph` for 20 s. It prints where it stops, its lowest height and the contacts.
+/// For walls the obstacle set must hold, e.g. Bitumen's depot building
+/// (`-95838,13112,-1,0,10`; stock stops at x -95852.4, spec item-collision-and-curves 9.3).
+#[test]
+#[ignore]
+fn drive_at_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
+    let sector_cache = Path::new(&sector_cache);
+    let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, "usa", sector_cache)?;
+    let obstacles = Streamer::start(builder, vfs.clone(), Arc::new(wts_cook::Store::open(store_index)?));
+    let builder_ground = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", sector_cache)?;
+    let store = Arc::new(wts_cook::open(store_index)?);
+    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
+    let dt = 1.0 / f64::from(TICK_HZ);
+    for run in std::env::var("OTS_SIM_DRIVE").unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()) {
+        let v: Vec<f64> = run.split(',').map(|s| s.trim().parse().unwrap_or(0.0)).collect();
+        anyhow::ensure!(v.len() == 5, "OTS_SIM_DRIVE wants x,z,hx,hz,mph: {run}");
+        let (start, heading, mph) = ([v[0], 0.0, v[1]], [v[2], v[3]], v[4]);
+        let mut ground = CollisionWorld::new();
+        ground.set_known(builder_ground.sectors());
+        for id in ground.missing(start).collect::<Vec<SectorId>>() {
+            if let Ok(pkg) = builder_ground.build(id) {
+                let pkg = Arc::new(pkg);
+                ground.submit(&jobs, id, Some(store.clone()), move || Ok(pkg));
+            }
+        }
+        while ground.pending() > 0 {
+            ground.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let view0 = ground.view(start).expect("ground view");
+        let y0 = standing_height(&view0, start, heading).unwrap_or(30.0);
+        let mut truck = Truck::new(spec.clone(), Tuning::default(), [start[0], y0, start[2]], heading);
+        truck.set_steering_mode(SteeringMode::Absolute);
+        let mut report = ContactReport::default();
+        let mut last = truck.tick(Default::default(), &view0);
+        let (mut low, mut first_touch) = (f64::MAX, None);
+        println!("\n=== drive from {:.1}, {:.1}, {:.1} facing {:+.2}, {:+.2} at {mph} mph", start[0], y0, start[2], heading[0], heading[1]);
+        for step in 0..(20.0 / dt) as usize {
+            let t = step as f64 * dt;
+            let Some(view) = ground.view(truck.position()) else { break };
+            let obs = obstacles.view_complete(truck.position());
+            let speed = f64::from(last.speed) * MPH;
+            let c = wts_input::Controls { throttle: if speed < mph { 0.6 } else { 0.0 }, gear_up: last.gear == 0 && step % 30 == 0, ..Default::default() };
+            last = truck.tick_with_obstacles(c, &view, &obs, &ContactTuning::default(), &mut report);
+            low = low.min(last.position[1]);
+            if report.last_contacts > 0 && first_touch.is_none() {
+                first_touch = Some((t, last.position));
+                println!("  first touch at t {t:.2} s: x {:.2}, y {:.2}, z {:.2}, {:.1} mph", last.position[0], last.position[1], last.position[2], speed);
+                // What is there: obstacle triangles within 6 m, by kind, with their box.
+                for s in obs.sectors() {
+                    let o = s.origin;
+                    let c = glam::Vec3::new((last.position[0] - o[0]) as f32, (last.position[1] - o[1]) as f32, (last.position[2] - o[2]) as f32);
+                    let mut by: std::collections::BTreeMap<String, (usize, glam::Vec3, glam::Vec3)> = Default::default();
+                    s.query(c - glam::Vec3::splat(6.0), c + glam::Vec3::splat(6.0), &mut |k, tri| {
+                        let e = by.entry(format!("{k:?}")).or_insert((0, glam::Vec3::MAX, glam::Vec3::MIN));
+                        e.0 += 1;
+                        for p in tri {
+                            e.1 = e.1.min(p);
+                            e.2 = e.2.max(p);
+                        }
+                    });
+                    for (k, (n, lo, hi)) in by {
+                        println!("    {k}: {n} triangles, x {:.1}..{:.1}, y {:.2}..{:.2}, z {:.1}..{:.1}", f64::from(lo.x) + o[0], f64::from(hi.x) + o[0], f64::from(lo.y) + o[1], f64::from(hi.y) + o[1], f64::from(lo.z) + o[2], f64::from(hi.z) + o[2]);
+                    }
+                }
+            }
+            if step % (TICK_HZ as usize * 2) == 0 {
+                println!("  t {t:5.1} s  pos ({:.2}, {:.2}, {:.2})  {:.1} mph  gear {}  contacts {}", last.position[0], last.position[1], last.position[2], speed, last.gear, report.last_contacts);
+            }
+        }
+        println!("  end: x {:.2}, y {:.2}, z {:.2}; lowest y {low:.2} (start {y0:.2}); touched: {}", last.position[0], last.position[1], last.position[2], first_touch.is_some());
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
+/// `OTS_SIM_COLL="x,z,r;..."`: every placed model whose `coll` part (spec item-collision-and-curves 9)
+/// has a triangle within `r` m of each point (in x and z), with how many, their height span and how many
+/// face up (ground) or stand (walls). Ground height under the point from the drive ground, for comparison.
+#[test]
+#[ignore]
+fn coll_near_env() {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game)).unwrap());
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
+    let builder = SectorBuilder::new(vfs.clone(), defs, Path::new("A:/dev/cache/wts-cook-3002/index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
+    let mut meshes: std::collections::HashMap<String, (Vec<[f32; 3]>, Vec<[u32; 3]>)> = Default::default();
+    for spec in std::env::var("OTS_SIM_COLL").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
+        let pkg = builder.build(SectorId::new((v[0] / 4000.0).floor() as i32, (v[1] / 4000.0).floor() as i32)).unwrap();
+        println!("\n=== coll triangles within {} m of {:.1}, {:.1}", v[2], v[0], v[1]);
+        let mut seen = std::collections::BTreeSet::new();
+        for d in &pkg.draws {
+            if (d.mesh as usize) >= pkg.models.len() || !seen.insert((d.mesh, d.instance)) {
+                continue;
+            }
+            let path = &pkg.models[d.mesh as usize];
+            let (pts, tris) = meshes
+                .entry(path.clone())
+                .or_insert_with(|| vfs.read(&format!("{}.pmg", path.trim_end_matches(".pmd"))).ok().and_then(|b| wts_formats::model::collision_mesh(&b, &|_| true).ok()).unwrap_or_default());
+            if tris.is_empty() {
+                continue;
+            }
+            let inst = &pkg.instances[d.instance as usize];
+            let at = pkg.world(inst);
+            let b = glam::Mat3::from_cols_array_2d(&inst.basis);
+            let w = |i: u32| at + (b * glam::Vec3::from(pts[i as usize])).as_dvec3();
+            let (mut n, mut up, mut lo, mut hi) = (0, 0, f64::MAX, f64::MIN);
+            for t in tris.iter() {
+                let [a, bb, c] = t.map(w);
+                let (mn, mx) = (a.min(bb).min(c), a.max(bb).max(c));
+                if mn.x > v[0] + v[2] || mx.x < v[0] - v[2] || mn.z > v[1] + v[2] || mx.z < v[1] - v[2] {
+                    continue;
+                }
+                n += 1;
+                let nrm = (bb - a).cross(c - a);
+                if nrm.y.abs() > 0.7 * nrm.length() {
+                    up += 1;
+                }
+                if std::env::var_os("OTS_SIM_COLL_TRIS").is_some() {
+                    println!("    tri ({:.1}, {:.2}, {:.1}) ({:.1}, {:.2}, {:.1}) ({:.1}, {:.2}, {:.1}) normal {:+.2}, {:+.2}, {:+.2} in {path}", a.x, a.y, a.z, bb.x, bb.y, bb.z, c.x, c.y, c.z, nrm.x / nrm.length(), nrm.y / nrm.length(), nrm.z / nrm.length());
+                }
+                (lo, hi) = (lo.min(mn.y), hi.max(mx.y));
+            }
+            if n > 0 {
+                println!("  {path} at {:.1}, {:.1}, {:.1}: {n} triangles ({up} face up), heights {lo:.2}..{hi:.2}", at.x, at.y, at.z);
+                if std::env::var_os("OTS_SIM_COLL_VIS").is_some() {
+                    if let Ok(m) = wts_formats::model::Model::load(&vfs, path) {
+                        let drawn: std::collections::BTreeSet<u32> = pkg.draws.iter().filter(|e| e.mesh == d.mesh && e.instance == d.instance).map(|e| e.submesh).collect();
+                        println!("    drawn submeshes {drawn:?}; scale/basis {:?}", inst.basis);
+                        for (k, pc) in m.pieces.iter().enumerate() {
+                            let (mut lo, mut hi) = (glam::DVec3::MAX, glam::DVec3::MIN);
+                            for p in &pc.positions {
+                                let q = at + (b * glam::Vec3::from(*p)).as_dvec3();
+                                (lo, hi) = (lo.min(q), hi.max(q));
+                            }
+                            println!("    visible piece {k} part {} {}: x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}", pc.part, wts_formats::token_text(m.part_names[pc.part]), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    jobs.shutdown();
 }

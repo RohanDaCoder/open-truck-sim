@@ -95,14 +95,22 @@ surface ahead of the rest because the truck drives on it.
 | 3 | Dark ribbed bands on the lane where stock has plain asphalt (`a00` 0.40, 0.50; `a01` 0.25, 0.85; `a13` 0.33, 0.85; `b04`, `b05`, `b07`, `b42`, `b43` 0.30, 0.70), and black hashes over the double yellow center line (`b32` 0.45, 0.80; `b40` 0.35, 0.60) with a ribbed band on the right shoulder where stock has none (`b40`) | 10 | on the lane, 2 to 8% | What is left of old row 1 after the texture-slot fix. Traced 12-06: road submeshes 1, 2, 4 of meshes 615, 1201, 469, 640, 1037 carry `decal_ground_01.tobj` (decal.over, `/automat/af/af015b13e607500c.mat`) and `road_lines.tobj`. The look is `road.us_tmpl19` (template `us_1-1_country_1`), whose `add_parts_right[]` lists `rmb_c` and `rmb`. At 5454ef0 (before 7826cbb and a4acc8d) `b40` showed a plain double yellow with no hashes, so the add-parts drawing made the hashes and the shoulder band. Still unknown: the rule that decides which parts a stock look shows (freeway looks show the strip, country looks do not). First test: skip `rmb`/`rmb_c` for `us_tmpl19`, rerun `b40`, `b32` | `crates/wts-world/src/build.rs` (reads `add_parts_right/left`, about line 1298; owner: the worker of a4acc8d) | Open |
 | 4 | Parked cars behind the fence missing (railcars are not missing: the maroon "railcar" is a building we draw) | `b40` (7 stock cars, 1 ours); the other poses of the old list (`b32` to `b37`, `b39`, `b43`) were not recounted | 0.05 to 0.40, 0.20 | World content worker 2026-12-07: no railcar is missing; the parked-car gap comes from locator hookups getting no zone (fixed: zones from Traffic Area items, `7b9a10d`; b40 lot fills) | `crates/wts-world/src/content.rs` | Cars fixed. Railcars: standing depot consists since `4e35144` (`WTS_FORCE_TRAIN`); stock line at b37 longer and mixed, rules asked of RE |
 | 5 | Sky-blue flat panels: on the lawn (`a01` 0.90, 0.58), on the road where stock has a sand patch (`b04`, `b05` 0.20, 0.60, `b11` 0.70, 0.47), thin blue curb outlines (`a11`, `a12` 0.90, 0.60 to 0.95) | 6 | 1 to 4% | `a10` earlier: a generated mesh with `/umatlib/special/none_umat.mat` (effect `eut2.none`) is drawn. Traced 12-06: `a01` has holes with 0 pickable surfaces in the ground near (-95776, 13252), so the blue is the sky showing through a missing ground piece. The road patches: `ots pick` through the blue at `b05` (about 390,660 px) and `b11` (about 1410,504 px) finds 0 surfaces, while pixels a few hundred px away on the road hit road meshes 1098/1099 (`asphalt_granulated_drk.tobj`), so the blue is a missing ground piece exactly where stock draws a sand patch (same cause as `a01`: no ground under it). `b04` at 384,648 hits road mesh 1099 submeshes 2 to 4 (`decal_ground_01.tobj` decal.over over asphalt), so `b04` is the road decal, not a hole | `crates/wts-world/src/terrain.rs` (ground hole), `crates/wts-world/src/build.rs` (`eut2.none` pieces) | Open; `a00`, `a04` to `a07`, `a10` are clear now |
-| 6 | Black shapes: a row of black blobs on the horizon (`b25`, `b27` 0.50, 0.10; `b30` 0.80, 0.10), black boxes in the sky (`b11` 0.85, 0.03), a black blob in the yard (`b43` 0.30, 0.10) | 5 | 1 to 3% | Far leaf cards and far models drawn black, as in the old row 9 (`cottonwood_difopa.tobj`, effect `eut2.leaves.tsnmapcalc.shadow`). Rejudged on 634b87c (after cecb43a): the row of black blobs on the horizon is still there at `b25`/`b27`; traced 12-06 with `ots pick` at b25 (1200..1600, 158): far bush models, meshes 251 to 254 and 257 submesh 0, textures `bushes_far.tobj` + `bushes_far_mask.tobj`, effects `eut2.leaves.rfx` and `eut2.leaves.shadow.rfx`, vertex colour (0.47, 0, 0) with alpha 0 or 0.5. The red-only vertex colour on a far-leaf effect is the likely cause of black (untested) | `crates/wts-render/src/lib.rs`, shaders | Open |
+| 6 | Black shapes: a row of black blobs on the horizon (`b25`, `b27` 0.50, 0.10; `b30` 0.80, 0.10), black boxes in the sky (`b11` 0.85, 0.03), a black blob in the yard (`b43` 0.30, 0.10) | 5 | 1 to 3% | Far leaf cards and far models drawn black, as in the old row 9 (`cottonwood_difopa.tobj`, effect `eut2.leaves.tsnmapcalc.shadow`). Rejudged on 634b87c (after cecb43a): the row of black blobs on the horizon is still there at `b25`/`b27`; traced 12-06 with `ots pick` at b25 (1200..1600, 158): far bush models, meshes 251 to 254 and 257 submesh 0, textures `bushes_far.tobj` + `bushes_far_mask.tobj`, effects `eut2.leaves.rfx` and `eut2.leaves.shadow.rfx`, vertex colour (0.47, 0, 0) with alpha 0 or 0.5. The red-only vertex colour on a far-leaf effect is the likely cause of black (untested) | `crates/wts-render/src/lib.rs`, shaders | Mostly fixed: rejudged 12-07 on 6b8f821, b25 horizon bushes draw dark green-gray, no longer black or navy (stock is a lighter green; cause of the remaining tone gap not traced) |
 | 7 | Company sign a blank gray board | 4 (`b35` to `b38`) | 0.92, 0.15 to 0.40 | Traced 2026-12-06 with `ots pick` and a render with the grime layer hidden: the board's own material (`coastline_mining.tobj`, `eut2.building.lvcol.day`) was fine. The wash came from a second skin on the sign model, `eut2.unlit.vcol.tex.awhite.decal.mult` (`decal_building_01.tobj`, vertex alpha 0.49), which we alpha-blended over the logo instead of multiplying. Interim fix: `Mat::class` hides that effect. The real fix is a multiply blend state (see `docs/signs.md` item 1 of the route defects) | `crates/wts-formats/src/material.rs`; renderer for the blend | Fixed at `b35` to `b38` (logo reads "CORSTLINE MINING" at preview size, as stock). The same sign's back plate at `b36` 0.87 to 1.00, 0.08 to 0.45 is this sign; stock hides that corner under its mirror inset. The grime dirt on this and other `awhite.decal.mult` boards is not drawn |
 | 7b | Realtor totem at `a10` 0.90 to 1.00, 0.25 to 0.90, absent in stock | 1 (`a10`) | 0.90, 0.25 to 0.90 | Model item `/model/building/shop/wa_shop7_totem.pmd` at -96328.05, 21.93, 12059.77, look `default`, variant `shwcs1_v1` (variant 0 of 4, shows parts `v0`, `v1a`), item flags 0. Material 0 is `wa_ad_muster.tobj` (the "sample ad" board). Variant choice is right (checked in the model's visibility table). **Why stock does not draw it is not traced**; the map data gives no flag that hides it | `crates/wts-world/src/build.rs` (Model items) | Open |
-| 8 | Dark pit in the ground beside the road | 5 (`b33`, `b34`, `b36` to `b38`) | 0.85, 0.30 | Traced 12-06: terrain mesh 969 submesh 2 (`wy_sagebrushes_dry_sparse_height.mat`) has black side walls, probable cause: a terrain cell edge drawn without a matching neighbor (not tested) | `crates/wts-world/src/terrain.rs` | New |
+| 8 | Dark pit in the ground beside the road | 5 (`b33`, `b34`, `b36` to `b38`) | 0.85, 0.30 | Traced 12-06: terrain mesh 969 submesh 2 (`wy_sagebrushes_dry_sparse_height.mat`) has black side walls, probable cause: a terrain cell edge drawn without a matching neighbor (not tested) | `crates/wts-world/src/terrain.rs` | Re-read 2026-12-07 at `8a12f6e` on `b33` (truck -98694.6, 10202.7): the dark thing is at -98676, 10185 (mesh numbers moved; at that spot the terrain strips are `or_gravel_grey2_mid_height` and `wy_layered_lake_bank_height`, bank heights 24.22 to 25.12 beside a 25.12 to 26.17 shoulder, and the prop `/model/distribution/liquid/sewer1.pmd` at -98676.4, 24.1, 10185.5 sits at the start of that channel). Our picture shows the concrete block with a green top and dark side walls, and a dark notch where the channel starts; stock shows a pale grey slab and a smooth channel. Not a cell edge hole: the walls are about 1 m steep faces whose face normal is near horizontal, so they shade black. Not fixed: whether stock shades terrain with the face normal, a smoothed normal or the up vector is a rule question (RE). Pictures: `A:/dev/world-truck-sim/run/done/claude-ots-roll2-pics` Fixed 2026-12-07 for road and terrain-item strips (spec terrain-edges 2: smoothed per-vertex normals, edge columns one-sided, first column averaged with the road edge normal, stored `normals` last): `b33` step beside `sewer1` is pale like stock, dL +13.2 to +12.8; a few small dark notches remain at the far right of the picture (prefab corner and outline ground in `sidewalk.rs` still use face normals). 2026-12-07 trace of the far-right notches: they are sun shadows of ditch walls on the ditch floor (jagged cascade edges in the top-down shot at -98640, 10140), not geometry or normals (stored normals there have y over 0.7); the stock still has the mirror picture over that part, so nothing to compare. Question to RE in terrain-edges.md section 4 (do terrain faces cast shadows). Prefab ground normals: section 3. |
 | 9 | Green polygons on the yard ground | 2 (`b43` 0.30 and 0.50, 0.30; `b33` ditch edge 0.70, 0.40) | 1 to 3% | The ground itself drawn green (`wy_sagebrushes_dry_sparse.tobj`, `ca_sand.tobj` picked earlier); **not traced** | `crates/wts-world/src/terrain.rs` | b43 wedges fixed 2026-12-07 (branch claude/ots-tertrans): they were the kerb corner models `shoulder_xrail_*` (sidewalk.rs), not road templates (those already swap); corners now take the prefab's listed ground when no node is painted. Still placeholder: `el_distrib_small_variant.pmd` mat 17 and `tx_warehouse_drive_through_shop.pmd` (plain models, no terrain); `vis_tran` road-to-road blends not built; `b33` untouched |
 | 10 | Pale ragged patch at the lane edge | 2 (`b05` 0.50, 0.40; `b40` 0.10, 0.90) | 1% | Traced 12-06: `b05` pixel 960,432 hits model mesh 517 submesh 5 (`asphalt_granulated_drk.tobj`, effect `eut2.dif.spec.weight.tsnmapcalc.rfx`, vertex colour 0.5) at (-95946.1, 29.5, 12846.7); the decal.over class is the cause below | `crates/wts-render/src/lib.rs` (class) | Nearly gone. Renderer note 12-06: the cause found at `cd839cc` is the class of `eut2.dif.spec.weight.a.decal.over` (cut-out, so the soft edge draws at full strength). Classed blended, the sky shows through the strip along both road edges (no ground under it), so that change waited for the ground. Ground done (branch `claude/ots-ground4`, builder 48): the road's side ground now starts at the template's own surface (`template_solid_reach`, decal pieces left out), not at the outer edge of its `decal.over` strips, which hang 0.5 to 0.6 m past it. Tested with `a.decal.over` forced to the blended class (local change, not landed): `b12` has no sky strip along either edge. The renderer owner can now class `eut2.*.a.decal.over` as blended |
-| 11 | Orange netting on the left curb | 1 (`a13` 0.05, 0.50) | 2% | Traced 12-06: generated mesh 2401 submesh 13 at (-96325.3, 20.7, 11923.9), texture `ut_fence_construction.tobj`, effect `eut2.dif.spec.shadow.a`. Probable cause: the fence texture alpha is not applied for this effect, so the orange base shows (not tested) | `crates/wts-render/src/lib.rs` (alpha test for `.a` effects) | Open |
+| 11 | Orange netting on the left curb | 1 (`a13` 0.05, 0.50) | 2% | Traced 12-06: generated mesh 2401 submesh 13 at (-96325.3, 20.7, 11923.9), texture `ut_fence_construction.tobj`, effect `eut2.dif.spec.shadow.a`. Probable cause: the fence texture alpha is not applied for this effect, so the orange base shows (not tested) | `crates/wts-render/src/lib.rs` (alpha test for `.a` effects) | Not reproduced: rejudged 12-07 on 6b8f821, no orange netting at a13 left curb |
 | 12 | Thin seam line across the road | 1 seen (`b27` 0.50, 0.62) | 1% | Where two copies of the road template meet | `crates/wts-world/src/build.rs` (`bend_template`) | Open |
+| 13 | Chain-link fence along the yard: stock reads darker and denser (mesh pattern dark against the sand), ours lighter and thin. Seen with the corrected stock camera (hm-1207) | 1 (`b37`, 0.00 to 0.55, 0.28 to 0.45) | 3% | Not traced (fence texture alpha or shading) | not yet found (census owner) | Open |
+| 14 | Long freight consist on the far rail line behind the fence (stock, about 65% of image width at `b37`) missing; ours is a short consist inside the yard | 1 (`b37`, 0.20 to 0.85, 0.30) | 1% | Most likely a moving traffic train caught in the still: waits for the moving-train spawner (`crates/wts-world/src/content/train.rs` places standing ones only) | `crates/wts-world/src/content/train.rs`, `crates/wts-traffic` | Open |
+| 15 | Foreground sagebrush: stock denser and fuller along the fence side (same as plants row 2, seen again at `b37` with the corrected camera) | 1 (`b37`) | 5% | Row 2 of this table | vegetation (census owner) | Open |
+| 16 | Cars standing in lots and on side streets missing (stock: dark parked cars in the lot at `a05` 0.90, 0.60; `a10`, `a11` 0.80 to 0.95, 0.50 in the strip lot and at the curb; `b04` far lots; `a01` 0.10, 0.45 at the left curb). Ours: none in these lots, even though locator hookups fill the `b40` lot | 6 (`a01`, `a05`, `a10`, `a11`, `b04`; surveyed `a00` to `b05` with hm-1207) | 1 to 2% | Not traced. Lot cars are likely the traffic parking rule, not the hookup rule (`hookup-conditions.md` covers hookups only). RE question: which rule puts cars in town lots (area flag, density, vehicle pick) | `crates/wts-world/src/content.rs` | Zone from Traffic Areas only (flags rule dropped, `world-content-2.md` 1.3): a05 now 50% neutral, cars in the lots and at the curb; slots are random draws as in stock, so single lots still differ (`a10`, `a11` strip lot empty in ours at this draw) |
+| 17 | People missing: three pedestrians at the fence behind the gravel at `b05` (stock 0.83, 0.62) | 1 (`b05`) | under 1% | Not traced. Pedestrian rule not in `A:/dev/wts-re/specs`. RE question: how are walkers spawned and placed | none yet | Mover hookups (`mover_hookup.<suffix>`, locator people) now stand since this landing (`world-content-2.md` 2): about 30 per sector in town, body and variant drawn from the group tags; `a05` shows a person at the red building door like stock. Left out: `electrician`, `m_angry01` (no body in the group files), walking Movers (speed above 0) |
+| 18 | Moving cars far down the road in stock (`a10`, `a11`, `b04` 0.40 to 0.55, 0.15) | 3 | under 1% | Traffic caught in the still; ours has none in `parity` stills (`ots play --traffic` spawns them) | `crates/wts-traffic`, `crates/wts-app/src/traffic.rs` | Open (same cause as row 14) |
+| 19 | Traffic-signal heads dark (stock lit red at `a05` to `a11`, `b04`, one lit green side) | 8 | 1 to 2% | Known: lamp state exists only in `ots play --traffic` (`docs/world-content.md` line 26). Stock still shows red on the facing signals; rule for the state at load time unknown. RE question: what state do signals start in at load | `crates/wts-app/src/parity.rs`, `crates/wts-traffic` | Lit lamps now drawn in `ots parity` (`parity_signals.rs`): state from the creation clock of `wts_traffic::signals` at placeholder delays (`STILL_AFTER_TELEPORT_S`, `STILL_INTERVAL_S`; 12-07: `SIGNAL_TIME_S` is gone). Result: `a02`, `a05`, part of `a08` match stock (red facing); `a10`, `a11` left and centre heads show green where stock shows red, so either the real delay differs or those prefabs' profiles differ (base_left: red 44 s). Needs the live teleport-to-still and still-to-still delays measured. 12-07 check against stock (`a02`, `a05`, `a08`, `a10`, `a11`): `*_no_lamp` heads (the `dbl_sh_nl` pair on the `a10` left mast arm) are dark as in stock; `a05` far heads match; `a11` stock shows the arm head at 0.35, 0.04 green and ours red, and the `a10` and `a11` far head at the pole (0.59, 0.15 and 0.54, 0.15; stock green) has no head body in ours; ours draws a red pair on the centre mast arm at `a10` where stock shows none (pop-in or missing in stock) |
+| 20 | Chain-link fence at the construction yard `b05` (stock 0.55 to 0.90, 0.60 as a dark mesh over a gravel wall); ours bare gravel | 1 (`b05`) | 1% | Not traced (fence item or its texture alpha, like row 13) | not yet found | Open |
 
 Fixed since the first read:
 
@@ -289,8 +297,396 @@ matrix's `sb_whs`, `lum_car_dlr`, `pnp_wd_pln`, `pns_con_whs`). Ours rendered wi
 | Row | Defect | Item, mesh, material, effect | File that builds it | Probable owner |
 |---|---|---|---|---|
 | 14 | `sb_whs`: loblolly pines and a tamarisk at about -101499, 25.0, 10416 where stock has a low bush (worst-diff draws in `sb_gate`: meshes 403, 405, 400 submesh 0, diff 11492, 8348, 4319) | Terrain item at -101498.8, 25.0, 10534.5 (len 126.2, running to z 10408), right side, vegetation sets `76` "loblolly pine medium" (density 500, 0 to 90 m, scale type 4) and `ut_8` "ut tamarisk dry mix" (density 150, 0 to 130 m). Models `/asset/vegetation/coniferous/loblolly_pine/loblolly_pine_difopa`, material `/automat/60/60bc22ef996c0117.mat`, effect `eut2.leaves.tsnmapcalc.shadow.rfx`. No Model, Prefab or Road item stands there, so the trees are all placement. Stock draws a low bush: the painted quad band value (switch-off) or the density figure for this set is wrong here | `crates/wts-world/src/vegetation.rs` (band value, `DENSITY_AREA`) | world-content (plants, row 2) |
-| 15 | `lum_car_dlr`: camera at -100259.4, 27, 16218.2 is inside a grey surface | Buildings item `scheme29` at -100253.0, 22.1, 16214.2 to -100249.8, 23.0, 16220.6 (len 7.3, no heights listed), model mesh 303 submesh 136 (`/automat/dd/ddf70d8fdbd54b30.mat`, `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv.rfx`, `plaster_gs_01` base, `iamod_building_01`, vertex colour 0.37) 1.0 m from the camera at y 26.7, wall submesh 134 (`concrete_gs_01`) behind. Stock's picture shows the same grey three-walled canopy with the truck inside it, so the walls are not missing in ours; stock's camera stands outside it. `ots parity` has no chase obstacle pull-in (`chase_cam::clear_length` needs the game loop's `collide_view::obstacles`) | `crates/wts-app/src/parity.rs` (camera), `crates/wts-app/src/chase_cam.rs` (pull-in); building height only if stock's canopy is lower in a picture from outside | camera (pull-in in parity), then world-content if the canopy height differs |
+| 15 | `lum_car_dlr`: camera at -100259.4, 27, 16218.2 is inside a grey surface | Buildings item `scheme29` at -100253.0, 22.1, 16214.2 to -100249.8, 23.0, 16220.6 (len 7.3, no heights listed), model mesh 303 submesh 136 (`/automat/dd/ddf70d8fdbd54b30.mat`, `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv.rfx`, `plaster_gs_01` base, `iamod_building_01`, vertex colour 0.37) 1.0 m from the camera at y 26.7, wall submesh 134 (`concrete_gs_01`) behind. Stock's picture shows the same grey three-walled canopy with the truck inside it, so the walls are not missing in ours; stock's camera stands outside it. `ots parity` has no chase obstacle pull-in (`chase_cam::clear_length` needs the game loop's `collide_view::obstacles`). 2026-12-07: the spec rest pose puts the camera at -100258.5, 26.28, 16216.25 (truck at -100259.36, 22.0, 16209.24, 0.0187 turns); a probe in `ots play` (the sector loaded, nothing missing) found no obstacle triangle within 25 m of the pivot in any direction, so the pull-in does not move it: the building's walls are not in our collision data, the wall in ours is the visible mesh 303 (submeshes 132 to 153) | `crates/wts-app/src/parity.rs` (camera), `crates/wts-app/src/chase_cam.rs` (pull-in); building height only if stock's canopy is lower in a picture from outside | camera (pull-in in parity), then world-content if the canopy height differs |
 | 16 | `pnp_wd_pln`: hedges taller than stock's, and a blue ground rectangle where stock has grass | Blue: model mesh 28 submesh 0, `/automat/54/54d4499bfb0dd84f.mat`, effect `eut2.dif.spec.decal.over.rfx`, `/material/special/decal_ground_01.tobj`, vertex colour 0.50, alpha 1.00 at -106413.8, 10.0, 13771.3: the same decal.over effect as rows 3, 10 and 12 drawn as a flat colour. Hedges: generated mesh 5591 submesh 6, `/automat/64/6461aac9ae7839d6.mat`, `eut2.leaves.tsnmapcalc.shadow.rfx`, `buxus_hedge.tobj` (no vertex colour), at the gate road of prefab `d_wd_pln` variant `pnp_paper` (origin -106402.5, 10.0, 13754.5; road `us_tmpl19`, look `asph_gen`). `buxus` is in no `def/world` vegetation, detail or railing file, so the hedge is a model part (prefab or road template) not a placed plant; its height is not read yet | decal: the decal.over blend (road-joins worker, `crates/wts-render`); hedge: prefab model in `crates/wts-world/src/standin.rs` or `build.rs` | decal: road-joins / renderer; hedge: world-content |
 | 17 | `pns_con_whs`: a cream slab covers the gate drive where stock shows plain concrete | Prefab `d_con_whs1` variant `plaster_son`: model mesh 479 submesh 23 (`/automat/30/30918ecb1f72cede.mat`, `eut2.dif.spec.weight.tsnmapcalc.rfx`, `asphalt_parklot_con2_difspec`, vertex colour 0.50) and submesh 22 (`/automat/de/de1f68fd5a4646c5.mat`, `eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc.tg0.tg1.rfx`; second layer not drawn: diff 5611, the worst draw), plus generated ground mesh 1616 submesh 2 `ca_sand_height.mat#fffef8` (cream colour key `fffef8`, diff 2591) and mesh 1501 submesh 3 `tx_concrete_mixed_sparse_height.mat#d9d9d8` (diff 2087) under it | prefab ground pieces: `crates/wts-world/src/standin.rs`; layered weight effect: `crates/wts-render` (`eut2.*weight.weight`, second layer); ground colour keys: `crates/wts-world/src/terrain.rs` | ground agent (row 8) and renderer worker |
 
 Not pinned: which road or prefab model draws mesh 28 (the blue decal) at `pnp_gate`; the painted band value at the `sb_gate` terrain quads; the hedge's height rule.
+
+## Cab pairs scored with the HUD blanked, 2026-12-07
+
+`ots parity --cab DIR --out OUT` scores the ten cab pairs: stock `OUT/<id>.also1.game.png` against ours `DIR/<id>.png`
+(`ots play --stand X,Y,Z,HEADING --cam seat --preview-truck --still DIR --still-name ID --time 13:00 --frame 1920x1080`,
+the stand from `truck_position` and `truck_heading_turns` of `slice-cameras.json` cam1 entries, heading deg = (1 - turns) x 360). The stock HUD
+box (right 0.62 to 1.0, down 0.1 to 0.65) is left out of both pictures and nothing else is masked; pairs are in `<id>.cab.side.png`.
+
+| Pose | dE old render (`8239a76` era) | dE now (main `1d943ba`) | dL now | edges missing % now |
+|---|---|---|---|---|
+| a00 | 11.9 | 12.3 | +2.2 | 7 |
+| a01 | 11.2 | 11.9 | +3.3 | 12 |
+| a05 | 10.8 | 11.4 | +3.3 | 8 |
+| a10 | 10.5 | 11.8 | +3.2 | 8 |
+| a13 | 11.1 | 12.2 | +4.6 | 10 |
+| b12 | 14.6 | 16.4 | +3.6 | 15 |
+| b20 | 9.8 | 11.5 | +3.9 | 9 |
+| b27 | 12.1 | 13.7 | +6.0 | 9 |
+| b36 | 11.2 | 12.7 | +5.3 | 8 |
+| b43 | 10.4 | 12.1 | +3.4 | 9 |
+| **mean** | **11.4** | **12.6** | +3.9 (was +2.3) | 10 (was 12) |
+
+Edges got better (fewer missing: 12 to 10%) and colour got worse: ours is brighter by about 0.1 more stops (+0.3 to +0.47 against stock), dL up
+1.6 on average. The same like-for-like mask on both. The brightening came in between the two builds; the cause is not found (the dash glow and
+screen changes of main `4ac8002` are the nearest suspect, not checked). The b12 shift (-8, 16) is the same as before.
+
+### Cab brightness bisect, 2026-12-07
+
+Cause of the cab pairs getting brighter (b27, HUD blanked, same `ots play` still command per step, first-parent commits of main between `8239a76` and `a07004b`):
+`8239a76` dL +4.3 (a00 +1.9, a13 +4.1; the older pictures in `cab/` were taken some other way and gave +2.3 on average, so they are not the baseline);
+`6fdd6ab`, `6ced0cb`, `ec7c709` all dL +2.8 (stops +0.25; the sky-clipped reflections of `d62fbc0` and the dark-screen commits took it down);
+`83d261f` dL **+5.3** (stops +0.43). First bad: `83d261f` "live vehicle cube (512 HDR, 3 faces a frame, blur+mips) to the reflection spec;
+paint/chrome/mirror reflection terms". That is the spec-backed live vehicle cube (`vehicle-reflection.md`), not a fit; it adds the scene's
+light to chrome and paint, so the cab picture is brighter than the version with a clipped cube. It is not reverted. What stays open for the
+renderer owner: stock is dimmer than ours by 0.43 stops at b27 with the cube in, so a term of the reflection (cube gain, mip blur or
+the sky level at 1:00 pm) is still too bright; the picture before the cube was closer (+2.8). Run log: `A:/dev/wts-parity/slice/bis/drive.log`.
+
+## hm-1207 stills: exact cameras and cab pairs at reflection quality 1 (2026-12-07, main with `919ebe2`)
+
+New stock stills (`<id>.hm.png` chase, `<id>.cab.hm.png` cab, 1280x720, no trailer, preview truck, 13:00). Ours drawn with
+`WTS_REFLECTION_QUALITY=1` (the stills' static cube; parity defaults to it). Sky is a random draw in stock, so a sky band (top 16% of
+the picture, the horizon of cam2 sits near 14%) is masked in both rows on top of the file mask; truck box unmasked.
+
+| Camera, 54 poses | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old (9.0 m back, 5.03 m up, pitch 21, yaw 2, fov 48.517) | 18.8 | 13 | 15 | +10.7 | 15 |
+| `--cameras slice-cameras.json` (cam2, vfov 48.517) | **13.6** | **4** | **6** | +8.7 | 12 |
+
+The corrected file wins, so the camera is no longer defect row 13. `--cameras` stays opt-in only because the file lives outside the repo
+(`A:/dev/wts-re/specs/`, and lint forbids user paths); run it with that path. Brightness is still high (dL +8.7 over the whole picture; poses
+over dE 20 are the terrain/sky-band ones, see the rows above).
+
+Cab pairs (cam1 stand and heading from the file, HUD box blanked, ours scaled to 1280x720 with area filter, quality 1):
+
+| Pose | dE | dL | stops |
+|---|---|---|---|
+| a00 | 11.5 | +0.5 | +0.08 |
+| a01 | 11.2 | +3.6 | +0.40 |
+| a05 | 10.7 | +2.1 | +0.26 |
+| a10 | 10.5 | +2.7 | +0.34 |
+| a13 | 9.1 | +3.1 | +0.30 |
+| b12 | 15.7 | +5.1 | +0.42 |
+| b20 | 11.1 | +4.9 | +0.45 |
+| b27 | 12.3 | +2.8 | +0.26 |
+| b36 | 11.0 | +3.5 | +0.30 |
+| b43 | 9.0 | +2.9 | +0.25 |
+| **mean** | **11.2** | **+3.1** | **+0.31** |
+
+Quality 1 takes the cab from +0.43 to +0.31 stops but not to zero: ours is still brighter than stock in every cab pose (b12, b20 worst, red hood
+too bright). Owner: renderer (SSAO/reflection), not changed here. Run dir `A:/dev/wts-parity/slice/cab3` and `hmc`, `hmo`.
+
+### Row 14 (sb_whs pines) probe, 2026-12-07
+
+At the item (terrain `5371fcf3e91a00df`, right side, sets `76` 0 to 90 m and `ut_8` 0 to 130 m) the pines stand 0 to 90 m from the curve with painted band
+value 0 at 26 of 27 probed plants (one has 4), so neither the quad flag bits nor start/end remove them. The spec gives no lattice layout or PRNG seed,
+so the lattice rule cannot be implemented as stock does it.
+
+## Census at main `61418b5`, default camera = spec rest pose (2026-12-07)
+
+`ots parity` now defaults to the spec's rest camera (main `bafb3db`), so the old camera is gone from the default. All 54 poses against the hm-1207
+chase stills (1280x720), `WTS_REFLECTION_QUALITY=1`, the file mask plus a sky band (top 16%) masked; truck box unmasked.
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old camera (9.0 m back, 5.03 m up, pitch 21) | 18.8 | 13 | 15 | +10.7 | 15 |
+| New default (spec rest pose) | **13.5** | **4** | **6** | +8.5 | 12 |
+| Sky band only (random sky draw, not comparable) | 17.6 | | | +7.2 | |
+
+Camera rows: row 13 is closed (the framing matches in every picture I read, edges missing 4%, shift 0,0 on nearly all poses).
+
+Top five (dE, dL, edges extra): `b25` 34.3 +32.1 21%; `b38` 31.7 +28.6 11%; `b34` 29.4 +26.1 18%; `b18` 26.9 +23.6 16%; `b30` 26.6 +24.1 7%.
+All five are far brighter than stock (dL +24 to +32) with the framing right: stock's hm-1207 stills for these poses show an overcast or hazy
+sky and flat, grey light (b25 a dark cloud deck, b38 and b34 a pale haze), ours a clear blue sky and full sun. The sky entry is a random draw in the
+stills and was not pinned, so part of this is the stills' weather, not our lighting. To tell the two apart the stills need a pinned sky (owner: camera
+harness), or ours must be drawn with the sky the still shows. Until then these five are not renderer defects.
+
+New rows from this pass:
+
+| # | Owner | Defect | Position |
+|---|---|---|---|
+| 18 | ground | Thin blue hairline across the lane after the gore fix | `b05` camera view (coordinator's report; not re-read here). 2026-12-07 at main `8a12f6e` (road node roll): `ots parity --only b05` shows no blue anywhere; the old still had a blue hole at the lower left gore (sky through a terrain gap), now sand as in stock. Closed. Remaining in the same picture, not in stock: a pale sand wedge across the right lane from x 690, y 160 to x 950, y 540 of the 1280 px view (new row 20) |
+| 20 | ground | Sand-colored wedge on the right lane of `b05` (stock: plain asphalt) | `b05` view, from (690, 160) to (950, 540); also in the older still, so not from the roll change. Not traced 2026-12-07 census worker: the sand is generated mesh 2345 submesh 2 (`ca_sand_height`), coplanar with the model asphalt (mesh 1002 submesh 8) at -95940.9, 29.6, 12844.7, from terrain item `5371f0330d9a0f4c` whose curve starts on the road: depth fight. Fix needs the road and prefab asphalt drawn after ground with a queue bias (spec item-collision-and-curves section 8 answer); that is a renderer change (`wts-render` has one owner), so left open. |
+| 21 | ground | Sky-blue sliver (terrain gap) beside the far carriageway near -94690, 12184 (Barstow) | Not water: top-down shot shows a wedge up to 1.5 m wide. Cause measured 2026-12-07: the road item `us_tmpl12` at -94749.5, 12178.2 builds a terrain strip with inner 8.0 m (template solid reach; `half` is 8.62) plus size 4.2 m, outer row at z 12187.95 at x -94689; the next terrain item's author-moved inner vertices sit at z 12188.96 (the same 1.00 m gap one row earlier: 12188.77 vs 12189.78). Flat (no roll) the heights differed by 0.46 m, with the roll by 0.18 m, so the roll matches the author's ground; the 1.0 m horizontal gap is the road's terrain inner edge (8.0 m here, 9.0 m would close it). Needs the stock rule for the terrain strip's start (RE question) Closed 2026-12-07 (spec terrain-edges 1): the strip now starts at the template edge plus the road edge model's `width` (else the model's x reach); the sliver at -94690, 12184 is gone in the top-down shot. 14-row matrix delivers. |
+| 19 | truck | Pale blue-lilac frame/chassis between the cab and the rear wheels in every chase view; stock's is dark grey | all poses (b25, b38, b34 pictures); seen at the lower middle of the picture, below the cab. Fixed: at reflection quality 1 the non-paint add.env materials (plates, chassis) sampled our bright sky stand-in; stock binds the static LDR cube for them too (vehicle-reflection-numbers.md 3), now sampled |
+
+
+### Row 16 hedges, checked at main `edd2ac9` (2026-12-07)
+
+The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_buxus1_concrete`), not prefab meshes: for example 111 at -106413, 13762 (len 33.7),
+-106470, 13785 (49.7), -106407, 13803 (48.3), all with centre variation `medium`, first/last part `med_start1`/`med_end1`, no height offsets, scale 1; the item at
+-106487, 13776 (122.7 m, flags 0x200000) has look, first and last part empty. `items.rs` already builds curves by the item's variation name with the
+`curve_model.sii` weights and start/end lists, so the part choice is the spec's. The part heights read from the model: `medium` parts (`cen_sml*`, `sw_cent1..5`, `med_start*`, `med_end*`)
+are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
+`medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
+screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
+
+### Row 14 (terrain-item trees) rewritten to the stock rules, 2026-12-07
+
+`crates/wts-world/src/vegetation.rs` now places plants as stock does (spec `yard-rows-14-17.md` section 7): one quad per grid cell with the bit-29 "no vegetation" mask,
+density as the side in metres of a 616-point lattice cell aligned to world x/z, two-triangle quads with the start/end clip, one MT19937 stream per side and slot
+(`((side+666+slot+item_seed)*333)`), draw order model, scale, rotation, first-sphere kind 1 removal, the nine scale pairs. `veg_pool.rs` holds the stream and the lattice cell.
+**The 616-point table is a placeholder** of our own (a seeded jittered 22 x 28 grid), so counts match stock but plant positions do not; the real table is not in the repo
+(owner decision) and one function (`veg_pool::point`) swaps it. Unconfirmed: which engine side index is left (default left 0, right 1; `WTS_VEG_SIDES=swap` flips it).
+Not done: the hi-poly distance rule, sphere kinds 2 and 3, distribution maps, detail vegetation (grass). BUILDER_VERSION 59.
+At the `sb_whs` item (right side) the pines are now 3 within 70 m of the gate, scale 0.35 to 0.5, with tamarisks at 0.6, 40 within the same radius; the 78 open cells of the grid are the only ones planted.
+The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by more than 0.2.
+
+### Row 14 follow-up: sphere kinds 2 and 3, hi-poly distance, distribution maps (2026-12-07)
+
+- Sphere kind 2 now draws the set model's `sprite_model` card and kind 3 its hi-poly model (first sphere in list order decides; kind 1 removes). A model without a sprite keeps its hi-poly model.
+- `high_poly_distance` (raw metres) rides on every `Placement` (`hi_distance`, `Placement::low_at(distance)`), with the camera as the reference point (our choice: the spec says the
+  reference is a per-side value computed at generation and not recovered). The world build does NOT apply it: it has no camera, the plants live in static sector meshes, and the renderer
+  has only geometric LODs (meshlet error), not a per-instance model switch. Open question for the renderer owner: how are plants to switch hi-poly to sprite by camera distance (two chunks with
+  distance ranges, or an instance flag)? Until then unforced plants are hi-poly at every distance, as before.
+- Per-side "no hi-poly by distance" item flags (spec 7.5 says bit 29 and bit 6, one per side): which bit belongs to which side is not stated; not read.
+- Distribution maps: section 7.4 gives the rule (byte 0 drops the point, else model index = min((byte+1)>>5, count-1), map tiled over world x/z by `distribution_tex_gen`), but not enough to read the texture: which channel of the
+  `distribution_map_path` texture, whether the u axis is world x and v is world z or the reverse and whether v is flipped, whether `distribution_tex_gen` is the tile side in metres or a scale, and which mip is read. Neither
+  set `76` nor `ut_8` has a map, so Barstow is unaffected. Exact question for the RE agent: for one set with a map (name it), the texel read for a plant at world (x, z): channel, u and v as functions of x and z and the tex_gen value, wrap rule.
+
+### Plant hi-poly / sprite chunks: the renderer hook needed (2026-12-07, no code changed)
+
+Decision (coordinator): two chunks with distance ranges, no per-instance flag. Can wts-world express it without wts-render? No. What the renderer has today: `cull.comp` decides per draw slot with
+one global distance per class (`near_enough = dist < (veg ? F.view.y : F.view.x)`, `veg` from the material's `MAT_VEG`) and a per-chunk-instance view mask (`I.lo.x`: 1 not in mirrors,
+2 mirrors only, 3 all but the vehicle cube). There is no per-mesh or per-instance distance window, and the geometric LODs (`d.lod_error`) pick a simplified mesh by projected size, not a different model.
+Hook needed (one owner of `crates/wts-render` and the shaders, so not done here):
+1. A distance window per chunk instance, `[near_m, far_m)`, default `[0, inf)`. The cleanest place is the instance record (`gpu_types::Instance`, a spare lane next to `lo.x`, or a second word packed with the view mask),
+   written by `Renderer::add_chunk` from a new field on the chunk's instance description.
+2. In `cull.comp::decide`, after `dist` is computed: `if (dist < I.window.x || dist >= I.window.y) return v;` before the `near_enough` test, and the same test with the mirror and shadow distances (a plant's window applies to the sun-shadow cascades too, or the sprite casts no shadow).
+   Distance is the nearest point of the draw's bounding sphere, as `dist` already is; a hi-poly tree whose sphere reaches past `hi_distance` stays until its nearest point passes it.
+World side once the hook exists (about 40 lines in `build.rs`/`vegetation.rs`, `BUILDER_VERSION` bump): plants are grouped by `Placement::hi_distance` (a handful of values); per value one hi-poly mesh with window `[0, hi_distance)` and one sprite mesh
+(`sprite_pmd`, only for models that have one) with window `[hi_distance, inf)`. Plants forced low by a kind-2 sphere go to the sprite mesh with `[0, inf)`; kind-3 plants to the hi mesh with `[0, inf)`. Reference point is the camera, as chosen.
+
+### Row 14 section 8: hi-poly at build time, flag bits, distribution maps (2026-12-07, BUILDER_VERSION 61)
+
+This replaces the "camera reference" paragraph and the "renderer hook needed" section above: no renderer change is needed.
+- Hi or sprite is decided once at build time. Reference = the 3D midpoint of the column-0 edge vertices of row r and r+1 (one point for the whole row, any column); a plant is hi when
+  its 3D squared distance to it is below `high_poly_distance^2` (the stored byte, metres as it stands; `U8Tenths.0`, not `to_f64`), else the sprite (a model without a sprite stays hi).
+  Kind 2 forces the sprite and kind 3 the hi model. No `hi_distance` on `Placement` any more.
+- Flags: item bit 13 turns the rule off for the item (terrain items; roads read 0 here); cell word `0x40000000` turns it off for that cell, `0x60000000` forces it back on, `0x20000000` still skips.
+  Bits 29 and 6 of the item flags are collider booleans, not hi-poly bits. Detail vegetation (grass) skips cells with bit 28 set; this module places no grass, so nothing to do yet.
+- Side index: left 0, right 1 (`WTS_VEG_SIDES` removed): right seeds 222111 / 222444. Not yet checked against one stock plant.
+- Distribution map (`.dmd`): 44-byte header, u16 W at 12 and H at 14, W*H bytes; `u = x / tex_gen.x`, `v = z / tex_gen.y` in world metres (a component under 0.001 becomes 1.0), nearest texel, 32-bit unsigned wrap.
+  Byte 0 drops the point before any draw; else model `min((byte+1)>>5, count-1)` from the set's models listed once each (occurrence weights unused), then scale and rotation draws.
+  The Barstow sets (76, ut_8) have no map, so only Oregon and Washington grounds change. Unit tests cover the row-midpoint split, the three flag cases and the map read.
+- Open: whether stock also fades or switches by camera distance inside the hi batches (RE: not recovered).
+
+## Census on the sky-pinned stills hm-1207s (2026-12-07, main `8052ee1`)
+
+Stock: `<id>.hms.png` (13:00, weather 0, sky entry 0 read back; `hms-sky.json`). Ours: `ots parity --spots hm.spots.json`, default camera, `WTS_REFLECTION_QUALITY=1`, sky 0, the file mask only (no sky band masked now). Run dirs `A:/dev/wts-parity/slice/hmz` (54 chase) and `cabz.out` (10 cab, ours from `cab3s`).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207 stills (random sky), sky band masked | 13.5 | 4 | 6 | +8.5 |
+| **hm-1207s (sky pinned), nothing extra masked** | **9.6** | 3 | 5 | +2.7 |
+| cab pairs, 10 poses | 12.3 | 8 | 8 | |
+
+The weather rows are gone: the old top five (b25 34.3, b38, b34, b18, b30) now sit at 8.8 to 12 like the rest. The mean fell by 3.9 and dL from +8.5 to +2.7, so most of the old brightness gap was the stills' sky.
+
+New top of the list (dE, dL, stops, edges extra): `b12` 21.3 +18.2 +1.18 11%; `b05` 15.1 +12.5 +0.80 10%; then `b28` 12.3, `b31` 12.0, `b16` 11.8 (all about +3 to +5 dL, nothing alone). Cab: `b20` 17.9 (+12.8, +1.16 stops), `b43` 15.9 (+11.6, +0.99), `b12` 15.3; the other seven 9.3 to 12.3 at +0.0 to +0.37 stops.
+- `b12` chase: stock's sand and road are visibly darker and bluer than ours at the same sky (ours pale tan, stock dusky), the strongest brightness gap left; the same pose is bright in the cab view. Looks like ground/light under this sun position at b12, b05, b20 and b43 (all four are +0.8 to +1.2 stops, the rest +0.1 to +0.3). Owner: renderer (light/exposure at those poses) or ground colour; not isolated here.
+- `b05` chase: a pale diagonal stripe across the right shoulder in ours (not in stock) next to the lane; in line with row 18.
+- Pale blue-lilac chassis between the truck wheels at every chase pose (row 19), still.
+- b05: stock has a row of trees on the far left horizon that ours lacks (row 14 area, positions are the placeholder lattice).
+
+Row 16 (hedges) closed: the stock reading is `medium`, `hedge_buxus1`, about 1.7 m (1.66 to 1.96 m); ours places `medium` parts, 1.56 to 1.71 m high, so the part choice matches and the hedge height is within the measurement.
+
+## b05: far-left tree row and the pale wedge on the right (traced 2026-12-07, main `ae274dc`, no code changed)
+
+Pose `b05` (camera -95934.9, 29.6, 12849.6, spec rest pose). Calibration from three picks: the picture is about 24.8 px per degree (focal about 1420 px), picture centre looks along bearing 178.4 deg (atan2(dz, dx)), horizon near y 150 px.
+
+### 1. Stock's tall tree row behind the sound wall (picture x 0 to 300, y 10 to 95)
+
+Stock shows a continuous canopy of tall (25 m or more) trees directly behind the wall, from the left edge to about x 300. Ours has crowns only from y 65 to 95, mostly small and sparse, and a hillside showing through at x 0 to 50.
+- What is there in the map, bearing 154 to 178 deg from the camera, 100 to 300 m out (`ots probe near`): 5 explicit Model-item trees (eucalypt5_small_ibe, boxelder_maple04, boxelder_maple02 x2, norway_maple_royal_red; two Compounds) and 5 cypress, all drawn in ours (picks hit `model mesh 97` at 165 to 178 m). The wall at 100 m is `generated mesh 1817`, brick material.
+- The rest has to come from vegetation sets. Items whose bands reach there: terrain `54df9b6621360000` (right side, width 94.6 m, 0 to 200 m: `id_03` cottonwood mix, density 700, and `nm_37` ponderosa mix, density 900), terrain `5371f0330d9a0f4c` (`id_04` mormon tea, `61` boxelder shrubs, density 400 and 500, width 50 m), road `5371f031cc1a0e45` (left `31`, density 200, with a distribution map).
+- Ours places only 11 cottonwoods and 7 pines for `54df9b66` over a region of about 400 m of its length, none between the wall (z 12880) and z 12956, so none of them reach the picture's left area. Cell sizes at density 700 and 900 are 700 m and 900 m (section 7.3: `cell = density.to_f64()` metres), which gives one tree per about 800 m2 and 1300 m2.
+- Cause not proven. The qualitative evidence says stock's stand is much denser than one tree per 800 m2 (a closed canopy), so either the lattice cell for these sets is not the decimal density in metres (density x 0.1 would give 70 m and 90 m, one tree per 8 m2, which reads as a closed stand), or the stand is something else (a Model-item belt we do not draw, a different draw rule for cottonwood/pine sets). The Barstow item `sb_whs` (set 76, density 500) was fitted with the 500 m reading and its stock count "pines are rare and tiny" fits it, so the two readings cannot both hold for one rule.
+- Exact question for the RE agent: for terrain item `54df9b6621360000` (`id_03`, density raw 7000, `nm_37`, density raw 9000, width 94.6 m, scale types 1 and 0), how many plants does stock generate along 100 m of its length, and what is the lattice cell side (700 m, 70 m, or other)? If a second quantity (a per-quad cap, a count tied to `density_tweak_coef`, or a quality factor) scales density, which one?
+- Not changed: no existing spec covers it.
+
+### 2. Pale wedge on the right of the lane (picture x 790 to 950, y 290 to 540)
+
+A sand-coloured triangle tapering into the lane beside the white edge line, not in stock.
+- Picks along it (`ots pick --id b05 --px 840,350` and `800,300`): two coincident surfaces at the same height, 29.6 m at about 15 to 19 m from the camera (-95940.9, 29.6, 12844.7): the road model `model mesh 1002 submesh 8` (`/automat/6d/6d9206802711bc75.mat`, `asphalt_granulated_drk.tobj`, `eut2.dif.spec.weight.tsnmapcalc`) and the ground `generated mesh 2345 submesh 2` (`/umatlib/legacy/terrain/ca_sand_height.mat`, `ca_sand.tobj`, heightmap effect). At 900,470 only the road shows (mesh 517 submesh 5, same material).
+- So it is the ground's sand triangle lying exactly in the road's plane and z-fighting through the asphalt where the diagonal of a quad crosses the road. The ground comes from the terrain item `5371f0330d9a0f4c` (curve at -95932.2, 29.6, 12836.0, length 118.5, right side 50 m with a 5x10 grid, left 0 m, flags 0x2a54422), whose strip starts at its curve, which lies on the road here.
+- Owner: ground (the shoulder and terrain-under-road rules; the quad words of that grid include 0x10000055 and 0x20000022 among its distinct values, bit 28 and bit 29 patterns). A render-order fix would be a depth bias on the road over the ground or a cut of the ground under the road; neither is done here. Not changed.
+
+### 3. Dark stair-shaped slabs in the sky above the far tree line (new, picture x 20 to 450, y 55 to 70)
+
+Dark flat sloped slabs with stepped edges float above the horizon at 195 to 205 m. Picks hit `generated mesh 1817 submesh 1`, `/automat/5c/5c850752fd72d150.mat`, effect `eut2.billboard.tsnmapcalc.shadow.asafew.rfx`, base `/model/props/planes/us_lamps.tobj` (`us_lamps_n.tobj`), at 41.5 m (11.5 m above the road) near -96108, 12927 to -96118, 12925. They also appear in the old census pictures (before the plant change), so they are not from the section 8 work. They look like the street-lamp glow billboards drawn opaque and dark in daylight. Owner: renderer (billboard effect / alpha test) or the world mesh builder; not traced further.
+
+## b05 closed canopy: curve vegetation (BUILDER_VERSION 65)
+
+Cause of the missing far-left canopy: `items.rs` skipped vegetation-only curve models, so tree rows (`rus_1z001`) and shrubs (`rus_1z002`) along roads were never placed. `wts-world/src/vegetation.rs::curve_plants` now places them from the `vegetation[]` lines (spec `roadside-vegetation.md` source 2; meaning inferred): spacing, lateral offset, scale and rotation ranges, model chosen by the subcurve's `center_part_variation`. The b05 canopy behind the sound wall now appears like stock. Full 54-pose census: mean dE 9.2 (was 9.6); b09 -1.6, b13 -1.5, b14 -1.3, b15 -1.1; a02 7.5 to 9.0 and a03 7.6 to 9.7 got worse (a03 picture shows no obvious cause; positions are placeholder-random, so a different tree sits where stock has none); b05 15.1 to 15.2 (crowns still shorter than stock). Open: lateral sign, per-name vs global spacing, hi/sprite rule for curve plants (all hi now), height offsets; stock palm (`tx_1z004`) not checked.
+
+Curve plants per spec section 9 (BUILDER_VERSION 66): sequence, mid-slot positions, laterals, rotation, scale, start/end offset blend and `height_offsets[i]` now follow the spec; hi-poly unless item flag bit 20. Not done: frame yaw is not added when the rotation range is empty (our rows use uniform ranges), collision, lateral handedness still taken as right. Rerun a02 9.0, a03 9.7, b05 14.9 (was 15.2). a02 and a03 did not move at all between the two plant layouts, so their rise from 7.5 / 7.6 is not from tree positions (a merged main change to the leaf shader landed between those runs; not isolated).
+
+## Rows 3 and 5 (detail vegetation), 2026-12-07
+
+Detail vegetation now skips a painted cell whose quad word has bit 28 (0x10000000) set (spec yard-rows-14-17 8.2); `Paint::shares` in `detail.rs` returns no share there. Effect on the 54 poses is small: mean dE 9.2 both before and after, b06 8.2 to 8.0, b20 6.2 to 6.1, a03 unchanged at 9.7, tufts a little less bright (mean dL 2.7 to 2.6). It does not fix row 3 (bare verges at b06, b08, b10, b25 to b28, b31, b39, b40 where stock has shrub masses) or row 5 (not seen since the ground3 branch). The spec has no detail-vegetation density rule: our tuft count is `area * def.density * defs.density / RATE_DIV`, fitted, not read from stock.
+Question for RE: for detail vegetation (`grass_dry_1`, shrub sprites; terrain-item `detail_vegetation_min/max` and the road look's `vegetation` entries), what decides how many instances a triangle or cell gets (the lattice of 8.1 or an area rate), what is the per-side density value's unit, and which model list a ground material picks? Also: do the shrubs at b06/b25 to b28 come from the tree-vegetation sets (placed) or from detail vegetation?
+### Canal water width (2026-12-07, main `69cb16c`)
+Checked against the spec's 28 to 55 m: at z 17300 the canal floor and water run from about x -102600 to -102555 (floor meshes at -0.08 to -0.12 m, water `water_calm` at -0.03 m, banks rising east of -102555 and west of -102600), so the channel is about 45 m wide and the banks stand outside it, as reading B says. The water looks 13 m wide from above because the mud decals (`wa_mud_decal`, curve `35`, Blend material, scale 0.65, 10 to 14 m wide, flags 0 and 1, lying 0.1 m over the water from the channel edges inward) cover the rest. Whether stock draws those decals over the water is not known (no stock still within 6 km: `b19` at -97870, 12670).
+
+## Starter job walk-through (2026-12-07, main `2a311a9`; stages 1 to 4 of 7)
+
+Run: `ots play --spot barstow --menu-script 9 --seed 1 --hidden --mute` (job 9, Backhoe Loader JCB 4CX, Bitumen to American Lines, 29.6 mi), the scripted drive standing in for hands. Pictures (1280 px previews) in `A:/dev/world-truck-sim/run/starter-walk/`. Stages 5 to 7 (drive the route, park, deliver) wait for the yards worker's Leave-leg fix: on this build the truck leaves the pick-up yard straight at the edge and tips (up.y 0.09, `no clear turn round found`). Sound was not checked (muted run). Nothing was compared against a stock picture at the same spot; "unlike stock" entries are marked unverified.
+
+Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to the trailer (no placement), 4 back under it and couple by key T (fifth wheel 0.14 m from the kingpin).
+
+| # | Stage and picture | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 1 | Stage 3, `menu-drive.jpg` (and every seat picture) | x 0-110, y 460-590 | Black round disc beside the left mirror; the rectangular mirror above it (x 0-95, y 205-470) works | renderer (mirrors, round glass face) |
+| 2 | Stage 3, `menu-drive.jpg` | x 610-670, y 505-535 | Dash clock reads 1:00 in every picture while the HUD clock says 1:55 pm (1:46 pm, 2:38 pm in other pictures): the dash clock does not follow the game clock | HUD / dash |
+| 3 | Stage 2 and 4 chase pictures | x 485-795, y 130-500 | Cab back panel is near-black with swirled reflections; no paint or panel detail. Unlike stock: unverified | renderer (truck paint / reflection) |
+| 4 | Stage 4, `menu-back-under.jpg` | x 0-100, y 320-410 | Dark wedge with a white mark at its left edge on the yard asphalt, sharp-edged | ground (yard decal or terrain paint) (2026-12-07 ground worker: the yard asphalt there is the prefab `id_road_service.pmd` at -95891.8, 13108; its dark patches are `decal_ground_01.tobj` `decal.over` pieces (vertex alpha mean 0.62), drawn blended from the base texture alpha as `yard-rows-14-17.md` 2 says. Top-down of the pick-up yard: patch edges are sharp where the texture alpha is. No ground, terrain or normal source found; pixel not picked and no stock still of the yard interior exists (hmz a00 faces the street), so stock-parity unverified) |
+| 5 | Stage 4, `menu-back-under.jpg` | whole frame | While backing under the trailer the chase camera looks away from it (the truck faces away) and the mirror that would show it is the broken one (defect 1): a player cannot see the trailer. Unlike stock: unverified | renderer (mirrors); camera if stock turns the view |
+| 6 | Stage 2, `menu-to-trailer.jpg` | x 1045-1270, y 465-495 | Money and fatigue bars sit directly on the map; the bar fills show 0% and `$0` as expected, no defect except that they overlap the speed-limit sign column. Unverified against stock | HUD |
+| 7 | Stage 3, `menu-drive.jpg` | x 520-760, y 630-660 | Prompt band "Drive to American Lines" sits over the steering wheel hub and gauges' lower edge; it hides the bottom of the dash buttons. Unverified | HUD |
+
+Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
+Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
+
+### Starter job walk-through, second visit (2026-12-07, main `a8a5074`, with the yards Leave fix `61d3437`)
+
+Same run (`--menu-script 9 --seed 1`, twice). Stages 5 to 7 were not reached in either run, so no delivery pictures exist yet. Both runs ended in the pick-up yard (Bitumen, trailer at -95892.5, 26.9, 13115.0), and the two runs differ from each other and from the run before the merge, which coupled by driving. The scripted drive is not repeatable on this build.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 8 | 3, yard drive, run 1 at 127 to 130 s | -95878, y 26.9 to -15 in 3 s, z 13134 (about 19 m in front of the trailer, truck moving 3-4 mph forwards) | The truck fell through the world: y reached -39109 and 520 mph by 210 s; the script then put it 6 m in front of the trailer. Ground under it had no collision for that spot | ground / collision (yard) |
+| 9 | 4, backing, run 2 at 150 to 160 s | -95897, z 13125 (about 10 m behind the trailer's rear end, 1.5 m left of its axis) | Backing past the trailer, the truck dropped 26.9 to 21.1 m (a 5.8 m step with no curb, wall or collision) and stood there in reverse until the time ran out; the coupling never happened | ground (yard edge), then the script's backing (it does not stop at a drop) |
+| 10 | 4, mirror recheck, `recheck-interior-15ft.jpg` | x 0-110, y 460-590 | Fixed: the round mirror now shows a convex reflection (sky, a building, the truck's chrome). The black disc is gone | (was renderer) |
+| 11 | 4, backing, same picture | rectangular mirror x 0-95, y 205-470; round mirror above | Neither mirror shows the trailer while backing at 15 ft from the kingpin: the rectangular one shows sky and a little ground, the round one trees and a building. Whether a stock mirror would show it at this angle is not verified | renderer (mirror cameras) or the truck's mirror angle, unverified |
+| 12 | 4, same picture | x 560-740, y 495-600 | The steering wheel spoke covers the left half of the gauge cluster and the dash clock, because the wheel is turned to full lock; the clock cannot be read. Normal for a turned wheel in stock | none |
+
+Still to do: stages 5 to 7 (drive the route, park, deliver) once the pick-up yard is passable in the scripted run (defects 8 and 9 first), sound cues, a stock picture for each unverified row.
+
+## World-content survey `b06` to `b43` (2026-12-07, build of main `61d3437`)
+
+Stock `slice/<id>.hms.png` against ours from `ots parity --cameras slice-cameras.json` (reflection quality 1). Pairs (stock on top) in
+`A:/dev/wts-parity/survey/pair/<id>.jpg`. Positions in a picture are fractions of its width and height. World positions come from
+`ots pick --cameras` (new: the pick now uses the same camera as `parity --cameras`) on ours, then `ots probe near X Z R`; the pick and
+probe output is in `A:/dev/wts-parity/survey/pick/`. Rows continue rows 16 to 20 of the ranked list; 21 is taken in the census table,
+so these start at 22. `b12` to `b19` show no content difference. Parked-car colours (`b40`) differ because each slot is a random draw,
+as in stock: not a defect.
+
+| # | Defect | Poses | Where | Cause | File to change | Status |
+|---|---|---|---|---|---|---|
+| 22 | Self-storage units: stock has red doors and red roof trim, ours grey and white | 1 (`b06`, 0.65 to 0.88, 0.15 to 0.30) | 3% | `nm_selfstorage1.pmd` look `default`, variants `open01` (parts `_02`, `_01`) at -96169.8, 23.4, 12732.0 and `open02` at -96159.6, 23.4, 12701.6; the pick at 0.88, 0.21 meets its `doors_00.tobj` at -96155.3, 12695.0. Not traced: the look's colour or the material | model looks (`crates/wts-world/src/items.rs`) | Open |
+| 23 | Yellow and black crash cushion at the guardrail end in ours; stock shows none | 1 (`b07`, ours 0.97, 0.67, 10 m out) | 1% | Generated barrier mesh 2866 (`or_crash_barrier1.tobj`) at -96315.8, 29.0, 12726.9, from road `us_tmpl12` at -96318.4, 12734.5, template variant `brd_brk`. Not traced which end part stock uses there | road side parts, `crates/wts-world/src/build.rs` | 12-07: the cushion is the Curve item 0x5603a20af218 (model 10, `first_part` s1_wide, subcurve flag 1 = other side), drawn at its start node; `world-content-2.md` 10.1 says stock draws that piece too but the stock `b07` still shows plain rail there. RE question: what makes stock draw no end cap at that node (item view distance is byte 40 = 400 m, not a cause) |
+| 24 | Wooden utility pole with crossarms and wires on the street right of the freeway wall, in stock only | 1 (`b09`, stock 0.73, 0.00 to 0.25) | 1% | Not found: `probe near -96624 12596 30` (the ground behind the pole, 170 m out) lists trees, four `traffic.parked.car.common` hookups and terrain only. The pole stands nearer the camera; not picked | not yet found | Open |
+| 25 | Emergency scene on the freeway (red fire truck, police car, about five cones) in stock only | 1 (`b24`, stock 0.49 to 0.56, 0.17 to 0.24) | 1% | On ours that spot is the road about 160 m ahead, near -98199, 23.0, 11835. `probe near` within 40 m lists two `us_tmpl12` roads and a wooden fence curve, no prefab, model or sign: the scene is spawned, not placed | `crates/wts-traffic` | Profile-dependent (road events come from a profile's save, `world-content-2.md` 8), not a defect |
+| 26 | Moving vehicles far ahead on the freeway in stock only | 2 (`b22` 0.52, 0.14; `b23` 0.56, 0.15 and 0.60, 0.14) | under 1% | As row 18: traffic caught in the still | as row 18 | Open |
+| 27 | White delineator posts at the road edges in stock, none in ours | 5 (`b25` 0.35, 0.26 and 0.61, 0.25; `b26` 0.21, 0.21 and 0.39, 0.17; `b27` 0.36, 0.25 and 0.60, 0.22; `b28` 0.02, 0.20; `b31` 0.36, 0.35) | under 1% each | `probe near -98340 11545 30` (`b25`): one road `us_tmpl12` (variant `brd_brk`, edges `sh sh`) and two fence curves, no sign items. Where posts stand as items (`b07`: `ref_post_white_02_white.pmd` Sign items at -96327.0, 12722.6 and -96312.7, 12727.4) ours draws them, so these come from something we do not read, likely the road template | `crates/wts-world/src/build.rs` | 12-07: Road item side models now drawn (`road_posts.rs`, spacing from the item as `world-content-2.md` 9). PLACEHOLDERS: first post at the item start, offset counted from the center line, yaw along the road. At `b25` ours stand at the white and yellow edge lines where stock stands about 8 m outside the white line, so the offset is probably counted from the road edge (RE question: reference, first-post offset, yaw) |
+| 28 | Barbed-wire fence along the right verge in ours; stock shows none | 6 (`b25` to `b30`, ours 0.55 to 1.0, 0.12 to 0.33) | 2 to 4% | Curve items `ks_0i001` (look `default`, centre part `metal`, flags 0x0) from -98326.8, 23.1, 11539.3 to -98345.1, 11519.0 and on to -98365.7, 11499.6. Not traced why stock draws none (a flag we do not read, a view-distance rule, or a thinner model). Check a nearer stock still first | curve items (`crates/wts-world/src/build.rs`) | 12-07: ours draws both items (`probe near`: view byte 40 = 400 m, flags 0); the stock `b25` still shows no wire fence on the right verge although `world-content-2.md` 10.2 says stock draws it, so the spec claim is not supported by the still. RE question: does stock hide it (a node-flag or item-state rule) |
+| 29 | Parked trailers in the Coastline Mining yard in ours; stock shows none | 7 (`b33`, `b34` 0.24 to 0.30 and 0.40 to 0.50, 0.15; `b35` to `b39` a far row 0.12 to 0.82, 0.11) | 1 to 2% | Seven hookups `traffic.parked.trailer.custom` with flags 0x20020 from -98682.9 to -98717.1, 27.0, 10029.6 to 10032.2 (the pick at `b33` meets an `scs_bulkfeed` trailer at -98711.2, 29.8, 10036.2). Stock fills none of them at this time | `crates/wts-world/src/content.rs` | Open, RE question |
+| 30 | Lot cars: stock fills two rows (about 20 cars), ours one row (about 10) | 1 (`b43`, 0.00 to 0.19, 0.15 to 0.20) | 1% | 16 hookups `traffic.parked.car.common`, flags 0x100, in two rows: -98231.9 to -98256.3, 27.0, 9807.2 to 9812.3 and -98233.6 to -98258.7, 9785.6 to 9791.7 (the pick meets a `verano` at -98233.5, 9793.6). Not traced: the share of slots filled or what 0x100 means. See row 16 | `crates/wts-world/src/content.rs` | Open, RE question |
+| 31 | Asphalt plant tower drawn near black; stock shows a light, lit structure there | 1 (`b43`, ours 0.27 to 0.31, 0.03 to 0.17) | 1% | `ne_asphalt_plant_batch_tower_mid.pmd` look `gray` at -98200.3, 18.6, 9776.5 and -98202.2, 18.6, 9768.2; the pick meets `ne_asphalt_concrete_plants3.tobj` 143 m out. Not traced; compare row 9 (black far) | `crates/wts-render` or the model's material | Open |
+| 32 | Chain-link fence: stock a dense dark mesh, ours thin and light | 6 (`b33` stock 0.00 to 0.52, 0.13 to 0.19; `b35`, `b36`, `b37`, `b39`, `b41`) | 1 to 3% | As row 13 | as row 13 | Open |
+| 33 | Blue patches and streaks on the ground in ours | 4 (`b22` 0.80 to 1.0, 0.29 to 0.33; `b32` 0.67, 0.19; `b33` 0.55, 0.25; `b36` 0.25 to 0.35, 0.30 and 0.65 to 0.73, 0.40) | under 1% | At `b36` the pick meets ground mesh 727 (`generic_chalky_soil_dry_gravel_01_01`) at -98691.2, 27.1, 10147.0 with no surface nearer; likely sky seen through a gap in the ground, like census row 21. Not traced | ground (`crates/wts-world`) | Open |
+| 34 | Dark pits at the verge in ours, flat ground in stock | 3 (`b32` left 0.22 to 0.35, 0.14 to 0.17; `b33`, `b34` right 0.92 to 1.0, 0.20) | 1% | At `b33` the ray passes into the pit and meets shrubs at -98627.2, 27.6, 10151.4; `probe near -98627 10151 20` lists no item. Likely a terrain hole or a missing ground piece. `b32` not picked | ground (`crates/wts-world`) | Open |
+
+Seen but not picked (one pose each, less sure): `b06` a white truck by the storage gate in stock (0.60, 0.17; a
+`reefer_cargo2.pmd` model stands at -96133.8, 12739.8); `b07` the far wall tan in ours, grey in stock; `b10` smoke plumes in
+ours (0.58, 0.04 and 0.04, 0.04); `b20` three or four power pylons in ours only (0.69 to 0.82, 0.09 to 0.17); `b21` hazard
+markers on the guardrail ends in ours (0.55 and 0.67); `b36`, `b37` a red-roofed building at the pylon base in ours (0.80 to
+0.87, 0.13); `b40` an extra silo and tanks in ours (0.37 to 0.58, 0.03 to 0.10); `b43` a bright green lawn right of the
+crossing in ours (0.65 to 0.75, 0.15 to 0.17).
+
+RE questions from this survey:
+1. Which end part does stock draw where a `brd_brk` barrier starts (row 23)?
+2. How does stock spawn road events such as the `b24` emergency scene, and can one stand there at load (row 25)?
+3. Where do the delineator posts at `b25` to `b31` come from: a road template's side models, their spacing (row 27)?
+4. Does stock draw curve `ks_0i001` at -98327, 11539, and if not, what rule hides it (row 28)?
+5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
+6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?
+
+## a02 and a03 rise (7.1 / 7.0 to 8.9 / 9.9), bisected 2026-12-07
+
+Same spots, ours-only, throwaway worktree, stock pictures from hmq. dbe6ea6: a02 7.1, a03 7.0. 90572c2 ("terrain grid of a road side starts after the road edge width", spec terrain-edges 1): a02 8.9, a03 9.9. 71fb307 (before a018234): 8.9 / 9.7. So the leaf dither and billboard cutout (a018234) did not do it, nor the curve plants. In the picture at a03 a flat sky-blue ground hole opens beside the road on the left (about x 0.54 to 0.63, y 0.53 to 0.63 of the frame, the shoulder below the sign post) that dbe6ea6 does not have; the same ground change also shifts the slope edge above it. Owner: the ground worker (`build.rs`, 90572c2). f42b87f (physics) lies between dbe6ea6 and 90572c2 and was not tested alone.
+### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
+
+Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
+
+What it shows (1280 px preview): the game draws a picture-in-picture rear view at x 1110-1265, y 58-265 (right-hand side, over the windscreen) in which the trailer and its load show; the left mirror glass at x 0-40 is cut off by the frame. Ours has no such picture in the seat view. Whether the picture is a default setting or the owner profile's option (`adj_uimirror`) is not known: the profile in this home may have set it. No renderer defect is written for it until that is checked on a fresh profile.
+
+Needed for a like-for-like picture: a save with a Kenworth W900 and an uncoupled trailer at a yard, plus a driving control in the bridge (throttle and steering axes) or a working teleport command.
+
+### Stock rear picture-in-picture: default or profile option (2026-12-07)
+
+Settled from the config files, no drive. The game's "HUD mirrors" (the UI mirrors, `adj_ui_mirrors` in its texts; the option text says `mirrors_keep_hidden`: "Keeps both HUD mirrors hidden", the checkbox comment says "no popups") are on by default:
+
+| Variable | Fresh generated profiles (`preview_profiles/70726576696577` in vegfix-parity, parity-cams, cr-run/home-stock65; `p2` in exposure-zones, spec-wc2, hookmatch) | ots-control profile now | ots-control profile, older backup |
+|---|---|---|---|
+| `g_mirrors_keep_hidden` | 0 | 0 | 0 |
+| `g_mirrors` | 1 | 1 | 2 |
+| `g_mirrors_visibility_setup` | 5 | 5 | 5 |
+| `r_deferred_mirrors`, `r_mirror_view_distance` (global `config.cfg`) | 1, 80 | 1, 80 | |
+
+So the picture in the stock interior picture is not a profile option: a fresh profile has the same values.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
+
+When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
+
+### HUD mirror built (row 13, 2026-12-07)
+
+`crates/wts-app/src/hud_mirror.rs` from `specs/hud-mirrors.md`: right (passenger) window by default in the seat and outside views at any speed; **F4** steps the mode 1, 2, 3, 0 of the camera class in use (setup value 5 = 0b0101, interior bits 0-1, others bits 2-3); layout 1440 x 900 design space scaled by height/900, right window pinned right, 4-unit inset and frame. At 1280 x 720 the picture is x 1110-1264, y 60-264 (unit test), the same box as the stock shot. The picture is the cab mirror camera of slot 2 (left window: slot 0), read from the renderer's mirror sheet: hooks in `wts-render/src/mirrors.rs` (`mirror_sheet`, `force_mirror_views`) and `overlay.rs` (`add_view`), nothing in `lib.rs` or the shaders. Pictures: `run/starter-walk/hud-mirror-chase.jpg`, `hud-mirror-interior.jpg`.
+
+Placeholders (open in the spec): the HUD view's own FOV, far plane and update rate (here the glass's own: 56 x 71 degrees, 80 m, every frame); the frame tint (here a dark grey; the stock frame looks near black); which picture group (1 x 2 as the shot shows); how the 256 x 512 target fills the 154 x 204 box (the sheet's slot is 384 x 512 px, so no crop or stretch); the key (stock F2 is the city list here). Defects against the stock shot: ours shows a narrower view (the stock one is wider, the truck's wheel is large at its left edge); content at the same place and time was not compared like for like.
+
+## Census rerun with the fresh sky-pinned stills (2026-12-07, main `11bf4cc` plus later merges)
+
+Stills replaced by the coordinator: b12, b12 cab, b05, b20 cab, b43 cab (`.old` copies kept). Run dirs `hmt` (54 chase) and `cabt` (10 cab; ours cab pictures are the earlier `cab3s`, not re-rendered).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207s, old five stills (before curve plants) | 9.6 | 3 | 5 | +2.7 |
+| hm-1207s, old five stills, curve plants and detail bit 28 | 9.2 | 3 | 5 | +2.6 |
+| **hm-1207s, fresh five stills, current main** | **8.5** | 3 | 5 | +1.6 |
+| cab pairs, 10 poses, fresh b12, b20, b43 (was 12.3) | 10.9 | 7 | 7 | |
+
+Poses that moved most: b05 14.9 to 7.3 and b12 21.0 to 9.3 (the old stills were the dark outliers; b05 dL +12.4 to +1.4, b12 dL +18.4 to +4.1). The 54-pose mean drop of 0.7 is nearly all those two. Cab: b12 15.3 and b27 12.3 are the worst; a00 11.4. Row 12 worst-case list should now be read from `hmt.log`.
+
+## Detail vegetation per spec section 10 (BUILDER_VERSION 76)
+
+`detail.rs`: `RATE_DIV` is gone. Plants per m2 = `616 / density^2` (density = the def's value in metres, grass setting 2; a painted cell of two materials takes the share-weighted mean density, spec 10.5); a def without a density takes the global 60; scale is `1 +- N/100` from the model string's `|N` suffix; rotation uniform over a turn. Ours draws random points of the triangle, so counts match stock's lattice and positions do not (stock's scale and rotation use C `rand()` and cannot match either). Not done: the spec's band distances (start raw x 0.01 m, end raw/1000 x 105 m) still use the earlier fit (`edge + raw/10`, start 5 m at the default), the A/B corner-weight blend (10.6), distribution maps (10.8), the lattice walk itself.
+Census, same fresh stills, hmt to hmu: mean dE 8.5 to 8.5, edges extra 5 to 4 %. Rows 3 poses b06 7.7, b08 7.7, b10 7.7, b25 8.1, b28 11.1 unchanged to 0.1; b31 10.7 to 10.6, b39 8.9 to 8.8, b40 9.7 to 9.6; row 5 pose a03 6.8 and b20 7.4 unchanged. The b06 picture is visibly the same with three times the old plant rate: the tufts are small and pale, so the rate is not what separates ours from stock there. The bare-verge look at b06 is more likely quads whose material has no def (spec 10.12: `3`, `share_342`, `511`, ...) versus our texture-keyed lookup, or the band start; not tested.
+
+## Detail vegetation, rest of section 10 (BUILDER_VERSION 79)
+
+Each step censused on the fresh stills (54 poses, mean dE; rows 3 and 5 poses). Start (ea79a9a): 8.5; b06 7.7, b08 7.7, b10 7.7, b20 7.4, b25 8.1, b27 9.0, b28 11.1, a03 6.8.
+1. Material lookup by terrain material token to `grassdef.<token>` (`share_N` read as `shr_N`), in place of the ground-texture lookup for painted cells (`WTS_DETAIL_LOOKUP=texture` brings the old rule back; `WTS_PROBE_LOOKUP=1` prints the counts). b06 verge (150 m around -96050, 12822), materials of each painted side with a def, texture rule against token rule: `["3","share_342","511"]` 2 against 0; `["share_22","share_342","504","share_137","509","share_74","inv","511"]` 3 against 3; `["252","252","share_137","509"]` 3 against 1; `["252","nv_1","share_29"]` 1 against 1; `["3","share_342","share_570"]` 1 against 0. So the old rule gave plants to `3`, `share_342`, `511` (shared textures with a def) that stock gives none. Census 8.5, b06 7.7 to 7.6, b27 9.0 to 9.1, a03 6.8 to 6.7: no move.
+2. Band distances (start raw x 0.01 m, end raw/1000 x 105 m, from the side edge): 8.5, b27 9.2, a03 6.8: no move.
+3. Corner-weight blend (bits 8 to 11 are corner flags, not sixteenths; share of A = mean corner weight; B equal to A or without a def drops its points): 8.5, b20 7.5: no move.
+4. Distribution maps (`.dmd` byte picks the model, 0 drops the point; map sampled at world x, z, not item-relative): 8.5, b27 9.0: no move (Barstow grounds have maps only for `share_5` wheat).
+None of the four moves b06, b08, b10 or b25 by more than 0.1 dE.
+
+b06 verge, left of the road, stock against ours at the pixel level (`hmv2/b06.game.png` and `b06.ours.png`, crop x 0 to 360, y 210 to 360): what stock has that ours lacks. (a) Tuft colour: stock tufts are warm tan to yellow dry grass with a darker brown base, a few grey-white ones; ours are grey-green and paler. (b) Ground: stock sand is pinker and mottled with soft darker patches around the clumps (tuft shadow or terrain texture detail); ours is a flat cream. (c) Edge: stock has no hard grey band between the sand and the lane (the sand fades into the asphalt edge); ours shows a grey strip about 20 px wide along the road edge. (d) Count and size look alike: both have roughly 20 clumps in the crop; ours stand in clearer rows and some are larger. So the plant rate and placement rules no longer separate the two; colour (the tuft texture tint or the leaf shader), the ground texture tone, and the grey shoulder strip (ground worker) do. Not changed.
+### HUD mirror: measured numbers applied (row 13, 2026-12-07)
+
+Applied from `specs/hud-mirrors.md` 4 and 6: the HUD view is the cab main-mirror camera (30 x 56.37 degrees, near 0.1 m, far 80 m, 256 x 512 target; lower glass 90 x 90), so the cab glass views changed with it (`mirrors.rs`: was 56 x 71 and 86 x 91). The box shows v 0.15 to 0.85 of the target at full width; frame RGB 78, 97, 128 (measured stock pixel), 3 px at 720p. The FOV, far, tint and group placeholders are gone. Still open: the tonemap on the target, the FOV formula per truck, the key (F4; stock F2 is the city list). Picture: `run/starter-walk/hud-mirror-interior-measured.jpg`. Defect against the stock shot: the spots differ (stock stands at a yard with the trailer's wheel at the picture's left edge; ours on the road with the truck's side out of the picture), so the content was not compared like for like; box and frame position match.
+
+### HUD items that differ from the stock picture, with the RE question each needs (2026-12-07)
+
+Stock `stock-interior-uncoupled-0ft-w57x.jpg` against our `hud-mirror-interior-measured.jpg` (1280 x 720). No spec covers these (hud-mirrors.md and dash-backlight.md are done); positions are of the stock picture.
+
+| # | Position | Stock | Ours | RE question |
+|---|---|---|---|---|
+| 14 | x 5-305, y 32-115 | Card "Start the ignition / Use <key name> to start the ignition" (title row, grey body, amber icon) | none | Which tutorial and state notices exist, their trigger conditions, texts, card layout (sizes, colours, fade) and where they stack |
+| 15 | x 520-760, y 32-88 | Centre card "Ignition off. Press E to turn the ignition on." with an amber underline bar | none (our notices are a plain panel) | Same as 14: centre notice layout, how the bar runs (timer or fixed), how long it stays |
+| 16 | x 1045-1270, y 435-505 | Job card above the map: cargo icon and name, weight, pay in amber, destination flag and city, time left | none (money and one bar only) | Which fields the job card shows and from which job values; the formats (lb, $ grouping, h min); when it shows and hides |
+| 17 | x 1045-1270, y 465-490 | Row with $ balance and a "/ 7d" earnings figure, then three percent bars (each with its own icon) | balance and one bar | What the 7-day figure counts, and the three bars' meanings and sources (fatigue, damage, cargo?) |
+| 18 | x 1060-1270, y 690-705 | Strip under the map: flag, "Fri 3:01 pm PDT: 5 h 21 min: 260 mi" (arrival time, time left, distance) | none | Formula for arrival time and time left (speed used, rest stops) and when the strip shows |
+| 19 | x 1115-1215, y 515-530 | Clock reads "Fri 9:40 am PDT" with a time-zone name | "Mon 1:01 pm", no zone | How the zone name is chosen (map position or city), and the day-name source |
+| 20 | x 10-130, y 600-705 | Speedometer arc scaled 0-30 at standstill, gear row below with arrows | 0-20 scale | How the dial's full scale is picked (speed limit, truck, units) |
+
+### HUD rows 19, 20 and the mirror frame (specs/hud-driving.md, 2026-12-07)
+
+Row 20 fixed: dial full scale = rpm limit rounded up to the next 1000 (`rpm_dial_scale`; W900 2000 gives 0-20, a 2080-2200 limit gives 0-30; test). Row 19: the clock shows the zone abbreviation of the state under the truck ("Mon 1:01 pm PDT" in Barstow; `zone_names` reads `time_zone_name` of `def/country/*`); weekday was already (minutes/1440) mod 7 from Monday. Mirror frame colour is `clr_mirror_frame` BF191817 (near-black, 75% alpha); the 78, 97, 128 was that over the scene. Picture: `run/starter-walk/hud-driving-1-3.jpg`.
+Placeholders (spec Open): the zone text comes from the key name (`@@tz_pdt@@` gives PDT), not the locale file; the zone offset is not added to the clock (what base time the game clock is stays open); `secondary_time_zone_area` overrides and the summer-time switch are not read; `g_time_zones` is taken as on.
+
+### HUD rows 16-18: job card, 7-day earnings, damage bars, arrival strip (specs/hud-driving.md, 2026-12-07)
+Built in `ui/adviser.rs`, `ui/status.rs`, `ui/route.rs`, `freight.rs`. Checked in a hidden job run against the stock shot: card (icon, name, mass, amber pay, destination, time left), three damage bars (truck, trailer, cargo, shown with a job on), strip "Mon 1:48 pm PDT: 47 min: 30 mi".
+Placeholders (the spec's Open section): ETA speed basis; mass rounding; late colours and thresholds; amber hold time; damage aggregate; cargo name prettifier and zone text from the key name (locale names); 7-day earnings is a session total (stock keeps a per-day profit log); time left uses the route ETA (no deadline exists); zone offset not added to the clock; `secondary_time_zone_area` overrides and summer-time rule not read.
+Defect: the finances row shows "$0" and no "/ 7d" string when the total is zero (not checked with a nonzero total in a picture).

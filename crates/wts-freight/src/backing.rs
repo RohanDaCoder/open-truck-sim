@@ -36,6 +36,9 @@ pub enum Phase {
     Reverse,
     /// Forward again after the rig folded too far or the way was blocked.
     Recover,
+    /// Forward along the axis after the tail reached the node with the trailer turned off it:
+    /// straighten the rig, then back again.
+    PullUp,
     /// The tail is on the node.
     Hold,
 }
@@ -79,15 +82,30 @@ pub struct Backing {
     right_turn: Option<bool>,
     /// The line the rig straightens on before backing: metres to the right of the axis.
     lane: f64,
+    /// A gap the rig backs through beside the axis: (metres to the right, how far out the nearest
+    /// thing beside the axis stands).
+    gate: Option<(f64, f64)>,
+    /// A short lot's bend onto the place's axis: (its slope against the backing's axis, where it crosses, half its length).
+    bend: Option<(f64, f64, f64)>,
     since: f64,
     travelled: f64,
     stalled_s: f64,
     folds: u32,
+    pull_ups: u32,
     pub log: Option<String>,
 }
 
 /// Where the tail should stop: this far short of the node, metres (the check allows -1.5 to 3).
 const STOP_U: f64 = 0.8;
+/// The tail on the node with the trailer more than this off the axis (radians; the delivery check allows
+/// 3.5 degrees) or the tail more than `SQUARE_SIDE` beside it (metres; the check allows 1.25): pull up.
+const SQUARE_NOSE: f64 = 0.035;
+const SQUARE_SIDE: f64 = 0.9;
+/// Pull-ups at most; after them the rig holds where it stands.
+const PULL_UPS: u32 = 3;
+/// A pull-up drives forward at least this far, metres, and gives up straightening after `PULL_MAX_M`.
+const PULL_M: f64 = 14.0;
+const PULL_MAX_M: f64 = 36.0;
 /// Backing speed, m/s, far and near.
 const BACK_FAST: f64 = 2.1;
 const BACK_SLOW: f64 = 0.7;
@@ -111,7 +129,7 @@ fn wrap(a: f64) -> f64 {
 impl Backing {
     /// `origin` is the node, `axis` the way it faces (out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], p: Params) -> Backing {
-        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, log: None }
+        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, gate: None, bend: None, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, pull_ups: 0, log: None }
     }
 
     fn v_axis(&self) -> [f64; 2] {
@@ -145,6 +163,75 @@ impl Backing {
     /// Straighten the rig on a line `v` metres to the right of the axis (the axis itself is not free far enough out).
     pub fn set_lane(&mut self, v: f64) {
         self.lane = v;
+    }
+
+    /// Back on a line `v` metres to the right of the axis until the truck is past the nearest thing
+    /// beside the axis, `u_near` metres out, then onto the axis: the axis passes too close to
+    /// something for the truck, the line beside it does not.
+    pub fn set_gate(&mut self, v: f64, u_near: f64) {
+        self.gate = Some((v, u_near));
+    }
+
+    /// The line the tail is backed onto with the truck `u_truck` out: the gate's line until the truck
+    /// is 5 m past the nearest thing, then over 8 m onto the axis.
+    fn v_ref(&self, u_truck: f64) -> f64 {
+        self.gate.map_or(0.0, |(v, u_near)| v * ((u_truck - (u_near - 13.0)) / 8.0).clamp(0.0, 1.0))
+    }
+
+    /// The gate's line, if one is set.
+    pub fn gate_line(&self) -> Option<(f64, f64)> {
+        self.gate
+    }
+
+    /// A short lot: the backing's own axis leans off the place's `true_axis` and crosses it `knee_m`
+    /// out. The rig straightens on the leaning line (the lane), and the tail's path bends onto the
+    /// place's axis round the crossing, at no more than about 2.9 degrees a metre.
+    pub fn set_bend(&mut self, true_axis: [f64; 2], knee_m: f64) {
+        let r = self.v_axis();
+        let (tu, tv) = (true_axis[0] * self.axis[0] + true_axis[1] * self.axis[1], true_axis[0] * r[0] + true_axis[1] * r[1]);
+        let m = tv / tu.max(0.3);
+        let uk = knee_m * tu;
+        let w = (m.abs() / (2.0 * 0.05)).clamp(3.0, 0.6 * uk);
+        self.bend = Some((m, uk, w));
+        self.lane = knee_m * tv;
+    }
+
+    /// The tail's path at `u` out: (metres right of the backing's axis, slope). Without a bend the axis.
+    fn path(&self, u: f64) -> (f64, f64) {
+        let Some((m, uk, w)) = self.bend else { return (0.0, 0.0) };
+        let d = u - uk;
+        if d >= w {
+            (m * uk, 0.0)
+        } else if d <= -w {
+            (m * u, m)
+        } else {
+            (m * uk - m * (d - w) * (d - w) / (4.0 * w), -m * (d - w) / (2.0 * w))
+        }
+    }
+
+    /// The trailer's angle and the tail's offset against the place's own axis at the node.
+    fn square_err(&self, nose: f64, u_tail: f64, v_tail: f64) -> (f64, f64) {
+        match self.bend {
+            Some((m, _, _)) => (wrap(nose - m.atan()), (v_tail - m * u_tail) * m.atan().cos()),
+            None => (nose, v_tail),
+        }
+    }
+
+    /// The turn round the backing takes when nothing says otherwise: right (`true`) or left.
+    pub fn preferred_turn(&self, i: &Input) -> bool {
+        let head = self.ang(i.heading);
+        // The side on which the turn ends nearer to the axis: a turn changes the lane by about two turning radii.
+        let r = 12.0;
+        let rr = [-i.heading[1], i.heading[0]];
+        let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
+        // Up to about three quarters of a half turn the short way round is the way; a truck that
+        // faces the place turns to the side that brings it to the axis.
+        if head.abs() < 2.4 { head < 0.0 } else { end(1.0) <= end(-1.0) }
+    }
+
+    /// Whether the turn round is still to be chosen.
+    pub fn turn_open(&self) -> bool {
+        self.phase == Phase::Turn && self.right_turn.is_none()
     }
 
     pub fn set_turn(&mut self, right: bool) {
@@ -193,10 +280,17 @@ impl Backing {
         }
     }
 
+    /// Ends a pull-up early when the way ahead is closed: back in from where the rig stands.
+    pub fn end_pull_up(&mut self, i: &Input) {
+        if self.phase == Phase::PullUp {
+            self.enter(Phase::Reverse, "no room to pull up further", i);
+        }
+    }
+
     fn enter(&mut self, phase: Phase, note: &str, i: &Input) {
         if self.phase != phase {
             let (u, v) = self.uv(i.tail);
-            self.log = Some(format!("backing: {:?} -> {:?} ({note}); tail {u:.1} m out, {v:+.1} m right of the axis", self.phase, phase));
+            self.log = Some(format!("backing: {:?} -> {:?} ({note}); tail {u:.1} m out, {v:+.1} m right of the axis, trailer {:+.0} degrees off it", self.phase, phase, self.ang(i.nose).to_degrees()));
             self.phase = phase;
             self.since = 0.0;
             self.travelled = 0.0;
@@ -234,13 +328,7 @@ impl Backing {
         match self.phase {
             Phase::Turn => {
                 if self.right_turn.is_none() {
-                    // The side on which the turn ends nearer to the axis: a turn changes the lane by about two turning radii.
-                    let r = 12.0;
-                    let rr = [-i.heading[1], i.heading[0]];
-                    let end = |s: f64| self.uv([i.truck[0] + rr[0] * s * 2.0 * r, i.truck[1] + rr[1] * s * 2.0 * r]).1.abs();
-                    // Up to about three quarters of a half turn the short way round is the way; a truck that
-                    // faces the place turns to the side that brings it to the axis.
-                    self.right_turn = Some(if head.abs() < 2.4 { head < 0.0 } else { end(1.0) <= end(-1.0) });
+                    self.right_turn = Some(self.preferred_turn(i));
                 }
                 let right = self.right_turn.unwrap_or(true);
                 if head.abs() < 0.35 {
@@ -256,13 +344,14 @@ impl Backing {
                 // Along the axis, drifting towards it.
                 let (u_truck, v_truck) = self.uv(i.truck);
                 let aim_u = u_truck + 12.0;
-                let aim_v = self.lane + (v_truck - self.lane) * 0.2;
+                let lane = if self.lane == 0.0 { self.v_ref(u_truck) } else { self.lane };
+                let aim_v = lane + (v_truck - lane) * 0.2;
                 let v = self.v_axis();
                 let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
                 let steer = self.pursue(i, target);
                 let (throttle, brake) = Self::speed_to(i, 2.0, true);
                 // Straight, and the tail near enough to the axis for the backing to take out the rest.
-                let near = (v_tail - self.lane).abs() < 0.15 * u_tail && v_tail.abs() < 0.3 * u_tail;
+                let near = (v_tail - self.lane).abs() < 0.15 * u_tail && (self.bend.is_some() || v_tail.abs() < 0.3 * u_tail);
                 let straight = (phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3 && near)
                     || (u_tail > 26.0 && phi.abs() < 0.22 && head.abs() < 0.35 && nose.abs() < 0.4 && near);
                 if self.travelled > 8.0 && straight && u_tail > 12.0 {
@@ -277,6 +366,12 @@ impl Backing {
             }
             Phase::Reverse => {
                 if u_tail <= STOP_U {
+                    let (sq_nose, sq_side) = self.square_err(nose, u_tail, v_tail);
+                    if (sq_nose.abs() > SQUARE_NOSE || sq_side.abs() > SQUARE_SIDE) && self.pull_ups < PULL_UPS {
+                        self.pull_ups += 1;
+                        self.enter(Phase::PullUp, "tail on the node, trailer not square", i);
+                        return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
+                    }
                     self.enter(Phase::Hold, "tail on the node", i);
                     return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
                 }
@@ -298,7 +393,12 @@ impl Backing {
                     return self.step(i);
                 }
                 let look = (u_tail * 0.6 + 4.0).clamp(6.0, 22.0);
-                let psi_want = v_tail.atan2(look).clamp(-PSI_MAX, PSI_MAX);
+                let v_ref = self.v_ref(self.uv(i.truck).0);
+                // Along the tail's path: its slope, and back onto it (without a bend the path is the axis).
+                // The slope is taken 4 m on, where the tail is going: the trailer turns a few degrees a metre.
+                let pv = self.path(u_tail).0;
+                let ps = self.path((u_tail - 4.0).max(0.0)).1;
+                let psi_want = ps.atan() + (v_tail - v_ref - pv).atan2(look).clamp(-PSI_MAX, PSI_MAX);
                 let phi_want = (-2.0 * (psi_want - nose)).clamp(-PHI_MAX, PHI_MAX);
                 let delta = (1.6 * (phi - phi_want)).clamp(-self.p.max_steer, self.p.max_steer);
                 let target = if u_tail < 6.0 { BACK_SLOW } else { BACK_FAST };
@@ -322,6 +422,36 @@ impl Backing {
                     return self.step(i);
                 }
                 self.gear_gate(i, false, Cmd { steer: (delta / self.p.max_steer) as f32, throttle, brake, reverse: false, ..Cmd::default() })
+            }
+            Phase::PullUp => {
+                // Forward on the axis itself: a rig pulled straight ahead straightens behind the truck
+                // within about a trailer's length, and backing in again from straight takes little turning.
+                self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
+                let (u_truck, v_truck) = self.uv(i.truck);
+                let v = self.v_axis();
+                // On a short lot, out along the tail's path (the bend, then the leaning line).
+                let aim_u = u_truck + 12.0;
+                let aim_v = self.path(aim_u).0 + (v_truck - self.path(u_truck).0) * 0.2;
+                let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
+                let steer = self.pursue(i, target);
+                let (throttle, brake) = Self::speed_to(i, 1.6, true);
+                let (pv, ps) = self.path(u_tail);
+                let square = phi.abs() < 0.02 && wrap(nose - ps.atan()).abs() < 0.02 && wrap(head - self.path(u_truck).1.atan()).abs() < 0.03 && (v_tail - pv).abs() < 0.3;
+                // Not moving forward: the way ahead is closed; back in from here.
+                if self.since > 4.0 && i.speed < 0.1 && i.gear > 0 {
+                    self.stalled_s += i.dt;
+                } else {
+                    self.stalled_s = 0.0;
+                }
+                if (self.travelled > PULL_M && square) || self.travelled > PULL_MAX_M || self.stalled_s > 2.5 {
+                    if i.speed.abs() > 0.25 {
+                        return Cmd { brake: 0.6, reverse: false, ..Cmd::default() };
+                    }
+                    self.stalled_s = 0.0;
+                    self.enter(Phase::Reverse, "pulled up straight", i);
+                    return self.step(i);
+                }
+                self.gear_gate(i, false, Cmd { steer, throttle, brake, reverse: false, ..Cmd::default() })
             }
             Phase::Hold => Cmd { brake: 1.0, reverse: true, ..Cmd::default() },
         }

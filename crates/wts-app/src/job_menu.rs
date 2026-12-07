@@ -48,6 +48,9 @@ use super::{Autopilot, Sim, standing_height};
 use crate::Common;
 use crate::ui::route as shown;
 
+/// How far from a new trailer's pose vehicle bodies are gathered for the L5 sweep: past a long trailer's
+/// half length plus a traffic car's.
+const SWEEP_REACH_M: f64 = 40.0;
 const SMALL: usize = 0;
 const MEDIUM: usize = 1;
 const BIG: usize = 2;
@@ -203,6 +206,9 @@ pub(super) struct Ctx<'a> {
     pub coupled: bool,
     pub time_s: f64,
     pub dt: f64,
+    /// The vehicle bodies within some metres of a point (spawn_sweep.rs): a job is not taken when one
+    /// stands where its trailer would be made.
+    pub bodies: &'a dyn Fn([f64; 3], f64, &mut Vec<super::spawn_sweep::Body>),
 }
 
 type Built = Result<(TrailerDraw, Hitch)>;
@@ -241,6 +247,8 @@ struct Script {
     trace: f64,
     replans: usize,
     want_hitch: bool,
+    /// The truck stands straight on the trailer's axis, ready to back.
+    straight: bool,
     done: bool,
     failed: Option<&'static str>,
 }
@@ -408,7 +416,7 @@ impl Menu {
             prompt: TextBuf::new(),
             result: [TextBuf::new(), TextBuf::new()],
             panel: false,
-            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, done: false, failed: None }),
+            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, straight: false, done: false, failed: None }),
         })
     }
 
@@ -475,6 +483,17 @@ impl Menu {
         let Some(n) = self.rows.get(row).map(|r| r.offer) else { return Ok(()) };
         let Some(o) = l.offers.get(n) else { return Ok(()) };
         let job = Job::from_loaded(l, freight::Args::from_save(self.city.into(), self.seed, n + 1), &c.common.map, c.vfs, c.jobs, c.graph, c.spec, self.play_script)?;
+        // The game's test before it makes the trailer (`trailer-parking.md` L5, Answers 2 B3): a vehicle
+        // body in its box, swept down from 5 m above, and the job is not taken; the offer stays listed.
+        let mut near = Vec::new();
+        (c.bodies)(job.stand.0, SWEEP_REACH_M, &mut near);
+        let swept = super::spawn_sweep::Body::of_model(job.stand.0, job.start.1, job.trailer_box.0, job.trailer_box.1);
+        if let Some(i) = super::spawn_sweep::first_hit(&swept, &near) {
+            let at = near[i].center;
+            println!("job menu: offer {} not taken: a vehicle body at {:.1}, {:.1}, {:.1} stands where its trailer would be made ({} bodies within {SWEEP_REACH_M} m)", n + 1, at[0], at[1], at[2], near.len());
+            crate::hud::notice("Trailer could not be created");
+            return Ok(());
+        }
         (self.from_name, self.to_name, self.cargo_name) = (TextBuf::new(), TextBuf::new(), TextBuf::new());
         let _ = self.from_name.write_str(freight::company_name(&l.defs, &l.sites[o.source]));
         let _ = self.to_name.write_str(freight::company_name(&l.defs, &l.sites[o.dest]));
@@ -976,8 +995,26 @@ impl Menu {
                 _ => stand,
             });
         }
+        // The way through the yard ends near the axis but not on it. A hand driver pulls ahead along the
+        // axis until the truck is straight and then backs; the script does the same.
+        if !sc.straight {
+            let crooked = (fwd.x * f[0] as f32 + fwd.z * f[1] as f32).clamp(-1.0, 1.0).acos().to_degrees();
+            let beside = (s.position[0] - at[0]) * -f[1] + (s.position[2] - at[2]) * f[0];
+            let ok = crooked < 5.0 && beside.abs() < 0.5;
+            if sc.in_reverse || d >= 16.0 || (ok && d >= 4.0) {
+                sc.straight = true;
+            } else {
+                let v = s.speed;
+                return Some(Controls {
+                    steer: steer_to(on_axis(d + 12.0)),
+                    throttle: if v < 1.5 { 0.4 } else { 0.0 },
+                    brake: if v > 2.0 { 0.3 } else { 0.0 },
+                    ..Controls::default()
+                });
+            }
+        }
         // Backing: steered at a place on the trailer's axis a few metres behind the truck.
-        let mut c = Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
+        let mut c =Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
         // One range step at a time, with time for the box to take it.
         let pulse = |now: f64, next: &mut f64| {
             let due = now >= *next;
@@ -1075,7 +1112,7 @@ impl Menu {
             3 if t > 60.0 => return fail(sc, "the job's trailer did not load"),
             // The road and the yard to the trailer (drive()).
             4 if self.placed && sc.arrived => {
-                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false);
+                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch, sc.straight) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false, false);
                 sc.in_reverse = false; // the backing ends in drive
                 sc.start = c.time_s;
                 next(sc);

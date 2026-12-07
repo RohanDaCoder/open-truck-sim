@@ -22,9 +22,9 @@ eight hooks marked `freight hook`.
 | Roads | the lane graph of `wts-nav` | lanes, their links, landmark tables |
 
 Sources: the unit pages of the SCS modding wiki and the comments in `economy_data.sii` itself.
-The Company item layout comes from the open map parsers already cited in `rw_scsmap`. The place
-types in the low four bits of a flag word (1 trailer, 2 easy unloading, 19 and 20 the harder
-unloading places) are the ts-map list in `wts_formats::ppd::spawn_kind_name`. Nothing here comes
+The Company item layout comes from the open map parsers already cited in `rw_scsmap`. A place's
+flag word (clean-room spec `trailer-parking.md`): bits 0-1 difficulty (1 easy, 2 medium, 3 hard),
+bit 2 load point (else an unloading place), bits 4-7 length (14 m plus the code, 15 any), bits 16-19 trailer type. Nothing here comes
 from the game's program.
 
 On the ATS install used here: 302 cargoes, 562 trailer definitions, 220 companies, 2186 yards.
@@ -56,8 +56,8 @@ None of these rules is in a public source, and none was checked against the game
   of the trailer may lead, so a trailer pulled in forward counts. The game very likely wants it
   backed in.
 - **Arrived.** Within 80 m of the unloading place.
-- **Upper flag bits.** Places carry more bits than the type (`0xf0`, `0xa0`, `0x70`, `0x60000`,
-  `0x10000` seen). Their meaning is unknown and they are ignored.
+- **Upper flag bits.** The length (bits 4-7) and trailer type (bits 16-19) are read (`Spot::length_m`, `Spot::group`)
+  but no route checks the length yet, and which type number is which trailer is not known.
 
 ## The route
 
@@ -131,7 +131,8 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 
 - Only the dry van is built. An offer on another trailer can still be taken: the dry van stands
   in and carries the cargo's mass, and the run says so.
-- No parked trailers are drawn in yards; the job's trailer is the only one.
+- Yards hold only the parked trailers and vehicles their prefabs place (hookups); stock adds none on
+  unused load nodes either.
 - No damage, no fuel cost, no deadline, no experience, no bank account.
 - `ots jobs` and `--job` share one seed; there is no clock that renews offers.
 
@@ -347,13 +348,240 @@ triangle passes, not everywhere under its box, so a slanted fence stays thin). W
 from the truck's nose or the trailer's tail to the lane is not clear by 2 m, the truck first goes to
 a point on the lane's axis before its start (8, 12, 16, 20, 25 or 30 m before; the nearest with a
 clear line from the truck and on to the lane; then the same with 1.5 m), and turns up the axis 6 m
-from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text.
+from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text; `OTS_YARD_TRACE=1` adds, each time the rig starts backing, the grid in the place's own frame (a row a metre out from the node, a column a metre to the axis's right) with where the truck (T) and the tail (t) went.
 
 | job | before | now |
 | --- | --- | --- |
 | 45 seed 34 (SellGoods) | stood at -95656.5, 13141.5, 36 m from the pick-up | on its first lane after 51 m with no contact, at Bitumen after 442 m |
 | 37 (Elegrid) | stood at -95881.0, 13390.7, 8 m from the pick-up | on its first lane after 48 m with no contact, at Coastline Mining after 6589 m |
 | 9 seed 1 | delivered | delivered (1.30 mi in 4 min 17 s, 0.14 m beside the axis) |
+
+### Pick-ups at load points (on by default; `OTS_LOAD_POINTS=0` turns them off)
+
+By the parking spec's load-point section (`trailer-parking.md`, "Load points 2026-12-07"). L1, the node
+(`offers::load_point`): a place with the load bit whose length code plus 14 m covers the trailer (code 15:
+any length), difficulty ignored; places that name no trailer type first, then any; one drawn per offer.
+L2/L4, the trailer (`freight.rs` `from_loaded`), as corrected on 2026-12-07 (`trailer-parking.md`, "Correction
+2026-12-07 to A1, A2 and A3"): the node marks the rear end of the trailer, which faces the node's forward and lies
+ahead of it. The origin is node + R·(0, 0, -zmax), zmax being the model box's largest z, so the body runs from the
+node forward: a lowboy's origin stands 8.2 m ahead of the node, its body 0 to 14.6 m. The truck stands coupled
+in line in front. L3 (`Job::start_height`, sim and play): at a load point the rig starts at the node's height,
+with no terrain snap. L5: the game sweeps the same box from 5 m above down to that pose against vehicles only
+(collision groups 6 to 8: parked hookup trailers and vehicles, traffic), not buildings, and fails the job
+start on a hit. `spawn_sweep.rs` does this once when an offer is taken, nothing per frame: it gathers the
+parked vehicle bodies (package models under `vehicle/`, wheels left out) of the loaded sectors within
+40 m, plus play's traffic bodies, and sweeps the trailer's box against them. On a hit the job menu shows
+"Trailer could not be created" (stock `mp_job_trailer_not_created`) and the offer stays listed. Stock
+drops the player's current trailer before the spawn, so a failed take there can leave the player without
+it; our take needs the truck uncoupled already, so that case does not arise. The job test runs the same
+sweep against parked bodies only (it has no traffic): no hit in all 14 rows, with 0 to 6 bodies within
+40 m. Stock puts no trailers on unused load nodes ("Answers 2" in the spec). `box_in_static`
+(`freight_yard.rs`) still logs how many columns of the trailer's box meet the static world: 0 in all 14
+rows since the correction. With the box behind the node, Elegrid's place 2 had 24 of 45.
+
+The rig then faces the node's forward, and at four Barstow yards the way out lies behind it. Before
+it heads for the lane, the scripted run turns round (ours, not the game's): of a straight run of 0 to 45 m
+then full lock either way, the first that `turn_round_clear` passes. That check moves the rear axles on the
+circle at 0.95 of full lock, swings the cab (4.9 m ahead of the truck's position) round them and pulls the
+trailer behind as a rod from the axles. Nothing may stand within 1 m of the truck or of the trailer
+(`TURN_CLEAR_M`; it was 1.5 m in the turn, but a forward turn does not swing the nose wider than its path,
+and that margin put Eddy's bay wall, 3 m to the left, in the way of every plan). Past a 55-degree hitch
+angle the wheels go straight, in the check and on the road, because a 15 m trailer behind a 9 m circle
+would otherwise fold against the cab. When no plan fits, the rig first swings out the other way, 15 to
+45 degrees, and plans the run and turn from there. Bitumen 10:2 needed that once, before `TURN_CLEAR_M`.
+
+The yard grid for the way out now also has the drive ground's steps (`collide_view::ground_steps`, cast
+on a worker while the truck stands; load points only, so the switch-off path is as before). A cell is
+marked where a neighbour is more than 0.4 m lower, or the cell 2 m away is more than 0.6 m lower. A 30%
+grade per cell marked Bitumen's kerbs and broke 10:2. That puts Eddy's posts, its bay wall and the bank
+north of it into the grid (about 1,600 cells).
+
+At a load point the way from the turn round on to the lane is the path the driver steers, not a straight
+line (`pursuit_path`: the pursuit circle stepped every half metre, the truck's body and the trailer rod
+checked against the grid). Bitumen's 10:2 showed why: after the turn the truck swung wide towards its old
+heading and ran its cab into two 0.7 m bollards near -95868.6, 13116, about 4 m beside the straight line
+the old check drew. The touch log at the stop (`OTS_SIM_TOUCH`) put them 4.8 to 6.7 m ahead of the truck,
+0.2 to 1.2 m to its left. The grid had them. The trailer keeps 1.5 m from anything on that path
+(`TRAILER_CLEAR_M`, half its 2.6 m width and a little): with 1 m it ground its side along a bollard. The
+turn-round plan now also ends where the driver ends it (the truck facing the lane's start within 37
+degrees) and only counts when the way on from that pose is clear (`leave_way`, shared with the driver).
+That made 34:3 find a forward turn in Eddy's bay (25 m ahead, then right), which the old end test (8 m on
+along the first heading) ran into the bank. With the switch off the old checks stay.
+
+Rows with the switch on (2026-12-07, third round): 12 of 14 deliver, 34:1, 34:3 and 10:2 among them. 38:2
+still waits on the question below. 35:3 stopped on the road at -102413.9, 15656.2 in this run and
+delivered in others (see below). With the switch off all 14 deliver (the Coastline rows since the road
+roll landed on main).
+
+Why 35:3 differed between runs: the job test waited for two worker results by polling them each tick,
+the route search (`Handle::is_done`) and the drive ground's steps (`JoinHandle::is_finished`). The truck
+stood until both were in, so the frame it started on depended on how busy the machine was. Three runs of
+35:3 alone matched line for line except that one started 3 ticks (0.75 s) later; with other rows running
+beside it, the start moved further. Everything else in the run blocks until it is complete (sector loads,
+`view_complete`). The test now sets `Job::set_lockstep`, which joins both results on the frame after
+they are asked for; play still polls, so its main thread never waits. With lockstep 35:3 gives the same
+log alone, twice in one process and beside three busy rows. It now fails every time. So does 34:1: both
+turn round in Eddy's bay (30 m ahead, then right), and as the truck nears its staging point and turns on
+to the lane at full lock, the trailer's right side meets a 5.2 m post near -96750, 11917. With lockstep,
+11 of 14 deliver with the switch on and all 14 with it off.
+
+The check now follows the driver through the staging point and on to the lane (`leave_way`, strict). The
+pursuit aims at the stage until the truck is within 6 m of it, then at the moving lane target, until the
+rig stands in line on the axis (truck and tail within 1 m of it, heading within 14 degrees). From there a
+straight line to the start must be clear. The trailer turns about its axles, 3 m short of its tail
+(`TRAILER_OVERHANG_M`), not about the tail, which cut every corner like a 15 m wheelbase. It keeps half
+its width, 1.3 m, from any blocked cell, measured to the cell's square (`blocked_within`); the grid's own
+test checks whole squares of cells, which reach 2.5 m on a diagonal. Bitumen's 10:2 finds no strict way:
+every staging point swings the trailer within 1.3 m of a 0.64 m bollard at about -95877, 13126. The
+driver and the turn-round plan then take the previous check: the stage leg alone, the trailer pulled from
+its tail, a 1.5 m square of cells (`TRAILER_LOOSE_M`), and a straight line on from the stage. That picks
+the 20 m staging point, and the trailer clears the bollard. With the true-distance test in that fallback
+it took the 16 m one and the trailer met the bollard.
+
+Job 9, seed 1 (2026-12-07, sixth round): Elegrid's lot, load node -95894.6, 26.9, 13122.9, a 14.6 m dropdeck.
+No turn round fitted, so the run went straight at the lane and fell through a hole in the drive ground east of
+the place: 12 by 11 m at about -95875..-95865, 13105..13116, with no collision ground under it. The obstacle
+grid showed that stretch as open. Two changes:
+- `collide_view::ground_steps` now marks a hole: a cell with no ground under it or its eight neighbours, in a
+  stretch without ground that the ground closes round. A stretch that runs to the grid's edge is land outside
+  the drive ground and stays open, as before (marking those too blocked 12 262 cells at Eddy's and broke 34:1
+  and 35:3).
+- A forward turn round may now turn on at full lock past its first pose facing the lane, checking the way on
+  every 2 m until the rig faces back the way it came. The driver then keeps turning until it faces the planned
+  heading. This search runs only after the old one finds nothing, so the other 14 rows plan as before.
+
+9:1 now plans "a 30 degree swing to the right, 8 m ahead, then round to the left, on to 0.81, 0.58" and
+drives out of the lot and down the route. It does not deliver yet: in the Back leg at American Lines (place
+-96436.6, 20.1, 11864.2) it stalls forward four times at -96479.5, 11864.6 and gives up. The same happens
+with `OTS_LOAD_POINTS=0`, so this predates the change. The other 14 rows deliver.
+
+### 9:1 at American Lines: the Back leg (2026-12-07)
+
+9:1 now delivers: the tail stops 0.06 m beside the axis and 0.71 m along it, 1.4 degrees off. The plan, the
+controller and the grid each had a share:
+
+- The grid is right. A logo sign (`american_lines_building_logo.pmd`, -96483.3, 11851.4) and a portable
+  construction light (-96480.1, 11844.8) stand either side of the place's axis 45 to 52 m out. The gap between them
+  is 4 m wide and its middle lies a metre right of the axis. A rig backing straight down the axis brushes the
+  sign with the truck's left side once the trailer is through. That was the last stall.
+- The plan picked the wrong turn. For a truck coming 15 degrees off head-on, the staging search checked the turn
+  away from the axis, but the backing drives the turn towards it, and that turn's trailer cut through the cone row
+  15 m left of the axis. A staging point beside the axis is now checked on the turn towards it.
+- The controller started the turn early. The approach handed over within 5 m of the staging point, which shifted
+  the whole circle by up to 5 m and ran the cab into a cone that the planned circle clears. It now hands over at
+  1.5 m, or where the truck draws level with the point.
+- The fix for the gap: when something stands within 1.5 m of the axis between the place and the turn, the yard
+  driver looks for the nearest line up to 2 m beside the axis that is clear. The rig backs on that line until the
+  truck is 5 m past the nearest obstacle, then moves back onto the axis over 8 m (`Backing::set_gate`). At American
+  Lines the line is 1 m right of the axis.
+
+The approach still stalls forward three times in the cone corridor before the rig stages, but it recovers each
+time. No matrix row uses the gate. All 14 still deliver.
+
+### Job 3, seeds 1 to 6 (2026-12-07)
+
+3:1 backs in at Coastline Mining (-98087, 9803). Before bd71ba8 it gave up there at 55 and 65 mph and delivered at
+45 mph, so a metre of difference in the arrival decided the job. With bd71ba8's handover at the staging point and
+its turn-side check, it delivers at 40, 45, 50, 55, 60 and 65 mph. `just land-self` now runs 3:1 too.
+
+3:2 (Bitumen Indio), 3:4, 3:5 and 3:6 deliver. 3:3 does not. Its place is at Angel City Airport
+(-104323.8, 17078.4), and three things stop it there:
+
+- The lane follower hands over 38 m out and 7 m beside the axis. A parked AI car stands along the truck's right
+  side, and the entrance sign stands 23 m left of the axis, 22 to 24 m out. Neither turn is clear. The yard
+  driver now checks both turns on the grid before the backing starts one. When only the other turn is clear, it
+  takes that one. When neither is, it drives to the staging point first.
+- At the staging point (18 m out, 19.7 m beside the axis) the truck faces away from the axis. Its right turn
+  climbs a raised edge about 1.3 m high, 7.7 m out and 20.6 m beside, and stalls there. That edge is drive
+  ground, and the yard grid holds obstacles only. The way-out grid at the pick-up gets ground steps through
+  `give_ground`, but nothing hands the delivery yard its ground.
+- After the left turn instead, the rig straightens 6 to 12 m beside the axis. Then it reverses into a parked car
+  that lies across the axis 40 to 43 m out, with a row of parked cars behind it. The gap beside that car is
+  2.5 m wide.
+
+Since then (f790be1) the delivery yard takes the drive ground's steps the way the pick-up does: at the route's
+end the job samples the yard, stands while `give_ground` casts the steps, and adds them to the grid (975 cells at
+the airport). That had a cost: with the raised edges in the grid, every staging point on the truck's side fails its turn check,
+so staging falls back to the other side of the axis, short of the first thing on it (24 m out, 14.7 m left).
+The rig now reaches the node, but 18 to 31 degrees off. The "parked car across the axis" is two parked cars
+from the stock map (an Enclave and a Mustang 41 m out, 3.4 m either side of the axis) in front of a parking row
+behind a hedge. That leaves 39 m of axis for a 22 m rig. After the turn the trailer is 120 degrees off, and every
+pull-up stops after 12 to 18 m at those cars, with the trailer parallel to the axis but 4 to 14 m beside it.
+Backing 4 m sideways and arriving square takes about 25 m. More pull-ups gain about 3 degrees a pass and then
+stick at 18.
+
+The short-lot back-in (2026-12-07) gets 3:3 delivering. When the axis is blocked within 40 m past the staging
+point and the yard has no gate or lane, the yard driver looks for a line through the place that leans 20, 30, 40
+or 50 degrees off the axis, crosses it 18 m out and has 34 m of clear yard beyond the crossing. It then builds the
+backing on that leaning line and gives it the true axis as a bend. The backing follows one tail path: the lean
+line out to the crossing, a curve into the true axis, then the true axis in. The path's slope 4 m behind the tail
+feeds the reverse steering, and every squareness check (Align, PullUp, the stop) measures against the path. At
+the airport the line leans 40 degrees to the right, clear of the parked cars. 3:3 delivers at 40, 50, 55, 60 and
+65 mph, 0.50 m beside the axis, 0.53 m along it, 1.5 degrees off. At 45 mph it does not: the route hands over at
+7.7 mph on full lock, the cab clips something 5 m ahead, and four forward stalls use up the unstick budget before
+the turn. The other 19 matrix rows still deliver; none of them meets the bend's condition.
+
+### Barstow Bitumen: the truck falls through the yard (2026-12-07)
+
+The two holes in the collision ground in `id_road_service.pmd` (prefab at -95891.8, 13108) are the insides of two
+closed buildings. The first is at -95866 to -95857, 13107 to 13117, with its roof at 7.4 m. The second is at
+-95893 to -95878, 13125 to 13133, with its roof at about 3.5 m. Both have walls all round and nothing at floor
+level. The ground build drops depot roofs, which is right. The truck gets inside because the prefab has no
+`.pmc` and the obstacle build gives it no walls (`A:/dev/wts-re/specs/item-collision-and-curves.md` 1.3: prefabs
+are solid only for the eight listed ones). The fix, walls from the depot models' steep triangles in
+`crates/wts-world/src/collide.rs`, waits on the coordinator because it goes against that spec's inference.
+`ground_tris_env` (`OTS_SIM_GROUND="x,z;..."`) prints the ground map around a point and every triangle over it,
+with the reason for each one that was dropped.
+
+Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
+by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
+trailer stands ahead of the node, clear of the building. The correction moves every rig 8 to 13 m further
+along the node's forward, which put Bitumen's 10:2 (a 15.9 m lowboy behind a truck with a 13 m circle)
+too near the islands ahead for any turn round: every right turn ended where the way on to the lane was
+blocked, every left one met the lot's west side. The plan now tries a straight reverse of 5, 10 or 15 m
+first when no turn fits from where the rig stands, if the trailer's line behind its tail is clear by 1 m.
+The run shifts into reverse at a standstill (two presses and a little throttle, as the yard driver does),
+backs at walking pace with the wheels straight, and shifts into drive again. 10:2 backs 10.1 m, then turns
+right with no straight run and delivers.
+
+Rows with the switch on (2026-12-07, fourth round, lockstep): 13 of 14 deliver. 34:1, 34:3 and 35:3 turn
+round in Eddy's bay with a forward turn (25 or 30 m ahead, then right), so no row needs a reversing move
+now. Elegrid 38:2 waits on the question below. With the switch off all 14 deliver.
+
+Rows with the switch on (2026-12-07, second round, after `fa7839e`; job numbers change with the switch,
+because the pick-up changes each route's length and offers are sorted by it): 10 of 14 deliver: 45:34,
+1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 25:3 and 35:3. Not delivered:
+- 34:1: leaves Eddy's and stops in Coastline Mining's backing leg, as on main.
+- 34:3: no turn round fits Eddy's bay (a 2.3 m wall 3.5 m left of the truck, posts 16 m to the right, the
+  open lot only from 14 to 29 m ahead), so the run goes straight at the lane and stops on the bay wall or
+  the bank. It delivered in 2 of 5 runs. A turn there needs a reversing move.
+- 10:2: turns round (12 m ahead, then right), then stands against something at -95872.4, 13112.2 as it
+  heads for its staging point. Not found yet; it is the same in every run.
+- 38:2, Elegrid: the trailer's rear 7 m stands inside a building that starts 0.7 m behind the node (a ray
+  from 3 m up meets nothing there: it starts inside the solid). The rig is thrown onto the roof (y 33.2 at
+  5 s, the flat yard is 27.0). See the question below.
+- 35:3 delivered here; in 3 of 5 other runs it stopped in Page & Price's backing leg or once on the road
+  at -102413.8, 15656.6. It delivered in every switch-off run.
+
+Answered by the correction of 2026-12-07 above (the trailer lies ahead of the node; L5 counts vehicles only). The question for reverse engineering was (from Elegrid's load place 2, node -95893.5, 27.0, 13436.3, node forward
+0.25, -0.97, a building 0.7 m behind it): the spec puts the trailer box behind the node (L2, sign marked
+inferred) and nodes clear of buildings (L5). At this node no trailer fits behind it, so one of these is
+wrong: (1) which side of the node the trailer body lies on (node at the trailer's front or its rear), and
+(2) whether L5's overlap query counts the static world. If it does, does the game draw another node,
+drop the offer, or fail the job? One live read settles (1): a dropdeck at that place, its reported
+position against the node.
+
+Rows with the switch on, first round (2026-12-07, 955623a):
+- Deliver: 45:34 (turns round 35 m, left), 1:1, 2:1, 3:1, 2:2, 12:2 (Bitumen, turns round 17 m, right),
+  26:2, 25:3.
+- Coastline Mining backing, as on main: 10:1, 10:2 (both leave Bitumen with a turn round first).
+- Eddy's, 34:1, 34:3 and 35:3: the bay is lined with posts 3.5 m to the left and 6.5 m to the right.
+  The drive ground has them (2.3 m high: -96751.1, 11865.3 and -96749.8, 11860.9) but the obstacle set
+  the yard grid is built from does not, so the planned turn runs a front wheel into one (contacts 0).
+  Fix: build the yard grid from the drive ground's steps too.
+- Elegrid, 38:2: in the first 4 s the truck rolls 5 m back towards the trailer under forward throttle
+  and stands 6 m above the flat yard (27.0 m), then creeps down and stops. The rig blows apart at
+  the start. That is likely the trailer box overlapping something, the case L5 rejects. Not checked.
 
 ### Still failing: backing in at the far yard
 
@@ -462,3 +690,32 @@ where along the area it starts were not compared with the game.
 Rear plate: the chassis locator whose hookup is `license.plate_rear` gets the truck's plate quad with
 a picture of the state's `trailer` plate type (`plates::texture_kind`; California: "California Perm
 Trailer" background, template `3210000`).
+
+### Yard drive, third pass (2026-12-07)
+
+With load points on and the trailer ahead of the load node, the scripted run drives the whole way: road, yard way, a straightening pull-ahead along the trailer's axis (until under 5 degrees and 0.5 m off, or 16 m), backing, coupling at 0.14 m. No placement is used (`NOT DRIVEN` no longer prints on job 9, seed 1). The run then fails in the Leave leg, which is the yards worker's: "the way out lies behind the truck; no clear turn round found, straight at it" and the truck drives off the yard edge (y 26.9 to 24.8, up.y 0.09) at -95869, 13111.
+
+### Collision from coll parts (2026-12-07)
+
+Prefab, building, road, curve and model items collide with their models' `coll` parts (`coll`, `coll_*`,
+`collpart1`, `collp*`), placed with the visual's transform (spec item-collision-and-curves.md section 9).
+`wts_formats::model::collision_mesh` reads the parts; `collide.rs` places them as kind `Coll` (3), cache
+version 9. Two rules come from our data:
+
+- A model with variants can carry one `coll` part per variant. `tx_gate_metal_05` has one for the shut gate
+  and for each way it swings. Only the drawn variant's parts are used; joining them all shut Coastline
+  Mining's gate (3:1, 10:1).
+- A `coll` part holds the drive surface as well as the walls. Our wheels stand on the drawn ground, so
+  triangles facing up or down more than 45 degrees stay out of the trimesh, and the planner grids skip them too.
+
+Bitumen's 7.4 m building: a truck driving west along z 13112 from x -95838 stops at x -95852.0 (the game:
+-95852.4); driving north from (-95885, 13100) it stops at z 13120.4 at the 3.5 m building. The truck's lowest
+point stays at the ground (`OTS_SIM_DRIVE`, `freight_yard.rs`).
+
+Cost at Barstow (`collide_test`, release): contact tick mean 0.016 ms (main 0.017), p99 0.03 ms (0.04), no heap
+allocation. Sector -24 3 holds 23,634 obstacle triangles (7,776 before) in 1.29 MiB, built cold in 53 ms
+(40 ms) on a worker; 443 placements within 250 m (215).
+
+The way-out grid covers the truck and the lane's start with its staging points: at SellGoods (45:34) the
+lane starts 80 m from the truck past a pole, outside the 50 m grid round the truck, so the plan took the way
+there for open. The matrix with `coll` parts is in `docs/slice-matrix.md`.

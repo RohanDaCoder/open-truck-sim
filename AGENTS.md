@@ -8,9 +8,9 @@ no executable addresses, no user paths, parser sources cited, no `target-cpu=nat
 file's links and size budget) and the `just land-self` gate (cargo check, job simulation, identity and
 name scan). A rule that a check can enforce goes into crates/wts-lint, not into this file.
 
-## Rust only (owner 2026-12-04)
-Every tool, harness and one-off script is Rust, built in release mode; shell only for a few lines of
-glue. Ghidra scripts are the one exception (Java, Ghidra's own API).
+## Fastest tool, Rust by default (owner 2026-12-08)
+Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, usually Rust; Python is
+allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
@@ -54,6 +54,7 @@ the same spot). "Looks good" only when that list is empty. Name what is wrong fi
   rw-runner README on branch `ots-control`).
 - Heavy runs at BelowNormal, 10 minutes max; kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
+- Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
 - Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`).
 - Commit a small step at a time. Never push: the coordinator publishes with `just publish` (never
   `git push origin main`), and only when the owner asks. No Slack.
@@ -74,7 +75,7 @@ the same spot). "Looks good" only when that list is empty. Name what is wrong fi
   worktree. Land small and often. Run `just drive-check` first only when the change touches drawing,
   streaming or the frame loop. If it prints MAIN WATCH FAILED, message the coordinator at once.
   A conflict outside your files goes to the coordinator.
-- A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED`
+- A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED [SECONDS]`
   (throwaway worktree, no window, about 10 min a step) prints the first bad commit and the job's end stage.
 - Done or blocked: (1) write `A:/dev/world-truck-sim/run/done/<branch-name>.md` (slashes become
   dashes); first line `DONE` or `BLOCKED`, the main or commit hash, one sentence; then the report:

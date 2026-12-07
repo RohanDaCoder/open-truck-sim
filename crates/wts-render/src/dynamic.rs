@@ -58,7 +58,9 @@ impl Renderer {
         }
         let col = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
         self.dynamic.locals = chunk.flat.instances.iter().map(|i| (col(i.hi), i.hi[3], Mat3::from_cols(col(i.c0), col(i.c1), col(i.c2)))).collect();
-        self.dynamic.seen = vec![0; n];
+        // The moving object is the player's own vehicle: by default every view but the vehicle cube draws it
+        // (3; behaviour spec effects/ssao.md section 3, vehicle-reflection.md 1.4: no player vehicle in any cube face).
+        self.dynamic.seen = vec![3; n];
         if self.dynamic.buf.is_none() {
             self.dynamic.buf = Some(self.ctx.buffer(MAX_DYNAMIC_INSTANCES as u64 * ELEM[A_INST], vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "dynamic instances")?);
         }
@@ -123,7 +125,7 @@ impl Renderer {
         }
     }
 
-    /// Which views draw one instance: 0 every view, 1 not the mirror views, 2 the mirror views
+    /// Which views draw one instance (default 3): 0 every view, 1 not the mirror views, 2 the mirror views
     /// alone (the cab's outside, seen in the mirrors from the driver's seat). Sun shadows follow the camera view.
     pub fn set_dynamic_seen(&mut self, index: usize, seen: u8) {
         if let Some(s) = self.dynamic.seen.get_mut(index) {

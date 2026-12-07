@@ -48,14 +48,17 @@ mod brakes;
 mod cameras;
 mod controls;
 mod cruise;
+mod sound_extra;
 mod truck_lights;
 mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod hud_mirror; // the stock HUD mirror (row 13)
 mod flares;
 mod maplights;
 mod parity;
+mod reflection;
 mod parity_ids;
 mod pick;
 mod save;
@@ -160,6 +163,38 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             for f in files {
                 println!("{f}");
+            }
+        }
+        "cube" => {
+            // A packed cube texture: size, format and the mean linear colour of each face's top and bottom half.
+            let vfs = Vfs::open(&c.game)?;
+            let t = vfs.cube(args.first().context("cube PATH.tobj")?)?;
+            println!("{}x{} {:?} srgb {} mips {}", t.size, t.size, t.format, t.srgb, t.faces[0].len());
+            for (f, mips) in t.faces.iter().enumerate() {
+                let n = t.size as usize;
+                let mut out = vec![0u8; n * n * 4];
+                for (i, b) in mips[0].chunks(8).enumerate() {
+                    let (bx, by) = (i % (n / 4), i / (n / 4));
+                    let mut blk = [0u8; 64];
+                    bcdec_rs::bc1(b, &mut blk, 16);
+                    for y in 0..4 {
+                        out[((by * 4 + y) * n + bx * 4) * 4..][..16].copy_from_slice(&blk[y * 16..y * 16 + 16]);
+                    }
+                }
+                let lin = |v: u8| if t.srgb { (f32::from(v) / 255.0).powf(2.2) } else { f32::from(v) / 255.0 };
+                let mean = |rows: std::ops::Range<usize>| {
+                    let mut s = [0.0f32; 3];
+                    for y in rows.clone() {
+                        for x in 0..n {
+                            for k in 0..3 {
+                                s[k] += lin(out[(y * n + x) * 4 + k]);
+                            }
+                        }
+                    }
+                    let c = (rows.len() * n) as f32;
+                    s.map(|v| (v / c * 1000.0).round() / 1000.0)
+                };
+                println!("face {f}: top {:?} bottom {:?}", mean(0..n / 2), mean(n / 2..n));
             }
         }
         "cat" => {
@@ -467,7 +502,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         println!("patch at {:.1} {:.1} {:.1} box {lo:.0?}..{hi:.0?} tess {}x{} mats {:?} grid {}x{} distinct {vals:x?} flags {:#x}", p[0], p[1], p[2], b.x_tessellation, b.z_tessellation, b.terrain.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), b.terrain.size_x, b.terrain.size_y, item.header.flags);
                     }
                     ItemData::Curve(c) => match &**c {
-                        wts_formats::map::items::Curve::Multi(m) => println!("curve at {:.1} {:.1} {:.1} to {:.1?} (node rotations {:.3?}, flags {:x?}) len {:.1}: {}", p[0], p[1], p[2], loaded.node_pos(m.node_uids[1]), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.rotation).collect::<Vec<_>>(), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.flags).collect::<Vec<_>>(), m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} first part {} last part {} centre {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.first_part, s.last_part, s.center_part_variation, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
+                        wts_formats::map::items::Curve::Multi(m) => println!("curve {:x} item flags {:#x} view {:?} at {:.1} {:.1} {:.1} to {:.1?} (node rotations {:.3?}, flags {:x?}) len {:.1}: {}", item.header.uid, item.header.flags, item.header.view_distance, p[0], p[1], p[2], loaded.node_pos(m.node_uids[1]), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.rotation).collect::<Vec<_>>(), m.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| n.flags).collect::<Vec<_>>(), m.length, m.subcurves.iter().map(|s| format!("{} terrain {} flags {:#x}", s.model, s.terrain_material, s.flags) + &format!(" scale {} stretch {} step {} look {} first part {} last part {} centre {} heights {:?} first {:.2} offsets {:?} {:?}", s.scale, s.stretch_coef, s.fixed_step, s.look, s.first_part, s.last_part, s.center_part_variation, s.height_offsets, s.initial_height_offset, s.start_offset, s.end_offset)).collect::<Vec<_>>().join(" | ") + &format!(" item flags {:#x} mask {:#x}", item.header.flags, m.subcurve_mask)),
                         wts_formats::map::items::Curve::Single(s) => println!("curve (single) at {:.1} {:.1} {:.1} len {:.1}: {} terrain {}", p[0], p[1], p[2], s.length, s.model, s.terrain_material),
                     },
                     ItemData::Road(r) => println!(

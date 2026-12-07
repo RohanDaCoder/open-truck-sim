@@ -274,6 +274,43 @@ fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec
         .collect()
 }
 
+/// Smoothed vertex normals of a node's ground grid (spec terrain-edges 2 and its section 3 answer): central
+/// differences over the node's own grid, one-sided at the edges, the previous vertex's normal (or up) where a
+/// difference is degenerate, then the stored `normals` of the item over the listed vertices. Stock gives the
+/// first column a per-row border normal when the node has a corner model; its source is not known, so the first
+/// column stays one-sided here.
+fn grid_normals(pts: &[DVec3], along: usize, across: usize, quads: &QuadInfo, stored: bool) -> Vec<DVec3> {
+    let w1 = across + 1;
+    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
+    for r in 0..=along {
+        for c in 0..=across {
+            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
+            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
+            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
+            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
+            let n = dr.cross(dc);
+            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
+                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
+            } else {
+                n.normalize()
+            };
+            if v.y < 0.0 {
+                v = -v;
+            }
+            nrm.push(v);
+        }
+    }
+    if stored {
+        for o in &quads.normals {
+            let (r, c) = (usize::from(o.x), usize::from(o.y));
+            if r <= along && c <= across {
+                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
+            }
+        }
+    }
+    nrm
+}
+
 /// The ground right of a corner: a grid whose rows follow `arc` and whose
 /// columns run `width .. width + size` to the right of it, flat. Vertices the
 /// author moved (`quads.offsets`, world axes relative to the item's first node,
@@ -318,6 +355,7 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
     // One value per vertex on some grids, one per cell on others (Barstow `2o01a`: 6x6 with 36
     // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
     // drew its first material: yellow dirt where the map paints sand with scrub.
+    let nrm = grid_normals(&pts, along, across, quads, along == qy);
     let cells = if along == qy { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
         for c in 0..across {
@@ -325,9 +363,8 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
@@ -392,6 +429,7 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
             pts.push(w);
         }
     }
+    let nrm = grid_normals(&pts, along, across, quads, stored);
     // One value per vertex on painted grids, one per cell otherwise.
     let cells: Vec<usize> = if stored { crate::terrain::grid_cells(quads) } else { Vec::new() };
     for r in 0..along {
@@ -400,9 +438,8 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
@@ -425,6 +462,22 @@ fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
         .map(|p| f64::from(p[0]) - at.x)
         .fold(0.0, f64::max);
     if w > 0.1 { w } else { 2.3 }
+}
+
+/// Row-end slide of a corner node's ground (spec terrain-edges.md section 6): the largest model x over the
+/// shown parts whose name starts with `_`, `vis` or `tran`; 0 when no part matches.
+fn corner_extension(m: &Model, variant: u64) -> f64 {
+    let v = m.variant_index(variant);
+    m.pieces
+        .iter()
+        .filter(|p| m.shows(v, p.part))
+        .filter(|p| {
+            let name = Token(m.part_names.get(p.part).copied().unwrap_or(0)).to_string();
+            name.starts_with('_') || name.starts_with("vis") || name.starts_with("tran")
+        })
+        .flat_map(|p| &p.positions)
+        .map(|p| f64::from(p[0]))
+        .fold(0.0, f64::max)
 }
 
 /// `corner0`, `corner1`, ...: a prefab definition's lists of the corner models
@@ -578,9 +631,22 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let (cd0, cd1) = (Vec3::from(c0.direction).as_dvec3(), Vec3::from(c1.direction).as_dvec3());
             let arm = &arms[k];
             // Turn the corner so its first node faces along the arm.
-            let qy = DQuat::from_rotation_arc(DVec3::new(cd0.x, 0.0, cd0.z).try_normalize().unwrap_or(DVec3::NEG_Z), arm.dir);
-            let start = arm.pos + right_of(arm.dir) * arm.right;
-            let origin0 = start - qy * cp0;
+            let mut qy = DQuat::from_rotation_arc(DVec3::new(cd0.x, 0.0, cd0.z).try_normalize().unwrap_or(DVec3::NEG_Z), arm.dir);
+            let mut start = arm.pos + right_of(arm.dir) * arm.right;
+            // Where the game puts it (spec item-collision-and-curves 4): the model's origin on the first point of this
+            // node's outline, and its second node on the last point. Used when the corner's own chord is as long as the
+            // outline's (Barstow gore at -95937, 12855: `sh120crnrl` 4.29 m, outline 4.29 m); else the road-edge rule above.
+            let from_outline = desc.nodes.get(k).and_then(|n| n.terrain_points.get(variant).or(n.terrain_points.first())).filter(|pts| pts.len() >= 2).and_then(|pts| {
+                let (a, b) = (Vec3::from(pts[0].position).as_dvec3(), Vec3::from(pts[pts.len() - 1].position).as_dvec3());
+                let (oc, cc) = (DVec3::new(b.x - a.x, 0.0, b.z - a.z), DVec3::new(cp1.x, 0.0, cp1.z));
+                ((oc.length() - cc.length()).abs() < 0.25 && cc.length() > 0.5).then(|| (a, DQuat::from_rotation_y(oc.x.atan2(oc.z) - cc.x.atan2(cc.z))))
+            });
+            if let Some((a, q)) = from_outline {
+                qy = q;
+                start = a;
+            }
+            // The corner's model origin sits on the outline's first point (its node 0 lies on it only when it is the origin).
+            let origin0 = if from_outline.is_some() { start } else { start - qy * cp0 };
             let end_dir = qy * cd1;
             // Slide along the arm until the far node sits on the facing arm's left edge.
             let far = arms
@@ -589,7 +655,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 .filter(|(j, a)| *j != k && a.dir.dot(end_dir) > 0.7)
                 .max_by(|x, y| x.1.dir.dot(end_dir).total_cmp(&y.1.dir.dot(end_dir)));
             let mut s = 0.0;
-            if let Some((_, a)) = far {
+            if let Some((_, a)) = far.filter(|_| from_outline.is_none()) {
                 let n = right_of(a.dir);
                 let edge = a.pos + n * a.left;
                 let x1 = origin0 + qy * cp1;
@@ -649,7 +715,20 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            let arc = arc_points(p0, f0, p1, f1, rows);
+            let mut arc = arc_points(p0, f0, p1, f1, rows);
+            // End rows slide by (0, 0, -E) in the row's frame; E is one value per corner (spec terrain-edges.md 6).
+            // The height offset H is not applied: no corner model carries the `maxx_h` locator, so a missing locator is
+            // treated as no offset (inferred, the spec's default of -1000 m is not what stock shows).
+            let e = models.get(cpmd).and_then(Option::as_ref).map_or(0.0, |m| corner_extension(m, c.variant.0));
+            if e > 0.0 && arc.len() >= 2 {
+                // Direction (spec leaves it open for the last row; no stock still shows the 2o056 patch, so this is the
+                // reading that fits the spec's purpose, "the quad overlaps into the neighbouring item"): the first row
+                // slides back out of the corner (the head-on neighbour's frame is flipped, -z of it points back along
+                // `-f0`), the last row slides on past the corner's end (its own frame, along `end_dir = -f1`).
+                let n = arc.len();
+                arc[0].0 -= f0 * e;
+                arc[n - 1].0 -= f1 * e;
+            }
             corner_ground(&arc, 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
                 // Counted from the arc, as a road counts from its edge: the corner model lies on the first metres.

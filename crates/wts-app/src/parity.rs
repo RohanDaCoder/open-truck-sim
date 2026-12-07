@@ -84,27 +84,21 @@ pub(crate) fn camera_exact(cams: &Value, id: &str, cam: &str) -> Result<Camera> 
     Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32 })
 }
 
-/// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west).
-pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera> {
-    let get = |k: &str, d: f64| spot["camera"][k].as_f64().or_else(|| file["camera"][k].as_f64()).unwrap_or(d);
+/// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west): the rest pose of the
+/// unit's rig ([`crate::chase_cam`]), no fitted offsets. Pull-in is not applied (parity has no obstacle streamer).
+pub(crate) fn camera(_file: &Value, _spot: &Value, pose: &Value) -> Result<Camera> {
     let p: Vec<f64> = pose["position"].as_array().context("pose without position")?.iter().filter_map(Value::as_f64).collect();
     ensure!(p.len() == 3, "pose position");
-    let a = pose["heading_turns"].as_f64().context("pose without heading")? * std::f64::consts::TAU;
-    let (fx, fz) = (-a.sin(), -a.cos());
-    let heading = fx.atan2(-fz).to_degrees().rem_euclid(360.0);
-    // Nose up is a positive truck pitch; the camera's pitch is degrees down.
-    let truck_pitch = pose["pitch_turns"].as_f64().unwrap_or(0.0) * 360.0;
-    let (back, up) = (get("back", 9.0), get("up", 5.03));
-    Ok(Camera {
-        position: [p[0] - back * fx, p[1] + up, p[2] - back * fz],
-        yaw: heading + get("yaw", 2.0),
-        pitch: get("pitch", 21.0) - get("pitch_follow", 0.0) * truck_pitch,
-        fov_y: get("fov", 48.517) as f32,
-        near: 0.1,
-    })
+    let turns = |k: &str| pose[k].as_f64().unwrap_or(0.0) * std::f64::consts::TAU;
+    // Heading about +Y (0 north, 0.25 west), nose-up pitch about X, roll about Z: the game's turns as the truck's own frame.
+    let rot = glam::Quat::from_rotation_y(turns("heading_turns") as f32) * glam::Quat::from_rotation_x(turns("pitch_turns") as f32) * glam::Quat::from_rotation_z(turns("roll_turns") as f32);
+    let heading = crate::fly::play::chase_cam::heading_of(glam::Quat::from_rotation_y(turns("heading_turns") as f32));
+    let (position, yaw, pitch, fov_y) = crate::fly::play::chase_cam::rest_place(glam::DVec3::from_slice(&p), rot, heading, 18.0, 9.0);
+    ensure!(pose["heading_turns"].as_f64().is_some(), "pose without heading");
+    Ok(Camera { position, yaw: yaw.rem_euclid(360.0), pitch, fov_y, near: 0.1 })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>, cube_at: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
@@ -138,6 +132,22 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     weather.init_gpu(&world.vfs, &mut r);
     weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
     r.set_scene(&flat)?;
+    // The stock stills were taken at `g_reflection 1` (spec vehicle-reflection-numbers.md section 5): the static
+    // cube, unless env WTS_REFLECTION_QUALITY says otherwise. The cube sits at the truck.
+    if std::env::var_os("WTS_REFLECTION_QUALITY").is_none() {
+        r.set_reflection_quality(1);
+    }
+    crate::reflection::ensure(&mut r, &world.vfs);
+    if let Some(p) = cube_at {
+        r.set_vehicle_cube(Some([p[0], p[1] + 3.5, p[2]]))?;
+    }
+    // Lit signal lamps at the stills' delay after the teleport (parity_signals.rs); `WTS_NO_SIGNALS` leaves them out.
+    if std::env::var_os("WTS_NO_SIGNALS").is_none() {
+        match crate::fly::play::parity_signals::add(world, &mut r, &c.map, glam::DVec3::from_array(cam.position)) {
+            Ok(n) => println!("  signals: {n} lit lamps"),
+            Err(e) => eprintln!("  signals not read: {e:#}"),
+        }
+    }
     // The preview truck, at the pose the game reported (parity_truck.rs); the pictures wait for its chunk.
     let truck_chunk = truck.map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt)).transpose()?;
     // The first frame warms the pipelines and drains pending skybox uploads.
@@ -157,6 +167,11 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     println!("  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
     if let Some(s) = r.cube_stats() {
         println!("  cube mean luminance +X -X +Y -Y +Z -Z: {:?}", s.map(|f| (f[0] * 1000.0).round() / 1000.0));
+        if let Some(rgb) = r.cube_stats_rgb() {
+            for (n, f) in ["+X", "-X", "+Y", "-Y", "+Z", "-Z"].iter().zip(rgb) {
+                println!("  cube {n} lower half mean rgb {:.3} {:.3} {:.3}", f[0], f[1], f[2]);
+            }
+        }
     }
     let rgba = r.read_rgba()?;
     let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
@@ -436,7 +451,60 @@ fn score_json(id: &str, cam: &Camera, s: &Score) -> Value {
     })
 }
 
+/// `ots parity --cab DIR --out OUT`: scores the cab pairs. Stock's seat view is `OUT/<id>.also1.game.png`, ours
+/// `DIR/<id>.png` (`ots play --stand POSE --cam seat --preview-truck --still DIR --still-name ID`). The game's HUD
+/// stands in the right of the still (x 0.62 to 1.0, y 0.1 to 0.65) and is left out of both sides; nothing else is masked.
+fn cab_pairs(args: &mut Vec<String>, dir: &Path) -> Result<()> {
+    let out = PathBuf::from(take(args, "--out").context("--out DIR (holds the <id>.also1.game.png stills)")?);
+    let mut rows: Vec<(String, Score)> = Vec::new();
+    let mut ids: Vec<String> = std::fs::read_dir(&out)?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str()?.strip_suffix(".also1.game.png").map(str::to_string)).collect();
+    ids.sort();
+    for id in ids {
+        let ours = dir.join(format!("{id}.png"));
+        if !ours.is_file() {
+            continue;
+        }
+        let (game, o) = (read(&out.join(format!("{id}.also1.game.png")))?, read(&ours)?);
+        let mask = mask_of(game.w, game.h, &[[0.62, 0.1, 1.0, 0.65]]);
+        let s = score(&game, &o, &mask, &[])?;
+        side(&game, &o, &mask, &out.join(format!("{id}.cab.side.png")))?;
+        println!("{id}	de {:.1}	dL {:+.1}	db {:+.1}	stops {:+.2}	edges missing {:.0}%	extra {:.0}%	shift {},{}", s.de, s.dl, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
+        rows.push((id, s));
+    }
+    ensure!(!rows.is_empty(), "no pairs: want {}/<id>.png next to {}/<id>.also1.game.png", dir.display(), out.display());
+    let n = rows.len() as f64;
+    println!("mean of {}	de {:.1}	edges missing {:.0}%	extra {:.0}%", rows.len(), rows.iter().map(|r| r.1.de).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_missing).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_extra).sum::<f64>() / n);
+    Ok(())
+}
+
+/// `--camera-delta slice-cameras.json --out DIR [--only ID,ID]`: our default chase camera against the game's own, for
+/// every `<id>.game.json` in DIR. Prints metres and degrees apart.
+fn camera_delta(cams: &str, args: &mut Vec<String>) -> Result<()> {
+    let cams: Value = serde_json::from_str(&std::fs::read_to_string(cams).with_context(|| cams.to_string())?)?;
+    let dir = PathBuf::from(take(args, "--out").context("--out DIR with the <id>.game.json files")?);
+    let only: Option<Vec<String>> = take(args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    for e in std::fs::read_dir(&dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".game.json") else { continue };
+        if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
+            continue;
+        }
+        let Ok(game) = camera_exact(&cams, id, "cam2") else { continue };
+        let pose: Value = serde_json::from_str(&std::fs::read_to_string(e.path())?)?;
+        let ours = camera(&Value::Null, &Value::Null, &pose)?;
+        let d: Vec<f64> = (0..3).map(|i| ours.position[i] - game.position[i]).collect();
+        println!("{id}: position off {:.3} m (x {:+.3} y {:+.3} z {:+.3}), yaw {:+.3} deg, pitch {:+.3} deg, fov {:+.4}", d.iter().map(|v| v * v).sum::<f64>().sqrt(), d[0], d[1], d[2], (ours.yaw - game.yaw + 540.0).rem_euclid(360.0) - 180.0, ours.pitch - game.pitch, ours.fov_y - game.fov_y);
+    }
+    Ok(())
+}
+
 pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
+    if let Some(dir) = take(&mut args, "--cab") {
+        return cab_pairs(&mut args, Path::new(&dir));
+    }
+    if let Some(file) = take(&mut args, "--camera-delta") {
+        return camera_delta(&file, &mut args);
+    }
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
     let out = PathBuf::from(take(&mut args, "--out").context("--out DIR (outside the repository: it holds game pictures)")?);
     let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
@@ -509,7 +577,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             };
             if let Some(world) = &world {
                 let t = Instant::now();
-                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck))?;
+                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck), truck_pose(&pose, false).map(|t| t.0))?;
                 id_pic = ids;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());

@@ -1,0 +1,167 @@
+//! The stock mixer's routing, as `A:/dev/wts-re/specs/sound-rules.md` (sections 2 and 3) describes it:
+//! which bus each event plays on, how outside sounds reach the cab, and each event's distance range.
+//!
+//! Marks follow the spec: `[data]` read from the banks, `[code]` read from the game's behavior,
+//! `[inferred]` reasoned and not confirmed, `placeholder` ours where the spec found nothing.
+
+use crate::fev::db_to_gain;
+
+/// The buses the events route to (spec section 2, `[data]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bus {
+    /// `cabin/interior`: stalks, blinkers, wipers, windows, warnings. Heard in the cab view only (`[code]`: the
+    /// cabin bus is 1 in an interior view and 0 in an exterior one).
+    Interior,
+    /// `outside/exterior/truck_effects`: horn, horn_air, retarder, effects/* (air brake, air gear, air cutoff,
+    /// reverse, lift axle, hook, trailer cables, gear grind and wrong).
+    Effects,
+    /// `truck_engine`: engine, start_bad (the start and stop samples belong to the engine event).
+    Engine,
+    /// `truck_exhaust`.
+    Exhaust,
+    /// `truck_turbo`.
+    Turbo,
+    /// `truck_noise`: aero, rain, suspension, brake squeal (the tire banks read as noise too).
+    Noise,
+}
+
+/// The bus an event plays on, by the event's path in the banks (`event:/` prefix optional).
+pub fn event_bus(path: &str) -> Option<Bus> {
+    let p = path.strip_prefix("event:/").unwrap_or(path);
+    let head = p.split('/').next().unwrap_or(p);
+    Some(match head {
+        "interior" => Bus::Interior,
+        "horn" | "horn_air" | "retarder" | "effects" => Bus::Effects,
+        "engine" if p == "engine/exhaust" => Bus::Exhaust,
+        "engine" if p == "engine/turbo" => Bus::Turbo,
+        "engine" => Bus::Engine,
+        "noise" | "asphalt" | "gravel" | "grass" | "rumble" => Bus::Noise,
+        _ => return None,
+    })
+}
+
+/// Minimum and maximum distance in meters per event (spec section 3, `[data]`; the spec's line for brake_squeal is cut
+/// after its 2 m minimum, so it has no row here). Paths are without `event:/`.
+pub const DISTANCE: &[(&str, f32, f32)] = &[
+    ("horn_air/default", 5.6, 400.0),
+    ("horn/default", 5.6, 200.0),
+    ("horn/volvo", 6.0, 200.0),
+    ("engine/engine", 7.5, 200.0),
+    ("engine/exhaust", 7.3, 150.0),
+    ("engine/turbo", 5.0, 200.0),
+    ("engine/start_bad", 5.0, 250.0),
+    ("effects/air_brake", 2.0, 50.0),
+    ("effects/air_brake_2", 1.8, 40.0),
+    ("effects/air_brake_3", 2.0, 40.0),
+    ("effects/air_gear", 2.2, 40.0),
+    ("effects/air_gear_2", 1.0, 20.0),
+    ("effects/air_gear_3", 2.2, 20.0),
+    ("effects/air_cutoff", 2.0, 75.0),
+    ("effects/reverse", 3.0, 85.0),
+    ("effects/lift_axle", 4.0, 100.0),
+    ("effects/trailer_cables", 4.0, 100.0),
+    ("effects/hook_attach", 4.0, 100.0),
+    ("effects/hook_detach", 4.0, 100.0),
+    ("effects/gear_grind", 4.0, 100.0),
+    ("effects/gear_wrong", 4.0, 100.0),
+    ("retarder/retarder", 4.0, 100.0),
+    ("noise/aero_noise", 4.0, 8.4),
+    ("noise/rain_noise", 2.0, 40.0),
+];
+
+/// Distance range of an event, `(min, max)` meters.
+pub fn distance_range(path: &str) -> Option<(f32, f32)> {
+    let p = path.strip_prefix("event:/").unwrap_or(path);
+    DISTANCE.iter().find(|d| d.0 == p).map(|d| (d.1, d.2))
+}
+
+/// Gain at `distance` meters from the source. PLACEHOLDER: the bank stores the roll-off curve and the spec did not
+/// decode it; this is FMOD's default inverse shape (the spec's `[inferred]`): full level inside the minimum distance,
+/// `min / distance` between, silent past the maximum. A distance of 0 (the listener at the source, what `play.rs`
+/// passes while the source offsets are unknown) is full level.
+pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
+    if distance <= min {
+        1.0
+    } else if distance >= max {
+        0.0
+    } else {
+        min / distance
+    }
+}
+
+/// `rolloff` for a named event; 1 for an event without a distance row.
+pub fn event_rolloff(path: &str, distance: f32) -> f32 {
+    distance_range(path).map_or(1.0, |(min, max)| rolloff(min, max, distance))
+}
+
+/// Return-bus level in dB of `window_out` at `cabin_out` (spec section 2, `[data]` end points: -6 dB at 0, +4 dB at 1;
+/// a straight line in dB between them is `[inferred]`).
+fn window_out_db(cabin_out: f32) -> f32 {
+    -6.0 + 10.0 * cabin_out.clamp(0.0, 1.0)
+}
+
+/// Return-bus level in dB of `window_left` and `window_right` (`[data]` end points: -7 dB at 0, -42 dB at 1; the line
+/// between them is `[inferred]`).
+fn window_side_db(cabin_out: f32) -> f32 {
+    -7.0 - 35.0 * cabin_out.clamp(0.0, 1.0)
+}
+
+/// How loud an outside-bus sound is in the cab through the window return buses, relative to the windows-closed
+/// state (`cabin_out` 1, both windows shut), which is 1.0. `[inferred]` mixing: the three returns add as amplitudes
+/// and each side return is weighted by how far its window is open (`wnd_left`, `wnd_right`); the spec gives the
+/// returns' automation by `cabin_out` only and does not say what `wnd_left` and `wnd_right` do to them.
+/// `cabin_rot` has no use in the spec and is not read. The send levels are unknown, so the absolute level is
+/// `interior_sound_volume` times this (spec: where stock applies `interior_sound_volume` was not found).
+pub fn window_gain(cabin_out: f32, wnd_left: f32, wnd_right: f32) -> f32 {
+    let open = db_to_gain(window_out_db(cabin_out)) + (wnd_left.clamp(0.0, 1.0) + wnd_right.clamp(0.0, 1.0)) * db_to_gain(window_side_db(cabin_out));
+    open / db_to_gain(window_out_db(1.0))
+}
+
+/// Gain of a sound on `bus` for a listener `cab` of the way (0 outside, 1 in the cab view), where `interior_volume`
+/// is `interior_sound_volume` (0.25, kept as it was; the spec did not find where stock applies it) and `window` is
+/// [`window_gain`].
+pub fn bus_gain(bus: Bus, cab: f32, interior_volume: f32, window: f32) -> f32 {
+    let cab = cab.clamp(0.0, 1.0);
+    match bus {
+        // `[code]` exterior view: cabin bus 0. Interior view: 1.
+        Bus::Interior => cab,
+        // `[code]` interior view: outside bus 0 and the window returns carry the sound in; exterior view: 1.
+        _ => 1.0 + (interior_volume * window - 1.0) * cab,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_windows_keep_the_old_cab_level() {
+        assert!((window_gain(1.0, 0.0, 0.0) - 1.0).abs() < 1e-6);
+        assert!((bus_gain(Bus::Effects, 1.0, 0.25, 1.0) - 0.25).abs() < 1e-6);
+        assert_eq!(bus_gain(Bus::Effects, 0.0, 0.25, 1.0), 1.0);
+        assert_eq!(bus_gain(Bus::Interior, 0.0, 0.25, 1.0), 0.0);
+        assert_eq!(bus_gain(Bus::Interior, 1.0, 0.25, 1.0), 1.0);
+    }
+
+    #[test]
+    fn open_windows_let_the_side_returns_in() {
+        let shut = window_gain(1.0, 0.0, 0.0);
+        let open = window_gain(0.0, 1.0, 1.0);
+        assert!(open > 0.5 * shut && open.is_finite());
+        assert!(window_gain(0.0, 1.0, 1.0) > window_gain(0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn routing_and_distance_follow_the_spec_table() {
+        assert_eq!(event_bus("event:/interior/stick_wipers"), Some(Bus::Interior));
+        assert_eq!(event_bus("effects/hook_attach"), Some(Bus::Effects));
+        assert_eq!(event_bus("horn_air/default"), Some(Bus::Effects));
+        assert_eq!(event_bus("engine/exhaust"), Some(Bus::Exhaust));
+        assert_eq!(event_bus("engine/engine"), Some(Bus::Engine));
+        assert_eq!(event_bus("noise/aero_noise"), Some(Bus::Noise));
+        assert_eq!(distance_range("event:/effects/air_gear_2"), Some((1.0, 20.0)));
+        assert_eq!(event_rolloff("horn/default", 0.0), 1.0);
+        assert_eq!(event_rolloff("horn/default", 300.0), 0.0);
+        assert!((event_rolloff("horn/default", 11.2) - 0.5).abs() < 1e-6);
+    }
+}

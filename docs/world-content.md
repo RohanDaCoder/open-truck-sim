@@ -30,9 +30,9 @@ Counts for one sector come from `WTS_CONTENT_DEBUG=1`; `WTS_CONTENT_LOCS=<text>`
 hookup; `WTS_NO_CONTENT=1` turns the whole pass off.
 
 ## Guesses in the code (unconfirmed)
-
-- Area bits of a `Hookup` item's flags (0x100 residential, 0x200 commercial, 0x1000 industrial,
-  0x2000 company) were inferred from which units sit where. A wrong bit shows as cars missing or
+- The `Hookup` item flags are not read for the zone (the old area-bit guess turned stock's 50% neutral
+  chance into 10% home and was dropped, `world-content-2.md` 1.3): the zone is the Traffic Areas covering the
+  slot, nothing else.
   extra in one kind of area.
 - The static world is dressed for 1 pm (`DRESS_MINUTE`), the hour of the census pictures. Night
   parking (the `sleep` condition) needs the hour passed in.
@@ -269,3 +269,12 @@ Step 3, cargo consists and real coupler pitch (answers in `train-spawning.md`, "
 - Natural spawns still only fire for company Traffic Areas (depot rule). The cargo rules `s_train_crg` and
   `s_train_p` (half the attempts each on a `rail.train` lane, count limit per vehicle type world-wide, timer
   with two unknown constants) belong to moving trains and are not built.
+
+### Trains: natural cargo spawn (step 4)
+Without `WTS_FORCE_TRAIN`, each sector holding at least 300 m of cargo rail rolls once (hash of its first rail lane) for a standing `s_train_crg` consist. Chance = L/(L+T)/3 with T = P/0.015 s (spec frequency), L = 42.5 s lifetime near the player, 3 = rail sectors in view. `T = lerp(0.5, 1.5, u)/0.015` (P_lo, P_hi measured live: `runtime-measured.md`; u rolled per sector). About 13% of sectors show a train, so a given pose (b37 included) often has none: stock rolls per load and the train drives, a static snapshot cannot match that. `WTS_TRAIN_SEED=<n>` re-rolls (sector cache is not keyed on it: bump or clear the cache). Real fix: the moving-train spawner (task 3).
+
+### Mover hookups (people on model locators)
+`mover_hookup.<suffix>` units place one standing or sitting person at the locator: group `<suffix>` (the same group table the standing Mover items use), body and variant drawn from the group's tags (`world-content-2.md` 2). The world is dressed for 1 pm, so `active_during_night: false` ones stand. Missing: groups with no matching body (`electrician`, `m_angry01`), walking Movers.
+
+### Signal lamps in parity stills
+`ots parity` lights the lenses of the signals within 700 m (`crates/wts-app/src/parity_signals.rs`). A light is created at the first still that has it in range and ticks from there (`wts_traffic::signals::ticking_time`: 0.1 s taken at creation, no update for 137 frames on a cold load, then 0.1 s every 6 frames; phase `(ticking + cycle) mod total`, spec `world-content-2.md` 3, 6 and 11). The delays between teleport and still (`STILL_AFTER_TELEPORT_S` 20 s, `STILL_INTERVAL_S` 20 s) are marked placeholders: the live values are not measured. Heads whose model file is `*_no_lamp` are never lit. `WTS_NO_SIGNALS=1` leaves them out. `ots play --traffic` keeps its own clock per light (`SignalSet::lamp`, created when the set that has it is read).

@@ -104,8 +104,16 @@ impl WorldDefs {
             let parent = unit.get("inherited")?;
             unit = self.semaphore_profiles.get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
         }
-        let name = unit.all("model").nth(id as usize)?;
+        // The index is clamped to the last entry (spec `world-content-2.md` 13.2).
+        let name = unit.all("model").nth(id as usize).or_else(|| unit.all("model").last())?;
         self.semaphore_models.get(name)?.get("model_desc")
+    }
+
+    /// `<token>.<state>` when that profile unit exists, else the plain token (spec `world-content-2.md` 13.1; the fallback
+    /// order is inferred from the game's error text). `state` is the country of the nearest city.
+    pub fn semaphore_variant(&self, token: &str, state: &str) -> String {
+        let v = format!("{token}.{state}");
+        if !state.is_empty() && self.semaphore_profiles.contains_key(&v) { v } else { token.to_string() }
     }
 
     /// Colour variant `index` of a model token: (part name pattern, sRGB colour) pairs. A
