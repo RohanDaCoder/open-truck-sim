@@ -408,8 +408,8 @@ void main() {
         float tint_a = clamp(max(max(1.0 - hi, hi > 0.0 ? (hi - lo) / hi : 0.0), tint.a * va2), 0.0, 1.0);
         vec3 refl = tonemap(shine);
         float own = tint_a;
-        if ((M.k.y & ENV_VEHICLE) != 0u) {
-            // Vehicle glass: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
+        {
+            // Vehicle and world glass alike: the tint multiplies what is behind the pane (a grey tint of 0.6 lets
             // 60% through and adds nothing of its own); `tint_opacity` is how much of the pane is
             // the lit tint colour instead. BT's preview rule above paints the pane with its lit
             // tint, which turned pale-tinted windshields white. The game's own blend is not
