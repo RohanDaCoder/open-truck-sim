@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 18;
+pub const BUILDER_VERSION: u32 = 34;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -297,6 +297,7 @@ impl SectorPackage {
             put(&mut b, &p.pos);
             put(&mut b, &p.nrm);
             put(&mut b, &p.uv);
+            put(&mut b, &p.ext);
             put(&mut b, &p.indices);
             put(&mut b, &p.meshlet_vertices);
             put(&mut b, &p.meshlet_triangles);
@@ -352,12 +353,12 @@ impl SectorPackage {
         let n = r.u32()? as usize;
         let mut pieces = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
-            let mut p = SourcePiece { pos: r.pods()?, nrm: r.pods()?, uv: r.pods()?, indices: r.pods()?, meshlet_vertices: r.pods()?, meshlet_triangles: r.pods()?, meshlets: r.pods()?, ..Default::default() };
+            let mut p = SourcePiece { pos: r.pods()?, nrm: r.pods()?, uv: r.pods()?, ext: r.pods()?, indices: r.pods()?, meshlet_vertices: r.pods()?, meshlet_triangles: r.pods()?, meshlets: r.pods()?, ..Default::default() };
             let lods: Vec<PieceLod> = r.pods()?;
             p.lods = lods.try_into().ok()?;
             p.lod_count = r.u32()?;
             let whole = |l: &PieceLod| (l.first_index as usize + l.index_count as usize) <= p.indices.len() && (l.first_meshlet as usize + l.meshlet_count as usize) <= p.meshlets.len();
-            if p.lod_count as usize > p.lods.len() || p.nrm.len() != p.pos.len() || p.uv.len() != p.pos.len() || !p.lods[..p.lod_count as usize].iter().all(whole) {
+            if p.lod_count as usize > p.lods.len() || p.nrm.len() != p.pos.len() || p.uv.len() != p.pos.len() || (!p.ext.is_empty() && p.ext.len() != p.pos.len()) || !p.lods[..p.lod_count as usize].iter().all(whole) {
                 return None;
             }
             pieces.push(Arc::new(p));
@@ -825,6 +826,9 @@ impl SectorBuilder {
                 let part = part as usize;
                 let extra = m.part_names.get(part).is_some_and(|name| w.parts.contains(name));
                 if !((w.variant != crate::build::ONLY_PARTS && m.shows(variant, part)) || extra) {
+                    continue;
+                }
+                if w.hide.contains(&u32::from(slot)) {
                     continue;
                 }
                 let Some(mat) = m.materials.get(look).and_then(|r| r.get(slot as usize)).filter(|s| !s.is_empty()) else { continue };

@@ -100,6 +100,10 @@ pub struct Piece {
     /// Second and third UV sets; empty when the piece has fewer sets.
     pub uv1: Vec<[f32; 2]>,
     pub uv2: Vec<[f32; 2]>,
+    /// Which UV set each texture of the material reads: four bits per texture, texture 0
+    /// lowest (ConverterPIX `pmg_0x15.h`, `m_texcoord_mask`). Not applied by the cooker yet
+    /// (docs/parity-defects.md, rows 12 and 15).
+    pub uv_mask: u32,
     /// Skinned pieces: up to four skeleton bones per vertex and their weights (0 to 255,
     /// summing to 255). Empty when the piece has no skin streams.
     pub bone_index: Vec<[u8; 4]>,
@@ -224,7 +228,7 @@ impl Model {
             let (sp, sn, su) = (streams[0] as usize, streams[1] as usize, streams[2] as usize);
             let end = sp.max(sn).max(su) + vertex_count.saturating_sub(1) * stride + 12;
             ensure!(end <= pmg.len(), "{path}: piece {i} vertices out of range");
-            let mut piece = Piece { part, material, ..Default::default() };
+            let mut piece = Piece { part, material, uv_mask: u32_at(pmg, p + 8)?, ..Default::default() };
             for v in 0..vertex_count {
                 piece.positions.push(f32x3(pmg, sp + v * stride)?);
                 piece.normals.push(f32x3(pmg, sn + v * stride)?);
