@@ -549,7 +549,7 @@ impl App {
     /// A scripted key (OTS_KEYS): the same path as a key of the keyboard.
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
-        if down if down {if down { !job_menu::key(code) {
+        if down && !job_menu::key(code) {
             crate::controls::act(code).into_iter().for_each(|a| self.act(a));
         }
     }
