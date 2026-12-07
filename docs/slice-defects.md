@@ -432,3 +432,16 @@ The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by
 - Distribution maps: section 7.4 gives the rule (byte 0 drops the point, else model index = min((byte+1)>>5, count-1), map tiled over world x/z by `distribution_tex_gen`), but not enough to read the texture: which channel of the
   `distribution_map_path` texture, whether the u axis is world x and v is world z or the reverse and whether v is flipped, whether `distribution_tex_gen` is the tile side in metres or a scale, and which mip is read. Neither
   set `76` nor `ut_8` has a map, so Barstow is unaffected. Exact question for the RE agent: for one set with a map (name it), the texel read for a plant at world (x, z): channel, u and v as functions of x and z and the tex_gen value, wrap rule.
+
+### Plant hi-poly / sprite chunks: the renderer hook needed (2026-12-07, no code changed)
+
+Decision (coordinator): two chunks with distance ranges, no per-instance flag. Can wts-world express it without wts-render? No. What the renderer has today: `cull.comp` decides per draw slot with
+one global distance per class (`near_enough = dist < (veg ? F.view.y : F.view.x)`, `veg` from the material's `MAT_VEG`) and a per-chunk-instance view mask (`I.lo.x`: 1 not in mirrors,
+2 mirrors only, 3 all but the vehicle cube). There is no per-mesh or per-instance distance window, and the geometric LODs (`d.lod_error`) pick a simplified mesh by projected size, not a different model.
+Hook needed (one owner of `crates/wts-render` and the shaders, so not done here):
+1. A distance window per chunk instance, `[near_m, far_m)`, default `[0, inf)`. The cleanest place is the instance record (`gpu_types::Instance`, a spare lane next to `lo.x`, or a second word packed with the view mask),
+   written by `Renderer::add_chunk` from a new field on the chunk's instance description.
+2. In `cull.comp::decide`, after `dist` is computed: `if (dist < I.window.x || dist >= I.window.y) return v;` before the `near_enough` test, and the same test with the mirror and shadow distances (a plant's window applies to the sun-shadow cascades too, or the sprite casts no shadow).
+   Distance is the nearest point of the draw's bounding sphere, as `dist` already is; a hi-poly tree whose sphere reaches past `hi_distance` stays until its nearest point passes it.
+World side once the hook exists (about 40 lines in `build.rs`/`vegetation.rs`, `BUILDER_VERSION` bump): plants are grouped by `Placement::hi_distance` (a handful of values); per value one hi-poly mesh with window `[0, hi_distance)` and one sprite mesh
+(`sprite_pmd`, only for models that have one) with window `[hi_distance, inf)`. Plants forced low by a kind-2 sphere go to the sprite mesh with `[0, inf)`; kind-3 plants to the hi mesh with `[0, inf)`. Reference point is the camera, as chosen.
