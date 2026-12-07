@@ -133,3 +133,5 @@ in all ten pairs. What still differs, the same way in all ten:
   author. Counts for rows 2, 4 and 6 can be off by a few poses.
 - Brightness is measured at one hour only.
 - The Peterbilt 389 was stood at ten poses, not driven.
+- The stock chase picture of `b39` is a dimmed frame and its score is not read.
+- The route advisor (money and damage rows, rest indicator, tilted mini-map) has its own defect list by position: `docs/ui.md`, "Route advisor against stock, pass of 2026-12-06 (tilted map, money, damage, rest)".
