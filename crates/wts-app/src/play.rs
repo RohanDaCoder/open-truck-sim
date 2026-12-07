@@ -543,6 +543,8 @@ impl App {
             Act::ViewNext => self.view_key = Some(0),
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
+            Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
+            Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
 
@@ -550,7 +552,7 @@ impl App {
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
         if down && !job_menu::key(code) {
-            crate::controls::act(code).into_iter().for_each(|a| self.act(a));
+            crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
     }
 }
@@ -578,7 +580,7 @@ impl ApplicationHandler for App {
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
                         // job menu hook 3 of 9: J, and the list's own keys while it is up
-                        crate::controls::act(k).into_iter().for_each(|a| self.act(a)); // controls hook (controls.rs): stock keys
+                        crate::controls::key(k).into_iter().for_each(|a| self.act(a)); // controls hook (controls.rs): stock keys, pause menu
                     }
                 }
             }
@@ -1800,6 +1802,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
+        if let Some(o) = hud.overlay() {
+            crate::controls::draw(o, presenter.extent()); // controls hook: the pause menu
+        }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
@@ -1842,7 +1847,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::frame(n, time_s, (took * 1e3) as f32, !skip_frame); // longest-frame hook (spikes.rs)
         skip_frame = false;
         n += 1;
-        dt = if fixed_step { 1.0 / 60.0 } else { took.max(1e-6) };
+        dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
         time_s += dt;
         wts_trace::threads::frame();
 
