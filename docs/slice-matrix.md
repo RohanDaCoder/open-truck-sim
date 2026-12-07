@@ -41,7 +41,7 @@ The flag word is now read by the spec (`Spot::difficulty`, `is_load`, `is_unload
 still lead to the medium places, the only ones read as unloading places before; the same 14 rows end exactly as
 above. Pick-ups still start on the first easy unloading place: a rig put on a load point stands 0.5 to 1.4 m deep in
 something and cannot leave (rows 1:1, 1:3, 2:2, 34:45), so where a load point's node lies on a waiting trailer is an open
-question. Job 3 seed 35 and 3:36 traded numbers; re_train is now 3:36.
+question. Rows 3:35 and 3:36 traded numbers; re_train is now 3:36.
 
 ## Routes end at the yard's gate (2026-12-07)
 
