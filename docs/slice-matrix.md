@@ -70,6 +70,11 @@ row to the place at -98037.2, 27.0, 9790.0). The staging turn there runs onto dr
 yard, in a strip about 2.5 m long at -98062.3..-98064.2, 9818.4..9819.1 (`OTS_SIM_LINE`): above the obstacle band, so
 the yard grid does not see it. A ground defect, for the ground worker.
 
+Pick-ups at load points (spec "Load points 2026-12-07") are in behind `OTS_LOAD_POINTS=1`, off by default, so the
+rows and their numbers above are unchanged (with it off the same 11 of 14 deliver and the three Coastline rows stop
+as before). With it on, 8 of 14 deliver, Bitumen's three rows after a planned turn round; the three Eddy's rows stop
+on posts the yard grid lacks, and Elegrid 38:2 blows apart at the start (`docs/jobs.md`, "Pick-ups at load points").
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,

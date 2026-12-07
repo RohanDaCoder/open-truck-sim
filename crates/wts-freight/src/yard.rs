@@ -120,7 +120,9 @@ impl YardGrid {
             for col in 0..n {
                 let p = [center[0] - half_m + col as f64 + 0.5, center[1] - half_m + row as f64 + 0.5];
                 let mark = marks.iter().find(|(_, m)| (m[0] - p[0]).abs() <= 0.5 && (m[1] - p[1]).abs() <= 0.5).and_then(|(name, _)| name.chars().next());
-                let cells = (0.5 / self.step).ceil() as isize - 1;
+                // A character stands for a metre square: every cell in it counts (one sample per
+                // character missed the posts that stopped trailers at Eddy's).
+                let cells = (0.5 / self.step).floor() as isize;
                 out.push(mark.unwrap_or(if self.is_blocked(p, cells.max(0)) { '#' } else { '.' }));
             }
             out.push('\n');
@@ -142,7 +144,9 @@ impl YardGrid {
             while col <= v_half {
                 let p = [origin[0] + axis[0] * row + right[0] * col, origin[1] + axis[1] * row + right[1] * col];
                 let mark = marks.iter().find(|(_, m)| (m[0] - row).abs() <= 0.5 && (m[1] - col).abs() <= 0.5).and_then(|(name, _)| name.chars().next());
-                let cells = (0.5 / self.step).ceil() as isize - 1;
+                // A character stands for a metre square: every cell in it counts (one sample per
+                // character missed the posts that stopped trailers at Eddy's).
+                let cells = (0.5 / self.step).floor() as isize;
                 out.push(mark.unwrap_or(if self.is_blocked(p, cells.max(0)) { '#' } else if col == 0.0 { '|' } else { '.' }));
                 col += 1.0;
             }
