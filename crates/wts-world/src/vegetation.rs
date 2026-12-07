@@ -27,6 +27,14 @@
 //!   as a fixed half width from the centre line ([`ROAD_HALF_WIDTH`]);
 //!   Terrain items are measured from their own curve;
 //! - the scale type picks a random scale range from [`scale_range`];
+//! - a painted quad can switch a band off. Each quad of the side terrain
+//!   stores four bits per band above its material and colour bits (see
+//!   [`band_value`]). Read off the stock map and stock pictures (Barstow,
+//!   2026-12-06): where the value is 2, the game draws none of that band's
+//!   plants (the verge of the Main Street T-junction stores 2 for all three
+//!   bands and shows only its hand-placed models); 0 draws them (farmland,
+//!   I-5). Value 1 is common too and its meaning is not known: plants on it
+//!   are kept (removing them made `forest` worse and `desert_i15` better);
 //! - sphere `kind` is ignored: every sphere removes all plants inside it;
 //! - terrain height is the curve height (flat terrain, milestone 0).
 
@@ -36,7 +44,7 @@ use glam::DVec3;
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::files::DataPayload;
 use wts_formats::map::kdop::node_position;
-use wts_formats::map::common::{Vegetation, VegetationSphere};
+use wts_formats::map::common::{QuadInfo, Vegetation, VegetationSphere};
 use wts_formats::map::{ItemData, Node};
 
 use crate::build::{Area, Region, hermite};
@@ -54,6 +62,9 @@ const MAX_PER_BAND: usize = 3_000;
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;
+
+/// The bit of a quad's band value ([`band_value`]) that removes the band's plants there.
+const BAND_OFF: u32 = 2;
 
 /// One plant: model file, world position, rotation about +Y, uniform scale.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +153,38 @@ struct Band<'a> {
     /// Width of the side terrain, metres: no plant stands beyond it.
     width: f64,
     seed: u64,
+    /// The side's painted quad grid and the distance from the strip's inner
+    /// edge to the far edge of each of its columns (empty: equal columns).
+    quads: &'a QuadInfo,
+    cols: &'a [f32],
+    /// Which of the side's three bands this is.
+    index: usize,
+}
+
+/// The value a painted quad holds for one of the side's three bands: four
+/// bits per band above the material and colour bits (16-19 the first band,
+/// 20-23 the second, 24-27 the third). `s` is the fraction along the item,
+/// `d` metres from the strip's inner edge. 0 when the grid is empty.
+fn band_value(quads: &QuadInfo, cols: &[f32], index: usize, s: f64, d: f64) -> u32 {
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    if qx == 0 || qy == 0 {
+        return 0;
+    }
+    let row = ((s * qy as f64) as usize).min(qy - 1);
+    let col = if cols.len() == qx {
+        cols.iter().position(|&c| d <= f64::from(c)).unwrap_or(qx - 1)
+    } else {
+        let width = cols.last().map_or(1.0, |&c| f64::from(c)).max(1e-3);
+        ((d / width * qx as f64).max(0.0) as usize).min(qx - 1)
+    };
+    let word = if quads.quads.len() >= (qx + 1) * (qy + 1) {
+        quads.quads[row * (qx + 1) + col]
+    } else if quads.quads.len() >= qx * qy {
+        quads.quads[row * qx + col]
+    } else {
+        0
+    };
+    (word >> (16 + 4 * index)) & 0xf
 }
 
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
@@ -168,6 +211,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64)], area: &Re
         let (p, t) = curve.at(s);
         let right = DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X);
         let pos = p + right * (band.side * d);
+        let painted = band_value(band.quads, band.cols, band.index, s / curve.length(), d - band.base);
+        if painted & BAND_OFF != 0 {
+            continue;
+        }
         if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
             continue;
         }
@@ -229,30 +276,37 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
     }
     let mut cache = HashMap::new();
     let mut out = Vec::new();
+    let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_VEG").ok().and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 3);
     for item in &map.items {
         if out.len() >= cap {
             break;
         }
         // (nodes, sides as (+1/-1, bands), seed, base offset)
-        let (n0, n1, seed, base, sides): (u64, u64, u32, f64, [(f64, f64, &[Vegetation; 3]); 2]);
+        let (n0, n1, seed, base, sides): (u64, u64, u32, f64, [(f64, f64, &[Vegetation; 3], &QuadInfo, String); 2]);
         let data;
         match &item.data {
             ItemData::Road(r) => {
                 let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
                 data = d;
                 (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, ROAD_HALF_WIDTH);
-                sides = [(1.0, data.right.terrain_size.to_f64(), &data.right.vegetation), (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation)];
+                sides = [
+                    (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
+                    (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
+                ];
             }
             ItemData::Terrain(t) => {
                 (n0, n1, seed, base) = (t.node0_uid, t.node1_uid, t.random_seed, 0.0);
-                sides = [(1.0, t.right.terrain_size.to_f64(), &t.right.vegetation), (-1.0, t.left.terrain_size.to_f64(), &t.left.vegetation)];
+                sides = [
+                    (1.0, t.right.terrain_size.to_f64(), &t.right.vegetation, &t.right_terrain, t.right.profile.to_string()),
+                    (-1.0, t.left.terrain_size.to_f64(), &t.left.vegetation, &t.left_terrain, t.left.profile.to_string()),
+                ];
             }
             _ => continue,
         }
         let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
         let reach = sides
             .iter()
-            .flat_map(|(_, width, bands)| bands.iter().map(|v| v.end.to_f64().min(*width)))
+            .flat_map(|(_, width, bands, ..)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
             + base;
         let curve = Curve::from_nodes(a, b);
@@ -266,14 +320,42 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
         if !near {
             continue;
         }
-        for (si, (side, width, bands)) in sides.iter().enumerate() {
+        for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
+            let cols: Vec<f32> = match crate::build::terrain_profile(defs, profile) {
+                Some(p) => p.vertices(*width as f32).into_iter().skip(1).map(|(d, _)| d).collect(),
+                None => vec![*width as f32],
+            };
             for (bi, veg) in bands.iter().enumerate() {
                 if veg.name.0 == 0 {
                     continue;
                 }
                 let models = resolve(defs, &mut cache, &veg.name.to_string());
                 let seed = mix(seed, item.header.uid, (si * 3 + bi) as u64);
-                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed }, &spheres, &area, &mut out, cap);
+                let first = out.len();
+                place_band(&curve, &Band { veg, models: &models, side: *side, base, width: *width, seed, quads, cols: &cols, index: bi }, &spheres, &area, &mut out, cap);
+                // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
+                if let Some(at) = probe.as_ref() {
+                    for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
+                        let name = p.model_pmd.rsplit('/').next().unwrap_or("");
+                        eprintln!(
+                            "veg probe: {name} at {:.1} {:.1} scale {:.2} painted {} | set {} density {} from {} to {} side {side} width {width} | item {:x} {} flags {:x}",
+                            p.position[0],
+                            p.position[2],
+                            p.scale,
+                            {
+                                let i = curve.pts.iter().enumerate().min_by(|a, b| a.1.distance(DVec3::from(p.position)).total_cmp(&b.1.distance(DVec3::from(p.position)))).map_or(0, |x| x.0);
+                                band_value(quads, &cols, bi, curve.cum[i] / curve.length().max(1e-6), curve.pts[i].distance(DVec3::from(p.position)) - base)
+                            },
+                            veg.name,
+                            veg.density.to_f64(),
+                            veg.start.to_f64(),
+                            veg.end.to_f64(),
+                            item.header.uid,
+                            if base > 0.0 { "road" } else { "terrain" },
+                            item.header.flags
+                        );
+                    }
+                }
             }
         }
     }
@@ -314,7 +396,7 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string(), "/b.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, width: 1e9, seed: 7 }, spheres, &area.into(), &mut out, MAX_PLACEMENTS);
+        place_band(&curve, &Band { veg: v, models: &models, side, base: 0.0, width: 1e9, seed: 7, quads: &QuadInfo::default(), cols: &[], index: 0 }, spheres, &area.into(), &mut out, MAX_PLACEMENTS);
         out
     }
 
@@ -364,7 +446,7 @@ mod tests {
         assert!(run(1.0, &veg(0.0, 5.0, 15.0), &[], big()).is_empty());
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(2000.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, width: 1e9, seed: 1 }, &[], &big().into(), &mut out, 10);
+        place_band(&curve, &Band { veg: &veg(2000.0, 5.0, 15.0), models: &[], side: 1.0, base: 0.0, width: 1e9, seed: 1, quads: &QuadInfo::default(), cols: &[], index: 0 }, &[], &big().into(), &mut out, 10);
         assert!(out.is_empty());
     }
 
@@ -373,7 +455,29 @@ mod tests {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -1000.0));
         let models = vec!["/a.pmd".to_string()];
         let mut out = Vec::new();
-        place_band(&curve, &Band { veg: &veg(5000.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, width: 1e9, seed: 3 }, &[], &big().into(), &mut out, 100);
+        place_band(&curve, &Band { veg: &veg(5000.0, 0.0, 100.0), models: &models, side: 1.0, base: 0.0, width: 1e9, seed: 3, quads: &QuadInfo::default(), cols: &[], index: 0 }, &[], &big().into(), &mut out, 100);
         assert_eq!(out.len(), 100);
+    }
+
+    #[test]
+    fn a_painted_quad_switches_its_band_off() {
+        // Two columns (0..10 m, 10..30 m) by two rows. In the second row the first band
+        // holds 1 in the near column and the second band 2 in the far column.
+        let quads = QuadInfo { size_x: 2, size_y: 2, quads: vec![0, 0, 0x0001_0000, 0x0020_0000], ..Default::default() };
+        let cols = [10.0, 30.0];
+        assert_eq!(band_value(&quads, &cols, 1, 0.75, 20.0), 2);
+        assert_eq!(band_value(&quads, &cols, 1, 0.75, 5.0), 0);
+        assert_eq!(band_value(&quads, &cols, 0, 0.75, 5.0), 1);
+        assert_eq!(band_value(&quads, &cols, 1, 0.25, 20.0), 0);
+        assert_eq!(band_value(&QuadInfo::default(), &[], 1, 0.5, 5.0), 0);
+        // A strip painted 2 for its second band grows the first band only.
+        let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
+        let models = vec!["/a.pmd".to_string()];
+        let off = QuadInfo { size_x: 1, size_y: 1, quads: vec![0x0020_0000], ..Default::default() };
+        for (index, grows) in [(0, true), (1, false)] {
+            let mut out = Vec::new();
+            place_band(&curve, &Band { veg: &veg(2000.0, 0.0, 20.0), models: &models, side: 1.0, base: 0.0, width: 20.0, seed: 5, quads: &off, cols: &[20.0], index }, &[], &big().into(), &mut out, 1000);
+            assert_eq!(!out.is_empty(), grows, "band {index}");
+        }
     }
 }

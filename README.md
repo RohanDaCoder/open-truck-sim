@@ -41,9 +41,9 @@ The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress
 
-![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 to M5 have items partly working or not started](docs/media/progress.svg)
+![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 3 of 7, M5 1 of 6](docs/media/progress.svg)
 
-You can drive the stock truck around the stock ATS map today. It is not a game yet: there are no jobs, no saves and no menus.
+You can drive the stock truck around the stock ATS map today and take a first cargo job at Barstow: pick it from a list on screen, couple the trailer, drive, deliver. It is not a game yet: one of six Barstow yard pairs delivers in scripted runs, nobody has driven a job by hand, and there are no saves or economy.
 
 | | Item | State |
 |---|---|---|
@@ -69,15 +69,15 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 | | Lit lamps on vehicles, signals and signs | Partly |
 | | Traffic cars and working traffic lights | Partly: first version, no long run yet |
 | | Sound from the game's own sound banks | Partly: plays, not yet compared with stock by ear |
-| | Weather | Not started |
+| | Weather | Partly: rain with wipers and droplets on the glass; the sky stays sunny and the wet road is blotchy |
 | **M4** | Trailers: drawn, coupled, towed | Partly: no comparison with stock yet |
 | | Route advisor, mini-map and world map | Partly: clock and speed dial are wrong |
-| | Jobs and cargo | Not started |
+| | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; one of six Barstow yard pairs delivers in scripted runs |
 | | Economy | Not started |
 | | Saves | Not started |
 | | Mod loading | Not started |
 | | Two-player sessions | Not started |
-| **M5** | ETS2 content | Partly: 9 of 12 scripted drives pass across ten cities; Berlin to Dresden, Berlin lane-follow and Stockholm to Gavle fail |
+| **M5** | ETS2 content | Partly: 13 of 14 scripted drives pass; Berlin lane-follow fails on a map-data case |
 | | ATS and ETS2 in one world | Not started |
 | | Community maps | Not started |
 | | Variable map scale | Not started |
@@ -86,6 +86,18 @@ You can drive the stock truck around the stock ATS map today. It is not a game y
 
 A milestone counts as done only when its outside check passes, for example a side-by-side with the real game at the same spot, or the same route driven in both. The checks are in [docs/goal.md](docs/goal.md), and every measurement taken so far is in the [research ledger](docs/research/README.md).
 
+### What we are working on
+
+The first finish line is one cargo job at Barstow, picked on screen and driven by hand with few faults. The checklist is in [docs/slice.md](docs/slice.md).
+
+Every known picture fault is listed with its cause and the file to change:
+
+- [docs/slice-defects.md](docs/slice-defects.md): 50 stock-against-ours picture pairs along two Barstow job routes, 14 causes.
+- [docs/parity-defects.md](docs/parity-defects.md): 14 ATS spots, 17 causes.
+- [docs/parity-defects-ets2.md](docs/parity-defects-ets2.md): 13 ETS2 spots, 19 causes.
+
+Performance work waits until the pictures and the truck match the stock game at those spots.
+
 ### Numbers so far
 
 | Measurement | Result | Notes |
@@ -93,7 +105,7 @@ A milestone counts as done only when its outside check passes, for example a sid
 | Scripted 60 s drive at Barstow, day | 506 fps mean, 99th percentile frame 5.25 ms | 1920x1080, development PC, other work running on the same GPU |
 | Same drive at night with trailer and headlights | 295 fps mean, 99th percentile frame 5.69 ms | Same conditions |
 | Truck behavior rows within 2.5% of stock | 269 of 336 | Speed, braking and turning traces recorded in the real game |
-| Picture difference from the game, 12 ATS spots | mean color difference (dE) 23.1 | Lower is closer. A perfect match is 0 |
+| Picture difference from the game, 12 ATS spots | mean color difference (dE) 16.2 | Lower is closer. A perfect match is 0 |
 | Automated tests | 203 | |
 
 These come from one PC. The one frame-time comparison with the stock game so far is in [docs/optimizations.md](docs/optimizations.md): stock was faster at that spot, and a run at matched settings is owed.
@@ -153,15 +165,21 @@ Keys in `ots play`:
 | Key | Action |
 |---|---|
 | W / S, A / D | Throttle and brake, steer |
-| C | Switch between chase and cab camera |
-| P | Parking brake |
-| H | Couple or uncouple the trailer |
+| 1, 2, 9 | Cab camera, camera behind the truck, next camera. The mouse looks around in the cab |
+| Left Shift / Left Ctrl | Range up, down |
+| Space | Parking brake |
+| P | Wipers |
+| T | Couple or uncouple the trailer |
+| J | Job list (Barstow): arrows choose, Enter takes the job |
 | L | Lights |
-| T / G, Y | Clock forward and back 30 minutes, run or stop the clock |
+| . / , and / | Clock forward and back 30 minutes, run or stop the clock |
 | M, F5 | World map, map zoom |
-| F2 | Next city |
-| F3, F4 | Frame time, collision view |
-| F12 | Save a picture |
+| F1 | Key list |
+| F7, F9 | Back on the road, next city |
+| F3, F8 | Frame time, collision view |
+| F10 | Save a picture |
+
+The keys follow the stock game's defaults; `docs/controls.md` has the full table and the gamepad layout.
 
 Run `ots` with no arguments to see all commands.
 
@@ -174,7 +192,7 @@ No. It is a separate program that reads the game's files. It does not change you
 Yes. The engine ships no maps, trucks or other game content. It reads them from the copy you bought.
 
 **Can I play it now?**
-You can drive around the ATS map with traffic and a trailer. There are no jobs, saves or menus, and the pictures above list faults you will see.
+You can drive around the ATS map with traffic and a trailer, and take a cargo job at Barstow from a list on screen (press J). Only some yards accept a delivery so far, there are no saves, and the pictures above list faults you will see.
 
 **Will my ATS and ETS2 map mods work?**
 That is the goal for M5: stock maps and community map mods loaded into one world. It does not work yet.

@@ -41,6 +41,8 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
 mod compare;
+mod controls;
+mod truck_lights;
 mod daynight;
 mod fly;
 mod gputimes;
@@ -51,6 +53,7 @@ mod parity;
 mod pick;
 mod save;
 mod shot;
+mod sign_route;
 mod spikes;
 mod ui;
 mod logo;
@@ -196,7 +199,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 // UV sets of the pieces with this material: the mask and the span of each set.
                 for p in m.pieces.iter().filter(|p| p.material as usize == index) {
                     let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
-                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({})", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len());
+                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
                 }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
@@ -280,6 +283,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
             }
         }
+        "route-signs" => sign_route::probe(c, &args)?,
         "signs" => {
             // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
             let verbose = args.iter().any(|a| a == "-v");
@@ -318,7 +322,9 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 templated += 1;
                 // A templated sign with nothing to show on its boards was whole before too.
                 before[if res.wanted == 0 { 0 } else { 1 }] += 1;
-                let whole = res.drawn == res.wanted && res.problems.is_empty();
+                // A template may name more areas than its model has (the small Aron totem's names
+                // `ml7` to `ml10`, the model stops at `ml6`): there is nothing to draw on those.
+                let whole = res.drawn == res.wanted && res.problems.iter().all(|p| p.contains(" has no area "));
                 after[if whole { 0 } else { 1 }] += 1;
                 if verbose || !whole {
                     println!("{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads", if whole { "full   " } else { "partial" }, s.override_template.to_string_lossy(), p[0], p[1], p[2], res.drawn, res.wanted, res.quads.len());
@@ -342,6 +348,32 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("after:  fully {} partly {} not at all {}", after[0], after[1], after[2]);
             for (p, n) in problems {
                 println!("  x{n:<5} {p}");
+            }
+        }
+        "route" => {
+            // Poses along the lane route between two places, one every STEP metres, as entries
+            // of a parity spots file (docs/slice-defects.md): `route X1 Z1 X2 Z2 STEP PREFIX`.
+            let v: Vec<f64> = args.iter().take(5).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("route X1 Z1 X2 Z2 STEP PREFIX")?;
+            let [x1, z1, x2, z2, step] = v[..] else { bail!("route X1 Z1 X2 Z2 STEP PREFIX") };
+            let prefix = args.get(5).map_or("r", String::as_str);
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game)?).context("lane graph cache (run ots play once)")?;
+            let hit = |x: f64, z: f64| graph.nearest([x, 0.0, z], 0.0).context("no lane near the place");
+            let (from, to) = (hit(x1, z1)?, graph.nearest_with([x2, 0.0, z2], 0.0, wts_nav::eflag::FROM_MAIN).map_or_else(|| hit(x2, z2), Ok)?);
+            let mut path = Vec::new();
+            let info = graph.route(from, to, &mut wts_nav::query::RouteScratch::default(), &mut path).context("no route")?;
+            eprintln!("route: {} lanes, {info:?}", path.len());
+            let pts: Vec<[f64; 3]> = path.iter().flat_map(|&e| (0..graph.local_points(wts_nav::link::edge(e)).len()).map(move |i| (wts_nav::link::edge(e), i))).map(|(e, i)| graph.point(e, i)).collect();
+            let (mut run, mut next, mut n) = (0.0, 0.0, 0);
+            for w in pts.windows(2) {
+                let d = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+                let len = d[0].hypot(d[1]);
+                // A lane change joins two lanes with a sideways jump: no pose on it.
+                if len > 1e-3 && len < 30.0 && run + len >= next {
+                    println!("    {{ \"id\": \"{prefix}{n:02}\", \"kind\": \"{:.0} m along\", \"place\": \"{prefix} route\", \"pos\": [{:.1}, {:.1}, {:.1}], \"forward\": [{:.3}, {:.3}] }},", next, w[0][0], w[0][1], w[0][2], d[0] / len, d[1] / len);
+                    next += step;
+                    n += 1;
+                }
+                run += len;
             }
         }
         "near" => {
@@ -727,6 +759,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     fb.x,
                     fb.z
                 );
+                println!("  edges rr {} rl {} lr {} ll {} flags {:08x}", road.right_edge_right, road.right_edge_left, road.left_edge_right, road.left_edge_left, item.header.flags);
                 if let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) {
                     println!("  seed {} profiles {} x{} / {} x{} spheres {:?}", d.random_seed, road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, d.vegetation_spheres.iter().map(|s| (s.center.x, s.center.z, s.radius, s.kind)).collect::<Vec<_>>());
                     for (name, s) in [("right", &d.right), ("left", &d.left)] {

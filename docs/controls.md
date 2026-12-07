@@ -1,0 +1,130 @@
+# Controls in `ots play` against the stock game's defaults (2026-12-06)
+
+Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the key-press check) on top of
+`crates/wts-input` (axes, key ramps, wheels; see `input.md`).
+
+## Sources
+
+- `/def/default_input_setup.sii` in the player's install (read with `ots probe cat`). It holds the keyboard key
+  of each driving action that a gamepad can also do, the XInput gamepad layout with short and long presses, and
+  the dead zones. Read as data; nothing from it is in the repo.
+- SCS's page on `controls.sii`: <https://eurotrucksimulator2.com/input_config.php>.
+- Rows marked "manual" are stock defaults from the game's printed key list and the options screen. They are not
+  in the install file above, and no stock `controls.sii` was on this PC to check them against (the test homes
+  that `rw-runner` makes hold none).
+
+## Keyboard and mouse
+
+| Action | Stock default | Source | Ours now | Ours before | State |
+|---|---|---|---|---|---|
+| Throttle | W, Up | manual | W, Up | same | Match |
+| Brake and reverse | S, Down | manual | S, Down (brake only) | S, Down, Space | Key matches. Stock's automatic box backs up when the brake is held at a stop; ours does not. |
+| Steer | A / D, Left / Right | manual | same | same | Keys match. Ramp not measured, see below. |
+| Shift up, down | Left Shift, Right Shift / Left Ctrl, Right Ctrl | install file | same (range up, down) | E / Q | Match |
+| Parking brake | Space | install file | Space | P | Match |
+| Engine start, stop | E | install file | none | none | Missing: the engine always runs. |
+| Lights (off, parking, low beam) | L | install file | L (off, on) | L | Key matches; one step, not two. |
+| High beam | K | install file | K | K | Matches the key. State and the dash lamp only (lit with the light switch on); the beams on the road and the lens do not change: the renderer has no high-beam lamp. |
+| Light horn | J | install file | none (J opens the job list) | none | Missing; J is taken by the job list, which stock opens from its menus. |
+| Beacon | O | install file | none | none | Missing |
+| Wipers | P | install file | P | V | Match |
+| Left, right indicator | [ , ] | install file | [ , ] | [ , ] | Matches the keys. Dash arrows flash, the cab tick plays, and the signal cancels when the wheel goes past 30% toward its side and comes back under 8% (both shares and the flash rate are not measured against stock). The lenses on the truck do not flash: the renderer has no turn-signal lamp. |
+| Hazard lights | F | install file | F | F | Matches the key. Both arrows and the hazard lamp flash, the tick plays. Lenses as above. |
+| Horn, air horn | H, N | install file | H, N | H, N | Both keys sound the one horn sample while held. No separate air horn. |
+| Couple or drop the trailer | T | install file | T | H | Match |
+| Cruise control | C | install file | none | C was the camera | Missing |
+| Engine brake, retarder up and down | B, ; and ' | install file | none | none | Missing |
+| Differential lock, lift axle | V, U | install file | none | none | Missing |
+| Camera 1, cab | 1 | install file | 1 | C switched | Match |
+| Camera 2, behind the truck | 2 | manual | 2 | C switched | Match |
+| Cameras 3 to 8 (top, roof, window, bumper, wheel, drive-by) | 3 to 8 | manual (3 is in the install file) | none | none | Missing: only two cameras exist. |
+| Next camera | 9 | install file | 9 (the other of the two) | C | Match for what exists |
+| Look around in the cab | mouse | manual | mouse, raw motion | none | New. Sensitivity (0.08 degrees per count) and limits (150 degrees each side, 35 up, 50 down) are ours, not measured. |
+| Zoom the cab view | middle mouse button | install file | none | none | Missing |
+| World map | M | install file | M | M | Match |
+| Route advisor zoom | F5 | install file | F5 | F5 | Match |
+| Route advisor pages, options | F6, F7, F1 (mouse on the advisor) | install file | none | none | Missing. Ours use F1, F6, F7 for other things, see the next table. |
+| Mirrors on or off | F2 | install file | none | F2 was next city | Missing |
+| HUD on or off | F3 | install file | F3 shows frame times | F3 | Differs: `--no-hud` hides the HUD. |
+| Seat and mirror adjuster | F4 | install file | none | F4 was the collision view | Missing |
+| Picture | F10 | install file | F10, F12 | F12 | Match |
+| Menu, pause | Esc | install file | Esc opens a pause menu | Esc opens a pause menu | Matches the key. The menu has three rows (Resume, Job list, Quit); Up/Down or W/S move, Enter or Space takes a row, Esc resumes. The run clock and the simulation stop while it is up. Stock opens its full menu here; ours is not that menu. |
+| Activate (enter a yard, take a job) | Enter | install file | none in `controls.rs` | none | Belongs to the job menu's files. |
+| Radio | R | install file | none | R was reset | Missing |
+
+Keys of ours that stock has no match for, moved off stock keys:
+
+| Action | Key now | Key before |
+|---|---|---|
+| Key list | F1 (off until pressed) | F1 (on at start) |
+| Quick save | F6 | F6 |
+| Back on the nearest lane (test) | F7 | R |
+| Collision view (test) | F8 | F4 |
+| Next city (test) | F9 | F2 |
+| Clock back, forward 30 minutes; clock runs or stops (test) | , . / | G T Y |
+
+## Keyboard steering and pedals
+
+- Ours: the steering value moves toward the key at 1.2 per second and back to center at 2.5 per second; pedals
+  move at 3.0 per second (`keyboard.steer_rate`, `keyboard.steer_return`, `keyboard.pedal_rate`). In the check
+  run the steering crossed half lock 0.41 s after the key went down.
+- Stock: not measured. `rw-runner` drives the stock game through its SDK input device, which is an analog axis,
+  so it cannot show what stock does with a held key. Measuring it needs key presses sent to the stock game's
+  window and the effective steering read back from telemetry (M1 in `input.md`). Until then the rates are ours.
+
+## Gamepad
+
+Stock XInput layout from the install file, and what `controls.rs` does with it. The workspace already has
+`gilrs`; no crate change was needed. Not tried on a real gamepad: the press rules are covered by a unit test
+with a simulated device.
+
+| Stock | Action | Ours |
+|---|---|---|
+| Left stick, left and right (dead zone 0.16) | Steer | Same, same dead zone. Stock treats the stick as relative steering; ours is absolute. |
+| Right trigger, left trigger (dead zone 0.1) | Throttle, brake | Same |
+| Right stick | Look | Same, in the cab |
+| LB held + right stick up, down | Shift up, down | Same |
+| D-pad up: short, long | Next camera, cab camera | Same |
+| D-pad down: short, long | Wipers, parking brake | Same |
+| D-pad left, right: short | Indicators | Same |
+| D-pad left: long | Couple or drop the trailer | Same |
+| D-pad right: long | Engine | Missing |
+| A | Activate | Takes the pause menu row; nothing else yet (job menu) |
+| B: short, long | Reset the camera, cruise control | Missing |
+| X: short, long | Lights, high beam | Same |
+| Y: short | Route advisor zoom | Same |
+| Left stick press | Horn | Same |
+| Right stick press | Zoom the cab view | Missing |
+| Back: short, long | Map, hazard lights | Same |
+| Start: short, long | Menu, route advisor | Short opens and closes the pause menu; d-pad up/down move, A takes the row. No long press. |
+
+A long press is 0.4 s or more. Stock's own limit is not public and was not measured.
+
+## The check
+
+`OTS_KEYS` sends key presses through the same path as the keyboard and prints what each did:
+
+```
+OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape,48:ArrowDown,49:ArrowDown,50:Enter" ots play --spot barstow --trailer --hidden --mute
+```
+Pause menu run of 2026-12-06 (14 presses, no trailer): Esc stopped the run clock at 6.004 s and Resume restarted itat 6.004 s six seconds later; the Job list row opened the job list; the Quit row ended the run. The picture key workswhile paused. The scripted keys keep their own time through a pause.
+Lights run of 2026-12-06 (20 presses): left signal on and off with [; right signal on with ], cancelled 0.2 s aftera 1.5 s right turn came back to the middle; hazards on and off with F (both arrows and the hazard lamp lit in thepicture); high beam lamp lit with K once L had the lights on; horn on for the 1.5 s H was held. The run was muted:the tick and the horn were not listened to. The left arrow alone is not in a picture (its two pictures fell in thedark half of the flash).
+
+Each item is `seconds:Key[:seconds held]`. Run of 2026-12-06 at Barstow with a trailer, 37 presses: lights on;
+wipers to mode 1; cab camera on with 1, off with 2, on and off with 9; parking brake on and off with Space;
+throttle, brake and both steering directions from W, S, A, D and from the arrows; range up and down asked from
+both Shift and both Ctrl keys; trailer dropped with T; map, zoom, key list, frame times; clock keys; collision
+view; back on the lane; picture; quick save; next city; quit.
+
+Defects seen in that run:
+- T at 29 s, standing where the trailer was dropped 2 s earlier, did not couple again. The trailer was coupled
+  again only after F7 put the truck back on the lane. Trailer rules are in `trailer.md`; not looked into here.
+- The range keys were pressed at a standstill and the gear stayed 0, so the check shows the request, not a shift.
+
+## Not done
+
+- Stock keyboard steering ramp (needs the measurement above).
+- Cameras 3 to 8, engine key, cruise control: the features
+  do not exist yet; the keys are free for them.
+- Mouse look also turns the head while the world map is open.
+- A real gamepad.

@@ -604,22 +604,37 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
 }
 
 /// US gallon in litres.
-const GALLON: f32 = 3.785_411_8;
+const GALLON: f64 = 3.785_411_8;
+/// Plus and premium, as multiples of the state's regular price. Fitted on stock boards in
+/// three states (2026-12-06, `docs/signs.md`): any plus factor from 1.0928 to 1.0941 and any
+/// premium factor from 1.2137 to 1.2151 gives the cents read there.
+const PLUS: f64 = 1.093;
+const PREMIUM: f64 = 1.214;
 
-/// The price a gas station board shows for `@@fp_<state>_<grade>@@`: dollars per gallon, cut
-/// to cents. The state's `country_data` holds `petrol_price` (regular) and `fuel_price`
-/// (diesel) per litre; the comments in those files give the same gallon figures. The stock
-/// board at Barstow reads 6.01 and 8.2x from 1.58979 and 2.16938. The two middle grades
-/// (`plus`, `premium`) have no number in the definitions and are left out.
+/// The price a gas station board shows for `@@fp_<state>_<grade>@@`: dollars per gallon.
+/// The state's `country_data` holds `petrol_price` (regular) and `fuel_price` (diesel) per
+/// litre. The comments in those files give each as a gallon price to a tenth of a cent and,
+/// in brackets, the nearest price that ends in nine tenths (8.212 [8.209], 6.234 [6.239]);
+/// the board shows the bracket price without its last digit. Checked on stock boards with
+/// California, Colorado and Arizona prices. No definition holds the two middle grades:
+/// they follow regular by the fitted factors above.
 fn fuel_price(d: &Db, text: &str) -> Option<String> {
     let mut p = text.trim().strip_prefix("@@fp_")?.strip_suffix("@@")?.split('_');
     let (petrol, diesel) = *d.fuel.get(p.next()?)?;
     let litre = match p.next()? {
-        "regular" => petrol,
-        "diesel" => diesel,
+        "regular" => f64::from(petrol),
+        "plus" => f64::from(petrol) * PLUS,
+        "premium" => f64::from(petrol) * PREMIUM,
+        "diesel" => f64::from(diesel),
         _ => return None,
     };
-    Some(format!("{:.2}", (litre * GALLON * 100.0).floor() / 100.0))
+    Some(shown_price(litre * GALLON))
+}
+
+/// A gallon price as the board shows it (see [`fuel_price`]).
+fn shown_price(gallon: f64) -> String {
+    let tenths = (gallon * 1000.0).round();
+    format!("{:.2}", ((tenths - 4.0) / 10.0).floor() / 100.0)
 }
 
 /// Splits sign text into lines of glyphs, each with its shift down from the line top (page
@@ -793,6 +808,16 @@ mod tests {
         assert_eq!(tinted("/a.mat", Some(0x00ccff)), "/a.mat#ffcc00");
         assert_eq!(tinted("/a.mat", Some(0xffffff)), "/a.mat");
         assert_eq!(tinted("/a.mat", None), "/a.mat");
+    }
+
+    /// Prices read off stock totems on 2026-12-06 (California, Colorado, Arizona): regular,
+    /// plus, premium from `petrol_price`, diesel from `fuel_price`.
+    #[test]
+    fn fuel_prices_match_the_stock_boards() {
+        for (petrol, diesel, want) in [(1.58979f32, 2.16938f32, ["6.01", "6.57", "7.30", "8.20"]), (1.13726, 1.55043, ["4.30", "4.70", "5.22", "5.86"]), (1.20964, 1.64685, ["4.57", "5.00", "5.55", "6.23"])] {
+            let got = [f64::from(petrol), f64::from(petrol) * PLUS, f64::from(petrol) * PREMIUM, f64::from(diesel)].map(|l| shown_price(l * GALLON));
+            assert_eq!(got, want);
+        }
     }
 
     #[test]
