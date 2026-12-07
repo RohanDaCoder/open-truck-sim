@@ -1417,6 +1417,15 @@ cap `g * s_new / s_old` stays at 1.5 at any slip size, a steady state the backwa
 (`|z| <= max(|s_new|, |s_old|) / sigma`, three passes) makes the W900 rears cycle at 0.18 s but leaves the Volvo tractor wheels rolling, and 0 to 60 goes to 21.9 s:
 not kept. The solve against the chassis velocity of the previous step (spec 8.3, the 0.018 s offset) is the untried candidate. Load transfer: ours
 puts the steer axle from 26 to 39 kN per wheel (+50 %) and takes 35 to 24 kN off a drive wheel; stock gains 29 % on the steer axle and loses 9 to 12 kN on drive 2.
+
+Fifth pass (`tire-slip` fifth update): the trailer's weight is the chassis `trailer_mass` (5,600 kg for the bottom dump), not the definition's
+`chassis_mass` plus `body_mass` (8,451 kg). `data.rs` read the second; it now reads the chassis field first and falls back to the definition only
+when the chassis has none, for every trailer. Velocity order checks out already (contact velocity from the body's current velocity at each
+sub-step start). Truck y_cg 0.45 m and trailer y_cg 0.98 m (cargo offset 0.6 k, H 1.0, stability 0.5) already match the spec.
+Rolling at 8.9 m/s ours loads tractor axles 50 / 66 / 66 kN (stock rolling 50.4 / 68.8 / 72.6) and trailer axles 42 each (stock 42.4 / 40.9 / 37.8), 308 kN in all
+(stock 311.6). Cold bench after the change: Volvo 20 mph 4.65 m, 0.900 s (before 4.74, 0.917; stock 4.92, 1.050); 60 mph 119.4 ft (was 121.5); W900 0 to 60 21.81 s,
+60 to 0 108.9 ft (both unchanged); Volvo deceleration 0.3 to 0.6 s 11.7 (was 12.4); trailer dive period at 60 mph 0.50 to 0.65 s (was 0.6 to 0.8; stock 0.25 to 0.32);
+the Volvo tractor wheels still do not dive. By 1 m/s the steer axle carries 76 kN (+52 %, stock +29 %) and drive axle 2 carries 44 (-22 kN, stock -9 to -12), in a harder stop than stock's.
 4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 
