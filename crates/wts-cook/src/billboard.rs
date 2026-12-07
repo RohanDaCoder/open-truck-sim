@@ -28,12 +28,39 @@ const SQUEEZED: f32 = 0.02;
 const MIN_OFFSET: f32 = 0.02;
 /// Part of the stamp of a cooked model: raise it when this file changes what
 /// a cooked model holds, so stored models are cooked again.
-pub const REV: u32 = 1;
+pub const REV: u32 = 2;
 
-/// Spreads the squeezed leaf clumps of every piece. Returns how many
-/// triangles were spread.
-pub fn expand_model(model: &mut Model) -> usize {
-    model.pieces.iter_mut().map(expand).sum()
+/// Spreads the squeezed leaf clumps of every piece whose material is a leaf material
+/// (`leaf` is asked with the material name as the model file holds it, any look).
+/// Returns how many triangles were spread.
+///
+/// Only leaf materials: vehicle, trailer and machine models also hold thin triangles
+/// with a second texture set (lamp and decal layers), and spreading those drew shards
+/// around them and made their boxes tens of metres too big (2026-12-06).
+pub fn expand_model(model: &mut Model, leaf: &dyn Fn(&str) -> bool) -> usize {
+    let leafy: Vec<bool> = (0..model.desc.materials.iter().map(Vec::len).max().unwrap_or(0)).map(|i| model.desc.materials.iter().filter_map(|look| look.get(i)).any(|m| leaf(m))).collect();
+    // `WTS_CLUMP_CENSUS=1`: name the materials whose squeezed triangles are now left alone.
+    if std::env::var_os("WTS_CLUMP_CENSUS").is_some() {
+        for p in model.pieces.iter().filter(|p| !leafy.get(p.material).copied().unwrap_or(false)) {
+            let n = expand(&mut p.clone());
+            if n > 0 {
+                eprintln!("CLUMPS-LEFT {n} {}", model.desc.materials.first().and_then(|l| l.get(p.material)).map_or("", String::as_str));
+            }
+        }
+    }
+    model.pieces.iter_mut().filter(|p| leafy.get(p.material).copied().unwrap_or(false)).map(expand).sum()
+}
+
+/// The test both cooks use: the material file's effect names leaves (`eut2.leaves.shadow`).
+/// `eut2.billboard.*` cards stay in as before this rule (77 materials, 3,650 triangles in the
+/// ATS map cook): they are true camera-facing cards with another offset layout, and their own
+/// fix is not written yet.
+///
+/// Census of the ATS map cook, 2026-12-06: before this test 494,442 squeezed triangles in 81
+/// other effects were spread too, most of them lamp (`eut2.lamp.add.env`, 116,181) and building
+/// layers (`eut2.dif.spec.amod.dif.spec.tsnmapuv`, 86,209). `WTS_CLUMP_CENSUS=1` lists them.
+pub fn is_leaf_effect(effect: &str) -> bool {
+    effect.contains("leaves") || effect.contains("billboard")
 }
 
 /// Spreads the squeezed clumps of one piece into two crossed cards each.

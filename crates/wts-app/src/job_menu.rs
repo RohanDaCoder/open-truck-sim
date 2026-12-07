@@ -441,7 +441,7 @@ impl Menu {
                 KeyCode::PageUp => self.selected = self.selected.saturating_sub(VISIBLE),
                 KeyCode::Enter | KeyCode::NumpadEnter if !self.rows.is_empty() => {
                     if c.coupled {
-                        crate::hud::notice("Uncouple the trailer first (H)");
+                        crate::hud::notice("Uncouple the trailer first (T)");
                     } else {
                         self.take(self.selected, c)?;
                     }
@@ -565,7 +565,7 @@ impl Menu {
                 } else if d < 0.6 {
                     let _ = p.write_str("Couple the trailer: H");
                 } else if d < 40.0 {
-                    let _ = write!(p, "Back under the trailer, then couple it (H)   {:.0} ft", d * 3.280_84);
+                    let _ = write!(p, "Back under the trailer, then couple it (T)   {:.0} ft", d * 3.280_84);
                 } else {
                     let left = self.line.as_deref().map_or(d, |l| self.tracker.remaining(l)) * self.scale / 1000.0;
                     let (v, unit) = if self.metric { (left, "km") } else { (left / 1.609_344, "mi") };
@@ -809,11 +809,11 @@ impl Menu {
                 return Act::Shot("menu-back-under.png");
             }
             4 if t > 60.0 => return fail(sc, "the trailer was not put in its place"),
-            // Backing (drive()), then H.
+            // Backing (drive()), then T.
             5 if c.coupled => next(sc),
             5 if sc.want_hitch => {
                 sc.want_hitch = false;
-                *c.hitch = true; // what the H key sets
+                *c.hitch = true; // what the T key sets
             }
             5 if t > 60.0 => return fail(sc, "the trailer was not coupled"),
             6 if t >= 4.0 => {

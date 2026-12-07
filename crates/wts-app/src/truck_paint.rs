@@ -67,3 +67,29 @@ pub(super) fn dealer(vfs: &Vfs, truck: &str, chassis_file: &str) -> Option<(Stri
     }
     special
 }
+
+/// `ots play --preview-truck`: start in the truck the game's preview mode starts in, with its
+/// parts and paint, so pictures of ours pair with stock pictures taken through `wts-baseline`.
+pub(super) static PREVIEW_TRUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The preview save's truck: `def/initial_save/preview/vehicle.sui` includes one truck file that
+/// is not commented out (`@include "peterbilt_389.sui"`), a list of accessory units. Gives the
+/// truck's name (from the `data.sii` path in that list) and the list's path, which `ots play`
+/// takes as `--truck NAME --truck-preset FILE`. `None` when the flag is off or the save has no truck.
+pub(super) fn preview_truck(vfs: &Vfs) -> Option<(String, String)> {
+    if !PREVIEW_TRUCK.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    PREVIEW.store(true, std::sync::atomic::Ordering::Relaxed);
+    let dir = "def/initial_save/preview";
+    // game.sii includes vehicle.sui, which includes the truck's file; commented includes start with '#'.
+    let includes = |f: &str| -> Vec<String> {
+        let text = vfs.read(&format!("{dir}/{f}")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        text.lines().filter_map(|l| l.trim().strip_prefix("@include")).filter_map(|l| l.split('"').nth(1)).map(str::to_string).collect()
+    };
+    let file = includes("game.sii").into_iter().chain(includes("vehicle.sui")).find(|f| f != "vehicle.sui")?;
+    let list = String::from_utf8_lossy(&vfs.read(&format!("{dir}/{file}")).ok()?).into_owned();
+    let truck = list.split("/def/vehicle/truck/").skip(1).find_map(|s| s.split_once("/data.sii\"").map(|(name, _)| name.to_string()))?;
+    println!("preview truck: {truck}, parts from {dir}/{file}");
+    Some((truck, format!("{dir}/{file}")))
+}

@@ -57,7 +57,11 @@ pub const MAX_ATLASES: usize = 48;
 /// Quads a frame can draw, all atlases together.
 pub const MAX_QUADS: usize = 8192;
 /// Draws a frame can hold: a run of quads of one atlas, or one [`Overlay::lines`] call.
+/// No cut for the quads (see [`Overlay::clip`]).
+const NO_CLIP: [f32; 4] = [0.0, 0.0, -1.0, -1.0];
 pub const MAX_BATCHES: usize = 128;
+/// Segments the second line set holds ([`Overlay::add_lines`]).
+pub const MAX_ADDED_LINES: usize = 8192;
 
 /// How the shader reads a texture added with [`Overlay::add_texture`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +110,53 @@ pub struct LineView {
     /// Replaces the segments' own colours by `[r, g, b]` (sRGB bytes) to the
     /// degree of the fourth byte: 0 keeps them, 255 replaces them.
     pub over: [u8; 4],
+    /// The tilted view: depth gained per ground pixel up the window. 0 is the flat
+    /// view from straight above. With an eye pitched `p` down from level and a focal
+    /// length of `f` pixels this is `cos(p) / f`, and the horizon lies
+    /// `squeeze / tilt` pixels above `origin`.
+    pub tilt: f32,
+    /// How much the up axis is squeezed at `center`: `sin(p)` for the tilted
+    /// view, 1 for the flat one.
+    pub squeeze: f32,
+}
+
+/// A point nearer the tilted eye than this depth is not placed (1 is the depth at `center`).
+const NEAR: f32 = 0.2;
+
+impl LineView {
+    /// A point of the line set (metres) on the ground: pixels from `origin` before the tilt, x right, y down.
+    pub fn ground(&self, m: [f32; 2]) -> [f32; 2] {
+        let (c, s) = (self.turn.cos(), self.turn.sin());
+        let (dx, dy) = ((m[0] - self.center[0]) * self.zoom, (m[1] - self.center[1]) * self.zoom);
+        [dx * c - dy * s, dx * s + dy * c]
+    }
+
+    /// Depth of a ground point: 1 at `center`, more farther up the window.
+    pub fn depth(&self, g: [f32; 2]) -> f32 {
+        1.0 - g[1] * self.tilt
+    }
+
+    /// The window pixel of a ground point; none for a point behind the tilted eye.
+    pub fn window(&self, g: [f32; 2]) -> Option<[f32; 2]> {
+        let w = self.depth(g);
+        (w >= NEAR).then(|| [self.origin[0] + g[0] / w, self.origin[1] + g[1] * self.squeeze / w])
+    }
+
+    /// The part of the ground segment `a`..`b` in front of the tilted eye, if any.
+    pub fn in_front(&self, a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+        let (wa, wb) = (self.depth(a), self.depth(b));
+        let cut = |p: [f32; 2], q: [f32; 2], wp: f32, wq: f32| {
+            // A hair inside, so that the cut end is itself a point `window` places.
+            let t = ((NEAR + 1e-3 - wp) / (wq - wp)).min(1.0);
+            [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
+        };
+        match (wa >= NEAR, wb >= NEAR) {
+            (true, true) => Some((a, b)),
+            (false, false) => None,
+            (false, true) => Some((cut(a, b, wa, wb), b)),
+            (true, false) => Some((a, cut(b, a, wb, wa))),
+        }
+    }
 }
 
 #[repr(C)]
@@ -120,12 +171,14 @@ struct LinePush {
     min_half_px: f32,
     grow_px: f32,
     over: [f32; 4],
+    tilt: [f32; 2],
+    _pad: [f32; 2],
 }
 
 #[derive(Clone, Copy)]
 enum Batch {
-    Quads { atlas: u8, first: u32, count: u32 },
-    Lines { first: u32, count: u32, clip: [f32; 4], push: LinePush },
+    Quads { atlas: u8, first: u32, count: u32, clip: [f32; 4] },
+    Lines { first: u32, count: u32, clip: [f32; 4], push: LinePush, added: bool },
 }
 /// Text sizes the font atlas can hold.
 pub const MAX_FACES: usize = 4;
@@ -252,10 +305,15 @@ pub struct Overlay {
     batch_count: usize,
     /// The line set and its segment count.
     lines: Option<(Buf, u32)>,
+    /// The second line set ([`Overlay::add_lines`]) and how many segments it holds.
+    added: Buf,
+    added_count: u32,
     line_layout: vk::PipelineLayout,
     line_modules: [vk::ShaderModule; 2],
     line_pipelines: Vec<(vk::Format, vk::Pipeline)>,
     size: [f32; 2],
+    /// The rectangle the quads added from now on are cut to, window pixels; a negative width is no cut.
+    clip: [f32; 4],
     /// Quads that did not fit since start-up.
     pub dropped: u64,
     /// `begin` calls, and the one whose vertices are in the GPU buffer.
@@ -286,6 +344,7 @@ impl Overlay {
         let ctx = &mut r.ctx;
         let vertices = vec![Vertex::zeroed(); MAX_QUADS * 4].into_boxed_slice();
         let vbuf = ctx.buffer(size_of_val(&*vertices) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay vertices")?;
+        let added = ctx.buffer((MAX_ADDED_LINES * size_of::<MapSeg>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay added lines")?;
         let indices: Vec<u16> = (0..MAX_QUADS as u16).flat_map(|q| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i)).collect();
         let ibuf = ctx.upload(bytemuck::cast_slice(&indices), vk::BufferUsageFlags::INDEX_BUFFER, "overlay indices")?;
         let d = &ctx.device;
@@ -327,13 +386,16 @@ impl Overlay {
             atlases: Vec::with_capacity(MAX_ATLASES),
             vertices,
             quads: 0,
-            batches: [Batch::Quads { atlas: 0, first: 0, count: 0 }; MAX_BATCHES],
+            batches: [Batch::Quads { atlas: 0, first: 0, count: 0, clip: NO_CLIP }; MAX_BATCHES],
             batch_count: 0,
             lines: None,
+            added,
+            added_count: 0,
             line_layout,
             line_modules,
             line_pipelines: Vec::with_capacity(2),
             size: [1.0, 1.0],
+            clip: NO_CLIP,
             dropped: 0,
             built: 0,
             uploaded: 0,
@@ -664,7 +726,14 @@ impl Overlay {
         self.quads = 0;
         self.batch_count = 0;
         self.size = [width.max(1.0), height.max(1.0)];
+        self.clip = NO_CLIP;
         self.built += 1;
+    }
+
+    /// Cuts the quads added from now on to a rectangle in window pixels (x, y,
+    /// width, height); `None` ends the cut. A frame starts without one.
+    pub fn clip(&mut self, rect: Option<[f32; 4]>) {
+        self.clip = rect.unwrap_or(NO_CLIP);
     }
 
     /// One quad: corners in the order top left, top right, bottom left, bottom right.
@@ -674,14 +743,15 @@ impl Overlay {
             self.dropped += 1;
             return;
         }
+        let now = self.clip;
         match self.batch_count.checked_sub(1).map(|i| &mut self.batches[i]) {
-            Some(Batch::Quads { atlas: a, count, .. }) if usize::from(*a) == atlas => *count += 1,
+            Some(Batch::Quads { atlas: a, count, clip, .. }) if usize::from(*a) == atlas && *clip == now => *count += 1,
             _ => {
                 if self.batch_count == MAX_BATCHES {
                     self.dropped += 1;
                     return;
                 }
-                self.batches[self.batch_count] = Batch::Quads { atlas: atlas as u8, first: n as u32, count: 1 };
+                self.batches[self.batch_count] = Batch::Quads { atlas: atlas as u8, first: n as u32, count: 1, clip: self.clip };
                 self.batch_count += 1;
             }
         }
@@ -724,7 +794,37 @@ impl Overlay {
     /// Draws `count` segments of the line set from `first`, placed by `view`,
     /// over what was added before and under what comes after.
     pub fn lines(&mut self, first: u32, count: u32, view: &LineView) {
-        let have = self.line_count();
+        self.line_batch(first, count, view, false);
+    }
+
+    /// Appends segments to the second, small line set: the one that grows while
+    /// running (roads the truck has driven). It holds [`MAX_ADDED_LINES`];
+    /// false when these do not fit, and none of them is taken. Segments already
+    /// in it never change, so frames still on the GPU are not disturbed.
+    pub fn add_lines(&mut self, segments: &[MapSeg]) -> bool {
+        let at = self.added_count as usize;
+        if at + segments.len() > MAX_ADDED_LINES {
+            return false;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(segments);
+        let start = at * size_of::<MapSeg>();
+        self.added.mapped()[start..start + bytes.len()].copy_from_slice(bytes);
+        self.added_count += segments.len() as u32;
+        true
+    }
+
+    /// Segments in the second line set.
+    pub fn added_line_count(&self) -> u32 {
+        self.added_count
+    }
+
+    /// [`Overlay::lines`] for the second line set ([`Overlay::add_lines`]).
+    pub fn added_lines(&mut self, first: u32, count: u32, view: &LineView) {
+        self.line_batch(first, count, view, true);
+    }
+
+    fn line_batch(&mut self, first: u32, count: u32, view: &LineView, added: bool) {
+        let have = if added { self.added_count } else { self.line_count() };
         if count == 0 || first >= have {
             return;
         }
@@ -746,8 +846,10 @@ impl Overlay {
             min_half_px: view.min_half_px,
             grow_px: view.grow_px,
             over: [lin(view.over[0]), lin(view.over[1]), lin(view.over[2]), f32::from(view.over[3]) / 255.0],
+            tilt: [view.tilt, view.squeeze],
+            _pad: [0.0; 2],
         };
-        self.batches[self.batch_count] = Batch::Lines { first, count: count.min(have - first), clip: view.clip, push };
+        self.batches[self.batch_count] = Batch::Lines { first, count: count.min(have - first), clip: view.clip, push, added };
         self.batch_count += 1;
     }
 
@@ -854,20 +956,30 @@ impl Overlay {
                 let mut bound = 0;
                 for batch in &self.batches[..self.batch_count] {
                     match *batch {
-                        Batch::Quads { atlas, first, count } => {
+                        Batch::Quads { atlas, first, count, clip } => {
                             if bound != 1 {
-                                d.cmd_set_scissor(cb, 0, &[area]);
                                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
                                 d.cmd_bind_vertex_buffers(cb, 0, &[self.vbuf.buf], &[0]);
                                 bound = 1;
+                            }
+                            if clip[2] < 0.0 {
+                                d.cmd_set_scissor(cb, 0, &[area]);
+                            } else {
+                                let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
+                                let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
+                                let x1 = ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32);
+                                let y1 = ((clip[1] + clip[3]) * sy).ceil().clamp(y0, extent.height as f32);
+                                d.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: x0 as i32, y: y0 as i32 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }]);
                             }
                             let push = [2.0 / self.size[0], 2.0 / self.size[1], self.atlases[usize::from(atlas)].sdf, 0.0];
                             d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(&push));
                             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[usize::from(atlas)]], &[]);
                             d.cmd_draw_indexed(cb, count * 6, 1, first * 6, 0, 0);
                         }
-                        Batch::Lines { first, count, clip, push } => {
-                            let (Some(lp), Some((buf, _))) = (line_pipeline, self.lines.as_ref()) else { continue };
+                        Batch::Lines { first, count, clip, push, added } => {
+                            let (Some(lp), Some(buf)) = (line_pipeline, if added { Some(&self.added) } else { self.lines.as_ref().map(|l| &l.0) }) else { continue };
+                            // 2 the line pipeline with the map's line set, 3 with the added one.
+                            let want = if added { 3 } else { 2 };
                             let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
                             let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
                             let x1 = ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32);
@@ -875,10 +987,10 @@ impl Overlay {
                             if x1 <= x0 || y1 <= y0 {
                                 continue;
                             }
-                            if bound != 2 {
+                            if bound != want {
                                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, lp);
                                 d.cmd_bind_vertex_buffers(cb, 0, &[buf.buf], &[0]);
-                                bound = 2;
+                                bound = want;
                             }
                             d.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: x0 as i32, y: y0 as i32 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }]);
                             d.cmd_push_constants(cb, self.line_layout, vk::ShaderStageFlags::VERTEX, 0, bytemuck::bytes_of(&push));
@@ -939,10 +1051,11 @@ impl Overlay {
         for a in self.atlases.drain(..) {
             Self::free_atlas(r, a);
         }
-        let Overlay { vbuf, ibuf, lines, .. } = self;
+        let Overlay { vbuf, ibuf, lines, added, .. } = self;
         if let Some((b, _)) = lines {
             r.ctx.free_buffer(b);
         }
+        r.ctx.free_buffer(added);
         r.ctx.free_buffer(vbuf);
         r.ctx.free_buffer(ibuf);
     }
@@ -951,4 +1064,44 @@ impl Overlay {
 fn glyph_index(c: char) -> usize {
     let c = if (' '..='~').contains(&c) { c } else { '?' };
     c as usize - usize::from(FIRST_CHAR)
+}
+
+#[cfg(test)]
+mod line_view_tests {
+    use super::LineView;
+
+    fn view(tilt: f32, squeeze: f32) -> LineView {
+        LineView { clip: [0.0, 0.0, 400.0, 400.0], origin: [200.0, 300.0], center: [1000.0, 2000.0], turn: 0.0, zoom: 2.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt, squeeze }
+    }
+
+    #[test]
+    fn the_flat_view_places_points_by_zoom_alone() {
+        let v = view(0.0, 1.0);
+        assert_eq!(v.window(v.ground([1000.0, 2000.0])), Some([200.0, 300.0]));
+        assert_eq!(v.window(v.ground([1010.0, 1950.0])), Some([220.0, 200.0]));
+    }
+
+    #[test]
+    fn the_tilted_view_narrows_towards_its_horizon_and_drops_what_is_behind_the_eye() {
+        // An eye pitched 40 degrees down with a focal length of 194 pixels.
+        let (sin, cos) = 40.0f32.to_radians().sin_cos();
+        let v = view(cos / 194.0, sin);
+        let horizon = 300.0 - 194.0 * (sin / cos);
+        // The centre stays where it is.
+        assert_eq!(v.window(v.ground([1000.0, 2000.0])), Some([200.0, 300.0]));
+        // Two points 10 m to the right, at the centre and 500 m up the window: the far one is nearer the middle.
+        let near = v.window(v.ground([1010.0, 2000.0])).unwrap();
+        let far = v.window(v.ground([1010.0, 1500.0])).unwrap();
+        assert!((near[0] - 220.0).abs() < 1e-3);
+        assert!(far[0] > 200.0 && far[0] < near[0]);
+        // Far points come down onto the horizon and never pass it.
+        let very_far = v.window(v.ground([1000.0, -1.0e6])).unwrap();
+        assert!(far[1] > horizon && very_far[1] > horizon && very_far[1] - horizon < 0.1, "{far:?} {very_far:?} {horizon}");
+        // Behind the eye: not placed, and a segment that crosses is cut in front of it.
+        let behind = v.ground([1000.0, 2400.0]);
+        assert_eq!(v.window(behind), None);
+        let (a, b) = v.in_front(v.ground([1000.0, 1900.0]), behind).unwrap();
+        assert!(v.window(a).is_some() && v.window(b).is_some());
+        assert_eq!(v.in_front(behind, v.ground([1005.0, 2500.0])), None);
+    }
 }
