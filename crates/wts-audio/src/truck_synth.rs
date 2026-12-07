@@ -343,6 +343,9 @@ pub struct RealSamples {
     /// `start` and `stop` of the truck's own bank (events `engine/engine`, tracks of the engine's play parameter).
     pub engine_start: Option<Sample>,
     pub engine_stop: Option<Sample>,
+    /// `wiper_up` and `wiper_down` of `sound/truck/interior_wipers.bank` (events `interior/wipers_up`, `interior/wipers_down`).
+    pub wiper_up: Option<Sample>,
+    pub wiper_down: Option<Sample>,
     /// One line for the log: what was found where.
     pub summary: String,
 }
@@ -411,6 +414,14 @@ impl RealSamples {
             }
             None => missing.push("parking brake"),
         }
+        if let Some(bank) = read("sound/truck/interior_wipers.bank") {
+            for (slot, sample, name) in [(&mut r.wiper_up, "wiper_up", "wipers out"), (&mut r.wiper_down, "wiper_down", "wipers back")] {
+                if let Some((_, s)) = bank_samples(&bank, &|n| n == sample).pop() {
+                    *slot = Some(leveled(s, 0.4));
+                    found.push(format!("{name} ({sample}, interior_wipers.bank)"));
+                }
+            }
+        }
         for (slot, sample, name) in [(&mut r.engine_start, "start", "engine start"), (&mut r.engine_stop, "stop", "engine stop")] {
             if let Some((_, s)) = read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == sample).pop()) {
                 *slot = Some(leveled(s, 0.5));
@@ -477,6 +488,7 @@ pub(crate) struct OneShots {
     last_coupled: bool,
     last_engine: bool,
     last_cranking: bool,
+    last_wiper: f32,
     started: bool,
     last_gear: i32,
     last_parking: bool,
@@ -497,6 +509,7 @@ impl OneShots {
             last_coupled: false,
             last_engine: true,
             last_cranking: false,
+            last_wiper: 0.0,
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -577,6 +590,18 @@ impl OneShots {
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
                 audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.7), ..VoiceParams::default() }, false);
+            }
+        }
+        // Wipers: the out stroke starts when the sweep leaves its park, the back stroke at the outer edge.
+        // The sound is the cab's (the bank routes both events to the interior bus), so outside it is faint.
+        let (w0, w1) = (self.last_wiper, s.wiper_phase);
+        self.last_wiper = w1;
+        let (out, back) = ((w0 <= 0.0 && w1 > 0.0), (w0 < 0.5 && w1 >= 0.5));
+        if out || back {
+            let pick = self.real.get().and_then(|r| if out { r.wiper_up.clone() } else { r.wiper_down.clone() });
+            if let Some((sound, level)) = pick {
+                self.shots.real += 1;
+                audio.play(&sound, VoiceParams { gain: 0.5 * level * seat(0.08, 1.0), ..VoiceParams::default() }, false);
             }
         }
         // Backing-up beeper: loops while reverse is selected and the engine runs. Outside the cab; quieter inside.
