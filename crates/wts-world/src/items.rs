@@ -280,6 +280,14 @@ fn bend_curve(
         let after = heights.get(i).copied().unwrap_or(before);
         f64::from(before) + f64::from(after - before) * (x - i as f64)
     };
+    // The model's `+Z` runs along the curve from the first node to the last, so its `+X` lies to the
+    // left of travel. The bend lays `-Z` forward and `+X` right, so the copies are bent on the curve
+    // run backward: copy `k` from the start is copy `copies - 1 - k` there. Read from the map data, not
+    // from a public text: at Barstow (-96180, 12113) a one-sided sidewalk (`us_sidewalk_driveway_curve`,
+    // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
+    // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
+    // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
+    let back = CurveRec { p0: curve.p1, p1: curve.p0, m0: curve.m1.map(|v| -v), m1: curve.m0.map(|v| -v) };
     let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
     let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
     let mut k = 0usize;
@@ -298,14 +306,14 @@ fn bend_curve(
                     start_off[1] += (y0 - slope * t0) as f32;
                     end_off[1] += (y0 + slope * (1.0 - t0)) as f32;
                 }
-                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off, end_off, cover, curve, ..Default::default() })
+                out.bent.add_params(BendParams { kind: KIND_CURVE, copies: copies as u32, z_hi: hi, div: hi - lo, scale, start_off: end_off, end_off: start_off, cover, curve: back, ..Default::default() })
             });
             for (i, piece) in model.pieces.iter().enumerate() {
                 let name = model.part_names[piece.part];
                 // `None`: every shown part that the group did not pick.
                 if part.map_or(show.contains(&name) && (!apart || !chosen.contains(&name)), |p| p == name) {
                     let Some(mat) = mats.get(piece.material) else { continue };
-                    out.bent.add(mat, params, &pieces[i], at as u32);
+                    out.bent.add(mat, params, &pieces[i], (copies - 1 - at.min(copies - 1)) as u32);
                 }
             }
         };
