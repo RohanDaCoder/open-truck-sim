@@ -705,6 +705,14 @@ the chrome air cleaner too bright. A second, smaller difference: our hood's lit 
 has green 0.048 against stock's 0.003 to 0.010, so the paint colour itself is a little pink. Not traced.
 Pictures: `A:/dev/wts-parity/cabexp/hood/` (d0 normal, d13 diffuse, d14 reflection, d16 terms).
 
+Renderer 12-06, later the same night (branch `claude/ots-render5`): until the live cube exists, vehicle reflections
+other than glass stop at 1 per channel in scene units, as a low-range cube capture would. The day sky is about 6
+there, so paint and chrome now mirror it at a sixth. Peterbilt hood from the seat: green 77 sRGB (display-linear
+0.074, inside stock's 0.006 to 0.142) at `a01`, `a13`, `b12` and `b27`, red everywhere, no pink; the air cleaner
+is mid-gray. Ours is still the same at every pose (no scenery in the reflection). Pairs:
+`A:/dev/wts-parity/render5/cab1/<id>.pair.jpg`; chase check `A:/dev/wts-parity/render5/look/chase_b27.jpg` (roof
+top red, deck plate gray, as stock).
+
 Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
 the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was
 their plain luminance, so a fourteenth of the colour reached the screen. The cover is now 16 times the
