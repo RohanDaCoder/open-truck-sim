@@ -1741,6 +1741,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 in_cab: view_mode == View::Interior,
                 turn_signal: signal_lights.signal,
                 horn: signal_lights.horn,
+                air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
                 ..Default::default()
             },

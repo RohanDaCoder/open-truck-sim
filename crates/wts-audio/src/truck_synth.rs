@@ -346,6 +346,9 @@ pub struct RealSamples {
     /// `wiper_up` and `wiper_down` of `sound/truck/interior_wipers.bank` (events `interior/wipers_up`, `interior/wipers_down`).
     pub wiper_up: Option<Sample>,
     pub wiper_down: Option<Sample>,
+    /// `ahorn_w900_start`, `ahorn_w900_loop`, `ahorn_w900_stop` of the bank `sound/truck/default/air_horn_default.soundref`
+    /// points at (event `horn_air/default`): the start, the looped note while N is held, the tail after it.
+    pub air_horn: Option<[Sample; 3]>,
     /// One line for the log: what was found where.
     pub summary: String,
 }
@@ -456,6 +459,18 @@ impl RealSamples {
             }
             None => missing.push("horn"),
         }
+        let air_bank = read("sound/truck/default/air_horn_default.soundref").and_then(|b| {
+            let text = String::from_utf8_lossy(&b).into_owned();
+            let rest = text.split("source=\"").nth(1)?;
+            Some(rest.split(['#', '"']).next()?.trim_start_matches('/').to_string())
+        });
+        if let Some((path, bank)) = air_bank.and_then(|p| Some((p.clone(), read(&p)?))) {
+            let pick = |part: &str| bank_samples(&bank, &|n| n.ends_with(part)).pop().map(|(_, s)| leveled(s, 0.5));
+            if let (Some(a), Some(b), Some(c)) = (pick("_start"), pick("_loop"), pick("_stop")) {
+                r.air_horn = Some([a, b, c]);
+                found.push(format!("air horn (start, loop, stop, {})", path.rsplit('/').next().unwrap_or(&path)));
+            }
+        }
         r.summary = format!("real samples: {}; synthesized instead: {}", if found.is_empty() { "none".into() } else { found.join(", ") }, if missing.is_empty() { "nothing".into() } else { missing.join(", ") });
         r
     }
@@ -485,6 +500,7 @@ pub(crate) struct OneShots {
     blinker: Option<VoiceId>,
     horn: Option<VoiceId>,
     reverse: Option<VoiceId>,
+    air_horn: Option<VoiceId>,
     last_coupled: bool,
     last_engine: bool,
     last_cranking: bool,
@@ -506,6 +522,7 @@ impl OneShots {
             blinker: None,
             horn: None,
             reverse: None,
+            air_horn: None,
             last_coupled: false,
             last_engine: true,
             last_cranking: false,
@@ -626,6 +643,25 @@ impl OneShots {
                 audio.play(&sound, VoiceParams { gain: 0.9 * level * seat(1.0, 0.45), ..VoiceParams::default() }, false);
             }
         }
+        // Air horn (N): the start, then the looped note while held, then the stop tail.
+        match (s.air_horn, self.air_horn) {
+            (true, None) => {
+                if let Some([start, looped, _]) = self.real.get().and_then(|r| r.air_horn.clone()) {
+                    self.shots.real += 1;
+                    audio.play(&start.0, VoiceParams { gain: 0.8 * start.1 * seat(1.0, 0.5), ..VoiceParams::default() }, false);
+                    self.air_horn = audio.play(&looped.0, VoiceParams { gain: 0.8 * looped.1 * seat(1.0, 0.5), ..VoiceParams::default() }, true);
+                }
+            }
+            (false, Some(id)) => {
+                audio.stop(id, 0.02).ok();
+                self.air_horn = None;
+                if let Some([_, _, stop]) = self.real.get().and_then(|r| r.air_horn.clone()) {
+                    self.shots.real += 1;
+                    audio.play(&stop.0, VoiceParams { gain: 0.8 * stop.1 * seat(1.0, 0.5), ..VoiceParams::default() }, false);
+                }
+            }
+            _ => {}
+        }
         match (s.horn, self.horn) {
             (true, None) => {
                 let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
@@ -640,7 +676,7 @@ impl OneShots {
     }
 
     pub fn stop(&mut self, audio: &mut Handle) {
-        for id in self.blinker.take().into_iter().chain(self.horn.take()).chain(self.reverse.take()) {
+        for id in self.blinker.take().into_iter().chain(self.horn.take()).chain(self.reverse.take()).chain(self.air_horn.take()) {
             audio.stop(id, 0.05).ok();
         }
     }
