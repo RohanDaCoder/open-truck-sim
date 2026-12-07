@@ -1439,6 +1439,19 @@ Suspension fields (spec fifth update A6) against ours, all read right: residual 
 travel / (1 - work) with work 0.5 (0.2, 0.176), the trailer's 0.12 m travel. Spring F0 differs, not the fields: ours 26.5 / 30.8 / 30.8 kN a wheel (kerb plus a pin load of 8,697 kg = 85 kN) against
 the spec's 29.0 / 33.2 / 33.2 (measured, with 92 kN on the kingpin and the fuel); the pin comes from the trailer lever rule (trailer axle group mean against the kingpin, z_cg 0),
 the 7 kN gap being the 43 % against our 40 % share. Cabin springs are not simulated (`Tuning::cabin_suspension_stiffness` is inert), and the spec ties part of the steer gain to the cabin joint.
+
+Sixth pass (`tire-slip` sixth update), three changes landed:
+1. Fifth wheel velocity solve once per physics step, after the three sub-steps (`Tuning::joint_per_step`, default on; `brakes-shifts-coupling` 3.3 says one solve per 60 Hz step
+   after the three sub-steps). Ours solved it every sub-step, so the tractor body slowed a smooth 0.055 m/s a sub-step and the entry slip s0 of a drive wheel collapsed to 0.
+   Now the tractor alone slows 0.1 to 0.2 m/s a sub-step and the joint takes it back at the step's end: the contact-velocity slot is the spec's period-3 sawtooth, and the
+   tractor wheels break away.
+2. A trailer chassis that sets no `cog_cargo_mass_max` gets 20,000 kg (fifth pass A4). Ours read 0, so cargo never raised the centre of mass (y_cg 0.50 m, spec 0.98 m).
+3. A cabin with `suspension: false` (the Volvo VNL) adds no cabin mass to the chassis (sixth pass 3); the W900 keeps its 650 kg.
+Cold bench, before (60e17c2) and after: Volvo 16,100 kg 20 mph 4.65 m, 0.900 s to 4.84 m, 1.017 s (stock 4.92 m, 1.050 s); Volvo deceleration 0.3 to 0.6 s 11.7 to 11.1 and 0.6 to 0.9 s 12.3 to 9.9
+(stock 10 to 11, tail 7 to 8); Volvo tractor wheels now dive (one dive in the 20 mph stop); trailer wheel period 0.30 s on one pair at 20 mph, 0.38 to 0.48 s at 60 mph
+(stock 0.25 to 0.32); Volvo 60 mph 126.2 ft (119.4); W900 20 mph 4.31 m, 0.817 s, 60 to 0 108.9 ft, 0 to 60 21.81 s: unchanged.
+Open: our kingpin share is 0.401 = (z_ax - z_cg) / (z_ax - z_kp) with z_ax 4.165 m, z_kp -6.227 m and z_cg 0; the spec's 0.431 needs z_cg = -0.31 m. Which locator or rule
+puts the trailer's centre of mass 0.31 m ahead of the frame origin, or does the share include something else (a kingpin height term)?
 4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 

@@ -164,6 +164,8 @@ pub struct Tuning {
     pub brake_fade_power: f32,
     /// The truck's brake fade also acts on the trailer's wheels (`brake-torque` 2: the torque product applies to every braked wheel). Off: the trailer's fade is 1 (`brakes-shifts-coupling` 1.3).
     pub trailer_brake_fade: bool,
+    /// The fifth wheel's velocity solve runs once a physics step, after the three sub-steps (`brakes-shifts-coupling` 3.3; the slot sawtooth of `tire-slip` sixth pass 1).
+    pub joint_per_step: bool,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -221,6 +223,7 @@ impl Default for Tuning {
             brake_fade: 0.5,
             brake_fade_power: 0.85,
             trailer_brake_fade: false,
+            joint_per_step: true,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -398,6 +401,8 @@ pub struct Truck {
     steer: f32,
     steering_mode: SteeringMode,
     body_touched: bool,
+    /// Index of the running sub-step in the physics step.
+    sub: u32,
     tick: u64,
     hash: ReplayHash,
     /// Fifth-wheel point, chassis frame (8.3).
@@ -694,6 +699,7 @@ impl Truck {
             kick_armed: false,
             kick_pending: 0,
             brake_line: 0.0,
+            sub: 0,
             brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
@@ -1290,7 +1296,8 @@ impl Truck {
         self.brake_now = self.brake_line;
         self.brake_line = input.brake;
         self.body_touched = false;
-        for _ in 0..SUBSTEPS {
+        for s in 0..SUBSTEPS {
+            self.sub = s;
             self.substep(&input, view, &ground);
         }
         self.lock_fifth_wheel();
@@ -1605,7 +1612,9 @@ impl Truck {
             t.substep(&self.frame_origin, view, pedal, input.parking_brake, if self.tuning.trailer_brake_fade { fade } else { 1.0 });
             let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / (c.mass + c.cabin), inv_mass_up: 1.0 / c.mass - 1.0 / (c.mass + c.cabin), inv_inertia: c.inv_inertia };
             let mut b = t.body();
-            trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);
+            if self.sub + 1 == SUBSTEPS || !self.tuning.joint_per_step {
+                trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);
+            }
             (self.linvel, self.angvel) = (a.linvel, a.angvel);
             (t.linvel, t.angvel) = (b.linvel, b.angvel);
             t.integrate();
