@@ -1,0 +1,115 @@
+# World content: what stock shows and `ots` did not (parity census row 11)
+
+2026-12-06, worker `ots-worldcontent`. Code: `crates/wts-world/src/content.rs`, hooked in
+`build.rs::gather` (two lines) and shown by `ots probe near`.
+
+Sources (clean room): the game's own definition files read at run time (`/unit/hookup/**.sii`,
+`/def/condition_data.sii`, `/def/vehicle/traffic_storage_*.sii`, `/def/world/mover*.sii`); the SCS
+modding wiki pages "Map items" and "Units/hookup"; TruckLib (item kinds Hookup, Mover, Walker,
+Cutscene) and ConverterPIX (`.pmg` locator hookup strings).
+
+## Where each missing thing lives
+
+| Thing (spots) | Held by | Before | Now |
+|---|---|---|---|
+| Parked cars, pickups, vans, trucks (all six spots) | `Hookup` map items `traffic.parked.*`, and locator hookups of prefabs and models, pointing at `parked_vehicle` units (`allowed_vehicle[]`, `condition_data[]`) | read, not placed | placed: chassis, wheels and paint from `traffic_vehicle` definitions, picked by a hash of the position, with the unit's time, area and chance conditions tested for 1 pm |
+| Fire truck, event pickup (main_street) | same, with a named vehicle (`traffic.<name>`) instead of a type and tags | read, not placed | placed |
+| Loaders, digger, telehandler, dozer, small props on locators (yard, others) | `lod_model_hookup` units on locators of prefabs (yard: `wy_railroad_construction.pmd`) | locator hookups not read | placed, first model of the list, variant and look from the unit |
+| Silos, cable drums, pipes, pallets, generator (yard) | `cutscene_instance` hookup (`cutscene_names: wy_rail_con`) on the same prefab | not read | not built. The cutscene's own definition was not found under `/def` or `/unit`; see "Not built" |
+| Bins, mailbox, hydrant, bushes along the curb (los_angeles) | `Curve` map items, model `suburb_props_plane_curve.pmd`, variation `mix2`, fixed step 28 m; two curves of 299 m and 325 m pass the spot | read and laid by `items.rs`, nothing visible | unchanged, not my file: see "Needs another owner" |
+| Standing people (main_street 20, yard, barstow, oakland) | `Mover` map items with one node and speed 0, and `mover_hookup` locator units | read, not placed | not built: the models are skinned and need an animation pose. `WTS_STANDING_MOVERS=1` places them in bind pose (untested, off) |
+| Walking people, moving machines, trains | `Mover` with a path, `Walker` areas, `Trajectory` | read, not placed | not built (animation and AI) |
+| Moving cars and trucks | spawned by the game on prefab and road lanes, no map item | `ots play --traffic` only | unchanged |
+| Parked trailers (oakland: 220 in one sector; yard, barstow) | `parked_trailer` hookup units | not read | not built |
+| Stacked containers (oakland) | not traced | | |
+| Chevron barrier (barstow) | not traced | | |
+| Dark traffic lights (all) | signal heads are placed by `build.rs`; lamp state exists only in `ots play --traffic` (`wts-app/src/traffic.rs`, `wts-traffic` signals) | dark in parity stills | unchanged, not my file. `ots play` shows them lit (red) at Barstow |
+| Particles, sounds, animated hookups | `particles`, `sound`, `animated` hookup units | not read | counted, not built |
+
+Counts for one sector come from `WTS_CONTENT_DEBUG=1`; `WTS_CONTENT_LOCS=<text>` lists each locator
+hookup; `WTS_NO_CONTENT=1` turns the whole pass off.
+
+## Guesses in the code (unconfirmed)
+
+- Area bits of a `Hookup` item's flags (0x100 residential, 0x200 commercial, 0x1000 industrial,
+  0x2000 company) were inferred from which units sit where. A wrong bit shows as cars missing or
+  extra in one kind of area.
+- The static world is dressed for 1 pm (`DRESS_MINUTE`), the hour of the census pictures. Night
+  parking (the `sleep` condition) needs the hour passed in.
+- The vehicle at a spot is picked by a hash of its position. Stock picks at random, so the exact car
+  differs from any stock picture; the count and the kinds are what to compare.
+- Chance conditions use 10/25/50/75/90% for very low to very high.
+
+## Cooked store
+
+Streamed `ots play` draws only what the cooked store holds, and the shared store was cooked from
+`def/world`, `def/sign` and `font/sign`. Until it also holds the roots below, `content.rs` leaves the
+new models out (one message, no "not in the store" counts):
+
+    wts-cook all --cache <store> --defs unit/hookup --defs def/vehicle/ai --defs def/vehicle/ai_wheel
+      --defs def/vehicle/f_wheel --defs def/vehicle/r_wheel --defs def/vehicle/t_wheel
+
+That adds 1,656 models, 2,399 materials and 2,340 textures, 0.47 GiB stored, in 2 s. 13 models and one
+texture named by those files are absent from the archives. The durable fix is to add these roots to
+`MAP_ROOTS` in `crates/wts-cook/src/all.rs:217`. A copy of the store with them cooked is at
+`A:/dev/cache/wts-cook-3002-worldcontent`.
+
+## Needs another owner
+
+- `crates/wts-world/src/items.rs:187` (`bend_curve`) and `CurveDef::parts`: the Los Angeles prop curves
+  are laid (the CURVE debug line prints both) and nothing shows. Likely the part or variation pick
+  for `mix2` or the bend of a plane model; not traced further.
+- `crates/wts-cook/src/all.rs:217`: add the roots above.
+- Lamp state in stills: `ots parity` and `ots shot` have no signal state; `wts-app/src/traffic.rs`
+  owns it.
+
+## What moving traffic and people need
+
+1. Skinned draw of `Mover` models with one clip from `model_anim` (the cab already draws skinned
+   meshes). Standing people then need only a fixed or looping clip at the item's node.
+2. Movers with a path: travel along the item's nodes at `speed`, with `delay_at_end` and the bounce or
+   loop flag from the item.
+3. Walkers: an area and a count of people; pick points inside, walk between them.
+4. Cars and trucks: `wts-traffic` already spawns and drives them in `ots play --traffic`; parity
+   stills would need a seeded spawn at the picture's hour.
+5. Parked trailers: `parked_trailer` units name trailer definitions (`def/vehicle/trailer*`); the
+   trailer builder in `wts-app` would have to move to a place `wts-world` can call.
+6. Cutscene props: find where `wy_rail_con` is defined (not under `/def` or `/unit`; possibly in the
+   map's own folder), then place its models.
+
+## Results
+
+Six census spots, `ots parity --ours-only`, stock picture left, ours right:
+`A:/dev/wts-parity/worldcontent/preview/<spot>.after.side.jpg` and `<spot>.before-after.jpg`.
+
+| Spot | Colour difference before | after | Still wrong, by position |
+|---|---|---|---|
+| rest | 12.0 | 12.0 (buildings region 6.9 to 4.7) | parked cars at the far lot, top left, now show; kinds differ from stock |
+| main_street | 39.2 | 39.4 | cars now on both sides; fire truck at right middle is dark where stock's is white and red; a purple car and a yellow SUV where stock has a white pickup and a yellow sports car (random pick); no people; buildings too dark (not this task) |
+| los_angeles | 30.6 | 30.6 | bins left middle, hydrant and mailbox right middle still missing; houses white, no trees (not this task) |
+| oakland | 20.5 | 20.5 | no visible change; distant yard trucks and trailers missing; skyline too big, fence too tall (not this task) |
+| barstow | 17.6 | 17.7 | cars at the far crossing differ; chevron barrier missing; fence on the right that stock lacks (not this task) |
+| yard | 20.5 | 20.7 | loaders, dozer and parked pickups now show, top left; silos, drums, pipes, pallets missing top left to top middle; orange fences and green strips that stock lacks (not this task) |
+
+The colour difference rises a little where cars appear because our pick differs from stock's and the
+score compares pixels.
+
+Frame time, shared GPU (other jobs running, so only the pair matters), `ots play --spot barstow
+--script`, 60 s, own store with the roots cooked:
+
+| Run | Mean | Median | 99th | GPU all | Opaque and sky |
+|---|---|---|---|---|---|
+| without content | 10.27 ms | 11.14 | 17.08 | 5.65 | 4.76 |
+| with content | 10.33 ms | 11.43 | 16.60 | 5.73 | 4.98 |
+| with content, second run | 10.69 ms | 10.66 | 22.74 | 5.94 | 5.04 |
+
+All three print PLAY PASS with models, textures and materials "not in the store" at 0. The 0.1 to 0.4
+ms is inside the noise of a shared GPU (an earlier pair on a quieter queue read 5.39 without and 5.04
+with). A quiet-GPU pair is owed: the two commands above with `WTS_NO_CONTENT=1` and without, each
+with its own `--sector-cache` folder, because the switch does not change the sector cache key.
+AI vehicles have no far LOD in this pass (the chassis model is drawn at every distance).
+
+Streamed play with the store cooked: `A:/dev/wts-parity/worldcontent/preview/play-main_street.jpg`
+(`ots play --at -106059.7,68.2,-16139.2 --script`, PLAY PASS). Nine parked cars and a van stand in
+the stalls with wheels and paint. Wrong in that picture and not from this task: dark sky with a pale
+streak top left, dark trees.

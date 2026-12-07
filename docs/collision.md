@@ -9,7 +9,7 @@ works, and what was measured. Dated 2026-12-05.
 | What | How |
 |---|---|
 | Collisions in `ots play` | On by default. `OTS_COLLIDE=0` in the environment turns them off. |
-| Lines around the truck | Key F4. `OTS_COLLIDE_LINES=1` starts with them on (scripted runs have no keys). |
+| Lines around the truck | Key F8. `OTS_COLLIDE_LINES=1` starts with them on (scripted runs have no keys). |
 | Collisions in `drive_test` | Off by default. `OTS_COLLIDE=1` turns them on; it needs `WTS_GAME`, `WTS_COOK` and `WTS_CACHE`, and `WTS_MAP` for a map other than `usa`. |
 | The collision test | `cargo run --release -p wts-drive --example collide_test -- [--no-pad] [name:x,z ...]` |
 | What a sector ships | `cargo run --release -p wts-world --example collide_survey -- -- -24,3` (sector numbers) |

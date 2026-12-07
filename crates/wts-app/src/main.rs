@@ -41,6 +41,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
 mod compare;
+mod controls;
 mod daynight;
 mod fly;
 mod gputimes;
@@ -466,11 +467,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                             println!("  override id {} area {}: {:?}", o.id, o.area_name, o.attributes);
                         }
                     }
+                    ItemData::FarModel(f) => {
+                        println!("FarModel at {:.1} {:.1} {:.1} flags {:#x} half size {:.0} x {:.0}, {} models, {} nodes, {} child items", p[0], p[1], p[2], item.header.flags, f.half_size[0], f.half_size[1], f.models.len(), f.node_uids.len(), f.child_uids.len());
+                        for (i, e) in f.models.iter().enumerate() {
+                            let at = f.node_uids.get(i + usize::from(f.node_uids.len() > f.models.len())).and_then(|u| loaded.node_pos(*u)).unwrap_or(p);
+                            let desc = defs.far_models.get(&e.model.to_string()).and_then(|u| u.get("model_desc")).unwrap_or("?").to_string();
+                            println!("  {} [{desc}] at {:.1} {:.1} {:.1} scale {:.2} {:.2} {:.2}", e.model, at[0], at[1], at[2], e.scale.x, e.scale.y, e.scale.z);
+                        }
+                    }
                     // Kinds the world build does not place yet (docs/parity-defects.md row 11).
                     ItemData::Hookup(h) => println!("Hookup {:?} at {:.1} {:.1} {:.1} flags {:#x}", h.name.to_string_lossy(), p[0], p[1], p[2], item.header.flags),
                     ItemData::Mover(m) => println!("Mover model {} look {} variant {} count {} speed {} nodes {} at {:.1} {:.1} {:.1} flags {:#x}", m.model, m.look, m.variant, m.count, m.speed, m.node_uids.len(), p[0], p[1], p[2], item.header.flags),
                     ItemData::AnimatedModel(a) => println!("AnimatedModel {} at {:.1} {:.1} {:.1} flags {:#x}", a.model, p[0], p[1], p[2], item.header.flags),
-                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}", other.name(), p[0], p[1], p[2], item.header.flags),
+                    other => println!("{} at {:.1} {:.1} {:.1} flags {:#x}{}", other.name(), p[0], p[1], p[2], item.header.flags, wts_world::content::describe(other)),
                 }
             }
             println!("{counts:?}");

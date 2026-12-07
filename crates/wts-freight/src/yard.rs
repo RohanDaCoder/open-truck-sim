@@ -58,6 +58,35 @@ impl YardGrid {
         false
     }
 
+    /// The grid around `center` as text, one character a metre, x to the right and z down:
+    /// `#` where something stands, the first letter of a mark's name at the mark.
+    pub fn text(&self, center: [f64; 2], half_m: f64, marks: &[(&str, [f64; 2])]) -> String {
+        let n = (half_m * 2.0) as usize;
+        let mut out = String::new();
+        for row in 0..n {
+            for col in 0..n {
+                let p = [center[0] - half_m + col as f64 + 0.5, center[1] - half_m + row as f64 + 0.5];
+                let mark = marks.iter().find(|(_, m)| (m[0] - p[0]).abs() <= 0.5 && (m[1] - p[1]).abs() <= 0.5).and_then(|(name, _)| name.chars().next());
+                let cells = (0.5 / self.step).ceil() as isize - 1;
+                out.push(mark.unwrap_or(if self.is_blocked(p, cells.max(0)) { '#' } else { '.' }));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// True when nothing stands within `clear_m` of the straight line from `a` to `b`.
+    /// Ground outside the grid counts as open.
+    pub fn clear_line(&self, a: [f64; 2], b: [f64; 2], clear_m: f64) -> bool {
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let steps = (len / (self.step * 0.5)).ceil().max(1.0) as usize;
+        let cells = (clear_m / self.step).ceil() as isize;
+        (0..=steps).all(|i| {
+            let t = i as f64 / steps as f64;
+            !self.is_blocked([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], cells)
+        })
+    }
+
     /// Counts clear (non-blocked) cells along circular arcs of radius `6 m`, `10 m`, and `14 m`.
     fn arc_clearance(&self, pos: [f64; 2], heading: [f64; 2], right_turn: bool) -> usize {
         let side = if right_turn { [-heading[1], heading[0]] } else { [heading[1], -heading[0]] };
@@ -476,6 +505,22 @@ mod tests {
     fn stages_when_arriving_beside_or_behind_spot() {
         let yd = YardDriver::new([0.0, 0.0], [-1.0, 0.0], [-14.0, 44.0], Params { wheelbase: 7.2, max_steer: 0.6 }, None);
         assert_eq!(yd.mode, Mode::Approach);
+    }
+
+    #[test]
+    fn clear_line_sees_a_fence_end() {
+        // 40 m square in half-metre cells, a fence along z = 10 m from x = 20 m to the east edge.
+        let n = 80;
+        let mut blocked = vec![false; n * n];
+        for gx in 40..n {
+            blocked[20 * n + gx] = true;
+        }
+        let g = YardGrid::new([0.0, 0.0], 0.5, n, blocked);
+        assert!(!g.clear_line([30.0, 14.0], [15.0, 5.0], 1.5), "through the fence");
+        assert!(!g.clear_line([19.0, 14.0], [19.0, 5.0], 1.5), "past its end with under 1.5 m to spare");
+        assert!(g.clear_line([30.0, 14.0], [10.0, 12.0], 1.5), "along it, 2 m and more away");
+        assert!(g.clear_line([15.0, 16.0], [15.0, 4.0], 1.5), "round its end, 5 m away");
+        assert!(g.text([20.0, 10.0], 3.0, &[("Truck", [17.5, 7.5])]).starts_with("T.....\n"));
     }
 
     #[test]
