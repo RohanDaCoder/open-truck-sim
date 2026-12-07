@@ -56,7 +56,7 @@ pub const HELP: [&str; 5] = [
     "L light switch (parking, low beam, off)    K high beam    [ ] turn signals    F hazards    H horn    P wipers    C cruise control    0 / - cruise speed up, down",
     "1 cab    2 behind    3 top    4 roof    5 window    6 bumper    7 wheel    8 roadside    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
     "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
-    "F1 this help    F3 frame time    F6 save    F10 picture    Esc pause menu (resume, job list, quit)",
+    "F1 this help    F3 frame time    F6 save    F10 picture    F11 sound on, off    Esc pause menu (resume, job list, quit)",
 ];
 
 /// What a key or a gamepad button asks for, outside the driving axes.
@@ -85,6 +85,8 @@ pub enum Act {
     Retarder(bool),
     /// The engine key: off when it runs, start when it does not (`brakes.rs`).
     Engine,
+    /// Mute or unmute the sound (F11).
+    Mute,
     Wipers,
     /// Camera 1 (cab) or 2 (behind the truck).
     View(u8),
@@ -114,6 +116,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::KeyK => Act::Signal(3),
         KeyCode::KeyC => Act::Cruise,
         KeyCode::KeyE => Act::Engine,
+        KeyCode::F11 => Act::Mute,
         // Ours: stock has the set speed steps on wheel buttons only.
         KeyCode::Digit0 | KeyCode::Minus => Act::CruiseStep(code == KeyCode::Digit0),
         KeyCode::Semicolon | KeyCode::Quote => Act::Retarder(code == KeyCode::Semicolon),
@@ -458,7 +461,8 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 54] = [
+const KEYS: [(&str, KeyCode); 55] = [
+    ("F11", KeyCode::F11),
     ("KeyE", KeyCode::KeyE),
     ("KeyB", KeyCode::KeyB),
     ("Semicolon", KeyCode::Semicolon),
@@ -661,4 +665,16 @@ pub fn held(code: KeyCode, down: bool) {
     if matches!(code, KeyCode::KeyH | KeyCode::KeyN) {
         crate::truck_lights::horn(0, down && !paused());
     }
+}
+
+static MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mute key was pressed since the last call (the frame loop flips the sound's mute).
+pub fn take_mute() -> bool {
+    MUTE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// F11: ask for the sound's mute to flip.
+pub fn request_mute() {
+    MUTE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
