@@ -47,6 +47,7 @@ const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on w
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAT_GLOW_ENG = 4096u; // with MAT_CABGLOW: glows with the engine only, not the light switch (`backlight_with_lights: false`)
 const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
+const uint MAT_NOCAST = 8192u; // casts no sun shadow (terrain, road and sidewalk ground)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
 const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u, FX_WEIGHT_TG = 15u;

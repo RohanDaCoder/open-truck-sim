@@ -91,7 +91,7 @@ uvec2 decide(uint i) {
         count(COL_MIRROR + m * MIRROR_PASSES + bucket);
     }
     if (seen == 2u) return v;
-    if (bucket == 2u || (flags & MAT_WATER) != 0u) return v;
+    if (bucket == 2u || (flags & (MAT_WATER | MAT_NOCAST)) != 0u) return v;
     // Trees cast shadows to F.veg.x; small plants only to F.veg.y.
     if (veg && dist > (r < F.veg.z ? F.veg.y : F.veg.x)) return v;
     for (uint k = 0u; k < F.flags.z; ++k) {
