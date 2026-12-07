@@ -266,12 +266,7 @@ fn bend_curve(
     // scaled 1.28 over four 4.5 m lanes, legs 0.9 m into the outer ones. Of the 85 models in ETS2's
     // `/model2/tunnel` three ship a `.pmc` (2026-12-06); those keep their obstacle.
     let open_tunnel = model.path.contains("/tunnel/") && !def.has_pmc;
-    // Panorama backdrop walls without a collision file (`/model/panorama/ca_oakland_wall_curve_3_decal.pmd`, 10 m
-    // tall, laid along the freeway below Barstow at -102545, 17272 to -102527, 17667): the game has no shape to stop a
-    // truck with, and the wall's crest at 10.1 m stands across a street at 8.0 m at -102549, 17355, where it threw a
-    // truck's trailer onto a 2 m ledge (job 4 seed 1 stopped at -102541, 17361).
-    let panorama = model.path.contains("/panorama/") && !def.has_pmc;
-    let decor = open_tunnel || panorama || model.path.contains("/bridge/") && model.path.contains("_bottom") && (model.path.contains("generic_bridge_bottom") || shallow());
+    let decor = open_tunnel || model.path.contains("/bridge/") && model.path.contains("_bottom") && (model.path.contains("generic_bridge_bottom") || shallow());
     let key = ((mid.x / CELL).floor() as i32, (mid.z / CELL).floor() as i32, decor);
     let class = if decor { crate::build::MeshClass::Decor } else { crate::build::MeshClass::Item };
     let out = cells.entry(key).or_insert_with(|| Built::new(class, DVec3::new((f64::from(key.0) + 0.5) * CELL, 0.0, (f64::from(key.1) + 0.5) * CELL)));

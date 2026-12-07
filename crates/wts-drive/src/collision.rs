@@ -272,9 +272,13 @@ impl SectorCollision {
         let started = Instant::now();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| is_ground_model(m)).collect();
         // Draws sorted by mesh so each model is decoded once.
-        // Decor (bridge bottoms, tunnel tubes and panorama walls without a collision file) is no ground either.
-        let decor = |mesh: u32| pkg.generated_index(mesh).is_some_and(|i| pkg.mesh_classes.get(i) == Some(&wts_world::MeshClass::Decor));
-        let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true) && !decor(d.mesh)).collect();
+        // Curve models and buildings (Item) and what dresses a bridge (Decor) are no ground: the game's surface to drive on is
+        // the road, the terrain and the prefab ground, and these are obstacles when they have a shape (`wts-world::collide`).
+        // A water canal (`/model/railing/water_canal_curve.pmd`, no collision file) scaled 1.5 under the street at -102549,
+        // 17355 has its bank crest 2.1 m over the street's 8.0 m; as ground it was a ledge across the lanes that stopped a
+        // truck there (job 4 seed 1 and job 35 seed 1 in the Barstow matrix).
+        let solid = |mesh: u32| pkg.generated_index(mesh).is_some_and(|i| matches!(pkg.mesh_classes.get(i), Some(wts_world::MeshClass::Item | wts_world::MeshClass::Decor)));
+        let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true) && !solid(d.mesh)).collect();
         draws.sort_by_key(|d| (d.mesh, d.submesh, d.instance));
         // One group per mesh.
         let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
