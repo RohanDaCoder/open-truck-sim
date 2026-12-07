@@ -1798,6 +1798,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         lap(3, &mut part_sum, &mut part_max);
         gpu_ms_shown = times.total_ms;
+        crate::spikes::gpu(times.total_ms); // long-frame list (spikes.rs)
         if let Some(m) = mirrors.as_mut() {
             m.tally(&times); // mirrors hook
         }
