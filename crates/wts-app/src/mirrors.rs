@@ -41,6 +41,12 @@ pub(super) fn kind_of(texture: Option<&str>) -> Option<u32> {
         Some(0)
     } else if t.ends_with("/environment/close_mirror_reflection.tobj") {
         Some(1)
+    // The round lower glasses (specs/mirror-cameras.md 1 and 3, slots 1 and 3) have no view of their own yet: bit 2 marks them,
+    // they show their side's main view through their own texture coordinates and do not take part in fitting it.
+    } else if t.ends_with("/environment/far_s_mirror_reflection.tobj") {
+        Some(2)
+    } else if t.ends_with("/environment/close_s_mirror_reflection.tobj") {
+        Some(3)
     } else {
         None
     }
@@ -105,7 +111,7 @@ pub(super) fn find<'a>(meshes: &[&CookedMesh], materials: &[SharedMaterial], loc
     for (mesh, pos, rot, inside, draws) in parts {
         for &(submesh, material) in draws {
             let (Some(m), Some(data)) = (materials.get(material as usize), meshes.get(mesh as usize)) else { continue };
-            if m.flags & MAT_MIRROR == 0 {
+            if m.flags & MAT_MIRROR == 0 || m.shading.k[0] & 2 != 0 {
                 continue;
             }
             let Some(s) = data.submeshes.get(submesh as usize) else { continue };
