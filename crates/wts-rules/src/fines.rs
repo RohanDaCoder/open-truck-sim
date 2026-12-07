@@ -75,6 +75,13 @@ const CRASH_MEMORY_S: f32 = 9.0;
 
 /// A map trigger's `speed` check (spec 2.4, speed cameras): one number is an exact match, two are an
 /// interval, in m/s. The camera's threshold is its trigger's own numbers.
+/// Red light (spec 2.4, offence 5): a stop-line entry fires when the light state is 2 (red) and
+/// `1 - (a - b)` is greater than the entry margin; `a` and `b` are the truck's two path distances.
+/// `red_light_offense_tolerance` has no effect.
+pub fn red_light_crossed(light_state: u32, a: f32, b: f32, margin: f32) -> bool {
+    light_state == 2 && 1.0 - (a - b) > margin
+}
+
 pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
     match values {
         [v] => speed_mps == *v,
@@ -222,6 +229,13 @@ mod tests {
         for _ in 0..frames {
             o.step(d, &i, &mut ev);
         }
+    }
+
+    #[test]
+    fn red_light_needs_red_and_a_pass_distance() {
+        assert!(red_light_crossed(2, 0.0, 0.0, 0.5));
+        assert!(!red_light_crossed(1, 0.0, 0.0, 0.5));
+        assert!(!red_light_crossed(2, 0.0, 0.0, 1.5));
     }
 
     #[test]
