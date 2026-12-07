@@ -126,18 +126,18 @@ pub struct Tuning {
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
     pub clutch_range: f32,
-    /// The automatic pulls away in the highest gear in which full engine torque would take the
-    /// whole rig from rest to [`START_RPM`] in at most this many seconds. The rule is ours (4.9,
-    /// section 9 row 8 did not read the game's), fitted to two stock launches on the 18-speed:
-    /// the W900 alone pulls away in 5th (0.43 s by this measure), not 6th (0.59 s)
-    /// (`docs/bench-drive.md`, `accel`); the Volvo VNL D16 600 with a 55,494 lb load pulls away in
-    /// 2nd (0.32 to 0.40 s, by how the load is read), not 3rd (0.67 to 0.84 s) (wts-re
-    /// `specs/runtime-measured.md` section 4). A fixed acceleration (the rule before) fits only
-    /// the first: 8.0 to 9.4 m/s2 for the W900 against 3.4 to 5.0 for the loaded Volvo.
-    pub start_reach_s: f32,
+    /// Starting gear (brakes-shifts-coupling 2.5): the highest gear whose acceleration at full torque
+    /// (half the engine's peak torque through the gear and final drive, over the rig's mass) is above
+    /// this, m/s2, with a trailer coupled.
+    pub start_accel_trailer: f32,
+    /// The same without a trailer.
+    pub start_accel_bobtail: f32,
     /// Share of the gap the throttle the engine sees closes each step toward the pedal.
     /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
     pub throttle_follow: f32,
+    /// Throttle added to the rev-matching target of an automatic shift (`brakes-shifts-coupling` 2.1):
+    /// stock holds 0.057 to 0.067 `[measured]`; its origin is not known.
+    pub shift_hold_throttle: f32,
     /// Engine speed the automatic clutch holds while pulling away from rest, rev/min. Fitted to
     /// `accel`: stock lets the engine rev free to about 1200 and keeps it near 1150 until the
     /// gearbox side catches up; the anti-stall rule of 4.8 around idle alone bogs ours to 480.
@@ -208,8 +208,10 @@ impl Default for Tuning {
             abs: true,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
-            start_reach_s: 0.5,
+            start_accel_trailer: 3.0,
+            start_accel_bobtail: 5.0,
             throttle_follow: 0.5,
+            shift_hold_throttle: 0.06,
             launch_rpm: 900.0,
             rolling_radius: 0.988,
             brake_torque: 1.0,
@@ -236,9 +238,6 @@ impl Default for Tuning {
 
 /// Seconds from the pedal to the pull-away gear (see `Phase::Opening`).
 const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
-/// Engine speed the pull-away gear rule times the launch to (`Tuning::start_reach_s`), rev/min: the top of
-/// the W900's shift window in a middle gear on a flat road (4.6: gear 9 of 18, 941 to 1500).
-const START_RPM: f32 = 1500.0;
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -387,7 +386,7 @@ pub struct Truck {
     /// A kickdown waiting for its search: 1 made on the move, 2 made while pulling away from rest.
     kick_pending: u8,
     /// The brake pedal of the last two ticks, newest first: the brakes get the oldest.
-    brake_line: [f32; 2],
+    brake_line: f32,
     brake_now: f32,
     prev_speed: f32,
     accel: f32,
@@ -691,7 +690,7 @@ impl Truck {
             ctl_hold: 0.0,
             kick_armed: false,
             kick_pending: 0,
-            brake_line: [0.0; 2],
+            brake_line: 0.0,
             brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
@@ -1029,18 +1028,24 @@ impl Truck {
         best
     }
 
-    /// The gear the automatic pulls away in from rest (see `Tuning::start_reach_s`).
-    /// Uphill the grade's pull comes off what each gear gives (ours).
+    /// The gear the automatic pulls away in from rest (brakes-shifts-coupling 2.5): the highest gear j
+    /// with A_j = D * 0.5 * T_max * g_j / (r * M) - 0.04905 - 9.81 sin(grade) above 3 m/s2 with a trailer,
+    /// 5 without. M is the mass on a grade above zero, 32,000 kg with a trailer on the flat or downhill,
+    /// the truck's own mass without a trailer.
     fn start_gear(&self, sin_grade: f32) -> i32 {
         let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
-        let mass = self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass);
-        let per_ratio = self.c.t_max * self.c.final_drive / radius / mass;
-        // Road speed times the gear ratio at START_RPM.
-        let reach = START_RPM * std::f32::consts::TAU / 60.0 * radius / self.c.final_drive;
+        let own = self.spec.mass_kg;
+        let has_trailer = self.trailer.is_some();
+        let mass = match &self.trailer {
+            Some(t) if sin_grade > 0.0 => own + t.mass,
+            Some(_) => 32_000.0,
+            None => own,
+        };
+        let thr = if has_trailer { self.tuning.start_accel_trailer } else { self.tuning.start_accel_bobtail };
+        let per_ratio = 0.5 * self.c.t_max * self.c.final_drive / radius / mass;
         let mut gear = 1;
         for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
-            let accel = ratio * per_ratio - G * sin_grade.max(0.0);
-            if accel > 0.0 && reach / (ratio * accel) <= self.tuning.start_reach_s {
+            if ratio * per_ratio - 0.04905 - G * sin_grade > thr {
                 gear = i as i32 + 1;
             }
         }
@@ -1239,7 +1244,16 @@ impl Truck {
         if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
             self.shifting = false;
         }
-        let asked = if self.shifting || (self.gear == 0 && self.target_gear != 0) { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
+        let asked = if self.shifting && self.phase != Phase::Opening {
+            // Spec 2.1: waiting for the gear and closing the clutch, the target is a small throttle that rev-matches
+            // the engine to the driveshaft in the new gear, 0.2 at most, 0 when negative.
+            let shaft_rpm = self.c.final_drive * self.driven_omega() * RPM;
+            (0.01 * (shaft_rpm * self.ratio(self.target_gear) - self.engine_omega * RPM) + self.tuning.shift_hold_throttle).clamp(0.0, 0.2)
+        } else if self.shifting || (self.gear == 0 && self.target_gear != 0) {
+            0.0
+        } else {
+            input.throttle.clamp(0.0, 1.0)
+        };
         self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
@@ -1268,10 +1282,10 @@ impl Truck {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
         }
-        // Stock's brakes answer two ticks after the pedal: in `brake_full` its speed first bends on
-        // the third frame after the bridge sets the brake, ours did on the first.
-        self.brake_now = self.brake_line[1];
-        self.brake_line = [input.brake, self.brake_line[0]];
+        // Stock has no brake line (spec brakes-shifts-coupling F3): only the one-frame hand-over, the
+        // pedal read at the start of a step and its torque in the next step's sub-steps.
+        self.brake_now = self.brake_line;
+        self.brake_line = input.brake;
         self.body_touched = false;
         for _ in 0..SUBSTEPS {
             self.substep(&input, view, &ground);

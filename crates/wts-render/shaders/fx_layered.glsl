@@ -24,3 +24,20 @@ vec3 over_opac_layer(Material M, vec4 base) {
     vec4 over = tex(M.m.z, i_uv12.xy);
     return M.tint.rgb * mix(base.rgb, over.rgb, over.a);
 }
+
+// `dif.spec.weight.weight.dif.spec.weight...tg0.tg1` (behaviour spec yard-rows-14-17.md 4.1): both layers
+// tile from the world position, `texgen_0_gen` and `texgen_1_gen` metres per repeat (M.k.z, M.k.w as f32 bits);
+// the vertex alpha is the weight itself, and a mesh with no vertex colour reads 1 (all second layer).
+// The whole-tile part of the camera's position is folded in separately so a far-from-origin coordinate keeps its precision.
+vec2 tg_uv(float tile) {
+    vec2 hi = F.cam_hi.xz / tile;
+    return fract(hi) + (i_cam.xz + F.cam_lo.xz) / tile;
+}
+
+vec4 weight_tg_layer(Material M, bool extras, out float spec_a) {
+    float m = extras ? i_col.a : 1.0;
+    vec4 b1 = tex_or_white(M.m.x, tg_uv(uintBitsToFloat(M.k.z)));
+    vec4 b2 = tex_or_white(M.m.z, tg_uv(uintBitsToFloat(M.k.w)));
+    spec_a = mix(b1.a, b2.a, m);
+    return vec4(M.tint.rgb * mix(b1.rgb, b2.rgb, m), 1.0);
+}

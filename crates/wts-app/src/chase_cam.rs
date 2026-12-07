@@ -1,96 +1,203 @@
-//! The chase camera (key 2): where it sits behind the truck, and the pull-in when something stands
-//! between it and the truck.
+//! The chase camera (key 2), from wts-re `specs/chase-camera.md` (the unit `camera.behind.basic`,
+//! `/def/camera/units/behind_rotation_basic.sui`, plus the behavior read from the game).
 //!
-//! Field of view: 48.517 degrees vertical, read from the projection matrix of the running stock game
-//! at 1280x720 (wts-re `specs/runtime-measured.md` section 1). It is the unit's `camera_fov: 62` taken
-//! as the horizontal angle of a 4:3 picture ([`crate::cameras::vertical_fov`]), the same rule every
-//! measured camera follows.
+//! The camera orbits a pivot 1.5 m up and 1.5 m ahead of the truck's origin (in the truck's own frame,
+//! so the pivot rolls and pitches with the body). It looks at the pivot from `D` metres away along
+//! its own view axis, yaw and pitch only, no roll: `D` is the smoothed zoom distance plus the trailer
+//! term plus the smoothed speed pull-back. Truck alone at rest: D 9.0, pitch 18 degrees down, which
+//! is 4.28 m up and 7.06 m behind the origin (stock measured 4.3 up, 7.0 to 7.1 behind, -18.0).
 //!
-//! Place, truck alone: fitted against the 68 stock pictures of camera 2 at the slice's spots
-//! (coordinator, 2026-12-06) as 9.0 m behind the truck's origin and 5.03 m up at a 55 degree field of
-//! view, yawed 2.0 degrees to the right of the truck's heading, 21.0 degrees down. That fit's field of
-//! view was 13 % too wide against the measured one, so the place is moved back along the line of sight,
-//! about the point it looks at over the origin (1.58 m up), by tan(27.5) / tan(24.26) = 1.155: the
-//! truck keeps the size it had in the fitted pictures. 10.40 m behind, 5.57 m up. The chase distance
-//! the stock game showed with a trailer (12.3 m in a yard, 21.2 m after a drive, measured from the
-//! SDK truck placement) is not explained yet and is not used here. No dependence on the grade or the
-//! truck's pitch was found.
+//! Smoothing is `value += min(dt * rate, 1) * (target - value)`: the zoom distance 3.0 per second,
+//! the follow heading 1.0, the pull-back 0.7. The pitch is not smoothed.
 //!
-//! The game's own unit (`/def/camera/units/behind_rotation_basic.sui`, read at start by nobody here;
-//! the numbers below are copied as data): distance 9.0 m alone and 10.5 m with a trailer, elevation
-//! 18 and 12.5 degrees, pivot offset (0, 1.5, -1.5), `validation_radius` 0.3 (the game keeps the
-//! camera that far from what is in the way).
+//! Field of view: 48.517 degrees vertical, the unit's `camera_fov: 62` as the horizontal angle of a
+//! 4:3 picture ([`crate::cameras::vertical_fov`]).
 //!
-//! With a trailer the file's distance only grows by 1.5 m, which is not the length of a trailer, so
-//! the distance cannot be measured from the cab. It is taken from the rear of the combination (the
-//! trailer's end): the camera sits behind the rear end by the same gap the truck-alone camera has
-//! behind the truck's own rear end, plus the file's extra 1.5 m, and lower by the file's lower
-//! elevation (12.5 against 18 degrees). No stock picture with a trailer exists to check this: it is
-//! a model, not a measurement.
+//! Inferred, not read (spec sections 3 and 12): the trailer term's two inputs. The spec has
+//! `(A + B) * max(0, dot(view, trailer axis))^2` with A and B two lengths of the trailer that add to
+//! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
+//! (`TrailerDraw::length`). Not done: the height limit (spec section 7, low confidence), the mouse
+//! look and zoom keys are only methods ([`Chase::turn`], [`Chase::zoom_by`]) nothing calls yet.
 //!
-//! The pull-in is a segment from the truck's pivot to the wanted place against the obstacle
-//! triangles (`collide_view`), stopped `RADIUS` short of the first one; it moves in at once and
-//! out smoothly, so the picture does not jump when the wall goes by.
+//! The pull-in: a sphere of 0.3 m swept from the pivot to the wanted place against the obstacle
+//! triangles of `collide_view` (the game's `.pmc` collision shapes and walls taken from models). The camera moves in at 0.9 of
+//! the pivot distance per second and out at 0.3, never closer than 0.05 of it. The truck's own
+//! body is not among the obstacles, so it is never hit.
 
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Quat, Vec3};
 
-/// Metres the camera keeps from what is in the way (the unit's `validation_radius`).
+/// The sweep's sphere radius: the unit's `validation_radius`, metres.
 const RADIUS: f64 = 0.3;
-/// Truck alone: behind the origin, up, yaw to the right and pitch down in degrees, vertical field of view.
-const BACK: f64 = 10.40;
-const UP: f64 = 5.57;
-const YAW_RIGHT: f64 = 2.0;
-const PITCH: f64 = 21.0;
-/// The unit's `camera_fov`, horizontal degrees of a 4:3 picture; 48.517 degrees vertical.
+/// Pull-in speeds in fractions of the pivot distance per second (`validation_speed_negative`, `_positive`), and the least fraction.
+const IN_SPEED: f64 = 0.9;
+const OUT_SPEED: f64 = 0.3;
+const LEAST: f64 = 0.05;
+/// The unit's `camera_fov`, horizontal degrees of a 4:3 picture.
 const FILE_FOV: f32 = 62.0;
-/// The unit's pivot offset height, and the extra distance and lower elevation with a trailer.
-const PIVOT_UP: f64 = 1.5;
-const TRAILER_EXTRA_M: f64 = 1.5;
-const ELEVATION: (f64, f64) = (18.0, 12.5);
-/// The nearest the camera may come to its pivot, metres.
-const LEAST: f64 = 1.2;
-
-/// Where the camera is now, as how much of the way to its wanted place it has been let go.
-pub struct Chase {
-    fraction: f64,
-}
-
-impl Default for Chase {
-    fn default() -> Self {
-        Chase { fraction: 1.0 }
-    }
-}
+/// Pivot offset in the truck's frame (+Z is back): 1.5 m up, 1.5 m ahead.
+const PIVOT: Vec3 = Vec3::new(0.0, 1.5, -1.5);
+/// Zoom range, default distances (alone, trailer), the trailer's extra maximum, zoom step.
+const ZOOM: (f64, f64) = (6.5, 10.5);
+const ZOOM_DEFAULT: (f64, f64) = (9.0, 10.5);
+const TRAILER_MAX_EXTRA: f64 = 2.0;
+#[allow(dead_code)] // wired when the camera takes the mouse and zoom keys
+const ZOOM_STEP: f64 = 0.6;
+/// Start and limit of the elevation (degrees down): default alone and with a trailer, interval.
+const ELEVATION_DEFAULT: (f64, f64) = (18.0, 12.5);
+const ELEVATION: (f64, f64) = (0.0, 50.0);
+/// Degrees per mouse unit.
+#[allow(dead_code)]
+const MOUSE_DEG: f64 = 0.12;
+/// Smoothing rates per second: distance, follow heading, speed pull-back.
+const RATE_DISTANCE: f64 = 3.0;
+const RATE_AZIMUTH: f64 = 1.0;
+const RATE_DYNAMIC: f64 = 0.7;
+/// Speed pull-back: up to this many metres between these speeds (km/h).
+const DYNAMIC_MAX: f64 = 1.0;
+const DYNAMIC_SPEED: (f64, f64) = (15.0, 40.0);
+/// A move of the truck between two frames longer than this is a teleport: the camera starts over.
+const TELEPORT_M: f64 = 30.0;
 
 /// A camera place: position, heading in degrees (0 north, clockwise), degrees down, vertical field of view.
 pub type Place = ([f64; 3], f64, f64, f32);
 
+/// The coupled trailer, as the camera needs it.
+#[derive(Clone, Copy)]
+pub struct Trailer {
+    /// The trailer's long axis pointing forward, in the world.
+    pub forward: DVec3,
+    /// Spec's A + B: the trailer's length from the kingpin to its tail, metres (inferred).
+    pub length: f64,
+}
+
+/// What the camera needs of the truck for one frame.
+pub struct Truck<'a> {
+    pub pos: DVec3,
+    pub rot: Quat,
+    /// Metres per second, signed.
+    pub speed: f64,
+    pub trailer: Option<&'a Trailer>,
+    /// Extra manual turn around the truck, degrees (`--orbit`).
+    pub orbit_deg: f64,
+    pub dt: f64,
+}
+
+/// The camera's state.
+pub struct Chase {
+    zoom: f64,
+    dist: f64,
+    /// Follow heading and manual turn, degrees; elevation, degrees down.
+    follow: f64,
+    manual: f64,
+    elevation: f64,
+    dynamic: f64,
+    fraction: f64,
+    last: Option<DVec3>,
+}
+
+impl Default for Chase {
+    fn default() -> Self {
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None }
+    }
+}
+
+fn wrap(a: f64) -> f64 {
+    (a + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn approach(value: &mut f64, target: f64, rate: f64, dt: f64) {
+    *value += (dt * rate).clamp(0.0, 1.0) * (target - *value);
+    if (target - *value).abs() < 1e-5 {
+        *value = target;
+    }
+}
+
+/// The truck's heading, degrees (0 north, clockwise).
+pub fn heading_of(rot: Quat) -> f64 {
+    let f = rot * Vec3::NEG_Z;
+    f64::from(f.x).atan2(f64::from(-f.z)).to_degrees()
+}
+
+/// The direction the camera looks at, from its heading and degrees down.
+fn view_dir(heading_deg: f64, down_deg: f64) -> DVec3 {
+    let (h, d) = (heading_deg.to_radians(), down_deg.to_radians());
+    DVec3::new(h.sin() * d.cos(), -d.sin(), -h.cos() * d.cos())
+}
+
+/// The pivot the camera orbits, in the world.
+pub fn pivot(pos: DVec3, rot: Quat) -> DVec3 {
+    pos + (rot * PIVOT).as_dvec3()
+}
+
+/// The camera's place without pull-in: `dist` metres behind the pivot along the view axis.
+pub fn rest_place(pos: DVec3, rot: Quat, heading_deg: f64, down_deg: f64, dist: f64) -> Place {
+    let at = pivot(pos, rot) - view_dir(heading_deg, down_deg) * dist;
+    (at.to_array(), heading_deg, down_deg, crate::cameras::vertical_fov(FILE_FOV))
+}
+
 impl Chase {
-    /// The camera for this frame. `pos` and `heading_deg` are the truck's origin and the chase heading (smoothed by the
-    /// caller), `rear` is how far behind the origin the truck ends (m, the rear axle plus its overhang) and `trailer_rear`
-    /// how far behind the origin the trailer ends while one is coupled or right behind (else 0), `dt` the frame time.
-    pub fn place(&mut self, pos: DVec3, heading_deg: f64, rear: f64, trailer_rear: f64, dt: f64) -> Place {
-        let a = heading_deg.to_radians();
-        let back = DVec3::new(-a.sin(), 0.0, a.cos());
-        // How far the trailer counts: the caller eases `trailer_rear` in and out, so this blend is smooth too.
-        let t = (trailer_rear / rear.max(1.0)).clamp(0.0, 1.0);
-        // The gap behind the combination's rear end stays what the truck alone has, plus the file's extra metre and a half.
-        let back_m = BACK + t * ((trailer_rear - rear).max(0.0) + TRAILER_EXTRA_M);
-        // Lower elevation with a trailer: the height over the pivot follows the tangent of the elevation at the horizontal run
-        // from the pivot (1.5 m ahead of the origin), scaled so the truck alone gives the fitted height.
-        let up_alone = UP - PIVOT_UP;
-        let scale = up_alone / ((BACK + 1.5) * ELEVATION.0.to_radians().tan());
-        let up_trailer = (back_m + 1.5) * ELEVATION.1.to_radians().tan() * scale;
-        let up = PIVOT_UP + up_alone + (up_trailer - up_alone) * t;
-        let pitch = PITCH + (ELEVATION.1 - ELEVATION.0) * t;
-        let pivot = pos + DVec3::Y * PIVOT_UP;
-        let want = pos + back * back_m + DVec3::Y * up;
-        // Pull in on what is in the way.
-        let to = want - pivot;
+    fn max_zoom(trailer: bool) -> f64 {
+        ZOOM.1 + if trailer { TRAILER_MAX_EXTRA } else { 0.0 }
+    }
+
+    /// Starts over, as at a teleport or a new vehicle: directly behind the truck, default distance and pitch.
+    fn reset(&mut self, t: &Truck) {
+        let trailer = t.trailer.is_some();
+        self.zoom = if trailer { ZOOM_DEFAULT.1 } else { ZOOM_DEFAULT.0 }.clamp(ZOOM.0, Self::max_zoom(trailer));
+        self.dist = self.zoom;
+        self.follow = heading_of(t.rot);
+        self.manual = 0.0;
+        self.elevation = if trailer { ELEVATION_DEFAULT.1 } else { ELEVATION_DEFAULT.0 };
+        self.dynamic = Self::dynamic_target(t.speed);
+    }
+
+    fn dynamic_target(speed: f64) -> f64 {
+        ((speed.abs() * 3.6 - DYNAMIC_SPEED.0) / (DYNAMIC_SPEED.1 - DYNAMIC_SPEED.0)).clamp(0.0, 1.0) * DYNAMIC_MAX
+    }
+
+    #[allow(dead_code)]
+    /// Turns the camera around the truck by mouse units (`dx` right, `dy` up): 0.12 degrees a unit, pitch kept in 0 to 50 down.
+    pub fn turn(&mut self, dx: f64, dy: f64) {
+        self.manual = wrap(self.manual + dx * MOUSE_DEG);
+        self.elevation = (self.elevation + dy * MOUSE_DEG).clamp(ELEVATION.0, ELEVATION.1);
+    }
+
+    #[allow(dead_code)]
+    /// Zoom impulses, positive out: 0.6 m each.
+    pub fn zoom_by(&mut self, steps: f64) {
+        self.zoom += steps * ZOOM_STEP;
+    }
+
+    /// The camera for this frame, after the pull-in on what is in the way.
+    pub fn place(&mut self, t: &Truck) -> Place {
+        if self.last.is_none_or(|l| (l - t.pos).length() > TELEPORT_M) {
+            self.reset(t);
+            self.fraction = 1.0;
+        }
+        self.last = Some(t.pos);
+        let trailer = t.trailer.is_some();
+        // Follow heading: wrapped to within half a turn of the truck's, then eased toward it.
+        let truck_yaw = heading_of(t.rot);
+        self.follow = truck_yaw - wrap(truck_yaw - self.follow);
+        approach(&mut self.follow, truck_yaw, RATE_AZIMUTH, t.dt);
+        self.elevation = self.elevation.clamp(ELEVATION.0, ELEVATION.1);
+        self.zoom = self.zoom.clamp(ZOOM.0, Self::max_zoom(trailer));
+        approach(&mut self.dist, self.zoom, RATE_DISTANCE, t.dt);
+        approach(&mut self.dynamic, Self::dynamic_target(t.speed), RATE_DYNAMIC, t.dt);
+        let heading = self.follow + self.manual + t.orbit_deg;
+        let view = view_dir(heading, self.elevation);
+        // Trailer term, not smoothed: the whole length when looking along the trailer, nothing from the side or the front.
+        let term = t.trailer.map_or(0.0, |tr| tr.length * view.dot(tr.forward.normalize_or_zero()).max(0.0).powi(2));
+        let dist = self.dist + term + self.dynamic;
+        let (want, yaw, down, fov) = rest_place(t.pos, t.rot, heading, self.elevation, dist);
+        // Pull-in along the pivot-to-camera line.
+        let pivot = pivot(t.pos, t.rot);
+        let to = DVec3::from(want) - pivot;
         let len = to.length();
-        let free = clear_length(pivot, to / len, len).map_or(1.0, |d| ((d - RADIUS).max(LEAST.min(len)) / len).clamp(0.0, 1.0));
-        self.fraction = if free < self.fraction { free } else { self.fraction + (free - self.fraction) * (1.0 - (-1.5 * dt).exp()) };
-        let at = pivot + to * self.fraction;
-        (at.to_array(), heading_deg + YAW_RIGHT, pitch, crate::cameras::vertical_fov(FILE_FOV))
+        let free = if len > 1e-6 { clear_length(pivot, to / len, len).map_or(1.0, |d| ((d - RADIUS) / len).clamp(LEAST, 1.0)) } else { 1.0 };
+        let step = if free < self.fraction { -IN_SPEED } else { OUT_SPEED } * t.dt;
+        self.fraction = if step < 0.0 { (self.fraction + step).max(free) } else { (self.fraction + step).min(free) };
+        ((pivot + to * self.fraction).to_array(), yaw, down, fov)
     }
 }
 
@@ -143,6 +250,10 @@ fn segment_triangle(o: Vec3, d: Vec3, max: f32, tri: [Vec3; 3]) -> Option<f32> {
 mod tests {
     use super::*;
 
+    fn truck(trailer: Option<&Trailer>, speed: f64) -> Truck<'_> {
+        Truck { pos: DVec3::ZERO, rot: Quat::IDENTITY, speed, trailer, orbit_deg: 0.0, dt: 0.016 }
+    }
+
     #[test]
     fn ray_crosses_a_triangle_from_either_side() {
         let tri = [Vec3::new(-1.0, -1.0, 5.0), Vec3::new(1.0, -1.0, 5.0), Vec3::new(0.0, 2.0, 5.0)];
@@ -154,10 +265,42 @@ mod tests {
 
     #[test]
     fn truck_alone_sits_where_stock_does() {
+        let (at, yaw, down, fov) = Chase::default().place(&truck(None, 0.0));
+        // Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
+        assert!((at[1] - 4.281).abs() < 1e-3 && (at[2] - 7.060).abs() < 1e-3 && at[0].abs() < 1e-9, "{at:?}");
+        assert!(yaw.abs() < 1e-9 && (down - 18.0).abs() < 1e-9 && (fov - 48.517).abs() < 1e-3);
+    }
+
+    #[test]
+    fn trailer_starts_at_10_5_and_12_5_degrees_and_the_term_follows_the_view() {
+        let tr = Trailer { forward: DVec3::NEG_Z, length: 12.7 };
+        let (at, _, down, _) = Chase::default().place(&truck(Some(&tr), 0.0));
+        assert!((down - 12.5).abs() < 1e-9);
+        let d = 10.5 + 12.7 * 12.5_f64.to_radians().cos().powi(2);
+        let back = (d * 12.5_f64.to_radians().cos() - 1.5, 1.5 + d * 12.5_f64.to_radians().sin());
+        assert!((at[2] - back.0).abs() < 1e-6 && (at[1] - back.1).abs() < 1e-6, "{at:?} {back:?}");
+        // Seen from the side the term is 0.
+        let side = Trailer { forward: DVec3::X, length: 12.7 };
+        let (at, ..) = Chase::default().place(&truck(Some(&side), 0.0));
+        assert!((at[2] - (10.5 * 12.5_f64.to_radians().cos() - 1.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn smoothing_zoom_and_pullback_follow_the_spec() {
         let mut c = Chase::default();
-        let (at, yaw, down, fov) = c.place(DVec3::ZERO, 0.0, 5.5, 0.0, 0.016);
-        assert!((at[2] - 10.40).abs() < 1e-9 && (at[1] - 5.57).abs() < 1e-9);
-        // The measured stock projection: 48.517 degrees vertical.
-        assert!((yaw - 2.0).abs() < 1e-9 && (down - 21.0).abs() < 1e-9 && (fov - 48.517).abs() < 1e-3);
+        c.place(&truck(None, 0.0));
+        c.zoom_by(-100.0);
+        assert!(c.zoom <= 9.0);
+        c.place(&truck(None, 0.0));
+        assert!((c.zoom - 6.5).abs() < 1e-9);
+        let before = c.dist;
+        c.place(&truck(None, 0.0));
+        assert!(((before - 6.5) * (1.0 - 0.016 * 3.0) - (c.dist - 6.5)).abs() < 1e-9);
+        assert!((Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9 && Chase::dynamic_target(10.0 / 3.6) == 0.0);
+        assert!((Chase::dynamic_target(27.5 / 3.6) - 0.5).abs() < 1e-9);
+        c.turn(0.0, 1000.0);
+        assert_eq!(c.elevation, 50.0);
+        c.turn(0.0, -1000.0);
+        assert_eq!(c.elevation, 0.0);
     }
 }

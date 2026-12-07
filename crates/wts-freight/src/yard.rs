@@ -128,6 +128,30 @@ impl YardGrid {
         out
     }
 
+    /// The grid in a place's own frame, one character a metre: a row for each metre `u` out from the
+    /// node (`u_max` down to `u_min`), a column for each metre `v` to the axis's right (`-v_half` to
+    /// `v_half`, so the right is on the right). `#` where something stands, `|` on the axis, marks as
+    /// in [`YardGrid::text`] given in (u, v).
+    pub fn text_uv(&self, origin: [f64; 2], axis: [f64; 2], u: (f64, f64), v_half: f64, marks: &[(&str, [f64; 2])]) -> String {
+        let right = [-axis[1], axis[0]];
+        let mut out = String::new();
+        let mut row = u.1.floor();
+        while row >= u.0 {
+            out.push_str(&format!("{row:4} "));
+            let mut col = -v_half.floor();
+            while col <= v_half {
+                let p = [origin[0] + axis[0] * row + right[0] * col, origin[1] + axis[1] * row + right[1] * col];
+                let mark = marks.iter().find(|(_, m)| (m[0] - row).abs() <= 0.5 && (m[1] - col).abs() <= 0.5).and_then(|(name, _)| name.chars().next());
+                let cells = (0.5 / self.step).ceil() as isize - 1;
+                out.push(mark.unwrap_or(if self.is_blocked(p, cells.max(0)) { '#' } else if col == 0.0 { '|' } else { '.' }));
+                col += 1.0;
+            }
+            out.push('\n');
+            row -= 1.0;
+        }
+        out
+    }
+
     /// True when nothing stands within `clear_m` of the straight line from `a` to `b`.
     /// Ground outside the grid counts as open.
     pub fn clear_line(&self, a: [f64; 2], b: [f64; 2], clear_m: f64) -> bool {
@@ -266,6 +290,10 @@ pub struct YardDriver {
     wait: f64,
     unstick_count: u32,
     pub log: Option<String>,
+    origin: [f64; 2],
+    axis: [f64; 2],
+    /// `OTS_YARD_TRACE`: where the truck (T) and the trailer's tail (t) went, (u, v), a metre apart.
+    trace: Option<Vec<(&'static str, [f64; 2])>>,
 }
 
 const APPROACH_SPEED: f64 = 4.0;
@@ -294,7 +322,11 @@ impl YardDriver {
             let at = |u: f64, v: f64| [origin[0] + axis[0] * u + right[0] * v, origin[1] + axis[1] * u + right[1] * v];
             let (su, sv) = backing.uv(stage_pt);
             let side = if sv < 0.0 { -1.0 } else { 1.0 };
-            let lane = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0].into_iter().map(|d| d * side).find(|&lv| g.clear_line(at(su.max(16.0), lv), at(su + 40.0, lv), if lv == 0.0 { 1.5 } else { 3.5 }));
+            // The truck stops lining up where something stands 1.5 m from its middle within 7 m ahead, and
+            // it runs up to a metre off its line: the axis wants 2.5 m clear. A lane on the turn's own
+            // side first, then on the far side of the axis (re_train Bakersfield: a pile 2 m right of
+            // the axis 50 m out stopped the rig with its trailer still 12 m off; 3 m left is free).
+            let lane = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, -3.0, -6.0, -9.0].into_iter().map(|d| d * side).find(|&lv| g.clear_line(at(su.max(16.0), lv), at(su + 40.0, lv), if lv == 0.0 { 2.5 } else { 3.5 }));
             if let Some(lv) = lane.filter(|lv| *lv != 0.0) {
                 backing.set_lane(lv);
                 if std::env::var_os("OTS_JOB_DEBUG").is_some() {
@@ -332,7 +364,19 @@ impl YardDriver {
             wait: 0.0,
             unstick_count: 0,
             log: None,
+            origin,
+            axis,
+            trace: std::env::var_os("OTS_YARD_TRACE").map(|_| Vec::new()),
         }
+    }
+
+    /// With `OTS_YARD_TRACE` set: the yard in the place's frame with where the truck (T) and the
+    /// trailer's tail (t) went so far, the node P.
+    pub fn trace_map(&self) -> Option<String> {
+        let (g, trace) = (self.grid.as_ref()?, self.trace.as_ref()?);
+        let mut marks = trace.clone();
+        marks.push(("P", [0.0, 0.0]));
+        Some(g.text_uv(self.origin, self.axis, (-4.0, 70.0), 40.0, &marks))
     }
 
     fn pick_stage_point(origin: [f64; 2], axis: [f64; 2], backing: &Backing, grid: Option<&YardGrid>, u_start: f64, truck: [f64; 2], r: f64) -> ([f64; 2], Option<[f64; 2]>) {
@@ -469,6 +513,14 @@ impl YardDriver {
     /// Advances one frame and returns driving controls.
     pub fn step(&mut self, i: &Input) -> Cmd {
         self.since += i.dt;
+        if let Some(trace) = self.trace.as_mut() {
+            let (t, k) = (self.backing.uv(i.truck), self.backing.uv(i.tail));
+            let last = trace.iter().rev().find(|(n, _)| *n == "T").map(|(_, p)| *p);
+            if last.is_none_or(|p| (p[0] - t.0).hypot(p[1] - t.1) >= 1.0) {
+                trace.push(("T", [t.0, t.1]));
+                trace.push(("t", [k.0, k.1]));
+            }
+        }
         match self.mode {
             Mode::Approach => {
                 self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
@@ -516,6 +568,8 @@ impl YardDriver {
                     let _ = self.backing.reverse_out_of_room(i);
                 } else if self.backing.phase == Phase::Align && self.obstacle_ahead(i, 10.0) {
                     let _ = self.backing.try_reverse_early(i);
+                } else if self.backing.phase == Phase::PullUp && self.obstacle_ahead(i, 7.0) {
+                    self.backing.end_pull_up(i);
                 }
                 let cmd = self.backing.step(i);
                 if let Some(l) = self.backing.log.take() {

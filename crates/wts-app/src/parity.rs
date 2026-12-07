@@ -84,24 +84,18 @@ pub(crate) fn camera_exact(cams: &Value, id: &str, cam: &str) -> Result<Camera> 
     Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32 })
 }
 
-/// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west).
-pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera> {
-    let get = |k: &str, d: f64| spot["camera"][k].as_f64().or_else(|| file["camera"][k].as_f64()).unwrap_or(d);
+/// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west): the rest pose of the
+/// unit's rig ([`crate::chase_cam`]), no fitted offsets. Pull-in is not applied (parity has no obstacle streamer).
+pub(crate) fn camera(_file: &Value, _spot: &Value, pose: &Value) -> Result<Camera> {
     let p: Vec<f64> = pose["position"].as_array().context("pose without position")?.iter().filter_map(Value::as_f64).collect();
     ensure!(p.len() == 3, "pose position");
-    let a = pose["heading_turns"].as_f64().context("pose without heading")? * std::f64::consts::TAU;
-    let (fx, fz) = (-a.sin(), -a.cos());
-    let heading = fx.atan2(-fz).to_degrees().rem_euclid(360.0);
-    // Nose up is a positive truck pitch; the camera's pitch is degrees down.
-    let truck_pitch = pose["pitch_turns"].as_f64().unwrap_or(0.0) * 360.0;
-    let (back, up) = (get("back", 9.0), get("up", 5.03));
-    Ok(Camera {
-        position: [p[0] - back * fx, p[1] + up, p[2] - back * fz],
-        yaw: heading + get("yaw", 2.0),
-        pitch: get("pitch", 21.0) - get("pitch_follow", 0.0) * truck_pitch,
-        fov_y: get("fov", 48.517) as f32,
-        near: 0.1,
-    })
+    let turns = |k: &str| pose[k].as_f64().unwrap_or(0.0) * std::f64::consts::TAU;
+    // Heading about +Y (0 north, 0.25 west), nose-up pitch about X, roll about Z: the game's turns as the truck's own frame.
+    let rot = glam::Quat::from_rotation_y(turns("heading_turns") as f32) * glam::Quat::from_rotation_x(turns("pitch_turns") as f32) * glam::Quat::from_rotation_z(turns("roll_turns") as f32);
+    let heading = crate::fly::play::chase_cam::heading_of(glam::Quat::from_rotation_y(turns("heading_turns") as f32));
+    let (position, yaw, pitch, fov_y) = crate::fly::play::chase_cam::rest_place(glam::DVec3::from_slice(&p), rot, heading, 18.0, 9.0);
+    ensure!(pose["heading_turns"].as_f64().is_some(), "pose without heading");
+    Ok(Camera { position, yaw: yaw.rem_euclid(360.0), pitch, fov_y, near: 0.1 })
 }
 
 fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>, cube_at: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
@@ -476,9 +470,33 @@ fn cab_pairs(args: &mut Vec<String>, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `--camera-delta slice-cameras.json --out DIR [--only ID,ID]`: our default chase camera against the game's own, for
+/// every `<id>.game.json` in DIR. Prints metres and degrees apart.
+fn camera_delta(cams: &str, args: &mut Vec<String>) -> Result<()> {
+    let cams: Value = serde_json::from_str(&std::fs::read_to_string(cams).with_context(|| cams.to_string())?)?;
+    let dir = PathBuf::from(take(args, "--out").context("--out DIR with the <id>.game.json files")?);
+    let only: Option<Vec<String>> = take(args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    for e in std::fs::read_dir(&dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".game.json") else { continue };
+        if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
+            continue;
+        }
+        let Ok(game) = camera_exact(&cams, id, "cam2") else { continue };
+        let pose: Value = serde_json::from_str(&std::fs::read_to_string(e.path())?)?;
+        let ours = camera(&Value::Null, &Value::Null, &pose)?;
+        let d: Vec<f64> = (0..3).map(|i| ours.position[i] - game.position[i]).collect();
+        println!("{id}: position off {:.3} m (x {:+.3} y {:+.3} z {:+.3}), yaw {:+.3} deg, pitch {:+.3} deg, fov {:+.4}", d.iter().map(|v| v * v).sum::<f64>().sqrt(), d[0], d[1], d[2], (ours.yaw - game.yaw + 540.0).rem_euclid(360.0) - 180.0, ours.pitch - game.pitch, ours.fov_y - game.fov_y);
+    }
+    Ok(())
+}
+
 pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(dir) = take(&mut args, "--cab") {
         return cab_pairs(&mut args, Path::new(&dir));
+    }
+    if let Some(file) = take(&mut args, "--camera-delta") {
+        return camera_delta(&file, &mut args);
     }
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
     let out = PathBuf::from(take(&mut args, "--out").context("--out DIR (outside the repository: it holds game pictures)")?);

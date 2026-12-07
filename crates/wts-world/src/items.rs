@@ -294,9 +294,28 @@ fn bend_curve(
     // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
     // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
     // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
-    let back = CurveRec { p0: curve.p1, p1: curve.p0, m0: curve.m1.map(|v| -v), m1: curve.m0.map(|v| -v) };
+    let back = curve.reversed();
     let mut params_of: HashMap<(u32, u32, u32), u32> = HashMap::new();
-    let pieces: Vec<Arc<SourcePiece>> = (0..model.pieces.len()).map(|i| memo.get(model, i)).collect();
+    // Sub-curve flag bit 0 puts the model on the other side of the curve (spec item-collision-and-curves 2.1: the side
+    // vector times minus one, offsets included). Done on a mirrored copy of the model, so the bend and the GPU path
+    // stay as they are: x and the normals' x negated, winding turned back, own key in the piece memo.
+    let mirrored: Model;
+    let mirror = sub.flags & 1 != 0;
+    let src: &Model = if mirror {
+        let mut m = model.clone();
+        m.path = format!("{}#mirror", m.path);
+        for p in &mut m.pieces {
+            p.positions.iter_mut().for_each(|v| v[0] = -v[0]);
+            p.normals.iter_mut().for_each(|v| v[0] = -v[0]);
+            p.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        mirrored = m;
+        &mirrored
+    } else {
+        model
+    };
+    let (start_off_x, end_off_x) = if mirror { (-sub.start_offset[0], -sub.end_offset[0]) } else { (sub.start_offset[0], sub.end_offset[0]) };
+    let pieces: Vec<Arc<SourcePiece>> = (0..src.pieces.len()).map(|i| memo.get(src, i)).collect();
     let mut k = 0usize;
     while k < copies {
         let (show, chosen) = def.parts(k, copies, sub.first_part.0, sub.last_part.0, sub.center_part_variation.0, sub.random_seed);
@@ -304,7 +323,7 @@ fn bend_curve(
             let params = *params_of.entry((lo.to_bits(), hi.to_bits(), if profiled { at as u32 } else { 0 })).or_insert_with(|| {
                 // The up offset is linear along the whole curve, so a copy with its own heights gets its own
                 // line: through the profile at the copy's two ends, carried out to the curve's ends.
-                let (mut start_off, mut end_off) = (sub.start_offset, sub.end_offset);
+                let (mut start_off, mut end_off) = ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]);
                 if profiled {
                     let t0 = at as f64 / copies as f64;
                     let t1 = (t0 + cover).min(1.0);
@@ -676,7 +695,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     let defs_by_token: HashMap<&String, &CurveDef> = curve_tokens.iter().zip(&loaded).filter_map(|(t, d)| d.as_ref().map(|d| (t, d))).collect();
     let mut cells: HashMap<(i32, i32, bool), Built> = HashMap::new();
     for c in &curves {
-        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) };
+        // Node roll (spec item-collision-and-curves 6): the cross-section follows the nodes' up vectors.
+        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) }.with_node_roll(c.a, c.d);
         let len = if c.straight { dpos(c.a).distance(dpos(c.d)) } else { arc_length(c.a, c.d) };
         if len < 0.5 {
             continue;
