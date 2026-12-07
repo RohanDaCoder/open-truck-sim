@@ -545,6 +545,7 @@ impl App {
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
             Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
+            Act::Signal(k) => crate::truck_lights::key(k),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -552,6 +553,7 @@ impl App {
     /// A scripted key (OTS_KEYS): the same path as a key of the keyboard.
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
+        crate::controls::held(code, down);
         if down && !job_menu::key(code) {
             crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
@@ -578,6 +580,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => self.resized = true,
             WindowEvent::KeyboardInput { event, .. } => {
                 self.mapper.key_event(&event);
+                if let PhysicalKey::Code(k) = event.physical_key {
+                    crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
+                }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
                         // job menu hook 3 of 9: J, and the list's own keys while it is up
@@ -1217,7 +1222,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // Every stock truck engine is a six; the cylinder count is not in the game's data.
     let mut sound = {
         let vfs = vfs.clone();
-        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
+        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
     let peak_torque = spec.engine.torque_nm.max(1.0);
 
@@ -1675,6 +1680,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         top_speed = top_speed.max(cur.speed);
 
         crate::spikes::section("play: sound state");
+        let signal_lights = crate::truck_lights::frame(dt as f32, controls.steer, app.lights); // lights hook (truck_lights.rs): signals, hazards, high beam, horn
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
@@ -1687,6 +1693,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 brake: cur.brake,
                 parking_brake: cur.flags & 2 != 0,
                 in_cab: view_mode == View::Interior,
+                turn_signal: signal_lights.signal,
+                horn: signal_lights.horn,
+                trailer_coupled: coupled,
                 ..Default::default()
             },
             app.window.as_ref().is_some_and(Window::has_focus),
