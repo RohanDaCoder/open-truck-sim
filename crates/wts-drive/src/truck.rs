@@ -162,6 +162,8 @@ pub struct Tuning {
     /// half stop after it within 0.5 % of stock on distance, where 1 leaves both 2 % short. It
     /// leaves the end of the scale alone (half the torque at the top temperature).
     pub brake_fade_power: f32,
+    /// The truck's brake fade also acts on the trailer's wheels (`brake-torque` 2: the torque product applies to every braked wheel). Off: the trailer's fade is 1 (`brakes-shifts-coupling` 1.3).
+    pub trailer_brake_fade: bool,
     /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
@@ -218,6 +220,7 @@ impl Default for Tuning {
             brake_rise: 0.0,
             brake_fade: 0.5,
             brake_fade_power: 0.85,
+            trailer_brake_fade: false,
             start_throttle: 0.02,
             auto_restart: true,
             engine_torque_scale: 1.0,
@@ -1599,7 +1602,7 @@ impl Truck {
         // The trailer's own forces, then the fifth wheel on both bodies'
         // velocities, before either pose moves (8.3).
         if let Some(t) = self.trailer.as_mut() {
-            t.substep(&self.frame_origin, view, pedal, input.parking_brake);
+            t.substep(&self.frame_origin, view, pedal, input.parking_brake, if self.tuning.trailer_brake_fade { fade } else { 1.0 });
             let mut a = Body { rot, linvel: self.linvel, angvel: self.angvel, com_w, inv_mass: 1.0 / (c.mass + c.cabin), inv_mass_up: 1.0 / c.mass - 1.0 / (c.mass + c.cabin), inv_inertia: c.inv_inertia };
             let mut b = t.body();
             trailer::couple(&mut a, &mut b, rot * (self.fifth_wheel - c.com), t.rot * (t.kingpin - t.com), &t.limits);

@@ -328,9 +328,11 @@ impl Built {
     }
 }
 
-/// The local frame along a road at `t`: point, right, up, forward.
+/// The local frame along a road at `t`: point, right, up, forward. Right carries the nodes' roll (spec
+/// road-node-roll: every lateral placement is centre plus distance along the rolled right axis); up is the
+/// unrolled one, so heights added along it stay vertical.
 pub(crate) fn frame(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
-    CurveRec::from_nodes(a, b).frame(t)
+    CurveRec::from_nodes(a, b).with_node_roll(a, b).frame_road(t)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -691,7 +693,7 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         z_hi,
         div: span,
         offset,
-        curve: CurveRec::from_nodes(a, b),
+        curve: CurveRec::from_nodes(a, b).with_node_roll(a, b),
         ..Default::default()
     });
     for i in shown {
@@ -743,7 +745,7 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
         z_hi,
         div: span,
         offset,
-        curve: CurveRec::from_nodes(a, b),
+        curve: CurveRec::from_nodes(a, b).with_node_roll(a, b),
         ..Default::default()
     });
     for i in shown {
@@ -1254,7 +1256,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
             wants.push(ModelWant {
-                pmd: v.model_pmd,
+                pmd: v.drawn_pmd().to_string(),
                 look: 0,
                 variant: 0,
                 parts: Vec::new(),

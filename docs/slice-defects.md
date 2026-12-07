@@ -98,7 +98,7 @@ surface ahead of the rest because the truck drives on it.
 | 6 | Black shapes: a row of black blobs on the horizon (`b25`, `b27` 0.50, 0.10; `b30` 0.80, 0.10), black boxes in the sky (`b11` 0.85, 0.03), a black blob in the yard (`b43` 0.30, 0.10) | 5 | 1 to 3% | Far leaf cards and far models drawn black, as in the old row 9 (`cottonwood_difopa.tobj`, effect `eut2.leaves.tsnmapcalc.shadow`). Rejudged on 634b87c (after cecb43a): the row of black blobs on the horizon is still there at `b25`/`b27`; traced 12-06 with `ots pick` at b25 (1200..1600, 158): far bush models, meshes 251 to 254 and 257 submesh 0, textures `bushes_far.tobj` + `bushes_far_mask.tobj`, effects `eut2.leaves.rfx` and `eut2.leaves.shadow.rfx`, vertex colour (0.47, 0, 0) with alpha 0 or 0.5. The red-only vertex colour on a far-leaf effect is the likely cause of black (untested) | `crates/wts-render/src/lib.rs`, shaders | Open |
 | 7 | Company sign a blank gray board | 4 (`b35` to `b38`) | 0.92, 0.15 to 0.40 | Traced 2026-12-06 with `ots pick` and a render with the grime layer hidden: the board's own material (`coastline_mining.tobj`, `eut2.building.lvcol.day`) was fine. The wash came from a second skin on the sign model, `eut2.unlit.vcol.tex.awhite.decal.mult` (`decal_building_01.tobj`, vertex alpha 0.49), which we alpha-blended over the logo instead of multiplying. Interim fix: `Mat::class` hides that effect. The real fix is a multiply blend state (see `docs/signs.md` item 1 of the route defects) | `crates/wts-formats/src/material.rs`; renderer for the blend | Fixed at `b35` to `b38` (logo reads "CORSTLINE MINING" at preview size, as stock). The same sign's back plate at `b36` 0.87 to 1.00, 0.08 to 0.45 is this sign; stock hides that corner under its mirror inset. The grime dirt on this and other `awhite.decal.mult` boards is not drawn |
 | 7b | Realtor totem at `a10` 0.90 to 1.00, 0.25 to 0.90, absent in stock | 1 (`a10`) | 0.90, 0.25 to 0.90 | Model item `/model/building/shop/wa_shop7_totem.pmd` at -96328.05, 21.93, 12059.77, look `default`, variant `shwcs1_v1` (variant 0 of 4, shows parts `v0`, `v1a`), item flags 0. Material 0 is `wa_ad_muster.tobj` (the "sample ad" board). Variant choice is right (checked in the model's visibility table). **Why stock does not draw it is not traced**; the map data gives no flag that hides it | `crates/wts-world/src/build.rs` (Model items) | Open |
-| 8 | Dark pit in the ground beside the road | 5 (`b33`, `b34`, `b36` to `b38`) | 0.85, 0.30 | Traced 12-06: terrain mesh 969 submesh 2 (`wy_sagebrushes_dry_sparse_height.mat`) has black side walls, probable cause: a terrain cell edge drawn without a matching neighbor (not tested) | `crates/wts-world/src/terrain.rs` | New |
+| 8 | Dark pit in the ground beside the road | 5 (`b33`, `b34`, `b36` to `b38`) | 0.85, 0.30 | Traced 12-06: terrain mesh 969 submesh 2 (`wy_sagebrushes_dry_sparse_height.mat`) has black side walls, probable cause: a terrain cell edge drawn without a matching neighbor (not tested) | `crates/wts-world/src/terrain.rs` | Re-read 2026-12-07 at `8a12f6e` on `b33` (truck -98694.6, 10202.7): the dark thing is at -98676, 10185 (mesh numbers moved; at that spot the terrain strips are `or_gravel_grey2_mid_height` and `wy_layered_lake_bank_height`, bank heights 24.22 to 25.12 beside a 25.12 to 26.17 shoulder, and the prop `/model/distribution/liquid/sewer1.pmd` at -98676.4, 24.1, 10185.5 sits at the start of that channel). Our picture shows the concrete block with a green top and dark side walls, and a dark notch where the channel starts; stock shows a pale grey slab and a smooth channel. Not a cell edge hole: the walls are about 1 m steep faces whose face normal is near horizontal, so they shade black. Not fixed: whether stock shades terrain with the face normal, a smoothed normal or the up vector is a rule question (RE). Pictures: `A:/dev/world-truck-sim/run/done/claude-ots-roll2-pics` |
 | 9 | Green polygons on the yard ground | 2 (`b43` 0.30 and 0.50, 0.30; `b33` ditch edge 0.70, 0.40) | 1 to 3% | The ground itself drawn green (`wy_sagebrushes_dry_sparse.tobj`, `ca_sand.tobj` picked earlier); **not traced** | `crates/wts-world/src/terrain.rs` | b43 wedges fixed 2026-12-07 (branch claude/ots-tertrans): they were the kerb corner models `shoulder_xrail_*` (sidewalk.rs), not road templates (those already swap); corners now take the prefab's listed ground when no node is painted. Still placeholder: `el_distrib_small_variant.pmd` mat 17 and `tx_warehouse_drive_through_shop.pmd` (plain models, no terrain); `vis_tran` road-to-road blends not built; `b33` untouched |
 | 10 | Pale ragged patch at the lane edge | 2 (`b05` 0.50, 0.40; `b40` 0.10, 0.90) | 1% | Traced 12-06: `b05` pixel 960,432 hits model mesh 517 submesh 5 (`asphalt_granulated_drk.tobj`, effect `eut2.dif.spec.weight.tsnmapcalc.rfx`, vertex colour 0.5) at (-95946.1, 29.5, 12846.7); the decal.over class is the cause below | `crates/wts-render/src/lib.rs` (class) | Nearly gone. Renderer note 12-06: the cause found at `cd839cc` is the class of `eut2.dif.spec.weight.a.decal.over` (cut-out, so the soft edge draws at full strength). Classed blended, the sky shows through the strip along both road edges (no ground under it), so that change waited for the ground. Ground done (branch `claude/ots-ground4`, builder 48): the road's side ground now starts at the template's own surface (`template_solid_reach`, decal pieces left out), not at the outer edge of its `decal.over` strips, which hang 0.5 to 0.6 m past it. Tested with `a.decal.over` forced to the blended class (local change, not landed): `b12` has no sky strip along either edge. The renderer owner can now class `eut2.*.a.decal.over` as blended |
 | 11 | Orange netting on the left curb | 1 (`a13` 0.05, 0.50) | 2% | Traced 12-06: generated mesh 2401 submesh 13 at (-96325.3, 20.7, 11923.9), texture `ut_fence_construction.tobj`, effect `eut2.dif.spec.shadow.a`. Probable cause: the fence texture alpha is not applied for this effect, so the orange base shows (not tested) | `crates/wts-render/src/lib.rs` (alpha test for `.a` effects) | Open |
@@ -373,3 +373,91 @@ too bright). Owner: renderer (SSAO/reflection), not changed here. Run dir `A:/de
 At the item (terrain `5371fcf3e91a00df`, right side, sets `76` 0 to 90 m and `ut_8` 0 to 130 m) the pines stand 0 to 90 m from the curve with painted band
 value 0 at 26 of 27 probed plants (one has 4), so neither the quad flag bits nor start/end remove them. The spec gives no lattice layout or PRNG seed,
 so the lattice rule cannot be implemented as stock does it.
+
+## Census at main `61418b5`, default camera = spec rest pose (2026-12-07)
+
+`ots parity` now defaults to the spec's rest camera (main `bafb3db`), so the old camera is gone from the default. All 54 poses against the hm-1207
+chase stills (1280x720), `WTS_REFLECTION_QUALITY=1`, the file mask plus a sky band (top 16%) masked; truck box unmasked.
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old camera (9.0 m back, 5.03 m up, pitch 21) | 18.8 | 13 | 15 | +10.7 | 15 |
+| New default (spec rest pose) | **13.5** | **4** | **6** | +8.5 | 12 |
+| Sky band only (random sky draw, not comparable) | 17.6 | | | +7.2 | |
+
+Camera rows: row 13 is closed (the framing matches in every picture I read, edges missing 4%, shift 0,0 on nearly all poses).
+
+Top five (dE, dL, edges extra): `b25` 34.3 +32.1 21%; `b38` 31.7 +28.6 11%; `b34` 29.4 +26.1 18%; `b18` 26.9 +23.6 16%; `b30` 26.6 +24.1 7%.
+All five are far brighter than stock (dL +24 to +32) with the framing right: stock's hm-1207 stills for these poses show an overcast or hazy
+sky and flat, grey light (b25 a dark cloud deck, b38 and b34 a pale haze), ours a clear blue sky and full sun. The sky entry is a random draw in the
+stills and was not pinned, so part of this is the stills' weather, not our lighting. To tell the two apart the stills need a pinned sky (owner: camera
+harness), or ours must be drawn with the sky the still shows. Until then these five are not renderer defects.
+
+New rows from this pass:
+
+| # | Owner | Defect | Position |
+|---|---|---|---|
+| 18 | ground | Thin blue hairline across the lane after the gore fix | `b05` camera view (coordinator's report; not re-read here). 2026-12-07 at main `8a12f6e` (road node roll): `ots parity --only b05` shows no blue anywhere; the old still had a blue hole at the lower left gore (sky through a terrain gap), now sand as in stock. Closed. Remaining in the same picture, not in stock: a pale sand wedge across the right lane from x 690, y 160 to x 950, y 540 of the 1280 px view (new row 20) |
+| 20 | ground | Sand-colored wedge on the right lane of `b05` (stock: plain asphalt) | `b05` view, from (690, 160) to (950, 540); also in the older still, so not from the roll change. Not traced |
+| 21 | ground | Sky-blue sliver (terrain gap) beside the far carriageway near -94690, 12184 (Barstow) | Not water: top-down shot shows a wedge up to 1.5 m wide. Cause measured 2026-12-07: the road item `us_tmpl12` at -94749.5, 12178.2 builds a terrain strip with inner 8.0 m (template solid reach; `half` is 8.62) plus size 4.2 m, outer row at z 12187.95 at x -94689; the next terrain item's author-moved inner vertices sit at z 12188.96 (the same 1.00 m gap one row earlier: 12188.77 vs 12189.78). Flat (no roll) the heights differed by 0.46 m, with the roll by 0.18 m, so the roll matches the author's ground; the 1.0 m horizontal gap is the road's terrain inner edge (8.0 m here, 9.0 m would close it). Needs the stock rule for the terrain strip's start (RE question) |
+| 19 | truck | Pale blue-lilac frame/chassis between the cab and the rear wheels in every chase view; stock's is dark grey | all poses (b25, b38, b34 pictures); seen at the lower middle of the picture, below the cab |
+
+### Row 16 hedges, checked at main `edd2ac9` (2026-12-07)
+
+The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_buxus1_concrete`), not prefab meshes: for example 111 at -106413, 13762 (len 33.7),
+-106470, 13785 (49.7), -106407, 13803 (48.3), all with centre variation `medium`, first/last part `med_start1`/`med_end1`, no height offsets, scale 1; the item at
+-106487, 13776 (122.7 m, flags 0x200000) has look, first and last part empty. `items.rs` already builds curves by the item's variation name with the
+`curve_model.sii` weights and start/end lists, so the part choice is the spec's. The part heights read from the model: `medium` parts (`cen_sml*`, `sw_cent1..5`, `med_start*`, `med_end*`)
+are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
+`medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
+screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
+
+### Row 14 (terrain-item trees) rewritten to the stock rules, 2026-12-07
+
+`crates/wts-world/src/vegetation.rs` now places plants as stock does (spec `yard-rows-14-17.md` section 7): one quad per grid cell with the bit-29 "no vegetation" mask,
+density as the side in metres of a 616-point lattice cell aligned to world x/z, two-triangle quads with the start/end clip, one MT19937 stream per side and slot
+(`((side+666+slot+item_seed)*333)`), draw order model, scale, rotation, first-sphere kind 1 removal, the nine scale pairs. `veg_pool.rs` holds the stream and the lattice cell.
+**The 616-point table is a placeholder** of our own (a seeded jittered 22 x 28 grid), so counts match stock but plant positions do not; the real table is not in the repo
+(owner decision) and one function (`veg_pool::point`) swaps it. Unconfirmed: which engine side index is left (default left 0, right 1; `WTS_VEG_SIDES=swap` flips it).
+Not done: the hi-poly distance rule, sphere kinds 2 and 3, distribution maps, detail vegetation (grass). BUILDER_VERSION 59.
+At the `sb_whs` item (right side) the pines are now 3 within 70 m of the gate, scale 0.35 to 0.5, with tamarisks at 0.6, 40 within the same radius; the 78 open cells of the grid are the only ones planted.
+The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by more than 0.2.
+
+### Row 14 follow-up: sphere kinds 2 and 3, hi-poly distance, distribution maps (2026-12-07)
+
+- Sphere kind 2 now draws the set model's `sprite_model` card and kind 3 its hi-poly model (first sphere in list order decides; kind 1 removes). A model without a sprite keeps its hi-poly model.
+- `high_poly_distance` (raw metres) rides on every `Placement` (`hi_distance`, `Placement::low_at(distance)`), with the camera as the reference point (our choice: the spec says the
+  reference is a per-side value computed at generation and not recovered). The world build does NOT apply it: it has no camera, the plants live in static sector meshes, and the renderer
+  has only geometric LODs (meshlet error), not a per-instance model switch. Open question for the renderer owner: how are plants to switch hi-poly to sprite by camera distance (two chunks with
+  distance ranges, or an instance flag)? Until then unforced plants are hi-poly at every distance, as before.
+- Per-side "no hi-poly by distance" item flags (spec 7.5 says bit 29 and bit 6, one per side): which bit belongs to which side is not stated; not read.
+- Distribution maps: section 7.4 gives the rule (byte 0 drops the point, else model index = min((byte+1)>>5, count-1), map tiled over world x/z by `distribution_tex_gen`), but not enough to read the texture: which channel of the
+  `distribution_map_path` texture, whether the u axis is world x and v is world z or the reverse and whether v is flipped, whether `distribution_tex_gen` is the tile side in metres or a scale, and which mip is read. Neither
+  set `76` nor `ut_8` has a map, so Barstow is unaffected. Exact question for the RE agent: for one set with a map (name it), the texel read for a plant at world (x, z): channel, u and v as functions of x and z and the tex_gen value, wrap rule.
+
+### Plant hi-poly / sprite chunks: the renderer hook needed (2026-12-07, no code changed)
+
+Decision (coordinator): two chunks with distance ranges, no per-instance flag. Can wts-world express it without wts-render? No. What the renderer has today: `cull.comp` decides per draw slot with
+one global distance per class (`near_enough = dist < (veg ? F.view.y : F.view.x)`, `veg` from the material's `MAT_VEG`) and a per-chunk-instance view mask (`I.lo.x`: 1 not in mirrors,
+2 mirrors only, 3 all but the vehicle cube). There is no per-mesh or per-instance distance window, and the geometric LODs (`d.lod_error`) pick a simplified mesh by projected size, not a different model.
+Hook needed (one owner of `crates/wts-render` and the shaders, so not done here):
+1. A distance window per chunk instance, `[near_m, far_m)`, default `[0, inf)`. The cleanest place is the instance record (`gpu_types::Instance`, a spare lane next to `lo.x`, or a second word packed with the view mask),
+   written by `Renderer::add_chunk` from a new field on the chunk's instance description.
+2. In `cull.comp::decide`, after `dist` is computed: `if (dist < I.window.x || dist >= I.window.y) return v;` before the `near_enough` test, and the same test with the mirror and shadow distances (a plant's window applies to the sun-shadow cascades too, or the sprite casts no shadow).
+   Distance is the nearest point of the draw's bounding sphere, as `dist` already is; a hi-poly tree whose sphere reaches past `hi_distance` stays until its nearest point passes it.
+World side once the hook exists (about 40 lines in `build.rs`/`vegetation.rs`, `BUILDER_VERSION` bump): plants are grouped by `Placement::hi_distance` (a handful of values); per value one hi-poly mesh with window `[0, hi_distance)` and one sprite mesh
+(`sprite_pmd`, only for models that have one) with window `[hi_distance, inf)`. Plants forced low by a kind-2 sphere go to the sprite mesh with `[0, inf)`; kind-3 plants to the hi mesh with `[0, inf)`. Reference point is the camera, as chosen.
+
+### Row 14 section 8: hi-poly at build time, flag bits, distribution maps (2026-12-07, BUILDER_VERSION 61)
+
+This replaces the "camera reference" paragraph and the "renderer hook needed" section above: no renderer change is needed.
+- Hi or sprite is decided once at build time. Reference = the 3D midpoint of the column-0 edge vertices of row r and r+1 (one point for the whole row, any column); a plant is hi when
+  its 3D squared distance to it is below `high_poly_distance^2` (the stored byte, metres as it stands; `U8Tenths.0`, not `to_f64`), else the sprite (a model without a sprite stays hi).
+  Kind 2 forces the sprite and kind 3 the hi model. No `hi_distance` on `Placement` any more.
+- Flags: item bit 13 turns the rule off for the item (terrain items; roads read 0 here); cell word `0x40000000` turns it off for that cell, `0x60000000` forces it back on, `0x20000000` still skips.
+  Bits 29 and 6 of the item flags are collider booleans, not hi-poly bits. Detail vegetation (grass) skips cells with bit 28 set; this module places no grass, so nothing to do yet.
+- Side index: left 0, right 1 (`WTS_VEG_SIDES` removed): right seeds 222111 / 222444. Not yet checked against one stock plant.
+- Distribution map (`.dmd`): 44-byte header, u16 W at 12 and H at 14, W*H bytes; `u = x / tex_gen.x`, `v = z / tex_gen.y` in world metres (a component under 0.001 becomes 1.0), nearest texel, 32-bit unsigned wrap.
+  Byte 0 drops the point before any draw; else model `min((byte+1)>>5, count-1)` from the set's models listed once each (occurrence weights unused), then scale and rotation draws.
+  The Barstow sets (76, ut_8) have no map, so only Oregon and Washington grounds change. Unit tests cover the row-midpoint split, the three flag cases and the map read.
+- Open: whether stock also fades or switches by camera distance inside the hi batches (RE: not recovered).

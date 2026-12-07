@@ -1455,7 +1455,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // The start stands on the ground the truck will feel, not on the lane's own height.
     let mut spawn = lane;
-    if let Some(y) = start_view.as_ref().and_then(|v| standing_height(v, lane, heading)) {
+    let ground_y = start_view.as_ref().and_then(|v| standing_height(v, lane, heading));
+    if let Some(y) = job.as_ref().filter(|_| save_hook.loaded.is_none()).map_or(ground_y, |j| j.start_height(ground_y)) { // freight hook: a load point starts at its node's height
         if save_hook.loaded.is_none() || (spawn[1] - y).abs() > 2.0 {
             spawn[1] = y + 0.02;
         }
@@ -1632,6 +1633,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let ground_view = ground.view(&f, settle.map_or(last.position, |s| s.0));
+        if let Some(j) = job.as_mut() {
+            j.give_ground(ground_view.as_ref(), last.position); // freight hook: the drive ground for the way out of a pick-up place
+        }
         collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));

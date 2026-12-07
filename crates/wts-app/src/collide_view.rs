@@ -242,6 +242,42 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
     wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked)
 }
 
+/// The drive ground's steps on a yard grid's cells (`n` by `n` of `step_m` from `origin_xz`): a
+/// cell is marked where the ground under its centre stands `GROUND_STEP_M` over a neighbour's
+/// (posts, dock edges) or rises more than `GROUND_GRADE` over `GROUND_BASE_M` (a bank too steep to
+/// drive up). A kerb is neither: a truck drives over one. These are drive ground, not obstacles
+/// (Eddy's in Barstow lines its bays with 2.3 m posts above a 24-degree bank), so the obstacle
+/// grid alone misses them. Rays start `GROUND_RAY_M` over `base_y`, so a roof a truck drives under
+/// is not ground. About 40 000 rays for a 100 m grid of half-metre cells: run it off the frame thread.
+pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: usize, base_y: f64) -> Vec<bool> {
+    const GROUND_STEP_M: f64 = 0.4;
+    const GROUND_GRADE: f64 = 0.3;
+    const GROUND_BASE_M: f64 = 2.0;
+    const GROUND_RAY_M: f64 = 4.0;
+    let top = base_y + GROUND_RAY_M;
+    let heights: Vec<f64> = (0..n * n)
+        .map(|i| {
+            let (gx, gz) = (i % n, i / n);
+            let (x, z) = (origin_xz[0] + (gx as f64 + 0.5) * step_m, origin_xz[1] + (gz as f64 + 0.5) * step_m);
+            view.cast([x, top, z], [0.0, -1.0, 0.0], 2.0 * GROUND_RAY_M as f32 + 8.0).map_or(f64::NAN, |h| top - f64::from(h.distance))
+        })
+        .collect();
+    let far = ((GROUND_BASE_M / step_m).round() as usize).max(1);
+    // The heights `k` cells away along x and z, both ways, where the grid has them.
+    let around = |gx: usize, gz: usize, k: usize| {
+        [(gx >= k).then(|| gz * n + gx - k), (gx + k < n).then(|| gz * n + gx + k), (gz >= k).then(|| (gz - k) * n + gx), (gz + k < n).then(|| (gz + k) * n + gx)]
+            .into_iter()
+            .flatten()
+            .map(|j| heights[j])
+    };
+    (0..n * n)
+        .map(|i| {
+            let (gx, gz, h) = (i % n, i / n, heights[i]);
+            !h.is_nan() && (around(gx, gz, 1).any(|o| o < h - GROUND_STEP_M) || around(gx, gz, far).any(|o| o < h - GROUND_GRADE * GROUND_BASE_M))
+        })
+        .collect()
+}
+
 /// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
 #[allow(dead_code)]
 pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {

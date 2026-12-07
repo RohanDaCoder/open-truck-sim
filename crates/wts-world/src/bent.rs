@@ -32,15 +32,16 @@ use wts_formats::map::Node;
 use wts_formats::map::kdop::{self, node_forward, node_position};
 use wts_formats::model::Model;
 
-/// Roll of a node: the angle of its up vector from the level up of its heading, positive toward the right
-/// of travel (-Z of the node).
+/// Roll of a node (spec road-node-roll 3.1): `atan2(y of the node's +X axis, y of its up axis)`, positive when
+/// the +X side (the right of travel) is up. Not the angle of the up vector from level: for a pitched node the two
+/// differ. Zero when the node is within 0.11 degrees of vertical, as the game's Euler split gives.
 pub fn node_roll(n: &Node) -> f64 {
+    let x = DVec3::from(kdop::rotate(n.rotation, [1.0, 0.0, 0.0]));
     let up = DVec3::from(kdop::rotate(n.rotation, [0.0, 1.0, 0.0]));
-    let fwd = DVec3::from(node_forward(n));
-    let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
-    let right = DVec3::new(-flat.z, 0.0, flat.x);
-    let level = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
-    up.dot(right).atan2(up.dot(level))
+    if DVec3::from(node_forward(n)).y.abs() >= 1.569_f64.sin() {
+        return 0.0;
+    }
+    x.y.atan2(up.y)
 }
 
 /// The Hermite curve between two map nodes: end points and tangents (the
@@ -52,9 +53,8 @@ pub struct CurveRec {
     pub m0: [f64; 3],
     pub p1: [f64; 3],
     pub m1: [f64; 3],
-    /// Roll of the cross-section about the curve's direction at the start and the end, radians, toward the
-    /// right of this curve's frame (0 for roads and templates). Linear between the two (UNCONFIRMED: the
-    /// spec leaves open whether stock blends linearly or spherically; the canal nodes agree, so it cannot tell).
+    /// Roll of the cross-section about the curve's direction at the start and the end, radians, positive
+    /// when the right side is up. Blended `r0 + (r1 - r0) * (3t^2 - 2t^3)` (spec road-node-roll 3.2).
     pub r0: f64,
     pub r1: f64,
 }
@@ -67,8 +67,7 @@ impl CurveRec {
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
     }
 
-    /// This curve with the roll stored in nodes `a` and `b` (the angle of each node's up vector from
-    /// the level up, toward the right of travel; spec item-collision-and-curves 6).
+    /// This curve with the roll stored in nodes `a` and `b` (see [`node_roll`]; spec road-node-roll).
     pub fn with_node_roll(mut self, a: &Node, b: &Node) -> Self {
         self.r0 = node_roll(a);
         self.r1 = node_roll(b);
@@ -95,18 +94,31 @@ impl CurveRec {
         (p, d)
     }
 
-    /// The local frame at `t`: point, right, up, forward.
+    /// The local frame at `t`: point, right, up, forward; right and up carry the roll (curve items).
     pub fn frame(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
+        let (p, right, up, up0, fwd) = self.frame_parts(t);
+        let _ = up0;
+        (p, right, up, fwd)
+    }
+
+    /// The frame of a road: right carries the roll (a point `d` along it is `d sin(roll) cos(pitch)` higher),
+    /// up does not (template vertex heights ride on the unrolled up; spec road-node-roll 3.3).
+    pub fn frame_road(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
+        let (p, right, _up, up0, fwd) = self.frame_parts(t);
+        (p, right, up0, fwd)
+    }
+
+    fn frame_parts(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3, DVec3) {
         let (p, d) = self.at(t);
         let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
         let right = DVec3::new(-flat.z, 0.0, flat.x);
         let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
         let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
         if self.r0 == 0.0 && self.r1 == 0.0 {
-            return (p, right, up, fwd);
+            return (p, right, up, up, fwd);
         }
-        let (s, c) = (self.r0 + (self.r1 - self.r0) * t).sin_cos();
-        (p, right * c - up * s, up * c + right * s, fwd)
+        let (s, c) = (self.r0 + (self.r1 - self.r0) * (t * t * (3.0 - 2.0 * t))).sin_cos();
+        (p, right * c + up * s, up * c - right * s, up, fwd)
     }
 }
 
@@ -158,7 +170,7 @@ impl BendParams {
         } else {
             let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (1.0 - along, -(v[0] + self.offset), -n[0], -n[2]) } else { (along, v[0] + self.offset, n[0], n[2]) };
             let t = (f64::from(k) + along) / f64::from(self.copies);
-            let (p, right, up, fwd) = self.curve.frame(t);
+            let (p, right, up, fwd) = self.curve.frame_road(t);
             let world = p + right * f64::from(x) + up * f64::from(v[1]);
             (world, right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz))
         }
@@ -694,6 +706,23 @@ mod tests {
         assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
     }
 
+    /// Spec road-node-roll 4: at roll 12 degrees a point 10 m to the low side is 2.08 m lower and 9.78 m out; the
+    /// roll eases by 3t^2 - 2t^3 and is flat at both nodes; a road's up stays unrolled.
+    #[test]
+    fn road_roll_follows_the_spec_numbers() {
+        let mut c = super::CurveRec::line([0.0, 0.0, 0.0], [0.0, 0.0, -100.0]);
+        (c.r0, c.r1) = ((-12.0_f64).to_radians(), (-12.0_f64).to_radians());
+        let (p, right, up, _) = c.frame_road(0.5);
+        let w = p + right * 10.0;
+        assert!((w.y + 2.079).abs() < 0.01, "{}", w.y);
+        assert!((w.x - 9.781).abs() < 0.01, "{}", w.x);
+        assert!(up.distance(glam::DVec3::Y) < 1e-9);
+        (c.r0, c.r1) = (0.0, 0.1);
+        let at = |t: f64| c.frame_road(t).1.y;
+        assert!((at(0.5) - (0.05_f64).sin()).abs() < 1e-9);
+        assert!(at(0.0).abs() < 1e-12 && (at(1.0) - 0.1_f64.sin()).abs() < 1e-9);
+    }
+
     use super::*;
 
     /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.
@@ -704,12 +733,12 @@ mod tests {
         SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
     }
 
-    /// Spec item-collision-and-curves 6: the canal's nodes tilt 12 degrees to the right; its lip (L 12.8 m, y 10.14 m
+    /// Spec road-node-roll 3.1 and item-collision-and-curves 6: the canal's nodes roll -12 degrees (right edge down); its lip (L 12.8 m, y 10.14 m
     /// in model units times 1.5) must land at 7.26 m instead of 10.14 m.
     #[test]
     fn roll_lowers_the_canal_lip() {
         let mut c = CurveRec::line([0.0, 0.0, 0.0], [0.0, 0.0, -10.0]);
-        c.r0 = 12f64.to_radians();
+        c.r0 = -12f64.to_radians();
         c.r1 = c.r0;
         let (_, right, up, _) = c.frame(0.5);
         let lip = right * 12.8 + up * 10.14;
