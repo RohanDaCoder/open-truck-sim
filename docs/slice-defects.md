@@ -716,3 +716,10 @@ Tone first (census `score.json`): ours is lighter than stock (dL +3.3 b28, +1.2 
 RE question 1: stock draws no `ut_13` tamarisk within 15 m of the right edge at b28 although road item `53d570942c1a0000` side 1 lists it with band 0 to 300 m. Is there a rule that drops it (ground-mesh clip, slope, per-item flag, minimum size) and which?
 RE question 2: what grows shrub dots on hills 150 to 500 m from the road in stock (tree sets of a wide terrain item, such as b28's side width 300 item `581f93de3ba40001`, detail vegetation with the 210 m terrain band, or far models)? Give item kind, set and distance rule.
 No data or placement fix was made: every placement matches the specs read so far, and the rest is shader or terrain-builder.
+### Starter job walk-through, third visit (2026-12-07, main `fb175fe` with the yards collision `bf8cb18`)
+
+Run: `ots play --spot barstow --menu-script 9 --seed 1 --seconds 540 --size 1280x720 --hidden --mute` (pictures and log in `A:/dev/world-truck-sim/run/walk2/`). Stages 5 to 7 still not reached.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | 3-4, yard drive then backing, 105 to 235 s | -95871.9, 26.9, 13121.3 (about 20 m east of the trailer at -95892.5, 13115.0, 1.1 m beside its axis at the stop in front) | No fall-through now. The scripted drive pulls forward past the trailer's place to z 13100, backs with steer +0.72, throttle 0.40, and stops at 0 mph from 160 s on, in reverse, 20 m from the trailer; it holds full lock and throttle for 75 s and never couples (the run's FAILs: not coupled, 27.4 m from the lane, stood still 37.8 s). Something stops the reverse (a yard collision wall, or the script's backing path crossing it); not told apart | yard collision (`bf8cb18`) or the job-menu script's backing |
