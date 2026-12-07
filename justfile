@@ -4,7 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Usage: just land claude/m1-foo-123abc "Merge wts-foo: what it adds"
 land branch msg:
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
-    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -v '^finalpantasy [0-9]*+finalpantasy@users.noreply.github.com finalpantasy [0-9]*+finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
+    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
     if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
