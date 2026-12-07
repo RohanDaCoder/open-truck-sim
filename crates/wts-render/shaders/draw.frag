@@ -184,7 +184,7 @@ void main() {
         headlights(n, V, c, spec_c, spec_exp, body, shine);
         lamp_ground = map_lights(n, V, c, spec_c, spec_exp, dist, body, shine);
     }
-    night_glow(M, c, base_a, body);
+    night_glow(M, c, base_a, i_uv, body);
 #ifdef WTS_OLD
     if ((M.m.y & MAT_LIGHT) != 0u) {
         night_light_quad(c);
