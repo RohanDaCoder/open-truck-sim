@@ -75,7 +75,7 @@ You can drive the stock truck around the stock ATS map today and take a first ca
 | | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; all 20 scripted test jobs deliver |
 | | Economy | Not started |
 | | Saves | Not started |
-| | Mod loading | Not started |
+| | Mod loading | Partly: mod `.scs` archives (HashFS v1 packs, ZIP packs) mount above the stock game via `--mod-scs DIR` / `OTS_MOD_SCS`; no in-game manager yet |
 | | Two-player sessions | Not started |
 | **M5** | ETS2 content | Partly: 13 of 14 scripted drives pass; Berlin lane-follow fails on a map-data case |
 | | ATS and ETS2 in one world | Not started |
@@ -157,6 +157,8 @@ cargo build --release -p wts-app
 target/release/ots probe --game "C:/path/to/American Truck Simulator"
 target/release/ots play --spot barstow
 target/release/ots play --city las_vegas --trailer --traffic
+# ETS2 mods (HashFS v1 or ZIP `.scs`) mounted above the stock game, folder or single file:
+target/release/ots play --game "C:/path/to/Euro Truck Simulator 2" --map europe --mod-scs "C:/path/to/mod folder"
 ```
 
 The first run cooks the game's assets into a cache, which takes a while. Later runs read the cache.

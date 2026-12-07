@@ -1,7 +1,10 @@
 //! Readers for the player's own game files. Nothing here writes into the game
 //! folder or copies game data into this repository.
 //!
-//! - [`vfs`]: HashFS v2 archives, memory-mapped, including packed textures.
+//! - [`vfs`]: HashFS v2 archives plus mod archives (v1, v2, ZIP),
+//!   memory-mapped, including packed textures.
+//! - [`hashfs1`]: the HashFS v1 reader behind [`vfs`]'s mod mounting.
+//! - [`zipmod`]: the ZIP mod reader behind [`vfs`]'s mod mounting.
 //! - [`model`]: `.pmd` (model descriptor) and `.pmg` (geometry).
 //! - [`locator`]: attachment points of a `.pmg`.
 //! - [`material`]: `.mat` text materials.
@@ -14,6 +17,7 @@
 pub mod anim;
 pub mod collision;
 pub mod defs;
+pub mod hashfs1;
 pub mod locator;
 pub mod material;
 pub mod modpack;
@@ -21,6 +25,7 @@ pub mod stock;
 pub mod model;
 pub mod texture;
 pub mod vfs;
+pub mod zipmod;
 
 pub use rw_catalog::ppd;
 pub use rw_catalog::sii;
