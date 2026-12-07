@@ -386,10 +386,29 @@ Results. CPU sim (`sim_jobs_env`, 55 mph, cache with the straight-curve patch):
 
 Window runs (`ots play --city barstow --job N --script --hidden --mute --vsync`, shared GPU):
 
-WINDOW_TABLE
+| run | result |
+| --- | --- |
+| job 11 at 55 mph, before merging main | PLAY PASS: Delivered in 8 min 42 s, 0.12 m beside the axis, 0.69 m along, 5.0 degrees |
+| job 11 at 55 mph again (build with the cargo) | Delivered, same figures; PLAY FAIL on one check: 6 checked frames had a needed sector not drawn (the GPU was at 98 percent from other queued jobs) |
+| job 26 seed 34 at 60 mph, before merging main, twice | Delivered at Bitumen in 9 min 22 s, 0.65 and 0.62 m beside, 1.9 and 2.1 degrees; PLAY FAIL on the same check (6 and 36 frames) |
+| job 26 seed 34 at 55 mph, GPU busy (24 frames a second) | out of time on the road at 570 s, 6904 m of 7270 |
+| job 26 seed 34 at 60 mph, after merging main | out of time on the road at 570 s, 6986 m of 7270: on main the truck now pulls away more slowly (501 m after 90 s against 895 m before the merge). Not from this branch's files; the 7 km jobs no longer fit one scripted run |
+| job 45 seed 34 (SellGoods to Bitumen), after merging main | PLAY PASS: Delivered in 2 min 41 s, 0.70 m beside, 0.68 m along, 2.6 degrees; truss on the deck, rear plate, "Delivery complete" on screen |
 
-The uncouple notice: "Delivery complete" is posted with `hud::notice_now`, which drops the waiting
-lines and makes the one on screen give way at the next frame.
+Defects in the pictures, by position:
+- Coastline Mining, parked and delivered (job 11): the chase camera is inside the building; the top half
+  is the underside of its roof, the bottom half its dock doors from inside, and neither truck nor trailer
+  is in the picture. The camera is `play.rs`, not this branch's files.
+- Bitumen, parked and delivered (jobs 26 and 45): the trailer stands 0.6 to 0.7 m left of the gap's
+  middle (centre); the truck is hidden behind the left shed's roof corner; three dark flat shapes hang in
+  the sky at the left edge and upper left (light banks without their poles).
+- Start pictures: the mix tank and the truss sit on the lower deck with no chains or straps (centre); the
+  rear plate is there but 0.32 m wide, its text not readable from the chase camera; at SellGoods a jumble
+  of dark parts stands left of centre by the cones, and blue strips lie on the sand at the right.
+
+
+The uncouple notice: before "Delivery complete" is posted, `hud::clear_notices` (the job-menu worker's)
+drops the waiting lines and takes down the one on screen.
 
 Cargo on the deck (`trailer_model::cargo_parts`), read from the game's files: the body states
 `cargo_areas[]` (width, length) and its model has the areas' corners as `larea_s_<n>` and
