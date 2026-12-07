@@ -23,8 +23,12 @@
 //! - a band ends at the edge of the side terrain even when its end distance
 //!   is larger (Barstow stores 200 m on a 27.7 m verge);
 //! - a model appears in proportion to its `occurrence[]` in the set;
-//! - start and end are metres from the road edge, and the road edge is taken
-//!   as a fixed half width from the centre line ([`ROAD_HALF_WIDTH`]);
+//! - start and end are metres from the road edge. The edge is where the road
+//!   look's template models end on that side ([`road_half`]), which is also
+//!   where the side terrain starts; a look without templates takes a fixed
+//!   half width ([`ROAD_HALF_WIDTH`]). Before 2026-12-06 every road took the
+//!   fixed 4.5 m, and a five-lane town street (Barstow Main Street, edge at
+//!   about 9 m) grew its bushes on the asphalt;
 //!   Terrain items are measured from their own curve;
 //! - the scale type picks a random scale range from [`scale_range`];
 //! - a painted quad can switch a band off. Each quad of the side terrain
@@ -42,6 +46,9 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 use wts_formats::defs::WorldDefs;
+use wts_formats::map::items::Road;
+use wts_formats::model::Model;
+use wts_formats::vfs::Vfs;
 use wts_formats::map::files::DataPayload;
 use wts_formats::map::kdop::node_position;
 use wts_formats::map::common::{QuadInfo, Vegetation, VegetationSphere};
@@ -256,14 +263,39 @@ fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64)>) {
 
 /// Plants for every Road and Terrain item of `map` whose strips reach `area`.
 /// Deterministic; at most [`MAX_PLACEMENTS`] results.
-pub fn scatter(defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
-    scatter_in(defs, map, area.into(), MAX_PLACEMENTS)
+pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
+    scatter_in(vfs, defs, map, area.into(), MAX_PLACEMENTS)
+}
+
+/// Distance from a road's centre line to the edge of its surface, right side then left: how
+/// far the road look's template models reach (the side terrain starts there too, see the road
+/// build in build.rs). `None` for a look without template models (the old ETS2 looks).
+///
+/// `reach(template path, variant, road offset)` is [`crate::build::template_reach`] of that
+/// template model, `None` when the model does not load.
+pub(crate) fn road_half(defs: &WorldDefs, r: &Road, reach: &mut dyn FnMut(&str, u64, f32) -> Option<(f32, f32)>) -> Option<[f64; 2]> {
+    let look = defs.road_looks.get(&r.road_look.to_string())?;
+    let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let mut half = [0.0f32; 2];
+    // The left template is laid turned half round: its own side is the road's left.
+    for (key, variant, own_side) in [("template_right", r.right_template_variant.0, 0), ("template_left", r.left_template_variant.0, 1)] {
+        let Some(path) = look.get(key) else { continue };
+        let Some((own, across)) = reach(path, variant, offset) else { continue };
+        half[own_side] = half[own_side].max(own);
+        half[1 - own_side] = half[1 - own_side].max(across);
+    }
+    (half[0].max(half[1]) > 0.5).then(|| half.map(f64::from))
 }
 
 /// [`scatter`] for a region. A circle takes the plants that stand inside it;
 /// a sector takes every plant of the roads and terrain it owns (see
 /// [`Region`]), also those that stand past its edge.
-pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usize) -> Vec<Placement> {
+pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region, cap: usize) -> Vec<Placement> {
+    let mut templates: HashMap<String, Option<Model>> = HashMap::new();
+    let mut reach = |path: &str, variant: u64, offset: f32| {
+        let t = templates.entry(path.to_string()).or_insert_with(|| Model::load(vfs, path).ok()).as_ref()?;
+        Some(crate::build::template_reach(t, variant, offset))
+    };
     wts_trace::zone!("world vegetation");
     let mut spheres = Vec::new();
     for item in &map.items {
@@ -282,20 +314,24 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
             break;
         }
         // (nodes, sides as (+1/-1, bands), seed, base offset)
-        let (n0, n1, seed, base, sides): (u64, u64, u32, f64, [(f64, f64, &[Vegetation; 3], &QuadInfo, String); 2]);
+        let (n0, n1, seed, base, sides): (u64, u64, u32, [f64; 2], [(f64, f64, &[Vegetation; 3], &QuadInfo, String); 2]);
         let data;
         match &item.data {
             ItemData::Road(r) => {
                 let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
                 data = d;
-                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, ROAD_HALF_WIDTH);
+                let grows = |s: &[Vegetation; 3]| s.iter().any(|v| v.name.0 != 0 && v.density.to_f64() > 0.0);
+                if !grows(&data.right.vegetation) && !grows(&data.left.vegetation) {
+                    continue;
+                }
+                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, road_half(defs, r, &mut reach).unwrap_or([ROAD_HALF_WIDTH; 2]));
                 sides = [
                     (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
                     (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
                 ];
             }
             ItemData::Terrain(t) => {
-                (n0, n1, seed, base) = (t.node0_uid, t.node1_uid, t.random_seed, 0.0);
+                (n0, n1, seed, base) = (t.node0_uid, t.node1_uid, t.random_seed, [0.0; 2]);
                 sides = [
                     (1.0, t.right.terrain_size.to_f64(), &t.right.vegetation, &t.right_terrain, t.right.profile.to_string()),
                     (-1.0, t.left.terrain_size.to_f64(), &t.left.vegetation, &t.left_terrain, t.left.profile.to_string()),
@@ -308,7 +344,7 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
             .iter()
             .flat_map(|(_, width, bands, ..)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
-            + base;
+            + base[0].max(base[1]);
         let curve = Curve::from_nodes(a, b);
         let near = match area.circle() {
             Some(c) => curve.pts.iter().any(|p| {
@@ -321,6 +357,8 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
             continue;
         }
         for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
+            let is_road = matches!(item.data, ItemData::Road(_));
+            let base = base[si];
             let cols: Vec<f32> = match crate::build::terrain_profile(defs, profile) {
                 Some(p) => p.vertices(*width as f32).into_iter().skip(1).map(|(d, _)| d).collect(),
                 None => vec![*width as f32],
@@ -351,7 +389,7 @@ pub(crate) fn scatter_in(defs: &WorldDefs, map: &Loaded, area: Region, cap: usiz
                             veg.start.to_f64(),
                             veg.end.to_f64(),
                             item.header.uid,
-                            if base > 0.0 { "road" } else { "terrain" },
+                            if is_road { format!("road edge {base:.1}") } else { "terrain".to_string() },
                             item.header.flags
                         );
                     }

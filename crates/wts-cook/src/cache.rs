@@ -175,7 +175,7 @@ impl Cache {
         if std::env::var("WTS_PROBE_CLUMPS").is_ok_and(|s| pmd.contains(&s)) {
             crate::billboard::describe(pmd, &model);
         }
-        crate::billboard::expand_model(&mut model);
+        crate::billboard::expand_model(&mut model, &|m| wts_formats::material::Material::load(vfs, &crate::blob::resolve_material(pmd, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)));
         let inputs: Vec<MeshInput<'_>> = model
             .pieces
             .iter()
