@@ -49,5 +49,11 @@ lto = "thin"
 codegen-units = 4
 debug = "line-tables-only"
 
+# The landing gate's profile: release optimisation without debug info, shared by land-check, the
+# job simulation, bvcheck and the desktop build so the gate builds each crate once.
+[profile.land]
+inherits = "release"
+debug = 0
+
 [profile.dev.package."*"]
 opt-level = 2
