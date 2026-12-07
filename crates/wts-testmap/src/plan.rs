@@ -14,6 +14,8 @@ enum Centre {
     Roads,
     /// The middle of the sector's steepest road.
     Steepest,
+    /// The sector's first fuel pump.
+    Fuel,
 }
 
 fn square(name: &str, what: &str, centre: [f64; 2], size: f64) -> Piece {
@@ -44,6 +46,12 @@ fn in_sector(vfs: &Vfs, map: &str, name: &str, what: &str, sector: [i32; 2], cen
             let c = roads.iter().map(mid).fold([0.0, 0.0], |a, m| [a[0] + m[0] / n, a[1] + m[1] / n]);
             roads.iter().map(mid).filter(fits).min_by(|a, b| (a[0] - c[0]).hypot(a[1] - c[1]).total_cmp(&(b[0] - c[0]).hypot(b[1] - c[1])))
         }
+        Centre::Fuel => s
+            .items
+            .iter()
+            .filter(|i| matches!(i.data, ItemData::FuelPump(_)))
+            .filter_map(|i| i.data.node_uids().first().and_then(|u| pos.get(u)).map(|p| [p[0].clamp(lo[0], hi[0]), p[2].clamp(lo[1], hi[1])]))
+            .next(),
         Centre::Steepest => {
             let slope = |r: &([f64; 3], [f64; 3])| {
                 let run = (r.1[0] - r.0[0]).hypot(r.1[2] - r.0[2]);
@@ -89,6 +97,14 @@ pub fn pieces(plan: &str, vfs: &Vfs, map: &str) -> Result<Vec<Vec<Piece>>> {
         "loop" => vec![
             around("la-city", "dense city block with an interchange: Los Angeles centre", [-103268.0, 17304.0], 1000.0),
             several("desert", "open desert: Nevada", &[[-21, -2], [-24, -2], [-23, -1], [-20, -3]], || Centre::Roads, 700.0, false),
+            several(
+                "truck-stop",
+                "truck stop: a fuel station outside town",
+                &[[-19, -7], [-21, -5], [-11, 1], [-5, -10], [-18, 7], [-3, 16], [-15, -1], [-14, 8], [-3, -4], [-18, -11], [-8, -3], [-4, -1]],
+                || Centre::Fuel,
+                600.0,
+                false,
+            ),
             around("oakland-signs", "many signs and traffic lights: Oakland centre", [-113111.0, -8335.0], 900.0),
             several("forest", "dense forest: redwoods near Eureka", &[[-30, -7], [-30, -8], [-31, -7], [-30, -6], [-29, -7], [-30, -9]], || Centre::Roads, 700.0, false),
             several(

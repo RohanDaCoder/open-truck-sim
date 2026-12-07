@@ -176,6 +176,20 @@ impl Region {
         }
     }
 
+    /// Whether a road from `a` to `b` that another sector builds comes close enough to this
+    /// sector to press or uncover its ground: its ends' box, grown by the widest road plus
+    /// `RoadIndex::REACH` and some room for the curve's bulge, meets the square.
+    pub(crate) fn near_curve(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+        const ROOM: f64 = 96.0;
+        match self {
+            Region::Circle(_) => false,
+            Region::Sector { x0, z0 } => {
+                let s = crate::map::SECTOR_SIZE;
+                a[0].max(b[0]) >= x0 - ROOM && a[0].min(b[0]) < x0 + s + ROOM && a[2].max(b[2]) >= z0 - ROOM && a[2].min(b[2]) < z0 + s + ROOM
+            }
+        }
+    }
+
     /// The circle that also cuts single plants, if this is one.
     pub(crate) fn circle(&self) -> Option<&Area> {
         match self {
@@ -762,6 +776,13 @@ fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
 pub(crate) struct Section<'a> {
     pub(crate) profile: Option<&'a Profile>,
     pub(crate) coef: f32,
+    /// The cross-section at the strip's first node, when the terrain before
+    /// it in the chain has another: that one's profile and coefficient. The
+    /// strip then runs from it to its own at the last node (linear), so two
+    /// strips in a row meet without a step. Source: the terrain item's
+    /// "previous profile" fields (rw-scsmap `TerrainSide`); a road takes them
+    /// from the road that ends at its first node.
+    pub(crate) from: Option<(Option<&'a Profile>, f32)>,
 }
 
 /// A terrain strip beside a curve: from `inner` metres off the centre line,
@@ -795,6 +816,10 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
         let t = r as f64 / along as f64;
         let (p, right, up, _f) = frame(a, b, t);
         for (c, &(d, h)) in cross.iter().enumerate() {
+            let h = match sec.from {
+                Some((p0, c0)) => terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
+                None => h,
+            };
             let mut w = p + right * (sign * (inner + f64::from(d))) + up * f64::from(h);
             if moved && c <= qx {
                 if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
@@ -993,13 +1018,22 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut wants: Vec<ModelWant> = Vec::new();
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
+    // Roads a neighbor sector builds that pass close by: they go into the road index only.
+    let mut edge_roads = Vec::new();
     let mut terrains = Vec::new();
     let mut model_grounds: Vec<Built> = Vec::new();
     let mut patches = Vec::new();
     let mut clock = StageClock::new();
     let mut stage_ms = Vec::new();
+    // Side profiles (right, left: token, coefficient) of the road that ends at each node.
+    let mut road_ends = HashMap::new();
     {
         wts_trace::zone!("world collect");
+        for item in &map.items {
+            if let ItemData::Road(r) = &item.data {
+                road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
+            }
+        }
         for item in &map.items {
             match &item.data {
                 ItemData::Model(m) => {
@@ -1069,6 +1103,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
                     if !region.holds_curve(node_position(a), node_position(b)) {
+                        if region.near_curve(node_position(a), node_position(b)) {
+                            let data = match map.data.get(&item.header.uid) {
+                                Some(DataPayload::Road(d)) => Some(d.clone()),
+                                _ => None,
+                            };
+                            edge_roads.push((r.clone(), a.clone(), b.clone(), data));
+                        }
                         continue;
                     }
                     *stats.items.entry("Road").or_default() += 1;
@@ -1215,6 +1256,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roads and terrain, one built mesh per item, built on the jobs.
     let template_paths: Vec<String> = roads
         .iter()
+        .chain(&edge_roads)
         .filter_map(|(r, ..)| defs.road_looks.get(&r.road_look.to_string()))
         .flat_map(|u| u.get("template_right").into_iter().chain(u.get("template_left")).map(str::to_string))
         .collect::<HashSet<_>>()
@@ -1300,12 +1342,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     }
                 }
             }
+            if std::env::var_os("WTS_TERRAIN_DEBUG").is_some() {
+                eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
+            }
             if let Some(d) = data {
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, half[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, half[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
+                    let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
+                    let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
+                    let from = before.map(|(_, c)| (before_profile.as_ref(), c));
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                     let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, true, &mut side_terrain);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, true, &mut side_terrain);
                 }
             }
             Some(((out, side_terrain, half), rails))
@@ -1321,6 +1369,28 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             road_index.add(a, b, dpos(a).distance(dpos(b)), half, road);
             road_index.add_sides(a, b, dpos(a).distance(dpos(b)), sides.map(|s| if half > 6.0 || s > 0.5 { f64::from(s).max(0.0) } else { 6.0 }));
         }
+    }
+    // A neighbor's road presses and uncovers this sector's ground too, with the same width
+    // the neighbor gives it: without it the ground near the edge stood up to 1.2 m over the road.
+    for (i, (r, a, b, _)) in edge_roads.iter().enumerate() {
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
+        let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let mut half = 0.0f32;
+        for (key, variant) in [("template_right", r.right_template_variant.0), ("template_left", r.left_template_variant.0)] {
+            if let Some(t) = look.get(key).and_then(|p| templates.get(p)).and_then(Option::as_ref) {
+                let (own, across) = template_reach(t, variant, offset);
+                half = half.max(own).max(across);
+            }
+        }
+        if crate::legacy_road::is_legacy(look) {
+            if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
+                let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
+                let h = crate::legacy_road::surface(a, b, length, look, mat, &mut Built::new(MeshClass::Terrain, dpos(a)));
+                half = h[0].max(h[1]);
+            }
+        }
+        let half = if half > 0.5 { f64::from(half) } else { 6.0 };
+        road_index.add(a, b, dpos(a).distance(dpos(b)), half, roads.len() + i);
     }
     // A road's side ground does not lie as a lid over another road (see `RoadIndex::uncover`).
     let mut road_builds = road_builds;
@@ -1338,7 +1408,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let profile = terrain_profile(defs, &ts.profile.to_string());
                 let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                 let mats = terrain::keyed(&mats, &q.colors);
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, false, &mut out);
+                let before = (ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef)).then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
+                let from = before.as_ref().map(|p| (p.as_ref(), ts.previous_profile_coef));
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, false, &mut out);
             }
             out
         });

@@ -20,8 +20,9 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SectorBuilder, SectorPackage};
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
-/// Radius of the whole-area build around the crossing, metres.
-const RADIUS: f64 = 900.0;
+/// Radius of the whole-area build around the crossing, metres. It builds an item when its anchor is inside,
+/// and a flat ground sheet near the window is anchored 1,000 m out, so 900 m left one of its corners out.
+const RADIUS: f64 = 1400.0;
 /// The compared window: this far along the edge each way from the crossing, and this far across it.
 const ALONG: f64 = 450.0;
 const ACROSS: f64 = 80.0;
