@@ -21,6 +21,7 @@ use crate::map::Loaded;
 use crate::rail::{Kind, RailLane, rail_lanes};
 
 /// `s_train_dp`: chance per area and at most one train alive per area.
+const DEPOT_FREQUENCY: f32 = 0.02;
 /// Spawn-timer interval constants `P_lo`, `P_hi`, measured in a live stock run (`runtime-measured.md`); the
 /// timer uses `lerp(P_LO, P_HI, u)` with `u` a 15-bit random over 32767 (0..1 inclusive).
 const P_LO: f64 = 0.5;
