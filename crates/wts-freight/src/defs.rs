@@ -232,7 +232,7 @@ mod tests {
     }
 
     fn cargo(unit_reward_per_km: f32) -> Cargo {
-        Cargo { token: String::new(), volume: 1.0, mass: 1.0, unit_reward_per_km, fragility: 0.0, body_types: Vec::new() }
+        Cargo { token: String::new(), volume: 1.0, mass: 1.0, unit_reward_per_km, fragility: 0.0, body_types: Vec::new(), valuable: false, adr_class: 0 }
     }
 
     #[test]
