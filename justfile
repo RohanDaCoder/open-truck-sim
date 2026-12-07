@@ -47,3 +47,9 @@ publish:
 inbox:
     @git for-each-ref --format='%(refname:short)' refs/heads/claude refs/heads/gemini refs/heads/ots-* | while read b; do n=$(git rev-list --count main..$b); [ "$n" = 0 ] && continue; if git merge-tree --write-tree main $b >/dev/null 2>&1; then c=clean; else c=CONFLICT; fi; echo "$(git log -1 --format='%cr' $b) | $b | $n commits | $c | $(git log -1 --format='%s' $b | cut -c1-60)"; done
     @ls -1 run/done 2>/dev/null | sed 's/^/done note: /' || true
+
+# Refresh the owner's desktop build (A:/dev/ots-play) from this checkout. Run after every landing.
+play-update:
+    CARGO_TARGET_DIR=A:/dev/wts-targets/coord GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-update -t 580 -- cargo build --release -p wts-app
+    cp A:/dev/wts-targets/coord/release/ots.exe A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe
+    git log -1 --format='%h %s' > A:/dev/ots-play/build.txt
