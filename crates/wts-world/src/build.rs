@@ -763,7 +763,7 @@ pub(crate) struct Section<'a> {
 /// the computed position. Material per cell is the majority of the cell's
 /// corner values in `quads` (see `terrain::cell_materials`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], out: &mut Built) {
+pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], own_edge: bool, out: &mut Built) {
     if size <= 0.1 || mats.is_empty() {
         return;
     }
@@ -797,7 +797,10 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                     }
                 }
             }
-            if c > 0 {
+            // The inner row stays up only where it is the edge of the strip's own road. A terrain
+            // item's inner row lies on other ground (a road strip's lowered outer row at Barstow,
+            // -95835, 12537), and left up it showed the sky through a 3 cm step.
+            if c > 0 || !own_edge {
                 w.y -= GROUND_DROP;
             }
             pts.push(w);
@@ -1291,7 +1294,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let profile = terrain_profile(defs, &prof.to_string());
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                     let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, true, &mut side_terrain);
                 }
             }
             Some(((out, side_terrain, half), rails))
@@ -1324,7 +1327,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let profile = terrain_profile(defs, &ts.profile.to_string());
                 let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
                 let mats = terrain::keyed(&mats, &q.colors);
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, &mut out);
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef }, q, &mats, false, &mut out);
             }
             out
         });
