@@ -92,6 +92,7 @@ fn kind_name(k: u32) -> &'static str {
         FX_SIGN => "sign",
         FX_MSDF => "msdf",
         FX_UNLIT => "unlit",
+        FX_WEIGHT_TG => "weight_tg",
         _ => "?",
     }
 }

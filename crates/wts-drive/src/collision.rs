@@ -48,7 +48,9 @@ pub const GROUND_MODEL_WORDS: [&str; 5] = ["/prefab", "bridge", "overpass", "tun
 /// (-96227.8, 24.2, 12139.4) and reaches 23 m out over the street, which is 2.1 m lower. As ground
 /// it was a ledge across the lane that threw a truck at 53 mph 11 m into the air.
 pub fn is_ground_model(path: &str) -> bool {
-    GROUND_MODEL_WORDS.iter().any(|w| path.contains(w)) && !path.contains("decal")
+    // `/prefab/tollgate/` models are props with their own collision file, no ground: the yard gate at the re_train gate
+    // (-102306, 17527) has bases 1.2 m over the lane that were ground and launched the truck.
+    GROUND_MODEL_WORDS.iter().any(|w| path.contains(w)) && !path.contains("decal") && !path.contains("/tollgate/")
 }
 
 /// Triangles whose normal is further than this from vertical are not ground

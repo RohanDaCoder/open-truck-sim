@@ -578,9 +578,22 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let (cd0, cd1) = (Vec3::from(c0.direction).as_dvec3(), Vec3::from(c1.direction).as_dvec3());
             let arm = &arms[k];
             // Turn the corner so its first node faces along the arm.
-            let qy = DQuat::from_rotation_arc(DVec3::new(cd0.x, 0.0, cd0.z).try_normalize().unwrap_or(DVec3::NEG_Z), arm.dir);
-            let start = arm.pos + right_of(arm.dir) * arm.right;
-            let origin0 = start - qy * cp0;
+            let mut qy = DQuat::from_rotation_arc(DVec3::new(cd0.x, 0.0, cd0.z).try_normalize().unwrap_or(DVec3::NEG_Z), arm.dir);
+            let mut start = arm.pos + right_of(arm.dir) * arm.right;
+            // Where the game puts it (spec item-collision-and-curves 4): the model's origin on the first point of this
+            // node's outline, and its second node on the last point. Used when the corner's own chord is as long as the
+            // outline's (Barstow gore at -95937, 12855: `sh120crnrl` 4.29 m, outline 4.29 m); else the road-edge rule above.
+            let from_outline = desc.nodes.get(k).and_then(|n| n.terrain_points.get(variant).or(n.terrain_points.first())).filter(|pts| pts.len() >= 2).and_then(|pts| {
+                let (a, b) = (Vec3::from(pts[0].position).as_dvec3(), Vec3::from(pts[pts.len() - 1].position).as_dvec3());
+                let (oc, cc) = (DVec3::new(b.x - a.x, 0.0, b.z - a.z), DVec3::new(cp1.x, 0.0, cp1.z));
+                ((oc.length() - cc.length()).abs() < 0.25 && cc.length() > 0.5).then(|| (a, DQuat::from_rotation_y(oc.x.atan2(oc.z) - cc.x.atan2(cc.z))))
+            });
+            if let Some((a, q)) = from_outline {
+                qy = q;
+                start = a;
+            }
+            // The corner's model origin sits on the outline's first point (its node 0 lies on it only when it is the origin).
+            let origin0 = if from_outline.is_some() { start } else { start - qy * cp0 };
             let end_dir = qy * cd1;
             // Slide along the arm until the far node sits on the facing arm's left edge.
             let far = arms
@@ -589,7 +602,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 .filter(|(j, a)| *j != k && a.dir.dot(end_dir) > 0.7)
                 .max_by(|x, y| x.1.dir.dot(end_dir).total_cmp(&y.1.dir.dot(end_dir)));
             let mut s = 0.0;
-            if let Some((_, a)) = far {
+            if let Some((_, a)) = far.filter(|_| from_outline.is_none()) {
                 let n = right_of(a.dir);
                 let edge = a.pos + n * a.left;
                 let x1 = origin0 + qy * cp1;
