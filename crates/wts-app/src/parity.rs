@@ -89,7 +89,7 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
         position: [p[0] - back * fx, p[1] + up, p[2] - back * fz],
         yaw: heading + get("yaw", 2.0),
         pitch: get("pitch", 21.0) - get("pitch_follow", 0.0) * truck_pitch,
-        fov_y: get("fov", 55.0) as f32,
+        fov_y: get("fov", 48.517) as f32,
         near: 0.1,
     })
 }
