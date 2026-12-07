@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ots parity --spots bench/parity-spots.json --out DIR
-//!            [--ours-only | --score-only] [--only ID,ID] [--sky N] [--no-truck]
+//!            [--ours-only | --score-only] [--only ID,ID] [--sky N] [--no-truck] [--cameras slice-cameras.json]
 //!            [--runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR [--queue "WORDS"]]
 //! ```
 //!
@@ -72,6 +72,16 @@ fn boxes(v: &Value) -> Result<Vec<Box4>> {
 fn pixels(b: Box4, w: u32, h: u32) -> [u32; 4] {
     let px = |v: f64, n: u32| ((v * f64::from(n)).round() as u32).min(n);
     [px(b[0], w), px(b[1], h), px(b[2], w).max(px(b[0], w) + 1).min(w), px(b[3], h).max(px(b[1], h) + 1).min(h)]
+}
+
+/// The game's own camera of a pose, from the measurement file (`slice-cameras.json`: position, forward and
+/// vertical field of view as the game reported them; no offsets). `cam` is `cam1` (seat) or `cam2` (chase).
+pub(crate) fn camera_exact(cams: &Value, id: &str, cam: &str) -> Result<Camera> {
+    let e = cams["poses"].as_array().context("cameras file: no poses")?.iter().find(|p| p["id"] == id && p["camera"] == cam).with_context(|| format!("cameras file: no {cam} for {id}"))?;
+    let v = |k: &str| -> Result<Vec<f64>> { Ok(e[k].as_array().with_context(|| k.to_string())?.iter().filter_map(Value::as_f64).collect()) };
+    let (p, f) = (v("camera_position")?, v("camera_forward")?);
+    ensure!(p.len() == 3 && f.len() == 3, "cameras file: {id} {cam} position or forward");
+    Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32 })
 }
 
 /// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west).
@@ -426,7 +436,36 @@ fn score_json(id: &str, cam: &Camera, s: &Score) -> Value {
     })
 }
 
+/// `ots parity --cab DIR --out OUT`: scores the cab pairs. Stock's seat view is `OUT/<id>.also1.game.png`, ours
+/// `DIR/<id>.png` (`ots play --stand POSE --cam seat --preview-truck --still DIR --still-name ID`). The game's HUD
+/// stands in the right of the still (x 0.62 to 1.0, y 0.1 to 0.65) and is left out of both sides; nothing else is masked.
+fn cab_pairs(args: &mut Vec<String>, dir: &Path) -> Result<()> {
+    let out = PathBuf::from(take(args, "--out").context("--out DIR (holds the <id>.also1.game.png stills)")?);
+    let mut rows: Vec<(String, Score)> = Vec::new();
+    let mut ids: Vec<String> = std::fs::read_dir(&out)?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str()?.strip_suffix(".also1.game.png").map(str::to_string)).collect();
+    ids.sort();
+    for id in ids {
+        let ours = dir.join(format!("{id}.png"));
+        if !ours.is_file() {
+            continue;
+        }
+        let (game, o) = (read(&out.join(format!("{id}.also1.game.png")))?, read(&ours)?);
+        let mask = mask_of(game.w, game.h, &[[0.62, 0.1, 1.0, 0.65]]);
+        let s = score(&game, &o, &mask, &[])?;
+        side(&game, &o, &mask, &out.join(format!("{id}.cab.side.png")))?;
+        println!("{id}	de {:.1}	dL {:+.1}	db {:+.1}	stops {:+.2}	edges missing {:.0}%	extra {:.0}%	shift {},{}", s.de, s.dl, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
+        rows.push((id, s));
+    }
+    ensure!(!rows.is_empty(), "no pairs: want {}/<id>.png next to {}/<id>.also1.game.png", dir.display(), out.display());
+    let n = rows.len() as f64;
+    println!("mean of {}	de {:.1}	edges missing {:.0}%	extra {:.0}%", rows.len(), rows.iter().map(|r| r.1.de).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_missing).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_extra).sum::<f64>() / n);
+    Ok(())
+}
+
 pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
+    if let Some(dir) = take(&mut args, "--cab") {
+        return cab_pairs(&mut args, Path::new(&dir));
+    }
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
     let out = PathBuf::from(take(&mut args, "--out").context("--out DIR (outside the repository: it holds game pictures)")?);
     let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
@@ -434,6 +473,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let ours_only = flag(&mut args, "--ours-only") || score_only;
     let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let want_ids = flag(&mut args, "--ids");
+    let cams: Option<Value> = take(&mut args, "--cameras").map(|p| -> Result<Value> { Ok(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.clone())?)?) }).transpose()?;
     let no_truck = flag(&mut args, "--no-truck");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let sky_all: Option<usize> = take(&mut args, "--sky").map(|s| s.parse().with_context(|| format!("--sky {s}: want a sky entry number"))).transpose()?;
@@ -492,7 +532,10 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         let one = || -> Result<Score> {
             let mut id_pic = None;
             let pose: Value = serde_json::from_str(&std::fs::read_to_string(path("game.json")).with_context(|| format!("{} (run without --ours-only first)", path("game.json").display()))?)?;
-            let cam = camera(&file, spot, &pose)?;
+            let cam = match &cams {
+                Some(cams) => camera_exact(cams, &id, "cam2")?,
+                None => camera(&file, spot, &pose)?,
+            };
             if let Some(world) = &world {
                 let t = Instant::now();
                 let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck))?;

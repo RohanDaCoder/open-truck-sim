@@ -259,3 +259,63 @@ the reported point 9 m behind is 110 px. So either the stock camera is nearer th
 (the spec's own two measurements, 12.3 m and 21.2 m, show the chase distance is not fixed) or the placement
 point is not the model origin. The unmasked score therefore mostly measures that, and waits for the harness's exact
 stock cameras. Files: `crates/wts-app/src/parity_truck.rs`; score tables in `A:/dev/wts-parity/slice/ta` (masked) and `tb` (unmasked).
+
+## Exact stock cameras (`slice-cameras.json`), 2026-12-07
+
+`ots parity --cameras A:/dev/wts-re/specs/slice-cameras.json` places the camera of each pose from the file (position,
+forward from the file's quaternion, vertical fov, near plane; no offsets) and scores against the existing stills.
+All 54 poses, preview truck drawn, file mask as before:
+
+| Camera | Mean dE | Edges missing % | Edges extra % |
+|---|---|---|---|
+| Old (9.0 m back, 5.03 m up, pitch 21, yaw 2, fov 48.517) | 15.19 | 11.8 | 18.9 |
+| File's cam2 (21.4 m back, 6.54 m up, pitch -12.5, fov 48.517) | **22.36** | 38.5 | 26.2 |
+
+With the truck box unmasked: 17.15 old, 25.49 new. The new numbers are worse for a reason the picture shows (b43,
+`ca/b43.side.png`): the stock still has the camera about 6 m behind the truck's cab (the cab fills 27% of the width), and the
+file's camera is 21.4 m behind (the truck is a small thing in the middle). The file was read 15 s after selecting cam2; the
+stills were shot right after the teleport, and the spec already records that the chase distance is not fixed (12.3 m at a
+yard load, 21.2 m after a drive). So the file's camera and the stills' camera are two different states of the same camera.
+**Defect row 13 (owner: camera harness): the stock stills do not carry the camera the file describes; reshoot the 54 stills with
+the camera read at the moment of the shot, or read `cam2` right at the shot.** Until then the old camera scores
+better against these stills and stays the default; `--cameras` is for the reshot set. The vertical shift of 48 px (the search limit)
+in the new run is that height and pitch difference.
+
+## Four yard defects, traced 2026-12-07 (build of `bfbcf2a`)
+
+Stills: the yards worker's `run/yards/stock/shots-gate` (our ids `sb_gate`, `lum_gate`, `pnp_gate`, `pns_gate` are the
+matrix's `sb_whs`, `lum_car_dlr`, `pnp_wd_pln`, `pns_con_whs`). Ours rendered with `ots parity --ids`; `ots pick` for the pixels.
+
+| Row | Defect | Item, mesh, material, effect | File that builds it | Probable owner |
+|---|---|---|---|---|
+| 14 | `sb_whs`: loblolly pines and a tamarisk at about -101499, 25.0, 10416 where stock has a low bush (worst-diff draws in `sb_gate`: meshes 403, 405, 400 submesh 0, diff 11492, 8348, 4319) | Terrain item at -101498.8, 25.0, 10534.5 (len 126.2, running to z 10408), right side, vegetation sets `76` "loblolly pine medium" (density 500, 0 to 90 m, scale type 4) and `ut_8` "ut tamarisk dry mix" (density 150, 0 to 130 m). Models `/asset/vegetation/coniferous/loblolly_pine/loblolly_pine_difopa`, material `/automat/60/60bc22ef996c0117.mat`, effect `eut2.leaves.tsnmapcalc.shadow.rfx`. No Model, Prefab or Road item stands there, so the trees are all placement. Stock draws a low bush: the painted quad band value (switch-off) or the density figure for this set is wrong here | `crates/wts-world/src/vegetation.rs` (band value, `DENSITY_AREA`) | world-content (plants, row 2) |
+| 15 | `lum_car_dlr`: camera at -100259.4, 27, 16218.2 is inside a grey surface | Buildings item `scheme29` at -100253.0, 22.1, 16214.2 to -100249.8, 23.0, 16220.6 (len 7.3, no heights listed), model mesh 303 submesh 136 (`/automat/dd/ddf70d8fdbd54b30.mat`, `eut2.dif.spec.mult.dif.spec.iamod.dif.spec.tsnmapuv.rfx`, `plaster_gs_01` base, `iamod_building_01`, vertex colour 0.37) 1.0 m from the camera at y 26.7, wall submesh 134 (`concrete_gs_01`) behind. Stock's picture shows the same grey three-walled canopy with the truck inside it, so the walls are not missing in ours; stock's camera stands outside it. `ots parity` has no chase obstacle pull-in (`chase_cam::clear_length` needs the game loop's `collide_view::obstacles`) | `crates/wts-app/src/parity.rs` (camera), `crates/wts-app/src/chase_cam.rs` (pull-in); building height only if stock's canopy is lower in a picture from outside | camera (pull-in in parity), then world-content if the canopy height differs |
+| 16 | `pnp_wd_pln`: hedges taller than stock's, and a blue ground rectangle where stock has grass | Blue: model mesh 28 submesh 0, `/automat/54/54d4499bfb0dd84f.mat`, effect `eut2.dif.spec.decal.over.rfx`, `/material/special/decal_ground_01.tobj`, vertex colour 0.50, alpha 1.00 at -106413.8, 10.0, 13771.3: the same decal.over effect as rows 3, 10 and 12 drawn as a flat colour. Hedges: generated mesh 5591 submesh 6, `/automat/64/6461aac9ae7839d6.mat`, `eut2.leaves.tsnmapcalc.shadow.rfx`, `buxus_hedge.tobj` (no vertex colour), at the gate road of prefab `d_wd_pln` variant `pnp_paper` (origin -106402.5, 10.0, 13754.5; road `us_tmpl19`, look `asph_gen`). `buxus` is in no `def/world` vegetation, detail or railing file, so the hedge is a model part (prefab or road template) not a placed plant; its height is not read yet | decal: the decal.over blend (road-joins worker, `crates/wts-render`); hedge: prefab model in `crates/wts-world/src/standin.rs` or `build.rs` | decal: road-joins / renderer; hedge: world-content |
+| 17 | `pns_con_whs`: a cream slab covers the gate drive where stock shows plain concrete | Prefab `d_con_whs1` variant `plaster_son`: model mesh 479 submesh 23 (`/automat/30/30918ecb1f72cede.mat`, `eut2.dif.spec.weight.tsnmapcalc.rfx`, `asphalt_parklot_con2_difspec`, vertex colour 0.50) and submesh 22 (`/automat/de/de1f68fd5a4646c5.mat`, `eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc.tg0.tg1.rfx`; second layer not drawn: diff 5611, the worst draw), plus generated ground mesh 1616 submesh 2 `ca_sand_height.mat#fffef8` (cream colour key `fffef8`, diff 2591) and mesh 1501 submesh 3 `tx_concrete_mixed_sparse_height.mat#d9d9d8` (diff 2087) under it | prefab ground pieces: `crates/wts-world/src/standin.rs`; layered weight effect: `crates/wts-render` (`eut2.*weight.weight`, second layer); ground colour keys: `crates/wts-world/src/terrain.rs` | ground agent (row 8) and renderer worker |
+
+Not pinned: which road or prefab model draws mesh 28 (the blue decal) at `pnp_gate`; the painted band value at the `sb_gate` terrain quads; the hedge's height rule.
+
+## Cab pairs scored with the HUD blanked, 2026-12-07
+
+`ots parity --cab DIR --out OUT` scores the ten cab pairs: stock `OUT/<id>.also1.game.png` against ours `DIR/<id>.png`
+(`ots play --stand X,Y,Z,HEADING --cam seat --preview-truck --still DIR --still-name ID --time 13:00 --frame 1920x1080`,
+the stand from `truck_position` and `truck_heading_turns` of `slice-cameras.json` cam1 entries, heading deg = (1 - turns) x 360). The stock HUD
+box (right 0.62 to 1.0, down 0.1 to 0.65) is left out of both pictures and nothing else is masked; pairs are in `<id>.cab.side.png`.
+
+| Pose | dE old render (`8239a76` era) | dE now (main `1d943ba`) | dL now | edges missing % now |
+|---|---|---|---|---|
+| a00 | 11.9 | 12.3 | +2.2 | 7 |
+| a01 | 11.2 | 11.9 | +3.3 | 12 |
+| a05 | 10.8 | 11.4 | +3.3 | 8 |
+| a10 | 10.5 | 11.8 | +3.2 | 8 |
+| a13 | 11.1 | 12.2 | +4.6 | 10 |
+| b12 | 14.6 | 16.4 | +3.6 | 15 |
+| b20 | 9.8 | 11.5 | +3.9 | 9 |
+| b27 | 12.1 | 13.7 | +6.0 | 9 |
+| b36 | 11.2 | 12.7 | +5.3 | 8 |
+| b43 | 10.4 | 12.1 | +3.4 | 9 |
+| **mean** | **11.4** | **12.6** | +3.9 (was +2.3) | 10 (was 12) |
+
+Edges got better (fewer missing: 12 to 10%) and colour got worse: ours is brighter by about 0.1 more stops (+0.3 to +0.47 against stock), dL up
+1.6 on average. The same like-for-like mask on both. The brightening came in between the two builds; the cause is not found (the dash glow and
+screen changes of main `4ac8002` are the nearest suspect, not checked). The b12 shift (-8, 16) is the same as before.
