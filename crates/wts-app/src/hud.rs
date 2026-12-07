@@ -89,6 +89,21 @@ pub fn notice_fmt(args: std::fmt::Arguments<'_>) {
     q.len += 1;
 }
 
+/// Set by [`notice_now`]: the line on screen gives way at the next frame.
+static NOTICE_CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`notice_fmt`] for a line that makes the earlier ones stale ("Delivery complete" after
+/// "Parked: uncouple the trailer"): the waiting lines are dropped and the one on screen gives way to it.
+pub fn notice_now(args: std::fmt::Arguments<'_>) {
+    if let Ok(mut guard) = NOTICES.lock() {
+        if let Some(q) = guard.as_mut() {
+            q.len = 0;
+        }
+    }
+    notice_fmt(args);
+    NOTICE_CUT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Takes the oldest waiting notice into `out`; false when none waits.
 fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
     let Ok(mut guard) = NOTICES.lock() else { return (false, 0) };

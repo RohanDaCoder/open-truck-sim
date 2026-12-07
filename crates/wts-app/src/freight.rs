@@ -331,6 +331,9 @@ impl Job {
         let ahead = f64::from(center_z - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + pickup.heading[0] * ahead, pickup.position[1], pickup.position[2] + pickup.heading[1] * ahead], pickup.heading);
         let cargo_kg = o.cargo_kg.min(trailer.max_cargo_kg());
+        if let Ok(mut c) = super::trailer_model::CARGO.lock() {
+            *c = Some((o.cargo.clone(), o.units));
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");
@@ -706,7 +709,7 @@ impl Job {
                         fit.yaw_deg,
                         self.pay
                     );
-                    crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
+                    crate::hud::notice_now(format_args!("Delivery complete: pay {:.0}", self.pay));
                     shown::set(None, [0.0; 2]);
                     self.line = None;
                     self.delivered_s = Some(time_s);
