@@ -247,8 +247,9 @@ pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [
 /// (posts, dock edges) or rises more than `GROUND_GRADE` over `GROUND_BASE_M` (a bank too steep to
 /// drive up). A kerb is neither: a truck drives over one. These are drive ground, not obstacles
 /// (Eddy's in Barstow lines its bays with 2.3 m posts above a 24-degree bank), so the obstacle
-/// grid alone misses them. Rays start `GROUND_RAY_M` over `base_y`, so a roof a truck drives under
-/// is not ground. About 40 000 rays for a 100 m grid of half-metre cells: run it off the frame thread.
+/// grid alone misses them. A hole in the drive ground (no ground under a cell and its eight
+/// neighbours, in a stretch the ground closes round) is marked too: the truck would fall through it.
+/// Rays start `GROUND_RAY_M` over `base_y`, so a roof a truck drives under is not ground. About 40 000 rays for a 100 m grid of half-metre cells: run it off the frame thread.
 pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: usize, base_y: f64) -> Vec<bool> {
     const GROUND_STEP_M: f64 = 0.4;
     const GROUND_GRADE: f64 = 0.3;
@@ -262,6 +263,22 @@ pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: u
             view.cast([x, top, z], [0.0, -1.0, 0.0], 2.0 * GROUND_RAY_M as f32 + 8.0).map_or(f64::NAN, |h| top - f64::from(h.distance))
         })
         .collect();
+    // A hole in the drive ground: no ground under a cell and the eight around it, in a stretch without ground
+    // that the ground closes round (one that runs to the grid's edge is land outside the drive ground, open
+    // as before). Elegrid's lot at 9:1 has one 12 by 11 m east of the load place; the truck fell through it.
+    let mut outside = vec![false; n * n];
+    let mut todo: Vec<usize> = (0..n * n).filter(|&i| (i % n == 0 || i % n == n - 1 || i / n == 0 || i / n == n - 1) && heights[i].is_nan()).collect();
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut outside[i], true) {
+            continue;
+        }
+        let (gx, gz) = (i % n, i / n);
+        let next = [(gx > 0).then(|| i - 1), (gx + 1 < n).then(|| i + 1), (gz > 0).then(|| i - n), (gz + 1 < n).then(|| i + n)];
+        todo.extend(next.into_iter().flatten().filter(|&j| heights[j].is_nan() && !outside[j]));
+    }
+    let hole = |gx: usize, gz: usize| {
+        gx > 0 && gz > 0 && gx + 1 < n && gz + 1 < n && !outside[gz * n + gx] && (gz - 1..=gz + 1).all(|z| (gx - 1..=gx + 1).all(|x| heights[z * n + x].is_nan()))
+    };
     let far = ((GROUND_BASE_M / step_m).round() as usize).max(1);
     // The heights `k` cells away along x and z, both ways, where the grid has them.
     let around = |gx: usize, gz: usize, k: usize| {
@@ -273,7 +290,7 @@ pub fn ground_steps(view: &CollisionView, origin_xz: [f64; 2], step_m: f64, n: u
     (0..n * n)
         .map(|i| {
             let (gx, gz, h) = (i % n, i / n, heights[i]);
-            !h.is_nan() && (around(gx, gz, 1).any(|o| o < h - GROUND_STEP_M) || around(gx, gz, far).any(|o| o < h - GROUND_GRADE * GROUND_BASE_M))
+            hole(gx, gz) || !h.is_nan() && (around(gx, gz, 1).any(|o| o < h - GROUND_STEP_M) || around(gx, gz, far).any(|o| o < h - GROUND_GRADE * GROUND_BASE_M))
         })
         .collect()
 }
