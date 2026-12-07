@@ -35,6 +35,11 @@ The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offe
 yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
 seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
 
+The bridge-pillar rows that now pass the bridge (main 00a9da4 with the gate rule) stop in Los Angeles yards, all in
+their back leg: dw_air_pln 1:12 at -104280.0, 12.0, 17420.1; aport_lax 3:4 at -104248.8, 12.0, 17244.3; re_train
+1:39 at -102045.0, 7.6, 17630.0; 42p_pck_pln 2:35 at -102999.4, 8.2, 17209.2; pns_con_sit1 3:3 and 3:28 at
+-104510.1 and -104514.2, 23.3, 15840. Row 3:47 (sg_whs to ent_whs) stops at the sg_whs kerb, a ground row.
+
 Stock pictures 25 m south of each new stop (`ots parity`, chase camera on the game's own pose; pictures in the
 worktree's `run/yards/stock/shots-gate`):
 - pt_trk_dlr: the parked cars our truck backs into stand in the same customer row in stock. Not a content defect.
@@ -57,6 +62,7 @@ The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 
 |---|---|---|---|---|
 | 12 | delivered | | | 1:1 1:2 1:3 1:10 1:34 2:2 2:10 2:12 2:26 2:38 3:25 3:34 |
 | 10 | -102682.8, 12.1, 16708.2 (bridge pillar toward Los Angeles) | Road | ground | 1:4 1:12 1:35 1:39 2:11 2:35 3:3 3:4 3:28 3:47 |
+| 4 | -102541.0, 8.0, 17360.9 and -102551.3, 8.9, 17353.9 (street over the water canal; seed:job 1:4 1:35, run as `4:1` and `35:1`) | road | Not an obstacle (0 contacts, throttle 1.0, 0 mph). The drive ground took every generated mesh as ground, Item meshes too: the canal's concrete bank (`/model/railing/water_canal_curve.pmd`, curve `0i004`, scale 1.5, no collision file) crests at 10.14 m across the street's 8.0 m, a 45 degree ledge the truck and its 25 t trailer climbed and stuck on. Stock draws no such ledge (parity pictures at -102541, 17361 and -102560, 17346). Item and Decor meshes are no drive ground now (`wts-drive/src/collision.rs`); they stay obstacles in `collide.rs`. All 12 delivering rows still deliver. The two rows now stop at -102344.0, 8.0, 17486.3 (re_train gate, contacts 8: guard rail and plastic barrier posts 1.4 to 1.8 m beside the lane) with the old job 11 seed 2 stop. Left: our canal rim still shows 2 m above the street (renderer, scale on height), see the picture pair A:/dev/wts-targets/ground4/jn/out/j1.side.png. | ground, yards |
 | 8 | -98993.0, 27.0, 9687.4 (Chemso curve item) | Leave | ground | 1:17 1:18 1:19 1:20 2:18 2:19 2:20 3:20 |
 | 6 | -95657.7, 26.9, 13136.7 (sg_whs kerb corner) | Leave | ground | 1:46 1:47 2:45 2:47 2:48 3:45 |
 | 4 | -104120 to -103985, about 0, 6260 to 6284 (Bakersfield road) | Road | ground | 1:13 2:4 2:28 3:27 |

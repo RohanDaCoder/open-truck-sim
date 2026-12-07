@@ -97,6 +97,26 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     return c;
 }
 
+// Normal maps (`tsnmap`, `tsnmapuv`, `tsnmapcalc`; behaviour specs effects/tsnmap.md, tsnmapuv.md):
+// only red and green are read, x = 2.00787 r - 1.00787 (byte 128 is 0), likewise y, z = sqrt(sat(1 - x² - y²)),
+// N' = normalize(T x + Bt y + N z), no green flip. Stock keeps a tangent per vertex; ours has none yet, so T
+// and Bt come from the screen-space derivatives of the position and the map's UV (cotangent frame): T along +u,
+// Bt along +v. Returns z for the albedo darkening sat(0.4 z + 0.6) that every normal-map flavour applies.
+float normal_map(Material M, bool extras, inout vec3 n) {
+    vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
+    vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
+    vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
+    t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
+    vec3 dp1 = dFdx(i_rel), dp2 = dFdy(i_rel);
+    vec2 du1 = dFdx(uv), du2 = dFdy(uv);
+    vec3 p2 = cross(dp2, n), p1 = cross(n, dp1);
+    vec3 T = p2 * du1.x + p1 * du2.x;
+    vec3 B = p2 * du1.y + p1 * du2.y;
+    float m = max(dot(T, T), dot(B, B));
+    if (m > 1e-20) n = normalize((T * t.x + B * t.y) * inversesqrt(m) + n * t.z);
+    return t.z;
+}
+
 void main() {
     bool extras = (i_mat & HAS_EXTRAS) != 0u;
     uint mat = i_mat & ~HAS_EXTRAS;
@@ -142,6 +162,7 @@ void main() {
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
     // the generated road strips and the terrain wind opposite ways.
     if (dot(n, i_rel) > 0.0) n = -n;
+    if (M.n.x != 0xFFFFFFFFu) c.rgb *= clamp(0.4 * normal_map(M, extras, n) + 0.6, 0.0, 1.0);
     vec3 L = F.sun.xyz;
     vec3 V = -normalize(i_rel);
     float dist = length(i_rel);
@@ -196,7 +217,7 @@ void main() {
     // fresnel_schlick_ng.py): what lies along the mirrored view ray, times env_factor, the
     // specular colour, the base alpha and a Fresnel term. The stock cube map is not read yet;
     // env_radiance (common.glsl) is the sky this renderer draws over a flat ground.
-    vec3 dbg_env = vec3(0.0), dbg_look = vec3(0.0);
+    vec3 dbg_env = vec3(0.0), dbg_look = vec3(0.0), dbg_n = vec3(0.0), dbg_rd = vec3(0.0);
     uint ek = M.k.y;
     if ((ek & ENV_ON) != 0u) {
         vec3 ef = vec3(ek & 255u, (ek >> 8u) & 255u, (ek >> 16u) & 255u) * (2.0 / 255.0);
@@ -220,6 +241,8 @@ void main() {
         if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a;
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
+        dbg_n = n * 0.5 + 0.5;
+        dbg_rd = rd * 0.5 + 0.5;
         dbg_look = cube ? tonemap(env) : vec3(0.5, 0.0, 0.5);
     }
     if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
@@ -263,6 +286,10 @@ void main() {
     if (F.flags.y == 20u) col = dbg_look;
     // 18 = base alpha; 19 = the live vehicle cube along the view ray (as a sky box: checks its faces).
     if (F.flags.y == 18u) col = vec3(base_a);
+    // 21: the shading normal of a reflecting surface, 22: its reflected view ray (world, x 0.5 + 0.5).
+    if (F.flags.y >= 21u && F.flags.y <= 22u && PASS == 2u) discard; // glass and other blended draws would cover the numbers
+    if (F.flags.y == 21u) col = dbg_n;
+    if (F.flags.y == 22u) col = dbg_rd;
     if (F.flags.y == 19u && F.cube_info.z != 0u && !is_cube_view()) col = tonemap(texture(samplerCube(env_cube, samp), normalize(i_rel)).rgb);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }

@@ -592,6 +592,8 @@ pub(super) struct Materials {
     texture_of: Vec<Option<String>>,
     /// The second layer of each material (`oclu`, lamp mask), a `.tobj` path.
     mask_of: Vec<Option<String>>,
+    /// The normal map of each material (`tsnmap` family, `texture_nmap`), a `.tobj` path.
+    nmap_of: Vec<Option<String>>,
     effects: BTreeMap<String, u32>,
 }
 
@@ -607,13 +609,13 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
     pub(super) fn index(&mut self, vfs: &Vfs, path: &str) -> u32 {
         let (paint, backlight_always, foreign) = (self.paint, self.backlight_always, self.foreign);
-        let Materials { materials, material_at, texture_of, mask_of, effects, .. } = self;
+        let Materials { materials, material_at, texture_of, mask_of, nmap_of, effects, .. } = self;
         if let Some(i) = material_at.get(path) {
             return *i;
         }
@@ -692,7 +694,8 @@ impl Materials {
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };
-        let shading = SharedShading { kind, layers: [None, None], add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let shading = SharedShading { kind, layers: [None, None, None], nmap_uv: 0, add_ambient: one(&["add_ambient", "additional_ambient"], info.add_ambient), specular, shininess: info.shininess, k };
+        let (nmap, nmap_uv) = (has("tsnmap") || has("tsnmapuv") || has("tsnmapcalc"), has("tsnmapuv"));
         *effects.entry(effect).or_default() += 1;
         // Night lighting hook (docs/day-night.md): a glowing material.s `luminance_night`, for the shader.
         let glows = info.flags & wts_render::gpu_types::MAT_GLOW != 0;
@@ -710,6 +713,12 @@ impl Materials {
             (m.flags, m.shading.k) = (wts_render::gpu_types::MAT_MIRROR, [kind, 0, 0]);
         }
         mask_of.push(if info.hidden { None } else { second.and_then(|s| file.as_ref().and_then(|m| m.texture(s))).map(str::to_string) });
+        // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md). `tsnmapuv` reads its own UV set; which
+        // one the piece's texture-coordinate mask names is not routed yet, so it takes UV set 1. `WTS_NMAP=0`: off.
+        nmap_of.push(if info.hidden || mirror.is_some() || !nmap || !nmap_on() { None } else { file.as_ref().and_then(|m| m.texture("texture_nmap")).map(str::to_string) });
+        if let (true, Some(m)) = (nmap_uv, materials.last_mut()) {
+            m.shading.nmap_uv = 1;
+        }
         texture_of.push(if info.hidden || mirror.is_some() { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
         materials.len() as u32 - 1
@@ -717,8 +726,8 @@ impl Materials {
 
     /// Reads every texture on the jobs and hands the materials over.
     pub(super) fn finish(self, vfs: &Vfs, jobs: &Jobs, notes: &mut Vec<String>) -> Finished {
-        let Materials { mut materials, texture_of, mask_of, effects, foreign, .. } = self;
-        let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).flatten().cloned().collect();
+        let Materials { mut materials, texture_of, mask_of, nmap_of, effects, foreign, .. } = self;
+        let mut tobjs: Vec<String> = texture_of.iter().chain(&mask_of).chain(&nmap_of).flatten().cloned().collect();
         tobjs.sort();
         tobjs.dedup();
         let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| match t.strip_prefix("/play/plate/") {
@@ -740,8 +749,9 @@ impl Materials {
                 Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
             }
         }
-        for ((m, t), mask) in materials.iter_mut().zip(&texture_of).zip(&mask_of) {
+        for (((m, t), mask), nmap) in materials.iter_mut().zip(&texture_of).zip(&mask_of).zip(&nmap_of) {
             m.texture = t.as_deref().and_then(|t| textures.get(t)).cloned();
+            m.shading.layers[2] = nmap.as_deref().and_then(|t| textures.get(t)).cloned();
             m.shading.layers[0] = mask.as_deref().and_then(|t| textures.get(t)).cloned();
             // An `oclu` material whose occlusion map will not load draws its base alone.
             if m.shading.layers[0].is_none() && m.shading.kind == FX_OCLU {
@@ -751,4 +761,10 @@ impl Materials {
 
         Finished { materials, textures: textures.len(), texture_bytes, effects }
     }
+}
+
+/// Env `WTS_NMAP=0`: the truck's normal maps are left out (read once).
+fn nmap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_NMAP").map_or(true, |v| v.trim() != "0"))
 }

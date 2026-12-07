@@ -4,6 +4,7 @@
 //! drive_scripts --out DIR [--label NAME] [--scripts a,b] [--strip M] [--set CVAR=VALUE]...
 //!               [--carry-heat] [--tune NAME=VALUE]... [--dump-spec] [--trace]
 //!               [--game DIR] [--truck NAME] [--chassis NAME] [--engine NAME] [--transmission NAME]
+//!               [--trailer-chassis FILE --trailer-def FILE [--cargo-kg KG]]
 //! ```
 //!
 //! The scripts and the curve format are the ones `wts-baseline drive` uses on the real
@@ -29,7 +30,7 @@ mod cruise;
 use anyhow::{Context, Result, bail};
 use wts_drive::collision::{CollisionWorld, SectorCollision};
 use wts_drive::truck::SteeringMode;
-use wts_drive::{TICK_HZ, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
+use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
 use wts_formats::vfs::Vfs;
 use wts_input::Controls;
 use wts_stream::SectorId;
@@ -89,7 +90,7 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "fuel_fraction" => tuning.fuel_fraction = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
-        "start_accel" => tuning.start_accel = value,
+        "start_reach_s" => tuning.start_reach_s = value,
         "throttle_follow" => tuning.throttle_follow = value,
         "launch_rpm" => tuning.launch_rpm = value,
         "rolling_radius" => tuning.rolling_radius = value,
@@ -110,8 +111,11 @@ fn attitude(q: [f32; 4]) -> (f64, f64) {
 
 /// Runs one script. `heat` is the brake temperature to start with (None: cold) and gets the
 /// temperature at the end.
-fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>, trace: bool) -> Result<Vec<Sample>> {
+fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>, trace: bool, trailer: Option<(&TrailerSpec, f32)>) -> Result<Vec<Sample>> {
     let mut truck = Truck::new(spec.clone(), tuning.clone(), START, [0.0, -1.0]);
+    if let Some((t, cargo)) = trailer {
+        truck.attach_trailer(t.clone(), cargo);
+    }
     if let Some(t) = *heat {
         truck.set_brake_temperature(t);
     }
@@ -159,7 +163,13 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
             let n = state.wheel_count as usize;
             let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", state.wheel_speed[i])).collect();
             let load: Vec<String> = (0..n).map(|i| format!("{:.0}", state.wheel_load[i] / 1000.0)).collect();
-            println!("trace {:.3} v {:.2} w {} kN {} T {:.0}", tick as f64 * dt, state.speed, rim.join(" "), load.join(" "), truck.brake_temperature());
+            let tr = truck.trailer_state().map_or(String::new(), |t| {
+                let n = t.wheel_count as usize;
+                let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", t.wheel_speed[i])).collect();
+                let load: Vec<String> = (0..n).map(|i| format!("{:.0}", t.wheel_load[i] / 1000.0)).collect();
+                format!(" trailer w {} kN {}", rim.join(" "), load.join(" "))
+            });
+            println!("trace {:.3} v {:.2} w {} kN {} T {:.0}{tr}", tick as f64 * dt, state.speed, rim.join(" "), load.join(" "), truck.brake_temperature());
         }
         if tick % every == 0 {
             let (yaw, pitch) = attitude(state.orientation);
@@ -218,6 +228,9 @@ fn main() -> Result<()> {
         }
         sets.push(format!("tune:{s}"));
     }
+    // A coupled trailer: its chassis and `trailer_def` files, and the cargo in kg.
+    let trailer_files = (take(&mut args, "--trailer-chassis"), take(&mut args, "--trailer-def"));
+    let cargo_kg: f32 = take(&mut args, "--cargo-kg").map_or(Ok(0.0), |s| s.parse())?;
     let carry = args.iter().position(|a| a == "--carry-heat").map(|i| args.remove(i)).is_some();
     // --trace: print wheel speeds (rad/s), wheel loads and the brake temperature for every tick of the manoeuvre.
     let trace = args.iter().position(|a| a == "--trace").map(|i| args.remove(i)).is_some();
@@ -229,8 +242,16 @@ fn main() -> Result<()> {
 
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some(&chassis), engine: Some(&engine), transmission: Some(&transmission) })?;
+    let trailer = match &trailer_files {
+        (Some(chassis), Some(definition)) => Some((TrailerSpec::load(&vfs, &TrailerChoice { chassis, definition, tire: None, body: "" })?, cargo_kg)),
+        (None, None) => None,
+        _ => bail!("--trailer-chassis and --trailer-def go together"),
+    };
     if dump {
         println!("{spec:#?}");
+        if let Some((t, _)) = &trailer {
+            println!("{t:#?}");
+        }
         return Ok(());
     }
     let world = pad();
@@ -242,7 +263,7 @@ fn main() -> Result<()> {
             _ => None,
         };
         let brakes_start = heat.unwrap_or(tuning.ambient_c);
-        let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace)?;
+        let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace, trailer.as_ref().map(|(t, c)| (t, *c)))?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![
             ("side".into(), "ours".into()),
@@ -255,6 +276,7 @@ fn main() -> Result<()> {
             ("truck".into(), format!("{} / {} / {} / {}", spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name)),
             ("forward gears".into(), spec.gearbox.forward.len().to_string()),
             ("differential ratio".into(), format!("{}", spec.gearbox.final_drive)),
+            ("trailer".into(), trailer.as_ref().map_or("none".into(), |(t, c)| format!("{} ({:.0} kg empty), cargo {c:.0} kg ({:.0} lb)", t.chassis, t.mass_kg, c * 2.204_623))),
             ("ground".into(), "level strip of our own, no map".into()),
             ("brake temperature at the start, C".into(), format!("{brakes_start:.0}")),
             ("strip m".into(), format!("{strip}")),

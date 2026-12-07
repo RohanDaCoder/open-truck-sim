@@ -126,11 +126,15 @@ pub struct Tuning {
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
     pub clutch_range: f32,
-    /// The automatic pulls away in the highest gear whose full-torque drive force still gives
-    /// the whole rig this acceleration, m/s2. The rule is ours (4.9, section 9 row 8 did not read
-    /// the game's). Fitted by `accel`: the stock W900 with the 18-speed and no trailer pulls
-    /// away in 5th (9.4 m/s2 by this measure), not 6th (8.0).
-    pub start_accel: f32,
+    /// The automatic pulls away in the highest gear in which full engine torque would take the
+    /// whole rig from rest to [`START_RPM`] in at most this many seconds. The rule is ours (4.9,
+    /// section 9 row 8 did not read the game's), fitted to two stock launches on the 18-speed:
+    /// the W900 alone pulls away in 5th (0.43 s by this measure), not 6th (0.59 s)
+    /// (`docs/bench-drive.md`, `accel`); the Volvo VNL D16 600 with a 55,494 lb load pulls away in
+    /// 2nd (0.32 to 0.40 s, by how the load is read), not 3rd (0.67 to 0.84 s) (wts-re
+    /// `specs/runtime-measured.md` section 4). A fixed acceleration (the rule before) fits only
+    /// the first: 8.0 to 9.4 m/s2 for the W900 against 3.4 to 5.0 for the loaded Volvo.
+    pub start_reach_s: f32,
     /// Share of the gap the throttle the engine sees closes each step toward the pedal.
     /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
     pub throttle_follow: f32,
@@ -204,7 +208,7 @@ impl Default for Tuning {
             abs: true,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
-            start_accel: 8.7,
+            start_reach_s: 0.5,
             throttle_follow: 0.5,
             launch_rpm: 900.0,
             rolling_radius: 0.988,
@@ -232,6 +236,9 @@ impl Default for Tuning {
 
 /// Seconds from the pedal to the pull-away gear (see `Phase::Opening`).
 const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
+/// Engine speed the pull-away gear rule times the launch to (`Tuning::start_reach_s`), rev/min: the top of
+/// the W900's shift window in a middle gear on a flat road (4.6: gear 9 of 18, 941 to 1500).
+const START_RPM: f32 = 1500.0;
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1022,15 +1029,18 @@ impl Truck {
         best
     }
 
-    /// The gear the automatic pulls away in from rest (see `Tuning::start_accel`).
+    /// The gear the automatic pulls away in from rest (see `Tuning::start_reach_s`).
     /// Uphill the grade's pull comes off what each gear gives (ours).
     fn start_gear(&self, sin_grade: f32) -> i32 {
         let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
         let mass = self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass);
         let per_ratio = self.c.t_max * self.c.final_drive / radius / mass;
+        // Road speed times the gear ratio at START_RPM.
+        let reach = START_RPM * std::f32::consts::TAU / 60.0 * radius / self.c.final_drive;
         let mut gear = 1;
         for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
-            if ratio * per_ratio - G * sin_grade.max(0.0) >= self.tuning.start_accel {
+            let accel = ratio * per_ratio - G * sin_grade.max(0.0);
+            if accel > 0.0 && reach / (ratio * accel) <= self.tuning.start_reach_s {
                 gear = i as i32 + 1;
             }
         }

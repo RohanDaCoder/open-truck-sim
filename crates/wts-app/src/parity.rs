@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ots parity --spots bench/parity-spots.json --out DIR
-//!            [--ours-only | --score-only] [--only ID,ID] [--sky N]
+//!            [--ours-only | --score-only] [--only ID,ID] [--sky N] [--no-truck]
 //!            [--runner RW-RUN.EXE --repo ROADWRIGHT --mod START-MOD --run-dir DIR [--queue "WORDS"]]
 //! ```
 //!
@@ -94,7 +94,7 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
@@ -128,10 +128,12 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     weather.init_gpu(&world.vfs, &mut r);
     weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
     r.set_scene(&flat)?;
+    // The preview truck, at the pose the game reported (parity_truck.rs); the pictures wait for its chunk.
+    let truck_chunk = truck.map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt)).transpose()?;
     // The first frame warms the pipelines and drains pending skybox uploads.
-    for _ in 0..4 {
+    for _ in 0..if truck_chunk.is_some() { 600 } else { 4 } {
         r.render(cam)?;
-        if r.sky_ready() {
+        if r.sky_ready() && truck_chunk.is_none_or(|id| r.chunk_ready(id)) {
             break;
         }
     }
@@ -141,10 +143,20 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
         r.render(cam)?;
     }
     let (level, exposure) = r.metered();
-    println!("  meter: level {level:.3}, exposure {exposure:.4}");
+    let (target, spec_e) = r.metered_spec();
+    println!("  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
+    if let Some(s) = r.cube_stats() {
+        println!("  cube mean luminance +X -X +Y -Y +Z -Z: {:?}", s.map(|f| (f[0] * 1000.0).round() / 1000.0));
+    }
     let rgba = r.read_rgba()?;
     let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
     Ok((rgba, ids))
+}
+
+/// Where the game put its truck (`<id>.game.json`): position, heading and pitch in turns, for `parity_truck::add`.
+fn truck_pose(pose: &Value, off: bool) -> Option<([f64; 3], f64, f64)> {
+    let p: Vec<f64> = pose["position"].as_array()?.iter().filter_map(Value::as_f64).collect();
+    (!off && p.len() == 3).then(|| ([p[0], p[1], p[2]], pose["heading_turns"].as_f64().unwrap_or(0.0), pose["pitch_turns"].as_f64().unwrap_or(0.0)))
 }
 
 // ---------------------------------------------------------------- scores
@@ -422,6 +434,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
     let ours_only = flag(&mut args, "--ours-only") || score_only;
     let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let want_ids = flag(&mut args, "--ids");
+    let no_truck = flag(&mut args, "--no-truck");
     let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let sky_all: Option<usize> = take(&mut args, "--sky").map(|s| s.parse().with_context(|| format!("--sky {s}: want a sky entry number"))).transpose()?;
     let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
@@ -482,7 +495,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let cam = camera(&file, spot, &pose)?;
             if let Some(world) = &world {
                 let t = Instant::now();
-                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot))?;
+                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck))?;
                 id_pic = ids;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());

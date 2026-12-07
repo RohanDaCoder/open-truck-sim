@@ -25,6 +25,7 @@ struct Material {
     vec4 tint;      // diffuse colour; a: add_ambient
     uvec4 k;        // effect kind (FX_*); y, z, w: reflection, Fresnel and glass tint (gpu_types.rs, pack_env)
     vec4 spec;      // specular colour; a: shininess
+    uvec4 n;        // normal map texture (~0 = none), its UV set (0, 1, 2), -, -
 };
 
 struct Meshlet {
