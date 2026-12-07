@@ -105,6 +105,23 @@ Fixed since the first read:
   seven poses show them.
 - The "STOP" letters at `a13` were never a defect: stock paints them, the truck hides them.
 
+## Re-read at `1d448df` (2026-12-06, all 54 poses redrawn, ours halves viewed at 640 px)
+
+Row numbers are those of the ranked list above. Status here wins over the Status column there.
+
+| Row | Now | Poses where it shows | Owner |
+|---|---|---|---|
+| 3 lane bands | Centre-line hashes at `b32`, `b40` and the shoulder band at `b40` are gone. Still there: curved dark skid bands across the lane at `b35` to `b38` (stock lane is plain), dark vertical streaks at `b42`, a dark diagonal mark at `b04` | `b35` to `b38`, `b42`, `b04` | rumble/road worker (`build.rs`, road decals) |
+| 5 blue panels | Unchanged: lawn at `a01`, road patches at `b04`, `b05`, `b11`, thin blue curb outlines at `a11`, `a12` | `a01`, `a11`, `a12`, `b04`, `b05`, `b11` | ground subagent (`terrain.rs`) |
+| 6 black shapes | Unchanged: black blobs along the horizon at `b25`, `b27` (far bushes, row 6 trace) | `b25`, `b27` | plants subagent |
+| 7 company sign | **Fixed at `b36`, `b37`**: the sign face now shows COASTLINE MINING. `b35`, `b38` show it small; the plain gray board beside it at `b38` was not compared with stock | `b38` (board) | none open for the sign face |
+| 8 dark pit | Unchanged: dark ditch interior at `b33`, `b34` | `b33`, `b34`, `b36` to `b38` | ground subagent |
+| 9 green polygons | Unchanged: green patch on the yard ground at `b43` | `b43` | ground subagent |
+| 11 orange netting | Unchanged at `a13` | `a13` | renderer subagent |
+| 12 seam | **Still there, faint** at `b23`, `b24`, `b27`, `b28` (thin darker line across lane and shoulder; stock has none). Cause test at `b24` (660, 612 px): the ray crosses generated mesh 716 submesh 2 (`eut2.dif.spec.decal.over.rfx`) twice at the seam, so the decal is drawn twice where two template copies meet | `b23` to `b28` | `build.rs` (`bend_template`), the decal strip overlaps at the join; not fixed, test is the pick only |
+
+Rows 1, 2, 4, 10 and the cab rows were not re-read in this pass.
+
 ## Brightness
 
 All pictures are at 1:00 pm, so nothing here says whether it changes with the hour.
@@ -130,10 +147,10 @@ in all ten pairs. What still differs, the same way in all ten:
 
 | Position | Stock | Ours | Cause | File to change | Status |
 |---|---|---|---|---|---|
-| 0.55, 0.65, 5% | Red hood that changes with the light: 187 10 3 at `b12`, 142 13 9 at `a13`, 185 106 108 at `a01` | The same pink at every pose: 188 126 170 | Same paint file on both sides (`color2.sii`). Ours adds a fixed pale reflection from the seat; stock reflection follows the surroundings. Traced 12-06: the hood is the cabin part `c_c` material 1 (`/automat/bf/bf42073690c18e0c.mat`, effect `eut2.truckpaint.tsnmapuv.flipflake.rfx`, base `/vehicle/truck/peterbilt_389/color_ao.tobj`, vertex colour 128); the flake and reflection terms of that effect are the suspect | truck paint material in `crates/wts-render/shaders/draw.frag` | Open |
-| 0.50, 0.08, 10% | Roof lining 42 46 54 | 24 28 34, about 0.6 times | Cab interior light | `crates/wts-render/shaders/draw.frag` (interior parts) | Open |
+| 0.55, 0.65, 5% | Red hood that changes with the light: 187 10 3 at `b12`, 142 13 9 at `a13`, 185 106 108 at `a01` | The same pink at every pose: 188 126 170 | Same paint file on both sides (`color2.sii`). Ours adds a fixed pale reflection from the seat; stock reflection follows the surroundings. Traced 12-06: the hood is the cabin part `c_c` material 1 (`/automat/bf/bf42073690c18e0c.mat`, effect `eut2.truckpaint.tsnmapuv.flipflake.rfx`, base `/vehicle/truck/peterbilt_389/color_ao.tobj`, vertex colour 128); the flake and reflection terms of that effect are the suspect. Renderer 12-06: it was the reflection. From the seat the hood is seen at 8 to 9 degrees (n.v 0.15), Schlick gives 0.46, and `env_vehicle` returned the true day sky (about 6 in scene units, exposure 0.15), so the sky added 0.3 to 0.7 over the paint; stock adds 0.05 to 0.08 (b27, sky part of the hood 200 72 85 against 190 40 40 where trees are mirrored). Stock's vehicle cube reads as a low-range capture: vehicle reflections other than glass now stop at 1 per channel | truck paint material in `crates/wts-render/shaders/draw.frag` | Better: red at all four poses checked (ours 218 77 76 at `a01`, `a13`, `b12`, `b27`; crop 0.52 to 0.68, 0.65). Left: ours is the same at every pose, stock goes from 169 13 7 (`a13`) to 224 127 129 (`a01`) with what the hood mirrors (dark tree shapes, buildings); ours mirrors no scenery. Pairs: `A:/dev/wts-parity/render5/cab1/<id>.pair.jpg` |
+| 0.50, 0.08, 10% | Roof lining 42 46 54 | 24 28 34, about 0.6 times | Cab interior light. Renderer 12-06: the lining faces down and is in the cab's shadow, so it gets sky ambient times A = 0.25 (down) x 0.76 (away from the sun) x 0.62 (near, seen head-on) = 0.12. Stock is 2.1 times that in linear (44 47 56 against 29 30 39 at `b12`, crop 0.40 to 0.60, 0.19 to 0.24). Changing A moves every downward face in the world; not changed | `crates/wts-render/shaders/draw.frag` (interior parts) | Open |
 | 0.02, 0.55, 3% | Red mirror housing and glass at the left edge | A flat pale pane; the glass shows plain sky | Mirror `shape03.sii` is placed; its glass picture is not what stock shows. Traced 12-06: `mirror03_interior.pmd` (`/vehicle/truck/upgrade/mirror/peterbilt_389/`) glass pieces use `eut2.dif.lum.rfx` with `/material/environment/{close,far,close_s,far_s}_mirror_reflection.tobj` (diffuse 0, so the picture is the lum term), plus the exterior `mirror03.pmd` pane `eut2.dif.spec.add.env.nofresnel.rfx` on `/vehicle/truck/share/glass_ex.tobj`. We draw the sky there | `crates/wts-app/src/mirrors.rs` | Open |
-| 0.12, 0.90, 4% | Dark perforated air cleaner | Bright chrome cylinder with a blue reflection | Environment reflection too strong on chrome from the seat. Traced 12-06: chrome material `/automat/8f/8fa03b635ef5d0ee.mat`, effect `eut2.dif.spec.add.env.nofresnel.tsnmapuv.rfx`, base `/vehicle/truck/peterbilt_389/chrome.tobj`, diffuse 0.214 (used on the truck parts and the mirror). The effect adds the environment map on top of the diffuse; which truck piece is the air cleaner was not picked | truck materials in `draw.frag` | Open |
+| 0.12, 0.90, 4% | Dark perforated air cleaner | Bright chrome cylinder with a blue reflection | Environment reflection too strong on chrome from the seat. Traced 12-06: chrome material `/automat/8f/8fa03b635ef5d0ee.mat`, effect `eut2.dif.spec.add.env.nofresnel.tsnmapuv.rfx`, base `/vehicle/truck/peterbilt_389/chrome.tobj`, diffuse 0.214 (used on the truck parts and the mirror). The effect adds the environment map on top of the diffuse; which truck piece is the air cleaner was not picked | truck materials in `draw.frag` | Better at the hood fix (same cause, same change): a flat mid-gray cylinder, no blue. Left: stock's perforated lower part is darker than its chrome top; ours is one even gray |
 | 0.52, 0.75, 2% | Dark displays | Orange display and map screen lit | Ours draws the dashboard displays lit at 1:00 pm | `crates/wts-app/src/truck_model.rs` (dashboard display parts) | Open |
 
 ## Fix order
@@ -146,6 +163,7 @@ Sky, renderer trace 2026-12-06 (pictures `A:/dev/wts-parity/cabexp/sky0`, `sky5`
 - Entry 5 (`s_nice05_10_80_g.tobj`) is a blue sky with thin cirrus streaks and small cumulus near the horizon; entries 6 to 12 carry large cumulus, 3 and 4 are overcast.
 - The stock pictures do not share one weather. `a07` (and the `a` series) shows a clear gradient sky, which entry 0 matches. The `b` series shows pale sky with thin white streaks and, in its mirror, cumulus: entry 5 matches that look (`b12`, `b27`, `b35`). With entry 5 those three score worse (b27 11.6 -> 13.9) because the streaks fall in other places than stock's and the brighter sky lowers our exposure, but they read as the same kind of sky; entry 0 is the flat saturated blue of this row.
 - So this row is a capture fault more than a renderer fault: the stock `b` pictures ran a cloudy entry while ours run a clear one. Fix: recapture the `b` series with a pinned clear weather, or give each spot the sky entry of its capture. The public SCS Blender Tools sky graph (`eut2/sky/__init__.py`) mixes the base and over textures only and does not use the masks, so how the game applies `skycloud_mask_texture` stays unknown; nothing was built for it.
+- Brightness follows the same split (`stops` and `dL` from the scores): entry 0 gives `a07` +0.06 stops and the `b` poses -0.10 to -0.25 (b12 -0.25, b27 -0.10, b35 -0.15); entry 5 brings the `b` poses to -0.16, +0.02, -0.08 and pushes the clear `a07` to +0.26. The open-road gap the census measured is mostly the weather entry of the capture (its own light colours and sky), not our exposure or ambient. Do not refit exposure until each spot is compared under the stock capture's entry.
 3. Row 2: plants, one file family.
 4. Row 4: railcars and yard vehicles along the last 1.6 km of job 11.
 

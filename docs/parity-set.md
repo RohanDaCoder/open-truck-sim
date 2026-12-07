@@ -66,7 +66,7 @@ through the bridge console. It sets `g_bad_weather_factor 0`, and for each spot 
 waits until the truck stands still at the right place and heading, sets weather and clock
 (`g_set_weather 0`, `g_set_time 13 0`), waits 14 s, and presses the screenshot key. The truck's
 real pose at that moment goes into `<id>.game.json`, and our camera is built from that pose:
-29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 19.9 degrees down, 55 degrees
+29.5 ft behind, 16.5 ft up, yaw 2.0 degrees right of the heading, 21.0 degrees down (fitted again 2026-12-06 on the 68 census and slice poses: mean dE 16.5 to 15.5 on the census, 14.2 to 13.1 on the slice, and the vertical shift of 16 to 28 px at the desert poses went to 0 to 8 px; 19.9 was fitted at town spots; 20.5 and 21.5 both score 13.4 on the slice; nothing depends on road grade or truck pitch), 55 degrees
 vertical field of view.
 
 ## Where the files are
@@ -677,6 +677,41 @@ cab 0.28 against 0.18), so the gap is the day exposure and road shade, not the c
 Checked again 12-06 (renderer) on the slice census pictures at `5454ef0` and later: over all 54 poses the mean exposure difference (`stops`, log2 of the mean linear luminance ratio) is -0.003, with five poses above +0.25 and five below -0.25; `a01` itself scores -0.06. So the still path (`ots parity`) has no day exposure bias. The gap above was measured on `ots play` shots (`--shots`, truck in view, the meter adapting over the drive); what differs between the two paths is not traced.
 
 Black round mirror at the lower left of the W900 cab view (12-06, renderer, traced, not fixed): it is the fender mirror `/vehicle/truck/kenworth_w900/accessory/fl_mirror/mirror_01_int.pmd`, whose glass is `eut2.dif.lum.rfx` with diffuse 0 and base `/material/environment/hood_mirror_reflection.tobj`. `wts-app/src/mirrors.rs` `kind_of` knows only `far_mirror_reflection` and `close_mirror_reflection`, so the glass is drawn as a material with diffuse 0: black. The fix is a third mirror kind with its own view: `kind_of` returns it for `hood_mirror_reflection`, `find` groups its glass apart from the door mirrors (today the key is kind bit, inside, side), and the renderer needs a fifth and sixth view (`MAX_MIRRORS` is 4, the atlas is split in two halves by side in `mirrors.rs` line 318). Showing it the door close mirror's view instead would stretch that picture over a round face; not done.
+
+Pink W900 hood in the cab view (12-06, renderer, traced, not fixed). The hood is `eut2.truckpaint`
+(`/automat/55/551ac0cdf2de878d.mat`: specular 1, env_factor 1, fresnel bias 0.025 for truckpaint, base alpha
+about 0.85). Our formula matches SCS Blender Tools `add_env_ng.py`, `fresnel_schlick_ng.py` and
+`refl_normal_ng.py`. The new debug view `WTS_DEBUG=16` (red Fresnel, green mirrored-ray height, blue n.v) reads
+on the Barstow hood: n.v 0.20 to 0.28, Fresnel 0.30 to 0.48, mirrored ray 5 to 10 degrees above the horizon.
+The geometry is right, so the hood mirrors open sky everywhere.
+
+The difference is what the reflection sees. Measured on the hood strip (480x60 at 820,650, red pixels,
+display-linear green, which the red paint itself barely has):
+
+| | a00 | a01 | a05 | a13 | b12 | b20 | b27 | b36 | b43 | ours (Barstow) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mean | 0.018 | 0.142 | 0.088 | 0.006 | 0.010 | 0.072 | 0.058 | 0.012 | 0.014 | 0.381 |
+| max | 0.16 | 0.30 | 0.23 | 0.11 | 0.22 | 0.16 | 0.17 | 0.17 | 0.22 | |
+
+Stock's peaks (0.2 to 0.3) are near our flat level, but stock's hood shows the scene: at `a01` the trees ahead
+and to the left appear as dark upside-down silhouettes on the far half, with pale sky on the near half. The rig
+runs `g_reflection 1`, `g_reflection_scale 0`: a live cube of the surroundings, not a fixed sky. Our
+`env_vehicle` (common.glsl) has sky and a thin band of dark scenery under 5 degrees only. Raising that band to
+12 degrees took the hood mean from 0.38 to 0.31 and would shift chrome and glass, so it was taken back. The fix
+is a live vehicle cube: render the surroundings around the truck at low size, a face or two per frame, and
+sample it in `env_vehicle`. The free mirror view slots in `wts-render/src/mirrors.rs` (four views, the W900 uses
+two) are the cheapest path. It costs GPU time per frame, so it waits for a go-ahead. The same cause likely makes
+the chrome air cleaner too bright. A second, smaller difference: our hood's lit diffuse alone (`WTS_DEBUG=13`)
+has green 0.048 against stock's 0.003 to 0.010, so the paint colour itself is a little pink. Not traced.
+Pictures: `A:/dev/wts-parity/cabexp/hood/` (d0 normal, d13 diffuse, d14 reflection, d16 terms).
+
+Renderer 12-06, later the same night (branch `claude/ots-render5`): until the live cube exists, vehicle reflections
+other than glass stop at 1 per channel in scene units, as a low-range cube capture would. The day sky is about 6
+there, so paint and chrome now mirror it at a sixth. Peterbilt hood from the seat: green 77 sRGB (display-linear
+0.074, inside stock's 0.006 to 0.142) at `a01`, `a13`, `b12` and `b27`, red everywhere, no pink; the air cleaner
+is mid-gray. Ours is still the same at every pose (no scenery in the reflection). Pairs:
+`A:/dev/wts-parity/render5/cab1/<id>.pair.jpg`; chase check `A:/dev/wts-parity/render5/look/chase_b27.jpg` (roof
+top red, deck plate gray, as stock).
 
 Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
 the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was
