@@ -557,24 +557,30 @@ impl<'a> Cooker<'a> {
 
     /// One model. Also returns the materials its looks use (read from the
     /// `.pmd` even when the mesh itself is a cache hit).
-    pub fn model(&self, pmd_path: &str) -> (Outcome, Vec<String>) {
+    pub fn model(&self, name: &str) -> (Outcome, Vec<String>) {
         wts_trace::span!("cook model");
+        // A posed model (`crate::posed`): the body, with one frame of the clip baked in.
+        let (pmd_path, clip_path) = crate::posed::split(name);
         let pmg_path = format!("{}.pmg", pmd_path.trim_end_matches(".pmd"));
-        let Some(stamp) = stamp_hash(&[self.vfs.stamp(pmd_path), self.vfs.stamp(&pmg_path)]).map(|s| s ^ (u64::from(crate::billboard::REV) << 40)) else {
+        let Some(stamp) = stamp_hash(&[self.vfs.stamp(pmd_path), self.vfs.stamp(&pmg_path)])
+            .and_then(|s| match clip_path {
+                Some(c) => stamp_hash(&[self.vfs.stamp(c)]).map(|c| s ^ c.rotate_left(17) ^ u64::from(crate::posed::REV)),
+                None => Some(s),
+            }).map(|s| s ^ (u64::from(crate::billboard::REV) << 40)) else {
             return (Outcome::Missing, Vec::new());
         };
         let pmd = match self.vfs.read(pmd_path) {
             Ok(b) => b,
-            Err(e) => return (self.fail(pmd_path, KIND_MESH, stamp, format!("{e:#}")), Vec::new()),
+            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), Vec::new()),
         };
         let materials: Vec<String> = match guarded(|| Descriptor::parse(&pmd)) {
             Ok(d) => {
                 let set: BTreeSet<String> = d.materials.iter().flatten().filter(|m| !m.is_empty()).map(|m| normalize(&blob::resolve_material(pmd_path, m))).collect();
                 set.into_iter().collect()
             }
-            Err(e) => return (self.fail(pmd_path, KIND_MESH, stamp, format!("pmd: {e:#}")), Vec::new()),
+            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("pmd: {e:#}")), Vec::new()),
         };
-        if let Some(e) = self.known(pmd_path).filter(|e| e.stamp == stamp && e.kind == KIND_MESH && still_valid(e)) {
+        if let Some(e) = self.known(name).filter(|e| e.stamp == stamp && e.kind == KIND_MESH && still_valid(e)) {
             let out = if e.status == STATUS_OK { Outcome::Hit } else { Outcome::Failed("failed in an earlier run (source unchanged)".into()) };
             return (out, materials);
         }
@@ -583,12 +589,17 @@ impl<'a> Cooker<'a> {
         }
         let pmg = match self.vfs.read(&pmg_path) {
             Ok(b) => b,
-            Err(e) => return (self.fail(pmd_path, KIND_MESH, stamp, format!("{e:#}")), materials),
+            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), materials),
         };
         // The model's own path is part of the key: material paths in the blob
         // are resolved against it.
-        let key = key_of(KIND_MESH, crate::billboard::REV, &[pmd_path.as_bytes(), &pmd, &pmg]);
-        (self.put(pmd_path, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
+        let clip = match clip_path.map(|c| self.vfs.read(c)) {
+            Some(Ok(b)) => Some(b),
+            Some(Err(e)) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), materials),
+            None => None,
+        };
+        let key = key_of(KIND_MESH, crate::billboard::REV, &[name.as_bytes(), &pmd, &pmg, clip.as_deref().unwrap_or(&[]), &if clip.is_some() { crate::posed::REV.to_le_bytes().to_vec() } else { Vec::new() }]);
+        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
     }
 
     /// One material. Also returns the textures it uses.
@@ -756,6 +767,9 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
             named.named_in.entry(k).or_insert(v);
         }
     }
+    // Standing people, each body in the pose of its idle clip (`crate::posed`); their materials are
+    // the body's own, already named by `def/world`.
+    named.models.extend(crate::posed::People::load(vfs).names());
     sum.enumerate_seconds = start.elapsed().as_secs_f64();
     if progress {
         eprintln!(

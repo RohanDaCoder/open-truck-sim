@@ -222,6 +222,10 @@ fn run_script(pipe: &mut Pipe, script: Script, line: &Line, strip: f64, neutral_
         // The bridge's steering axis is positive to the right (measured: -0.05 turned the truck left).
         let steer = if cmd.steer_right != 0.0 { f64::from(cmd.steer_right) } else { -(0.01 * side + 0.5 * yaw).clamp(-0.15, 0.15) };
         controls(pipe, steer, cmd.throttle, cmd.brake)?;
+        if let Some(button) = cmd.press {
+            pipe.ask(&format!("{}
+", serde_json::json!({ "cmd": "press", "input": button })))?;
+        }
         // The bridge has no gear input: neutral is reached with a console line (see `--neutral`).
         if cmd.neutral && !in_neutral {
             console(pipe, neutral_line)?;

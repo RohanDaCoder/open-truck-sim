@@ -582,7 +582,8 @@ mod tests {
 
     #[test]
     fn skips_approach_when_already_in_front_of_spot() {
-        let yd = YardDriver::new([0.0, 0.0], [1.0, 0.0], [51.0, -8.6], Params { wheelbase: 7.2, max_steer: 0.6 }, None);
+        // 40 m out and 8.6 m beside: close enough to turn in without staging (past 45 m it stages).
+        let yd = YardDriver::new([0.0, 0.0], [1.0, 0.0], [40.0, -8.6], Params { wheelbase: 7.2, max_steer: 0.6 }, None);
         assert_eq!(yd.mode, Mode::Back);
     }
 
