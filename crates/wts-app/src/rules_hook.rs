@@ -86,3 +86,69 @@ impl Hook {
         );
     }
 }
+
+/// The stock fuel run of the behavior spec `rules.md` 1.9, repeated in our drive on level ground:
+/// same truck, trailer, load and pedal script (idle to 5.4 s as its table has it, 45 s full, then half),
+/// no steering. It prints both sides; it asserts nothing while our drive and stock's differ.
+/// Needs the install: `cargo test --release -p wts-app stock_fuel_run -- --ignored --nocapture`.
+#[cfg(test)]
+mod stock_fuel {
+    use std::sync::Arc;
+
+    use wts_drive::collision::{CollisionView, SectorCollision};
+    use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, Tuning};
+    use wts_formats::vfs::Vfs;
+    use wts_rules::fuel::{Fuel, FuelDefs, time_scale};
+    use wts_rules::RulesInput;
+
+    #[test]
+    #[ignore = "reads the player's install"]
+    fn stock_fuel_run() -> anyhow::Result<()> {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let vfs = Vfs::open(std::path::Path::new(&game))?;
+        let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "westernstar.57x", chassis: Some("6x4_long"), engine: Some("dd16_600"), transmission: Some("dt12_oa") })?;
+        let trailer = TrailerSpec::load(&vfs, &TrailerChoice {
+            chassis: "def/vehicle/trailer/scs_flatbed/flatbed53_4ax.sii",
+            definition: "def/vehicle/trailer_defs/scs.flatbed.single_53_4.flatbed.sii",
+            tire: None,
+            body: "def/vehicle/trailer/scs_flatbed/accessory/body_53_oversize.sii",
+        })?;
+        let mut defs = FuelDefs::load(&vfs, &spec.truck, &spec.engine.name, &spec.chassis);
+        defs.tank_liters = 908.5;
+        println!("{defs:?}");
+        let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+        let ground = SectorCollision::from_triangles(wts_stream::SectorId::new(0, 0), [0.0; 3], &v, &[[0, 2, 1], [0, 3, 2]]);
+        let view = CollisionView::of(&[Arc::new(ground)]);
+        let mut truck = Truck::new(spec.clone(), Tuning::default(), [500.0, 0.02, 2000.0], [1.0, 0.0]);
+        truck.attach_trailer(trailer, 19958.0);
+        let mut state = wts_drive::TruckState::default();
+        for _ in 0..5 * TICK_HZ {
+            state = truck.tick(Default::default(), &view);
+        }
+        let mut fuel = Fuel::new(defs, 1.0);
+        let dt = 1.0 / TICK_HZ as f32;
+        let (full, start) = (908.5, state.position[0]);
+        let mut marks = Vec::new();
+        for step in 0..80 * TICK_HZ {
+            let t = step as f32 * dt;
+            let throttle = if t < 5.4 { 0.0 } else if t < 50.4 { 1.0 } else { 0.5 };
+            let c = wts_input::Controls { throttle, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
+            state = truck.tick(c, &view);
+            let input = RulesInput { dt, time_scale: time_scale(state.speed, false, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: truck.gross_engine_torque(), engine_running: truck.engine_running(), ..Default::default() };
+            fuel.step(&input, &mut Vec::new());
+            if step % (5 * TICK_HZ) == 0 {
+                println!("t {t:5.1}  gear {:2}  rpm {:5.0}  torque {:5.0}  {:5.1} mph  {:6.1} m  {:.3} l", state.gear, state.rpm, input.gross_torque_nm, state.speed * 2.23694, state.position[0] - start, full - fuel.liters());
+            }
+            for at in [5.4f32, 5.7, 37.4] {
+                if step as u32 == (at * TICK_HZ as f32).round() as u32 {
+                    marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start));
+                }
+            }
+        }
+        let (a, b) = (marks[1], marks[2]);
+        let liters = b.0 - a.0;
+        println!("idle 0 to 5.4 s: {:.4} l (stock 0.010)", marks[0].0);
+        println!("5.7 to 37.4 s: {liters:.3} l (stock 4.075, {:+.1} %), {:.3} game km (stock 3.876), {:.1} model m (stock 204)", (liters / 4.075 - 1.0) * 100.0, b.1 - a.1, b.2 - a.2);
+        Ok(())
+    }
+}
