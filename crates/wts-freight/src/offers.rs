@@ -69,15 +69,28 @@ fn before(s: &Spot, m: f64) -> [f64; 3] {
 
 /// Where a truck leaving `site` with a trailer joins the road: the lane of
 /// the drivable network nearest to a point in front of the waiting trailer.
+/// The trailer waits at the yard's first easy unloading place, the place every
+/// pick-up started from before the flag word was read by the spec. By the spec
+/// it waits at a load point ([`Spot::is_load`]), but a rig put on a load point
+/// the way it is put on an unloading place stands in something (0.5 to 1.4 m
+/// deep at Barstow's American Lines and sg_whs) and cannot leave: where the
+/// node lies on a waiting trailer is not known yet.
 pub fn leave(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
-    let pickup = site.spots.iter().position(|s| s.kind() == spot::TRAILER);
+    let pickup = site.spots.iter().position(|s| s.is_unload() && s.difficulty() == spot::EASY);
     let p = pickup.map_or(site.position, |i| before(&site.spots[i], -LEAVE_M));
     Some((graph.nearest_with(p, 1.0, eflag::TO_MAIN)?, pickup))
 }
 
 /// True for the places a trailer is delivered to.
 pub fn is_unload(s: &Spot) -> bool {
-    matches!(s.kind(), spot::UNLOAD_EASY | spot::UNLOAD_MEDIUM | spot::UNLOAD_HARD)
+    s.is_unload()
+}
+
+/// The difficulty of the places a route leads to: medium where the yard has
+/// one, else easy, else hard. In the game the player picks the class; the live
+/// job measured for the parking spec offered medium.
+pub fn class(site: &Site, group: u8) -> u8 {
+    [spot::MEDIUM, spot::EASY, spot::HARD].into_iter().find(|d| site.spots.iter().any(|s| s.is_unload() && s.group() == group && s.difficulty() == *d)).unwrap_or(spot::MEDIUM)
 }
 
 /// Where a truck bound for `site` leaves the road: the lane at the yard's gate
@@ -88,14 +101,16 @@ pub fn is_unload(s: &Spot) -> bool {
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     /// A gate node lies on the joining road's end; its lane passes about 2 m to the side.
     const GATE_LANE_M: f32 = 8.0;
-    // A yard's second unloading place carries a number in bits 16 to 18 of its
-    // flag word (`Spot::group`; 672 of the 2186 ATS yards have such places).
-    // What the number means is not in a public source. At Barstow those places
+    // A yard's second unloading place carries a number in bits 16 to 19 of its
+    // flag word (`Spot::group`; 672 of the 2186 ATS yards have such places): the
+    // trailer type the place is for, by the spec, without which type is which. At Barstow those places
     // lie apart from the yard's own lot (Bitumen's is behind its fence, on
     // another street), and taking them by lane distance sent every job to
     // such a yard to the wrong place. So the places with the lowest number
     // (0: none) are the ones a route leads to.
     let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
+    let class = class(site, group);
+    let fits = |s: &Spot| s.is_unload() && s.group() == group && s.difficulty() == class;
     // The yard's gate first: the lane where a road joins the company's prefab, and of the places
     // the one nearest to that gate. Of the nine Barstow-route yards first driven on 12-07, five
     // have a street along their back fence that lies nearer to the places than the gate does
@@ -104,7 +119,7 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     for g in &site.gates {
         let Some(hit) = graph.nearest_with(*g, 1.0, eflag::FROM_MAIN).filter(|h| h.distance < GATE_LANE_M) else { continue };
         let away = |s: &Spot| (s.position[0] - g[0]).hypot(s.position[2] - g[2]);
-        let place = site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let place = site.spots.iter().enumerate().filter(|(_, s)| fits(s)).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
         let d = place.map_or(0.0, |(_, s)| away(s));
         if gate.as_ref().is_none_or(|b| d < b.2) {
             gate = Some((hit, place.map(|(i, _)| i), d));
@@ -114,7 +129,7 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
         return Some((hit, place));
     }
     let mut best: Option<(Hit, Option<usize>)> = None;
-    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group) {
+    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| fits(s)) {
         // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
         // The place itself as well: where a yard's gate lane passes nearer to the place than to either end of its axis (Barstow's Bitumen: 46 m against 54 m to a street behind the fence), the gate lane is the way in.
         for m in [-APPROACH_M, 0.0, APPROACH_M] {

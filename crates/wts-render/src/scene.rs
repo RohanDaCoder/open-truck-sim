@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, FX_WEIGHT_TG, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default, Clone)]
@@ -70,6 +70,9 @@ pub fn effect_kind(effect: &str) -> (u32, [&'static str; 2]) {
     } else if e.contains("unlit.tex") {
         // Before the layered kinds: the name may end in the `mult` blend flavor.
         FX_UNLIT
+    } else if e.contains(".weight.weight.dif") && e.contains(".tg0") && e.contains(".tg1") {
+        // Behaviour spec yard-rows-14-17.md 4.1: both layers tiled from the world position, mixed by vertex alpha.
+        FX_WEIGHT_TG
     } else if e.contains(".tg1") {
         FX_DIF
     } else if e.contains(".amod.") {
@@ -152,7 +155,7 @@ fn effect_slots(kind: u32) -> [&'static str; 2] {
         FX_AMOD => ["texture_over", "texture_mask"],
         FX_MULT_IAMOD => ["texture_mult", "texture_iamod"],
         FX_MULT => ["texture_mult", ""],
-        FX_WEIGHT | FX_OVER_OPAC => ["texture_over", ""],
+        FX_WEIGHT | FX_WEIGHT_TG | FX_OVER_OPAC => ["texture_over", ""],
         FX_OCLU => ["texture_oclu", ""],
         FX_LEAVES => ["texture_mask", ""],
         _ => ["", ""],
@@ -222,6 +225,10 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         let opacity = m.attribute("glass_tint_opacity").or_else(|| m.attribute("tint_opacity")).and_then(|v| v.first().copied()).unwrap_or(0.0);
         let fresnel = m.attribute("fresnel").filter(|v| v.len() >= 2).map_or([0.07, 0.9], |v| [v[0], v[1]]);
         (crate::gpu_types::pack_env([0.0; 3], 0, fresnel, [tint[0], tint[1], tint[2], opacity]), three("specular", [0.0; 3]))
+    } else if kind == FX_WEIGHT_TG {
+        // Tile sizes (m) of the two layers: `texgen_0_gen`, `texgen_1_gen` (the first number of each).
+        let tile = |k: &str| m.attribute(k).and_then(|v| v.first().copied()).filter(|t| *t > 0.0).unwrap_or(8.0);
+        ([0, tile("texgen_0_gen").to_bits(), tile("texgen_1_gen").to_bits()], specular)
     } else {
         ([0; 3], specular)
     };

@@ -54,6 +54,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         c *= mult_iamod_layer(M, va);
     } else if (kind == FX_WEIGHT) {
         c.rgb = weight_layer(M, base, va);
+    } else if (kind == FX_WEIGHT_TG) {
+        c.rgb = weight_tg_layer(M, extras, base_a).rgb;
     } else if (kind == FX_OVER_OPAC) {
         c.rgb = over_opac_layer(M, base);
     } else if (kind == FX_OCLU) {
@@ -93,7 +95,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
     if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
-    if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
+    // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
+    if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a : base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
 }
 
@@ -107,6 +110,7 @@ float normal_map(Material M, bool extras, inout vec3 n) {
     // materials) cannot sample it, so it keeps the vertex normal.
     if (M.n.y != 0u && !extras) return 1.0;
     vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
+    if (M.k.x == FX_WEIGHT_TG) uv = tg_uv(uintBitsToFloat(M.k.z)); // the first layer's map follows its world tiling
     vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
     vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
     t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
@@ -173,7 +177,9 @@ void main() {
     // sections 3.6 and 4.2, from SCS Blender Tools eut2/dif_spec/__init__.py); zero on
     // effects with no `spec` part.
     vec3 spec_c = M.spec.rgb * base_a;
-    float add_amb = M.tint.a;
+    // A cube face is lit by ambient + sun x sat(N.L) alone: additional ambient and sun specular are 0 in its
+    // light block, and no directional ambient factors apply (behaviour spec effects/ssao.md section 3).
+    float add_amb = is_cube_view() ? 0.0 : M.tint.a;
     float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
     if (M.k.x == FX_LEAVES) leaves_shading(M, L, dist, n, spec_c, add_amb, graze);
@@ -193,9 +199,10 @@ void main() {
     float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
     float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
         * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
+    if (is_cube_view()) A = 1.0;
     vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + (F.sky_amb.rgb + F.lamp_fill.rgb) * A;
     vec3 H = normalize(L + V);
-    vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), spec_exp) * min(10.0 * max(d, 0.0), 1.0) * sh;
+    vec3 specular = is_cube_view() ? vec3(0.0) : F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), spec_exp) * min(10.0 * max(d, 0.0), 1.0) * sh;
     // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
     // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
     if (M.k.x == FX_PAINT) spec_c *= vc2;
@@ -234,14 +241,17 @@ void main() {
         // The live cube (src/cube.rs) once every face holds a picture: HDR, not clipped (behaviour spec of
         // the stock game: the cube is float scene radiance). Not inside the cube's own faces, which it is
         // being drawn from. Blurred maps (ENV_SOFT) keep the stand-in: stock keeps their own static cubes.
-        bool cube = (ek & (ENV_VEHICLE | ENV_SOFT)) == ENV_VEHICLE && F.cube_info.z != 0u && !is_cube_view();
+        // Quality 1 binds the game's static cube (cube_info.y bit 31), which stock samples for paint only.
+        bool static_cube = (F.cube_info.y & 0x80000000u) != 0u;
+        bool cube = (ek & (ENV_VEHICLE | ENV_SOFT)) == ENV_VEHICLE && F.cube_info.z != 0u && !is_cube_view() && (!static_cube || M.k.x == FX_PAINT);
         vec3 env = cube ? cube_env(rd, dist) : (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
         // At night the road under the truck is lit by street lamps, and the stock cube map shows it.
         // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
         if ((ek & ENV_VEHICLE) != 0u && !cube) env +=vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
         // Truck paint (behaviour spec of the stock game): cube x 2 x vertex colour x Schlick Fresnel x base
         // alpha; no env_factor and no specular colour.
-        if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a;
+        // The paint's reflection strength rides in cube_info.w (cube.rs): 4.377 static, 0.761 live.
+        if (M.k.x == FX_PAINT) shine += env * (cube ? uintBitsToFloat(F.cube_info.w) : 1.0) * vc2 * fk * base_a;
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
         dbg_n = n * 0.5 + 0.5;
