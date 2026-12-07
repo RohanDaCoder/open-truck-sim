@@ -1267,7 +1267,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let base = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
                     let resolved = defs.semaphore_variant(base, &state_here);
                     let profile = resolved.as_str();
-                    let Some(sem) = defs.semaphore_pmd(profile, s.id) else { continue };
+                    let Some(sem) = defs.semaphore_pmd(profile, s.id, &state_here) else { continue };
                     wants.push(ModelWant {
                         pmd: sem.to_string(),
                         look: 0,
