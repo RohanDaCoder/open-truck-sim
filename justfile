@@ -124,9 +124,10 @@ land-self msg:
         done
         echo "job simulation timed out twice (job $job seed $seed): the queue is overloaded; run just land-self again or tell the coordinator"; return 1
     }
-    land_sim 45 34 || exit 1
+    # OTS_SIM_JOBS overrides the job:seed list when an offer list changes (index = position in the seed's offers).
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
-    land_sim 3 1 || exit 1
+    gate_jobs="${OTS_SIM_JOBS:-45:34,3:1}"; echo "gate jobs: $gate_jobs"
+    for js in ${gate_jobs//,/ }; do land_sim "${js%%:*}" "${js##*:}" || exit 1; done
     gate_mark job-simulation
     until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
