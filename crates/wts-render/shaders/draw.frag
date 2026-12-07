@@ -53,7 +53,8 @@ const float LEAF_LIFT = 4.0;
 
 // Radiance of a texture that shines at night, per unit of texture colour (fitted, see main).
 const float GLOW_LUM = 0.6;
-const float GLOW_LIGHT = 0.6;
+const float GLOW_LIGHT = 1.0;
+const float LIGHT_COVER = 16.0;
 // Dashboard backlight: display brightness of a full-white backlit texel, before the tone curve (fitted).
 const float GLOW_CAB = 1.0;
 // The same per unit of the material's `luminance_night` (fitted: the W900's gauges carry 10).
@@ -184,7 +185,10 @@ void main() {
         // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
         // Drawn at night only here; the wiki has `light.tex` on by day too. Unlit, so it
         // leaves before the lighting (by day the culling pass does not emit these draws at all).
-        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0) * F.sun.w;
+        // LIGHT_COVER is fitted: the lit panes of the Los Angeles houses are dim texels (about 0.07
+        // linear), and with their plain luminance as cover they kept a fourteenth of that over the
+        // dark wall. The stock panes show the texture at its own brightness, as adding it would.
+        float a = clamp(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) * LIGHT_COVER, 0.0, 1.0) * F.sun.w;
         if (a < 0.02) discard;
         o_color = vec4(tonemap(apply_fog(c.rgb * GLOW_LIGHT, i_rel)), a);
         return;
