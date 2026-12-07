@@ -42,7 +42,9 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+/// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
+const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
 
 /// A visible triangle is a wall when its normal is further than this from
@@ -670,22 +672,14 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                     steps.push(Step::Place { shape, kind: Kind::Real, inst, quiet: false });
                 });
             }
-            (None, Some(v)) => {
-                let mut seen: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
-                instances(&mut |inst, subs| {
-                    let shape = *seen.entry(subs).or_insert_with_key(|k| {
-                        let (points, tris) = walls(v.vertices(), v.indices(), v.submeshes(), k, 0.0);
-                        steps.push(Step::Shape(Made::of(points, tris)));
-                        shapes += 1;
-                        shapes - 1
-                    });
-                    steps.push(Step::Place { shape, kind: Kind::Visible, inst, quiet: false });
-                });
-            }
+            // No `.pmc`: the game gives the model no shape (docs: specs item-collision-and-curves 1.1, 1.2). Drive-through.
+            (None, Some(_)) => instances(&mut |_, _| steps.push(Step::Empty)),
             (None, None) => instances(&mut |_, _| steps.push(Step::Empty)),
         }
     } else if let Some(i) = pkg.generated_index(mesh) {
-        if !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
+        // Roads, terrain and curve items (fences, rails, walls, banks) have no collision file: ground or drive-through.
+        // Kept for the day a curve model with a `.pmc` is bent (2 of 1,255; unknown whether the bent copy gets a shape).
+        if !WALLS_FROM_VISIBLE || !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
             return steps;
         }
         // Tree walls, hedges and grass strips are pictures of plants: nothing to run into.

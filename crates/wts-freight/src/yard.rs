@@ -516,6 +516,8 @@ impl YardDriver {
                     let _ = self.backing.reverse_out_of_room(i);
                 } else if self.backing.phase == Phase::Align && self.obstacle_ahead(i, 10.0) {
                     let _ = self.backing.try_reverse_early(i);
+                } else if self.backing.phase == Phase::PullUp && self.obstacle_ahead(i, 7.0) {
+                    self.backing.end_pull_up(i);
                 }
                 let cmd = self.backing.step(i);
                 if let Some(l) = self.backing.log.take() {
