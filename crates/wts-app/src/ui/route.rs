@@ -46,8 +46,17 @@ static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// A world map view asked for by the job's scripted pictures: open or closed, centre (x, z), metres per design unit.
 static MAP_VIEW: Mutex<Option<(bool, [f64; 2], f64)>> = Mutex::new(None);
 
+/// Counts the routes set (the streamer follows the shown route: `Flight::follow_shown_route`).
+static SET_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a route (or none) has been set.
+pub fn set_count() -> u64 {
+    SET_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A new route (or none).
 pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
+    SET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut g) = SHOWN.lock() {
         *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true });
     }
