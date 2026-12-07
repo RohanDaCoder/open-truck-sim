@@ -90,14 +90,22 @@ pub(super) struct Cooked {
     pub(super) materials: Vec<Vec<String>>,
     pub(super) locators: Vec<Locator>,
     pub(super) triangles: usize,
+    /// Material slots whose normal map is on the third UV set (nmap_uv.rs).
+    pub(super) third: Vec<usize>,
     /// Vertices of the mesh when its extras follow them, else 0.
     pub(super) extras: u32,
 }
 
 pub(super) fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
+    cook_nmap(vfs, pmd, None)
+}
+
+/// [`cook`], moving a late normal-map UV set (nmap_uv.rs): `Some(true)` when the paint mask is on the alternate set.
+pub(super) fn cook_nmap(vfs: &Vfs, pmd: &str, nmap: Option<bool>) -> Result<Cooked> {
     let stem = pmd.trim_end_matches(".pmd");
     let pmg = vfs.read(&format!("{stem}.pmg")).with_context(|| format!("{stem}.pmg"))?;
-    let model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
+    let mut model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
+    let third = nmap.map_or(Vec::new(), |into_uv1| super::nmap_uv::reroute(&mut model, into_uv1));
     let inputs: Vec<MeshInput<'_>> = model.pieces.iter().map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices }).collect();
     let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
     let mut mesh = cook_mesh_ex(&inputs, &extras);
@@ -112,6 +120,7 @@ pub(super) fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
     }
     let abs = format!("/{}", pmd.trim_start_matches('/'));
     Ok(Cooked {
+        third,
         triangles: model.pieces.iter().map(|p| p.indices.len() / 3).sum(),
         extras: extra_offset,
         mesh: Arc::new(mesh),
@@ -340,11 +349,21 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         bail!("{base}: no part with a model");
     }
 
+    // Env `OTS_PAINT_JOB=<paint job file>`: dresses the truck in that paint job (a mask check without a save that has one).
+    if let Ok(file) = std::env::var("OTS_PAINT_JOB") {
+        if let Some(u) = units(vfs, file.trim().trim_start_matches('/')).into_iter().find(|u| u.kind == "accessory_paint_job_data") {
+            paint = u.get("base_color").and_then(triple).unwrap_or(Vec3::ONE);
+            paint_mask = super::paint_job::PaintMask::read(&u);
+            notes.push(format!("{file}: paint job from OTS_PAINT_JOB, base {paint:?}, mask {:?}", paint_mask.as_ref().map(|m| m.tag())));
+        }
+    }
+
     // ---- every model, cooked on the jobs
     let mut paths: Vec<String> = parts.iter().map(|p| p.pmd.clone()).collect();
     paths.sort();
     paths.dedup();
-    let cooked: Vec<Result<Cooked>> = jobs.map(&paths, 1, &|p| cook(vfs, p));
+    let alt = paint_mask.as_ref().is_some_and(|m| m.alt_uv);
+    let cooked: Vec<Result<Cooked>> = jobs.map(&paths, 1, &|p| cook_nmap(vfs, p, Some(alt)));
     let mut models: HashMap<&str, (u32, &Cooked)> = HashMap::new();
     let mut meshes = Vec::new();
     for (path, c) in paths.iter().zip(&cooked) {
@@ -359,18 +378,14 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let t_models = t0.elapsed().as_secs_f64();
 
     // ---- materials: the world's reading of the file, plus the paint colour
-    // Env `OTS_PAINT_JOB=<paint job file>`: dresses the truck in that paint job (a mask check without a save that has one).
-    if let Ok(file) = std::env::var("OTS_PAINT_JOB") {
-        if let Some(u) = units(vfs, file.trim().trim_start_matches('/')).into_iter().find(|u| u.kind == "accessory_paint_job_data") {
-            paint = u.get("base_color").and_then(triple).unwrap_or(Vec3::ONE);
-            paint_mask = super::paint_job::PaintMask::read(&u);
-            notes.push(format!("{file}: paint job from OTS_PAINT_JOB, base {paint:?}, mask {:?}", paint_mask.as_ref().map(|m| m.tag())));
-        }
-    }
     let mut mats = Materials::new(paint);
     mats.mask = paint_mask;
     mats.foreign = extra.foreign;
     mats.backlight_always = set.units.get("interior").is_some_and(|(_, u)| backlight_always(u));
+    // Materials whose pieces keep the normal-map UV on the third set (nmap_uv.rs).
+    for c in cooked.iter().flatten() {
+        mats.third.extend(c.materials.iter().flat_map(|row| c.third.iter().filter_map(|&s| row.get(s).cloned())));
+    }
     let mut material = |path: &str| -> u32 { mats.index(vfs, path) };
 
     // ---- placing: chassis and cabin first, then whatever finds its locator
@@ -594,6 +609,8 @@ pub(super) fn backlight_always(interior: &Unit) -> bool {
 /// reading of each file plus what paint, glass, reflections and lamps need.
 pub(super) struct Materials {
     paint: Vec3,
+    /// Material files whose normal map reads the third UV set (nmap_uv.rs).
+    pub(super) third: std::collections::HashSet<String>,
     /// The paint job's mask sheet, when it has one (paint_job.rs).
     pub(super) mask: Option<super::paint_job::PaintMask>,
     /// The cab's glowing materials are lit with the lights off too ([`backlight_always`]).
@@ -622,7 +639,7 @@ pub(super) struct Finished {
 impl Materials {
     /// `paint` is the paint job's `base_color`.
     pub(super) fn new(paint: Vec3) -> Materials {
-        Materials { paint, mask: None, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
+        Materials { paint, third: Default::default(), mask: None, backlight_always: false, foreign: false, materials: Vec::new(), material_at: HashMap::new(), texture_of: Vec::new(), mask_of: Vec::new(), nmap_of: Vec::new(), effects: BTreeMap::new() }
     }
 
     /// The number of the material file `path`, read on first use.
@@ -740,7 +757,7 @@ impl Materials {
         // one the piece's texture-coordinate mask names is not routed yet, so it takes UV set 1. `WTS_NMAP=0`: off.
         nmap_of.push(if info.hidden || mirror.is_some() || !nmap || !nmap_on() { None } else { file.as_ref().and_then(|m| m.texture("texture_nmap")).map(str::to_string) });
         if let (true, Some(m)) = (nmap_uv, materials.last_mut()) {
-            m.shading.nmap_uv = 1;
+            m.shading.nmap_uv = if self.third.contains(path) { 2 } else { 1 };
         }
         texture_of.push(if info.hidden || mirror.is_some() { None } else { info.texture });
         material_at.insert(path.to_string(), materials.len() as u32 - 1);
