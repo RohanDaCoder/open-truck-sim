@@ -672,6 +672,18 @@ fn lane_goal(a: [f64; 2], (dx, dz): (f64, f64)) -> Ask {
     Ask::Reach(Box::new(goal), [a[0] - dx * 10.0, a[1] - dz * 10.0])
 }
 
+/// At a delivery place `n` facing out along `ax`: in line on its axis heading out, the tail 8 to 60 m out, and the
+/// straight reverse from the tail to 2 m out clear for the trailer (the yard driver backs it from there); the
+/// search heads for the axis 30 m out. The first way asked for at a place; the back-in (below) is the later one.
+fn place_goal(n: [f64; 2], ax: [f64; 2]) -> Ask {
+    let beside = move |q: [f64; 2]| ((q[0] - n[0]) * -ax[1] + (q[1] - n[1]) * ax[0]).abs();
+    let goal = move |room: &rig_way::Room, (p, h, t): rig_way::Pose| {
+        let out = (t[0] - n[0]) * ax[0] + (t[1] - n[1]) * ax[1];
+        (8.0..=60.0).contains(&out) && beside(p) < 0.7 && beside(t) < 0.7 && h[0] * ax[0] + h[1] * ax[1] > 0.97 && room.line(t, [n[0] + ax[0] * 2.0, n[1] + ax[1] * 2.0], TRAILER_CLEAR_M)
+    };
+    Ask::Reach(Box::new(goal), [n[0] + ax[0] * 30.0, n[1] + ax[1] * 30.0])
+}
+
 /// The rig parked in a delivery place `n` facing out along `ax`: in line on its axis heading out, the tail 0.5 m
 /// short of the node (the delivery takes 1.5 m past it to 3 m short, `TOLERANCE`). `rear`: the rear axles behind
 /// the truck's position; `len`: rear axles to tail.
@@ -1571,8 +1583,19 @@ impl Job {
                         (self.back_plans, self.pushing_s, self.rig_way) = (self.back_plans + 1, 0.0, RigWay::Want);
                         println!("job: the rig stands against something at {:.1}, {:.1} on the way into the place; a new way from there ({} of {RIG_PLANS})", me[0], me[1], self.back_plans);
                     }
+                    // Against something with no plans left: the planned way is given up and the yard driver backs from here
+                    // (3:5 at Bitumen: the way plans 12 m of backing along a low object).
+                    if following && self.pushing_s > PUSH_S && self.back_plans >= RIG_PLANS {
+                        println!("job: the rig stands against something at {:.1}, {:.1} with no plans left; the yard driver backs from here", me[0], me[1]);
+                        (self.rig_way, self.pushing_s, self.recovers) = (RigWay::None, 0.0, 0);
+                        self.backing = Some(YardDriver::new(n, ax, me, params, Some(g.clone())));
+                        return Some(stand);
+                    }
                     let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer), turn: self.trailer_turn_m };
-                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), s, self.dt, &|len| Ask::Park(parked(n, ax, rig.rear, len)), &pursue) {
+                    // The first way asked for at a place goes forwards to its axis (the yard driver backs from its end);
+                    // the later ones back in (plan_in), which a place the yard driver cannot reach needs (9:1, 3:4, 3:6).
+                    let park = self.back_plans >= 2;
+                    match rig_way_step(&mut self.rig_way, self.lockstep, g, rig, (me, f, self.tail), s, self.dt, &|len| if park { Ask::Park(parked(n, ax, rig.rear, len)) } else { place_goal(n, ax) }, &pursue) {
                         RigStep::Stand => return Some(stand),
                         RigStep::Drive(c) => return Some(c),
                         RigStep::Done if self.fit.is_some_and(|f| f.inside(&TOLERANCE)) => {
@@ -1582,7 +1605,7 @@ impl Job {
                         }
                         // The way's end or off it, outside the place: from where the rig stands a new way in while
                         // plans are left (from near the place it pulls forward and backs in again), else the yard driver.
-                        RigStep::Done | RigStep::Off if following && self.back_plans < RIG_PLANS => {
+                        RigStep::Done | RigStep::Off if park && following && self.back_plans < RIG_PLANS => {
                             let fit = self.fit.unwrap_or_default();
                             println!("job: the way with the trailer ends outside the place ({:.2} m beside its axis, {:.2} m along it, {:.1} degrees off); a new way from {:.1}, {:.1} ({} of {RIG_PLANS})", fit.side, fit.along, fit.yaw_deg, me[0], me[1], self.back_plans + 1);
                             (self.back_plans, self.pushing_s, self.rig_way) = (self.back_plans + 1, 0.0, RigWay::Want);

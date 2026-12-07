@@ -787,3 +787,22 @@ plans again from where it stands (at most 3 times in all); after that the yard d
 At 9:1 the yard driver loops twice, then the search plans 28 m forwards and 78 m backing (3 to 5 s on a worker
 thread). The tail stays within 1.7 m of its planned line. The rig ends 1.49 m beside the axis; a second way of
 20 m forwards and 20 m backing puts it in, 0.13 m beside, 1.44 m along, 3.4 degrees off.
+
+### 9:1 delivers: back-in as the second way (2026-12-08)
+
+The parked back-in search (`rig_way::plan_in`, "Backing into the place, planned with the trailer" above) is merged, and used
+as the second way asked for at a delivery place. The first way is the forward way to the place's axis, as before, so the
+rows that deliver today are asked the same question as before; 3:5 at Bitumen, which the back-in broke (it plans 12 m of
+backing along a low object three times), is back to the yard driver: a rig that stands against something with no plans
+left gives the planned way up and the yard driver backs from there. 9:1 at American Lines: the forward search runs out
+(600000 places), the second way is 28 m forwards and 80 m backing, and the job ends 0.06 m beside the axis, 1.43 m along
+it, 0.1 degrees off (job 9 seed 1, 1500 s, 55 mph, `sim_jobs_env`).
+
+3:4 and 3:6 (Rail Export) do not reach their Back leg on main d00e743: they stop in the Road leg at -100042.1, 19.4, 16338.7
+against a road-side reflector post (`ref_post_white_02_orange`, a dynamic road-model unit of mass 100), the regression the
+yards lane is fixing with free bodies. They are retried once that lands.
+
+The route planner now leaves out hidden and secret roads and prefabs (spec world-content-2 22.1: road item flag bits 25 and
+16, prefab bits 17 and 5; a route may start inside one or end on one). It does not change the starter job's route (2.38 km,
+the dirt road to American Lines is not hidden). The avoid penalty (`road_flags` bit 28, prefab `nav_mode` 1) is not built:
+its value was not traced.
