@@ -98,6 +98,7 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[cfg(test)]
 #[path = "freight_yard.rs"]
 mod freight_yard;
+mod yard_way; // the scripted job menu run's way through a yard
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
@@ -569,7 +570,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
             WindowEvent::KeyboardInput { event, .. } => {
-                self.mapper.key_event(&event);
+                // job menu hook: the list's keys (the arrows are throttle, brake and steering) do not reach the driving input
+                if !matches!(event.physical_key, PhysicalKey::Code(k) if event.state == ElementState::Pressed && job_menu::takes(k)) {
+                    self.mapper.key_event(&event);
+                }
                 if event.state == ElementState::Pressed && !event.repeat {
                     match event.physical_key {
                         PhysicalKey::Code(k) if job_menu::key(k) => {} // job menu hook 3 of 9: J, and the list's own keys while it is up
@@ -1533,7 +1537,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if script {
             controls = match job.as_mut().and_then(|j| j.drive(&graph, &last, &mut autopilot)) {
                 Some(c) => c, // freight hook 4 of 8: the scripted job drives yard, road, yard
-                None => match menu.as_mut().and_then(|m| m.drive(&last)) {
+                None => match menu.as_mut().and_then(|m| m.drive(&graph, &last, &mut autopilot)) {
                     Some(c) => c, // job menu hook 7 of 9: the scripted key run stands, or backs under the trailer
                     None => autopilot.drive(&graph, &last, time_s > seconds - 10.0 || traffic_park.is_some_and(|t| time_s > t)), // traffic hook: parked
                 },

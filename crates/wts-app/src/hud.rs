@@ -89,6 +89,15 @@ pub fn notice_fmt(args: std::fmt::Arguments<'_>) {
     q.len += 1;
 }
 
+/// Set by [`covered`]: a full-screen panel is up.
+static COVERED: AtomicBool = AtomicBool::new(false);
+
+/// While on, the route advisor with its mini-map and the key help are not drawn (job_menu.rs: the job
+/// list is up and would only show them dimmed around its edges).
+pub fn covered(on: bool) {
+    COVERED.store(on, Ordering::Relaxed);
+}
+
 /// Set by [`clear_notices`]: the line on screen goes at the next frame.
 static CLEAR: AtomicBool = AtomicBool::new(false);
 
@@ -350,7 +359,8 @@ impl Inner {
         let input = take_input();
         let mut map_open = false;
         let stock = self.adviser.is_some();
-        if let Some(a) = self.adviser.as_mut() {
+        let covered = COVERED.load(Ordering::Relaxed);
+        if let Some(a) = self.adviser.as_mut().filter(|_| !covered) {
             let hours = f32::from_bits(WORLD_HOURS.load(Ordering::Relaxed));
             a.set_world((!hours.is_nan()).then_some(hours), WORLD_LIGHTS.load(Ordering::Relaxed));
             a.draw(o, (w, h), s, graph, dt, input);
@@ -484,7 +494,7 @@ impl Inner {
             (true, false) => pad,
             (false, _) => h - pad - help_h,
         };
-        let help = SHOW_HELP.load(Ordering::Relaxed) && !map_open;
+        let help = SHOW_HELP.load(Ordering::Relaxed) && !map_open && !covered;
         if help {
             o.rect(pad, help_y, help_w, help_h, if stock { [8, 10, 14, 150] } else { PANEL });
             for (i, line) in HELP.iter().enumerate() {
