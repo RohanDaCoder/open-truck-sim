@@ -189,6 +189,8 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         MaterialClass::Water => MAT_WATER,
         MaterialClass::Hidden | MaterialClass::Opaque => 0,
     };
+    // `billboard` (with or without `asafew`) always rejects at alpha < 0.05 (specs/effects/asafew.md 2).
+    let class = if class == 0 && m.effect.contains(".billboard") { MAT_CUTOUT } else { class };
     let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
     let (kind, slots) = effect_kind(&m.effect);
     let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);

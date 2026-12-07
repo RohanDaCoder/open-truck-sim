@@ -849,9 +849,11 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let sign = if side == Side::Right { 1.0 } else { -1.0 };
     let a0 = dpos(a);
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
+    let mut edge_up: Vec<DVec3> = Vec::with_capacity(along + 1);
     for r in 0..=along {
         let t = r as f64 / along as f64;
-        let (p, right, up, _f) = frame(a, b, t);
+        let (p, right, up, f) = frame(a, b, t);
+        edge_up.push(right.cross(f).try_normalize().unwrap_or(DVec3::Y));
         for (c, &(d, h)) in cross.iter().enumerate() {
             let h = match sec.from {
                 Some((p0, c0)) => terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
@@ -876,6 +878,39 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             pts.push(w);
         }
     }
+    // Per-vertex normals (spec terrain-edges 2): central differences over this item's own grid, one-sided at the
+    // edges; the first column is averaged 50/50 with the road edge's normal; stored normals win.
+    let w1 = across + 1;
+    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
+    for r in 0..=along {
+        for c in 0..=across {
+            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
+            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
+            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
+            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
+            let n = dr.cross(dc);
+            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
+                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
+            } else {
+                n.normalize()
+            };
+            if v.y < 0.0 {
+                v = -v;
+            }
+            if c == 0 && own_edge {
+                v = (v + edge_up[r]) * 0.5;
+            }
+            nrm.push(v);
+        }
+    }
+    if moved {
+        for o in &quads.normals {
+            let (r, c) = (usize::from(o.x), usize::from(o.y));
+            if r <= along && c <= across {
+                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
+            }
+        }
+    }
     // Material of each cell: majority of its corners on the stored grid.
     let cells: Vec<usize> = terrain::grid_cells(quads);
     let cell_mat = |r: usize, c: usize| -> usize {
@@ -892,10 +927,8 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             let batch = out.batches.entry(m.clone()).or_default();
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            // Face normal from the cell diagonals, kept pointing up.
-            let n = (quad[3] - quad[0]).cross(quad[2] - quad[1]).try_normalize().unwrap_or(DVec3::Y);
-            let n = if n.y < 0.0 { -n } else { n };
-            for w in quad {
+            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * w1 + c + dc]);
+            for (w, n) in quad.into_iter().zip(qn) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
@@ -1320,6 +1353,24 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
+    // Width of each road edge model (def `width`, else the model's reach along x), for the terrain start.
+    let edge_widths: HashMap<u64, f32> = {
+        let mut toks = HashSet::new();
+        for (r, ..) in &roads {
+            toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
+        }
+        toks.into_iter()
+            .filter_map(|t| {
+                let u = ground.edges.get(&t.to_string())?;
+                let w = u.get("width").and_then(|w| w.trim().parse::<f32>().ok()).or_else(|| {
+                    let m = Model::load(vfs, u.get("model")?).ok()?;
+                    let hi = m.pieces.iter().flat_map(|p| &p.positions).map(|v| v[0]).fold(0.0f32, f32::max);
+                    Some(hi)
+                })?;
+                Some((t.0, w))
+            })
+            .collect()
+    };
     let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
@@ -1400,7 +1451,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 eprintln!("SIDE {} half right {:.2} left {:.2} road_offset {:.2} at {:.0} {:.0}", r.road_look, half[0], half[1], offset, dpos(a).x, dpos(a).z);
             }
             if let Some(d) = data {
-                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, if solid[0] > 0.5 { solid[0] } else { half[0] }, r.right_profile, r.right_profile_coef), (Side::Left, &d.left, if solid[1] > 0.5 { solid[1] } else { half[1] }, r.left_profile, r.left_profile_coef)] {
+                // Spec terrain-edges 1: the grid starts at the template's outer edge plus the width of that side's road edge model.
+                let has = [right.is_some(), left.is_some()];
+                let edge_tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
+                let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).copied().unwrap_or(0.0));
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, (if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, (if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
