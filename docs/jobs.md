@@ -478,6 +478,61 @@ controller and the grid each had a share:
 The approach still stalls forward three times in the cone corridor before the rig stages, but it recovers each
 time. No matrix row uses the gate. All 14 still deliver.
 
+### Job 3, seeds 1 to 6 (2026-12-07)
+
+3:1 backs in at Coastline Mining (-98087, 9803). Before bd71ba8 it gave up there at 55 and 65 mph and delivered at
+45 mph, so a metre of difference in the arrival decided the job. With bd71ba8's handover at the staging point and
+its turn-side check, it delivers at 40, 45, 50, 55, 60 and 65 mph. `just land-self` now runs 3:1 too.
+
+3:2 (Bitumen Indio), 3:4, 3:5 and 3:6 deliver. 3:3 does not. Its place is at Angel City Airport
+(-104323.8, 17078.4), and three things stop it there:
+
+- The lane follower hands over 38 m out and 7 m beside the axis. A parked AI car stands along the truck's right
+  side, and the entrance sign stands 23 m left of the axis, 22 to 24 m out. Neither turn is clear. The yard
+  driver now checks both turns on the grid before the backing starts one. When only the other turn is clear, it
+  takes that one. When neither is, it drives to the staging point first.
+- At the staging point (18 m out, 19.7 m beside the axis) the truck faces away from the axis. Its right turn
+  climbs a raised edge about 1.3 m high, 7.7 m out and 20.6 m beside, and stalls there. That edge is drive
+  ground, and the yard grid holds obstacles only. The way-out grid at the pick-up gets ground steps through
+  `give_ground`, but nothing hands the delivery yard its ground.
+- After the left turn instead, the rig straightens 6 to 12 m beside the axis. Then it reverses into a parked car
+  that lies across the axis 40 to 43 m out, with a row of parked cars behind it. The gap beside that car is
+  2.5 m wide.
+
+Since then (f790be1) the delivery yard takes the drive ground's steps the way the pick-up does: at the route's
+end the job samples the yard, stands while `give_ground` casts the steps, and adds them to the grid (975 cells at
+the airport). That had a cost: with the raised edges in the grid, every staging point on the truck's side fails its turn check,
+so staging falls back to the other side of the axis, short of the first thing on it (24 m out, 14.7 m left).
+The rig now reaches the node, but 18 to 31 degrees off. The "parked car across the axis" is two parked cars
+from the stock map (an Enclave and a Mustang 41 m out, 3.4 m either side of the axis) in front of a parking row
+behind a hedge. That leaves 39 m of axis for a 22 m rig. After the turn the trailer is 120 degrees off, and every
+pull-up stops after 12 to 18 m at those cars, with the trailer parallel to the axis but 4 to 14 m beside it.
+Backing 4 m sideways and arriving square takes about 25 m. More pull-ups gain about 3 degrees a pass and then
+stick at 18.
+
+The short-lot back-in (2026-12-07) gets 3:3 delivering. When the axis is blocked within 40 m past the staging
+point and the yard has no gate or lane, the yard driver looks for a line through the place that leans 20, 30, 40
+or 50 degrees off the axis, crosses it 18 m out and has 34 m of clear yard beyond the crossing. It then builds the
+backing on that leaning line and gives it the true axis as a bend. The backing follows one tail path: the lean
+line out to the crossing, a curve into the true axis, then the true axis in. The path's slope 4 m behind the tail
+feeds the reverse steering, and every squareness check (Align, PullUp, the stop) measures against the path. At
+the airport the line leans 40 degrees to the right, clear of the parked cars. 3:3 delivers at 40, 50, 55, 60 and
+65 mph, 0.50 m beside the axis, 0.53 m along it, 1.5 degrees off. At 45 mph it does not: the route hands over at
+7.7 mph on full lock, the cab clips something 5 m ahead, and four forward stalls use up the unstick budget before
+the turn. The other 19 matrix rows still deliver; none of them meets the bend's condition.
+
+### Barstow Bitumen: the truck falls through the yard (2026-12-07)
+
+The two holes in the collision ground in `id_road_service.pmd` (prefab at -95891.8, 13108) are the insides of two
+closed buildings. The first is at -95866 to -95857, 13107 to 13117, with its roof at 7.4 m. The second is at
+-95893 to -95878, 13125 to 13133, with its roof at about 3.5 m. Both have walls all round and nothing at floor
+level. The ground build drops depot roofs, which is right. The truck gets inside because the prefab has no
+`.pmc` and the obstacle build gives it no walls (`A:/dev/wts-re/specs/item-collision-and-curves.md` 1.3: prefabs
+are solid only for the eight listed ones). The fix, walls from the depot models' steep triangles in
+`crates/wts-world/src/collide.rs`, waits on the coordinator because it goes against that spec's inference.
+`ground_tris_env` (`OTS_SIM_GROUND="x,z;..."`) prints the ground map around a point and every triangle over it,
+with the reason for each one that was dropped.
+
 Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
 by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
 trailer stands ahead of the node, clear of the building. The correction moves every rig 8 to 13 m further

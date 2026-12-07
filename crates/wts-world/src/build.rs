@@ -1216,6 +1216,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     }
     clock.mark(&mut stage_ms, "collect");
     let mut stand_in_builds: Vec<Built> = Vec::new();
+    let mut footprints = crate::footprint::Footprints::default();
     // Prefab placement from each descriptor's origin node.
     {
         wts_trace::zone!("world prefabs");
@@ -1256,6 +1257,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 hide,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
+            if !terrains.is_empty() {
+                footprints.add(vfs, pmd, *look, p.head.variant.0, at, rot);
+            }
             stats.prefabs += 1;
             // Traffic signals: item flag bit 19 shows them (SCS modding wiki, prefab item).
             // The map item's profile wins; without one, each slot names its own.
@@ -1354,7 +1358,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .collect();
     clock.mark(&mut stage_ms, "templates");
     // Width of each road edge model (def `width`, else the model's reach along x), for the terrain start.
-    let edge_widths: HashMap<u64, f32> = {
+    // The reach is read over the pieces the road draws: the variant the edge is drawn with (`variant_15` on a road of
+    // 10 m or more, else `variant_5`, as `sidewalk::road_edges` picks), not every variant of the model: `sidewalk_us.pmd`
+    // holds the 2 m and the 4 m sidewalk side by side and reads 4.3 m over all of them (a03, 2026-12-07).
+    let edge_widths: HashMap<u64, [f32; 2]> = {
         let mut toks = HashSet::new();
         for (r, ..) in &roads {
             toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
@@ -1362,12 +1369,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         toks.into_iter()
             .filter_map(|t| {
                 let u = ground.edges.get(&t.to_string())?;
-                let w = u.get("width").and_then(|w| w.trim().parse::<f32>().ok()).or_else(|| {
-                    let m = Model::load(vfs, u.get("model")?).ok()?;
-                    let hi = m.pieces.iter().flat_map(|p| &p.positions).map(|v| v[0]).fold(0.0f32, f32::max);
-                    Some(hi)
-                })?;
-                Some((t.0, w))
+                let fixed = u.get("width").and_then(|w| w.trim().parse::<f32>().ok());
+                let m = if fixed.is_none() { Model::load(vfs, u.get("model")?).ok() } else { None };
+                let reach = |variant: Option<&str>| -> Option<f32> {
+                    if let Some(w) = fixed {
+                        return Some(w);
+                    }
+                    let m = m.as_ref()?;
+                    let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
+                    Some(m.pieces.iter().filter(|p| m.shows(v, p.part)).flat_map(|p| &p.positions).map(|q| q[0]).fold(0.0f32, f32::max))
+                };
+                let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
+                Some((t.0, [reach(v5.or(v15))?, reach(v15.or(v5))?]))
             })
             .collect()
     };
@@ -1454,7 +1467,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // Spec terrain-edges 1: the grid starts at the template's outer edge plus the width of that side's road edge model.
                 let has = [right.is_some(), left.is_some()];
                 let edge_tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
-                let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).copied().unwrap_or(0.0));
+                let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).map_or(0.0, |w| w[usize::from(length >= 10.0)]));
                 for (side, rs, h, prof, coef) in [(Side::Right, &d.right, (if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, (if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
@@ -1534,6 +1547,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         for mesh in &mut v {
             road_index.press(mesh);
             road_index.uncover(mesh, usize::MAX);
+            footprints.cut(mesh);
         }
         v
     };

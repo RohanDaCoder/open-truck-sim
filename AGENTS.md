@@ -8,9 +8,9 @@ no executable addresses, no user paths, parser sources cited, no `target-cpu=nat
 file's links and size budget) and the `just land-self` gate (cargo check, job simulation, identity and
 name scan). A rule that a check can enforce goes into crates/wts-lint, not into this file.
 
-## Rust only (owner 2026-12-04)
-Every tool, harness and one-off script is Rust, built in release mode; shell only for a few lines of
-glue. Ghidra scripts are the one exception (Java, Ghidra's own API).
+## Fastest tool, Rust by default (owner 2026-12-08)
+Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, usually Rust; Python is
+allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses

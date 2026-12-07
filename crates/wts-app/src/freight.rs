@@ -271,6 +271,10 @@ pub(super) struct Job {
     leave_grid: Option<Option<wts_freight::yard::YardGrid>>,
     /// The drive ground's steps for `leave_grid` (`collide_view::ground_steps`).
     leave_ground: LeaveGround,
+    /// What stands around the delivery place, sampled at the route's end, and its drive ground's steps
+    /// (a raised edge beside Angel City Airport's staging point stopped 3:3; the obstacles alone miss it).
+    yard_grid: Option<Option<wts_freight::yard::YardGrid>>,
+    yard_ground: LeaveGround,
     /// The point on the first lane's axis the scripted run goes to first, once looked for (None inside: straight to the lane).
     leave_stage: Option<Option<[f64; 2]>>,
     /// A turn round before leaving: where it began, the straight metres first, to the right, the swing, and the
@@ -695,6 +699,8 @@ impl Job {
             leave_grid: None,
             // Behind the load-point switch: with it off the way out is planned on the obstacles alone, as before.
             leave_ground: if pickup.is_load() { LeaveGround::Want(0) } else { LeaveGround::Done },
+            yard_grid: None,
+            yard_ground: LeaveGround::Done,
             leave_stage: None,
             leave_turn: None,
             leave_back: None,
@@ -830,6 +836,12 @@ impl Job {
     /// every frame; it is taken once, when the scripted run is about to leave its pick-up place,
     /// and its steps are cast on a thread of their own.
     pub fn give_ground(&mut self, view: Option<&wts_drive::CollisionView>, at: [f64; 3]) {
+        // The same for the delivery yard, once the route's end has sampled its grid.
+        if let (LeaveGround::Want(_), Leg::End, Some(Some(g)), Some(v)) = (&self.yard_ground, self.leg, &self.yard_grid, view) {
+            let (v, origin, step, n) = (v.clone(), g.origin_xz, g.step, g.n);
+            self.yard_ground = LeaveGround::Casting(std::thread::spawn(move || crate::fly::play::collide_view::ground_steps(&v, origin, step, n, at[1])));
+            return;
+        }
         let (LeaveGround::Want(_), Leg::Leave, Some(Some(g)), Some(v)) = (&self.leave_ground, self.leg, &self.leave_grid, view) else { return };
         let (v, origin, step, n) = (v.clone(), g.origin_xz, g.step, g.n);
         self.leave_ground = LeaveGround::Casting(std::thread::spawn(move || crate::fly::play::collide_view::ground_steps(&v, origin, step, n, at[1])));
@@ -1114,10 +1126,35 @@ impl Job {
             }
             Leg::End => {
                 // The last lane leads through the yard's gate: stay on it to its end.
-                if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
+                if self.yard_grid.is_none() && self.aim.is_some() && (self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0) {
+                    // Sample the yard, then stand while its drive ground's steps are cast (`give_ground`).
+                    let spot = self.aim.as_ref()?;
+                    self.yard_grid = Some(crate::fly::play::collide_view::yard_grid_fine(spot.position, 100.0, 0.5));
+                    self.yard_ground = if matches!(self.yard_grid, Some(Some(_))) { LeaveGround::Want(0) } else { LeaveGround::Done };
+                }
+                match &mut self.yard_ground {
+                    LeaveGround::Want(waited) if *waited < LEAVE_GROUND_WAIT => {
+                        *waited += 1;
+                        return Some(Controls { brake: 1.0, ..Controls::default() });
+                    }
+                    LeaveGround::Want(_) => {
+                        println!("job: no drive ground was handed over at the delivery yard; the backing plans on the obstacles alone");
+                        self.yard_ground = LeaveGround::Done;
+                    }
+                    LeaveGround::Casting(h) if !self.lockstep && !h.is_finished() => return Some(Controls { brake: 1.0, ..Controls::default() }),
+                    LeaveGround::Casting(_) => {
+                        if let (LeaveGround::Casting(h), Some(Some(g))) = (std::mem::replace(&mut self.yard_ground, LeaveGround::Done), self.yard_grid.as_mut()) {
+                            let steps = h.join().unwrap_or_default();
+                            let added = steps.iter().zip(g.blocked.iter_mut()).filter(|(step, cell)| **step && !**cell).map(|(_, cell)| *cell = true).count();
+                            println!("job: {added} cells of drive-ground steps added to the delivery yard's grid");
+                        }
+                    }
+                    LeaveGround::Done => {}
+                }
+                if self.yard_grid.is_some() || self.aim.is_none() && (self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0) {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            let grid = crate::fly::play::collide_view::yard_grid_fine(spot.position, 100.0, 0.5);
+                            let grid = self.yard_grid.take().flatten();
                             if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                                 if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
@@ -1138,7 +1175,7 @@ impl Job {
                 let c = b.step(&BackInput { truck: [s.position[0], s.position[2]], heading: forward_xz(s.orientation), speed: s.speed, gear: s.gear, tail: self.tail, nose: self.nose, dt: self.dt });
                 if let Some(l) = b.log.take() {
                     println!("job: {l}");
-                    if l.contains("-> Reverse") || l.contains("-> Hold") {
+                    if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
                         if let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
@@ -1196,7 +1233,7 @@ impl Job {
         self.last_at = Some(truck.position);
         let was_stuck = self.stuck_s > STUCK_S;
         // Standing for the drive ground's steps to be cast (a few seconds on a busy machine) is not being stuck.
-        let waiting = self.leg == Leg::Leave && matches!(self.leave_ground, LeaveGround::Want(_) | LeaveGround::Casting(_));
+        let waiting = self.leg == Leg::Leave && matches!(self.leave_ground, LeaveGround::Want(_) | LeaveGround::Casting(_)) || self.leg == Leg::End && matches!(self.yard_ground, LeaveGround::Want(_) | LeaveGround::Casting(_));
         self.stuck_s = if self.script && self.line.is_some() && self.leg != Leg::Stop && !waiting && truck.speed.abs() < 0.2 { self.stuck_s + dt } else { 0.0 };
         if self.stuck_s > STUCK_S && !was_stuck {
             println!("job: the scripted run stands against something at {:.1}, {:.1}, {:.1} in its {:?} leg and gives up", truck.position[0], truck.position[1], truck.position[2], self.leg);

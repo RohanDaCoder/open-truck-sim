@@ -41,7 +41,10 @@ void glass_blend(Material M, bool extras, vec3 vc2, vec3 body, vec3 shine, inout
         // The pane's vertex colour darkens it as the tint does (BT: Cd = diffuse * tint * vc2).
         // Eight stock cab and chase pairs on the Barstow job routes (docs/parity-set.md, "Cab view")
         // put the windshield at about 0.75 of the road's light; the file values give 0.7 to 0.93.
-        tint_a = 1.0 - dot(tint.rgb * min(vc2, vec3(1.0)), vec3(0.2126, 0.7152, 0.0722)) * (1.0 - own);
+        // Stock (specs/effects/cab-glass.md 1): what is behind is multiplied by (1 - opacity) x (tint x 2 x vertex colour)^2,
+        // about 0.32 to 0.37 for the cab glass; this is its luminance (the sheet behind is already tone-mapped, so a scalar).
+        vec3 gt = tint.rgb * vc2;
+        tint_a = clamp(1.0 - dot((1.0 - own) * gt * gt, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     }
     alpha = max(clamp(max(refl.r, max(refl.g, refl.b)), 0.0, 1.0), tint_a);
     col = min((refl + own * tonemap(body)) / max(alpha, 0.001), vec3(1.0));
