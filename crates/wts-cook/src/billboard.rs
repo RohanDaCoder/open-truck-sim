@@ -104,6 +104,36 @@ pub fn expand(p: &mut Piece) -> usize {
     clumps.len()
 }
 
+
+/// Prints what [`expand`] sees in each piece of `model` (`WTS_PROBE_CLUMPS=<part of the path>`).
+pub fn describe(pmd: &str, model: &Model) {
+    for (pi, p) in model.pieces.iter().enumerate() {
+        let n = p.positions.len();
+        if p.uv1.len() != n {
+            eprintln!("clumps {pmd} piece {pi}: no second texture coordinates");
+            continue;
+        }
+        let level = |a: u32, b: u32| {
+            let (a, b) = (p.positions[a as usize], p.positions[b as usize]);
+            (a[0] - b[0]).hypot(a[2] - b[2])
+        };
+        let (mut squeezed, mut shown) = (0, 0);
+        for t in p.indices.chunks_exact(3) {
+            let size = level(t[0], t[1]).max(level(t[1], t[2])).max(level(t[2], t[0]));
+            let tall = t.iter().map(|&i| p.positions[i as usize][1]).fold(f32::MIN, f32::max) - t.iter().map(|&i| p.positions[i as usize][1]).fold(f32::MAX, f32::min);
+            if size < SQUEEZED {
+                squeezed += 1;
+            }
+            if shown < 24 && (size < SQUEEZED || shown < 8) {
+                shown += 1;
+                let c = |i: u32| format!("p {:.2?} uv0 {:.2?} uv1 {:.2?} uv2 {:.2?} col {:?}", p.positions[i as usize], p.uvs.get(i as usize), p.uv1[i as usize], p.uv2.get(i as usize), p.colors.get(i as usize));
+                eprintln!("clumps {pmd} piece {pi} tri level {size:.3} tall {tall:.3}\n   {}\n   {}\n   {}", c(t[0]), c(t[1]), c(t[2]));
+            }
+        }
+        eprintln!("clumps {pmd} piece {pi}: {} triangles, {squeezed} squeezed", p.indices.len() / 3);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
