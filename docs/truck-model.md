@@ -16,7 +16,7 @@ Numbers below are for the Kenworth W900 on the 6x4 mid chassis, ATS 1.5x install
 | `chassis/<name>.sii` (`accessory_chassis_data`) | `model`, `variant`, `look`, `defaults[]` |
 | `cabin/<name>.sii` (`accessory_cabin_data`) | `model`, `variant`, `look`, `defaults[]`; `wiper_model` and `windows_model` are noted and skipped |
 | `interior/<name>.sii` (`accessory_interior_data`) | `model`, `variant`, `look` (driver's seat), `ext_model`, `ext_variant`, `ext_look` (the cab's inside seen from outside); `animated_model` (needles, lamps, sticks, column) is drawn in the seat view, see Cab instruments |
-| `paint_job/<name>.sii` (`accessory_paint_job_data`) | `base_color`; `paint_job_mask` is noted and skipped |
+| `paint_job/<name>.sii` (`accessory_paint_job_data`) | `base_color`; `paint_job_mask` with `mask_r/g/b_color`, `airbrush`, `alternate_uvset` is drawn (colormask or airbrush, `draw.frag`, spec paint-and-lift-axle 1); `flipflake` jobs keep the flip look, flake not decoded. Flip applies only when a paint job with a mask says so. `OTS_PAINT_JOB=<file>` dresses the truck in one |
 | `accessory/<type>/<name>.sii` (`accessory_addon_data`) | `exterior_model`, `interior_model`, `variant`, `look`, `defaults[]` |
 | `def/vehicle/{f,r}_{tire,disc,hub,nuts}/<name>.sii` (`accessory_wheel_data`, `accessory_rim_data`) | `model`, `look` |
 | `def/camera/units/interior_<truck>.sui` | `head_offset`, `camera_fov`, `mouse_up_down_default` |
