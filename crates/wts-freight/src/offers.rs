@@ -67,11 +67,11 @@ fn before(s: &Spot, m: f64) -> [f64; 3] {
     [s.position[0] - s.heading[0] * m, s.position[1], s.position[2] - s.heading[1] * m]
 }
 
-/// Pick-ups at load points, on with `OTS_LOAD_POINTS=1`. Off by default until the spec's overlap
-/// test (L5) is in and the yard grid holds the posts the drive ground has (Eddy's and Elegrid in
-/// Barstow stop the rig; docs/jobs.md); off, the trailer waits at the yard's first easy unloading place.
+/// Pick-ups at load points, on by default since the correction of 2026-12-07 (the trailer ahead of the
+/// node) delivered all 14 job rows; `OTS_LOAD_POINTS=0` turns them off, and the trailer waits at the
+/// yard's first easy unloading place.
 pub fn load_points_on() -> bool {
-    std::env::var_os("OTS_LOAD_POINTS").is_some_and(|v| v != "0")
+    std::env::var_os("OTS_LOAD_POINTS").is_none_or(|v| v != "0")
 }
 
 /// The load point a trailer `length_m` long waits at, by the parking spec's load-point section
