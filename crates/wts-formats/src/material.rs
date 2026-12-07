@@ -214,6 +214,10 @@ impl Material {
         if hidden {
             return MaterialClass::Hidden;
         }
+        // `weight.a.decal.over` (road edge strips): the soft edge needs the blend; a cut-out draws it at full strength (slice-defects rows 4, 10).
+        if parts.contains(&"weight") && parts.contains(&"decal") && parts.contains(&"over") && !e.contains("dif.opac") {
+            return MaterialClass::Blend;
+        }
         let alpha_test = parts.iter().any(|p| matches!(*p, "a" | "test" | "alphatest" | "alpha_test"))
             || e.contains("grass")
             || e.contains("foliage")
