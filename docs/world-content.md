@@ -253,3 +253,19 @@ Step 2, standing depot trains (`wts-world/src/content/train.rs`, called at the e
 - Missing rules (asked of RE): see the list in the landing note: what defines a company area where the map has
   no Traffic Area item (none near b37; Company items sit at -98108,9829 and -99083,9749), the length and mix
   of the train stock shows there, `crossing_distance_min`, and how many train lanes one area holds.
+
+Step 3, cargo consists and real coupler pitch (answers in `train-spawning.md`, "Answers 2026-12-07"):
+- `WTS_FORCE_TRAIN=x,z` now stands a **cargo** consist (one of the locomotive's `trailer_chains[]`, uniform;
+  per group one car design that passes its area conditions, a count in the group's range of that design;
+  `train_cargo` is the 21-unit pool of `traffic_storage_trailer_train_cargo`, autoracks excluded from the pool
+  and named only in chains). `WTS_FORCE_TRAIN=x,z,depot` stands the `s_train_dp` consist as before (one design
+  repeated).
+- Pitch: units couple hook to hook, read from the model's `hook_f` / `s_hook` locators and the locomotive's
+  `hook_t_0` (no extra gap by the data); a model without them falls back to its body ends plus 0.5 m.
+- Seen (`A:/dev/wts-parity/worldcontent/train/top.jpg`, camera above the yard looking at it): an EMD or Atlantic
+  Lines locomotive with boxcars, autoracks and containers coupled end to end along the rail lane, wheels on the
+  rail. Stills at the b37 pose cannot be paired yet: our b37 chase picture has the train behind the fence line
+  and the camera pitch differs from stock's, so the position along the rails is not matched to stock's line.
+- Natural spawns still only fire for company Traffic Areas (depot rule). The cargo rules `s_train_crg` and
+  `s_train_p` (half the attempts each on a `rail.train` lane, count limit per vehicle type world-wide, timer
+  with two unknown constants) belong to moving trains and are not built.
