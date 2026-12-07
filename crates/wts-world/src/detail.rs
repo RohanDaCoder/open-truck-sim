@@ -282,6 +282,10 @@ impl Paint {
         let mut out = [0.0f32; 16];
         let per_vertex = self.words.len() >= (self.qx + 1) * (self.qy + 1);
         let at = row * (self.qx + usize::from(per_vertex)) + col;
+        // Spec yard-rows-14-17 8.2: detail vegetation skips a cell whose quad word has bit 28 set.
+        if self.words[at] & 0x1000_0000 != 0 {
+            return Some(out);
+        }
         for i in if per_vertex { [at, at + 1, at + self.qx + 1, at + self.qx + 2] } else { [at; 4] } {
             let q = self.words[i];
             let second = ((q >> 8) & 0xf) as f32 / 16.0;
