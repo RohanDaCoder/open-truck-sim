@@ -87,7 +87,7 @@ pub struct Backing {
 /// Where the tail should stop: this far short of the node, metres (the check allows -1.5 to 3).
 const STOP_U: f64 = 0.8;
 /// Backing speed, m/s, far and near.
-const BACK_FAST: f64 = 1.3;
+const BACK_FAST: f64 = 2.1;
 const BACK_SLOW: f64 = 0.7;
 /// Forward speed turning round, m/s.
 const TURN_SPEED: f64 = 2.2;
@@ -128,6 +128,47 @@ impl Backing {
 
     pub fn done(&self) -> bool {
         self.phase == Phase::Hold
+    }
+
+    /// Reverses the chosen turn direction when a forward turn is blocked.
+    pub fn flip_turn(&mut self) {
+        self.right_turn = Some(!self.right_turn.unwrap_or(true));
+        self.since = 0.0;
+    }
+
+    /// Sets the turn direction explicitly (e.g. from an obstacle-clearance check).
+    pub fn set_turn(&mut self, right: bool) {
+        if self.right_turn.is_none() {
+            self.right_turn = Some(right);
+        }
+    }
+
+    /// Transitions from `Align` to `Reverse` early when the way ahead is blocked
+    /// and the trailer is already straight enough to back.
+    pub fn try_reverse_early(&mut self, i: &Input) -> bool {
+        if self.phase != Phase::Align {
+            return false;
+        }
+        let (u_tail, v_tail) = self.uv(i.tail);
+        let head = self.ang(i.heading);
+        let nose = self.ang(i.nose);
+        let phi = wrap(head - nose);
+        if u_tail > 12.0 && v_tail.abs() < 1.0 && phi.abs() < 0.65 && head.abs() < 0.75 && nose.abs() < 0.65 {
+            self.enter(Phase::Reverse, "obstacle ahead, backing early", i);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transitions to `Reverse` after `Unstick` backed away from a forward stall in `Align`/`Recover`.
+    pub fn reverse_after_unstick(&mut self, i: &Input) -> bool {
+        if matches!(self.phase, Phase::Align | Phase::Recover) && self.uv(i.tail).0 > 10.0 {
+            self.enter(Phase::Reverse, "reversing after unstick", i);
+            true
+        } else {
+            false
+        }
     }
 
     fn enter(&mut self, phase: Phase, note: &str, i: &Input) {
@@ -196,7 +237,8 @@ impl Backing {
                 let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
                 let steer = self.pursue(i, target);
                 let (throttle, brake) = Self::speed_to(i, 2.0, true);
-                let straight = phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3;
+                let straight = (phi.abs() < 0.12 && head.abs() < 0.25 && nose.abs() < 0.3)
+                    || (u_tail > 26.0 && phi.abs() < 0.22 && head.abs() < 0.35 && nose.abs() < 0.4);
                 if self.travelled > 8.0 && straight && u_tail > 12.0 {
                     // Stand still, then shift to reverse.
                     if i.speed.abs() > 0.25 {
@@ -281,12 +323,12 @@ impl Backing {
                 self.pulses += 1;
                 self.wait = 0.6;
             }
-        } else if self.wait < -2.5 {
+        } else if self.wait < -0.8 {
             // The range did not take: start over.
             self.pulses = 0;
         } else {
             out.brake = 0.0;
-            out.throttle = 0.3;
+            out.throttle = 0.15;
             out.steer = c.steer;
         }
         out

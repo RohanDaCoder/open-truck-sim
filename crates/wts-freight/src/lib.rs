@@ -13,3 +13,4 @@ pub mod delivery;
 pub mod offers;
 pub mod route;
 pub mod sites;
+pub mod yard;

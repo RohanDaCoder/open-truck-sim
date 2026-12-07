@@ -17,6 +17,7 @@ pub mod loader;
 pub mod map;
 pub mod sector;
 pub mod sidewalk;
+mod standin;
 pub mod signs;
 pub mod terrain;
 pub mod vegetation;

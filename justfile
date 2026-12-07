@@ -4,7 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Usage: just land claude/m1-foo-123abc "Merge wts-foo: what it adds"
 land branch msg:
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
-    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -v '^finalpantasy [0-9]*+finalpantasy@users.noreply.github.com finalpantasy [0-9]*+finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
+    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
     if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
     git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
@@ -47,3 +47,34 @@ publish:
 inbox:
     @git for-each-ref --format='%(refname:short)' refs/heads/claude refs/heads/gemini refs/heads/ots-* | while read b; do n=$(git rev-list --count main..$b); [ "$n" = 0 ] && continue; if git merge-tree --write-tree main $b >/dev/null 2>&1; then c=clean; else c=CONFLICT; fi; echo "$(git log -1 --format='%cr' $b) | $b | $n commits | $c | $(git log -1 --format='%s' $b | cut -c1-60)"; done
     @ls -1 run/done 2>/dev/null | sed 's/^/done note: /' || true
+
+# Refresh the owner's desktop build (A:/dev/ots-play) from this checkout. Run after every landing.
+play-update:
+    CARGO_TARGET_DIR=A:/dev/wts-targets/coord GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-update -t 580 -- cargo build --release -p wts-app
+    cp A:/dev/wts-targets/coord/release/ots.exe A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe
+    git log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+
+# A worker lands its own finished branch (owner 2026-12-06: nothing waits for the coordinator).
+# Run from the worker's worktree with CARGO_TARGET_DIR set. Gate: main merged, check clean, drive check PLAY PASS
+# with nothing missing, identity scan. One landing at a time (lock folder). The desktop build is refreshed after.
+land-self msg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    M=A:/dev/world-truck-sim
+    b=$(git branch --show-current)
+    test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
+    test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
+    git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
+    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets
+    out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"
+    echo "$out" | grep -q "PLAY PASS" || { echo "drive check did not pass"; exit 1; }
+    echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0" || { echo "something is missing from the store"; exit 1; }
+    until mkdir "$M/run/land.lock" 2>/dev/null; do sleep 10; done
+    trap 'rmdir "$M/run/land.lock"' EXIT
+    git merge-base --is-ancestor main HEAD || { echo "main moved while you checked: merge main and run just land-self again"; exit 1; }
+    if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
+    if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
+    test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
+    git -C "$M" merge --no-ff "$b" -m "{{msg}}" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+    git -C "$M" log --oneline -1
+    cp "$CARGO_TARGET_DIR/release/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"

@@ -204,3 +204,70 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     }
     (edges, Some((sector, chunk)))
 }
+
+/// Samples static obstacle triangles around `center` (`[center - half_m, center + half_m]`)
+/// at `step_m` resolution into a [`wts_freight::yard::YardGrid`].
+pub fn sample_yard_grid(obs: &wts_drive::truck::contact::ObstacleView, center: [f64; 3], half_m: f64, step_m: f64) -> wts_freight::yard::YardGrid {
+    let n = ((half_m * 2.0) / step_m).ceil().max(1.0) as usize;
+    let origin_xz = [center[0] - half_m, center[2] - half_m];
+    let mut blocked = vec![false; n * n];
+    for sec in obs.sectors() {
+        let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
+        let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
+        sec.query(lo, hi, &mut |_, tri| {
+            let mut tlo = [f32::MAX; 2];
+            let mut thi = [f32::MIN; 2];
+            for v in tri {
+                tlo[0] = tlo[0].min(v.x);
+                tlo[1] = tlo[1].min(v.z);
+                thi[0] = thi[0].max(v.x);
+                thi[1] = thi[1].max(v.z);
+            }
+            let x0 = (((f64::from(tlo[0]) + sec.origin[0]) - origin_xz[0]) / step_m).floor().max(0.0) as usize;
+            let x1 = (((f64::from(thi[0]) + sec.origin[0]) - origin_xz[0]) / step_m).ceil().min((n - 1) as f64) as usize;
+            let z0 = (((f64::from(tlo[1]) + sec.origin[2]) - origin_xz[1]) / step_m).floor().max(0.0) as usize;
+            let z1 = (((f64::from(thi[1]) + sec.origin[2]) - origin_xz[1]) / step_m).ceil().min((n - 1) as f64) as usize;
+            for gz in z0..=z1 {
+                for gx in x0..=x1 {
+                    blocked[gz * n + gx] = true;
+                }
+            }
+        });
+    }
+    wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked)
+}
+
+/// Samples a [`wts_freight::yard::YardGrid`] from the active obstacle streamer, if loaded.
+pub fn yard_grid(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
+    let obs = OBSTACLES.get()?.view_complete(center);
+    Some(sample_yard_grid(&obs, center, half_m, step_m))
+}
+
+/// Like [`yard_grid`], with a cell marked only where a triangle passes through it (points on the
+/// triangle closer together than a cell) instead of everywhere under the triangle's box: a fence
+/// running at a slant stays as thin as it is. For cells finer than a fence panel is long.
+pub fn yard_grid_fine(center: [f64; 3], half_m: f64, step_m: f64) -> Option<wts_freight::yard::YardGrid> {
+    let obs = OBSTACLES.get()?.view_complete(center);
+    let n = ((half_m * 2.0) / step_m).ceil().max(1.0) as usize;
+    let origin_xz = [center[0] - half_m, center[2] - half_m];
+    let mut blocked = vec![false; n * n];
+    for sec in obs.sectors() {
+        let lo = Vec3::new((origin_xz[0] - sec.origin[0]) as f32, (center[1] + 0.5 - sec.origin[1]) as f32, (origin_xz[1] - sec.origin[2]) as f32);
+        let hi = Vec3::new((center[0] + half_m - sec.origin[0]) as f32, (center[1] + 4.0 - sec.origin[1]) as f32, (center[2] + half_m - sec.origin[2]) as f32);
+        sec.query(lo, hi, &mut |_, tri| {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let m = ((f64::from((b - a).length().max((c - a).length())) / (step_m * 0.5)).ceil() as usize).clamp(1, 256);
+            for i in 0..=m {
+                for j in 0..=(m - i) {
+                    let p = a + (b - a) * (i as f32 / m as f32) + (c - a) * (j as f32 / m as f32);
+                    let gx = ((f64::from(p.x) + sec.origin[0] - origin_xz[0]) / step_m).floor();
+                    let gz = ((f64::from(p.z) + sec.origin[2] - origin_xz[1]) / step_m).floor();
+                    if gx >= 0.0 && gz >= 0.0 && (gx as usize) < n && (gz as usize) < n {
+                        blocked[gz as usize * n + gx as usize] = true;
+                    }
+                }
+            }
+        });
+    }
+    Some(wts_freight::yard::YardGrid::new(origin_xz, step_m, n, blocked))
+}

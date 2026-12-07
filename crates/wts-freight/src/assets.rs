@@ -65,6 +65,20 @@ fn frames_of(vfs: &Vfs, family: &str) -> Vec<Frame> {
     out
 }
 
+/// The dry van `ots play --trailer` starts with and a dry-van cargo is put on,
+/// in order of preference: the 53 ft one of ATS, then the standard three-axle
+/// European semi-trailer of ETS2. The first whose definition and files the
+/// install has is taken.
+pub const STOCK: [&str; 2] = ["scs.box.single_53.dryvan", "scs.box.single_3.dryvan"];
+
+/// The files of the install's stock dry van ([`STOCK`]) and its name.
+pub fn stock(vfs: &Vfs) -> Option<(String, TrailerAssets)> {
+    STOCK.iter().find_map(|name| {
+        let defs: Vec<TrailerDef> = TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == *name).collect();
+        Some((name.to_string(), resolve_all(vfs, &defs).into_iter().next()??))
+    })
+}
+
 /// Picks the frame for a definition among a family's frames (see the module doc).
 fn pick<'a>(frames: &'a [Frame], def: &TrailerDef, chain: &str) -> Option<&'a Frame> {
     let key = chain_key(chain);

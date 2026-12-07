@@ -14,7 +14,8 @@ use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
 use wts_drive::{TrailerChoice, TrailerSpec, TrailerState, TruckSpec, TruckState};
 use wts_formats::vfs::Vfs;
-use wts_freight::backing::{Backing, Input as BackInput, Params as BackParams};
+use wts_freight::backing::{Input as BackInput, Params as BackParams};
+use wts_freight::yard::YardDriver;
 use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
@@ -34,7 +35,7 @@ use crate::{Common, take};
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
 const STUCK_S: f64 = 15.0;
-/// Top speed of the scripted run on the road, m/s (30 mph: streets).
+/// Top speed of the scripted run on the road, m/s (30 mph: streets). `OTS_JOB_MPH` in the environment sets another, so an offer over about 4 km fits a 10-minute run.
 const SCRIPT_CRUISE: f32 = 13.4;
 /// A truck this far from its route for [`OFF_ROUTE_S`] seconds gets a new one.
 const OFF_ROUTE_M: f32 = 60.0;
@@ -148,6 +149,10 @@ pub fn jobs(c: &Common, mut args: Vec<String>) -> Result<()> {
                     into[2]
                 );
             }
+            match offers::arrive(&l.graph, s) {
+                Some((hit, Some(i))) => println!("  a route to this yard ends {:.1} m from the approach of place {} (flags {:#x}) at {:.1}, {:.1}", hit.distance, i + 1, s.spots[i].flags, hit.position[0], hit.position[2]),
+                _ => println!("  a route to this yard ends at its nearest lane: no unloading place"),
+            }
         }
     }
     if l.offers.is_empty() {
@@ -231,7 +236,11 @@ pub(super) struct Job {
     /// Z of the trailer's rear end in the trailer's own frame (the tail goes on a place's node).
     tail_z: f32,
     files: Option<TrailerFiles>,
-    backing: Option<Backing>,
+    backing: Option<YardDriver>,
+    /// What stands around the pick-up place (sampled once, when the scripted run first leaves).
+    leave_grid: Option<Option<wts_freight::yard::YardGrid>>,
+    /// The point on the first lane's axis the scripted run goes to first, once looked for (None inside: straight to the lane).
+    leave_stage: Option<Option<[f64; 2]>>,
     /// Seconds of the last frame.
     dt: f64,
     /// The trailer's tail (x, z) and nose direction, as of this frame.
@@ -268,6 +277,19 @@ pub(super) struct Job {
     shots: u8,
     map_asked_s: Option<f64>,
 }
+/// The scripted run's way off a pick-up place: the square of obstacles looked at (half its side) and its cell, metres.
+const LEAVE_GRID_M: f64 = 50.0;
+const LEAVE_CELL_M: f64 = 0.5;
+/// The way to the first lane is open when nothing stands within this of the line to it, metres.
+const LEAVE_CLEAR_M: f64 = 2.0;
+/// The same with less room, when no point has that much.
+const LEAVE_TIGHT_M: f64 = 1.5;
+/// The line is looked at from this far in front of the truck's position.
+const LEAVE_NOSE_M: f64 = 3.0;
+/// Points on the first lane's axis tried, metres before its start, nearest first.
+const LEAVE_STAGES_M: [f64; 6] = [8.0, 12.0, 16.0, 20.0, 25.0, 30.0];
+/// The truck turns up the axis this far from the point (about its turning radius).
+const LEAVE_TURN_M: f64 = 6.0;
 
 fn forward_xz(q: [f32; 4]) -> [f64; 2] {
     let f = Quat::from_array(q) * Vec3::NEG_Z;
@@ -283,7 +305,7 @@ impl Job {
         let summary = offer_line(&l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
         let wanted = l.defs.assets[o.trailer].as_ref().filter(|_| o.drawn).map(|a| TrailerFiles { chassis: a.chassis.clone(), definition: a.definition.clone(), body: a.body.clone() });
-        let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() }) {
+        let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None }) {
             Ok(t) => Some(t),
             Err(e) => {
                 println!("job: the files of {} did not load ({e:#})", l.defs.trailers[o.trailer].name);
@@ -296,8 +318,9 @@ impl Job {
                 (t, wanted)
             }
             None => {
-                println!("job: {} is not built yet: the 53 ft dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
-                (TrailerSpec::load(vfs, &TrailerChoice::default()).context("the stock dry van trailer")?, None)
+                println!("job: {} is not built yet: the stock dry van stands in for it and carries the cargo's mass", l.defs.trailers[o.trailer].name);
+                let (_, a) = wts_freight::assets::stock(vfs).context("this install has no stock dry van")?;
+                (TrailerSpec::load(vfs, &TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None }).context("the stock dry van trailer")?, None)
             }
         };
         let (source, dest) = (&l.sites[o.source], &l.sites[o.dest]);
@@ -345,6 +368,8 @@ impl Job {
             tail_z,
             files,
             backing: None,
+            leave_grid: None,
+            leave_stage: None,
             dt: 0.016,
             tail: [0.0; 2],
             nose: [0.0, -1.0],
@@ -391,7 +416,7 @@ impl Job {
 
     /// The files of the trailer the job's cargo is on, when the engine can draw it (else the dry van is used).
     pub fn trailer_choice(&self) -> Option<TrailerChoice<'_>> {
-        self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, ..TrailerChoice::default() })
+        self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None })
     }
 
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
@@ -454,7 +479,7 @@ impl Job {
     /// The scripted run's controls for this frame.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         if let Some(path) = self.new_path.take() {
-            (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, SCRIPT_CRUISE);
+            (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, std::env::var("OTS_JOB_MPH").ok().and_then(|v| v.parse::<f32>().ok()).map_or(SCRIPT_CRUISE, |mph| mph * 0.447));
         }
         let stand = Controls { brake: 1.0, ..Controls::default() };
         let Some(line) = self.line.as_deref() else { return Some(stand) };
@@ -488,12 +513,42 @@ impl Job {
                     println!("job: on the route's first lane after {:.0} m", self.driven_m);
                     return Some(ap.drive(graph, s, false));
                 }
-                if t < 0.0 {
+                let target = if t < 0.0 {
                     let ahead = t + (-t * 0.5).clamp(5.0, 10.0);
-                    Some(pursue([a[0] + dx * ahead, a[1] + dz * ahead], 3.0))
+                    [a[0] + dx * ahead, a[1] + dz * ahead]
                 } else {
-                    line.at(self.tracker.along + 8.0).map(|t| pursue(t, 3.0))
+                    line.at(self.tracker.along + 8.0)?
+                };
+                // The first lane can start round the end of a fence the pick-up place stands along, through
+                // a gate at a right angle to it (Barstow's SellGoods): steering straight at the lane takes the
+                // truck, or the trailer behind it, through the fence. So the truck first goes to a point on
+                // the lane's axis well before its start, the furthest one the obstacles leave a straight way
+                // to, and comes up the axis from there with the trailer behind it.
+                let grid = self.leave_grid.get_or_insert_with(|| crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
+                if let Some(g) = grid.as_ref() {
+                    let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
+                    let nose = [me[0] + f[0] * LEAVE_NOSE_M, me[1] + f[1] * LEAVE_NOSE_M];
+                    if self.leave_stage.is_none() {
+                        let open = g.clear_line(nose, target, LEAVE_CLEAR_M) && g.clear_line(self.tail, target, LEAVE_CLEAR_M);
+                        let stage = (!open).then(|| [LEAVE_CLEAR_M, LEAVE_TIGHT_M].iter().find_map(|clear| LEAVE_STAGES_M.iter().map(|m| [a[0] - dx * m, a[1] - dz * m]).find(|p| g.clear_line(nose, *p, *clear) && g.clear_line(*p, [a[0], a[1]], *clear)))).flatten();
+                        println!("job: the way to the first lane is {}", match (open, stage) {
+                            (true, _) => "open".to_string(),
+                            (false, Some(p)) => format!("not open; first to {:.1}, {:.1} on the lane's axis, {:.0} m before its start", p[0], p[1], (p[0] - a[0]).hypot(p[1] - a[1])),
+                            (false, None) => "not open, and no point on the lane's axis before it is either".to_string(),
+                        });
+                        self.leave_stage = Some(stage);
+                        if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                            println!("{}", g.text([a[0], a[1]], 36.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0]), ("Stage", stage.unwrap_or(me))]));
+                        }
+                    }
+                    if let Some(Some(p)) = self.leave_stage {
+                        if (p[0] - me[0]).hypot(p[1] - me[1]) > LEAVE_TURN_M {
+                            return Some(pursue(p, 3.0));
+                        }
+                        self.leave_stage = Some(None);
+                    }
                 }
+                Some(pursue(target, 3.0))
             }
             Leg::Road => {
                 let left = self.tracker.remaining(line);
@@ -508,7 +563,14 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            self.backing = Some(Backing::new([spot.position[0], spot.position[2]], spot.axis(), BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }));
+                            let grid = crate::fly::play::collide_view::yard_grid(spot.position, 60.0, 2.0);
+                            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                                if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
+                                    let ax = spot.axis();
+                                    println!("{}", g.text([spot.position[0], spot.position[2]], 40.0, &[("Truck", [s.position[0], s.position[2]]), ("tail", self.tail), ("Place", [spot.position[0], spot.position[2]]), ("axis", [spot.position[0] + ax[0] * 10.0, spot.position[2] + ax[1] * 10.0])]));
+                                }
+                            }
+                            self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
                         }
                         None => Leg::Stop,
