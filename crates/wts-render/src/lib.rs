@@ -1522,6 +1522,9 @@ impl Renderer {
                     m.m[k] = slots.get(m.m[k] as usize).copied().unwrap_or(NO_TEXTURE);
                 }
             }
+            if m.n[0] != NO_TEXTURE {
+                m.n[0] = slots.get(m.n[0] as usize).copied().unwrap_or(NO_TEXTURE);
+            }
         }
         for i in &mut flat.instances {
             i.lo = [0.0, 0.0, 0.0, (slot + 1) as f32];
@@ -1633,6 +1636,9 @@ impl Renderer {
                     if m.m[k] != NO_TEXTURE {
                         m.m[k] = slots.get(m.m[k] as usize).copied().unwrap_or(NO_TEXTURE);
                     }
+                }
+                if m.n[0] != NO_TEXTURE {
+                    m.n[0] = slots.get(m.n[0] as usize).copied().unwrap_or(NO_TEXTURE);
                 }
                 m
             })
