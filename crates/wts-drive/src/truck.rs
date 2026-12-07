@@ -781,8 +781,15 @@ impl Truck {
         if !t.spec.axles.iter().any(|a| a.liftable) {
             return None;
         }
+        let pin = t.pin_load_kg;
         let refused = t.lift_step(request, speed, dt);
-        Some((t.lift(), refused))
+        let new_pin = t.pin_load_kg;
+        let lift = t.lift();
+        // A lifted axle hands its load on, the kingpin share included (spec 8.7): the truck resizes its springs for it.
+        if new_pin != pin {
+            self.size_springs(new_pin);
+        }
+        Some((lift, refused))
     }
 
     /// Lowest and highest suspension compression of trailer wheel `i`, metres.
