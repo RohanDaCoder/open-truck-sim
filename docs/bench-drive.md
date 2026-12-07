@@ -1234,6 +1234,43 @@ What still differs:
   nothing was fitted.
 - The first shift comes 0.10 to 0.24 s after stock's; the cause was not looked into.
 
+### 2026-12-07, brakes and shifts (branch `claude/ots-brakeshift`)
+
+Spec: wts-re `brakes-shifts-coupling.md`. Light cargo reading (16,721 kg), same `drive_scripts` command as above.
+
+Trailer coupling (landed `8c500c1`): `just drive-check "--trailer"` kingpin gap 0.187 m -> 0.000 m. The gap was
+opened by the obstacle contact step (`truck/contact.rs`), which pushed the truck and trailer by different amounts
+(up to 0.1 m a tick). Fix: the hard lock of spec 3.3, a direct projection of the pivot error (a few passes, split
+by effective inverse mass) after the three sub-steps and again after the contact pushes.
+
+Shifts: the throttle target while the gearbox waits for the gear and closes the clutch is now the spec's rev-match
+(2.1): `clamp(0.01 * (driveshaft rpm * target ratio - engine rpm) + 0.06, 0, 0.2)`, through the existing filter
+that halves the gap each step. Before, it was 0 for the whole shift.
+
+| Measure | Stock | Before | After |
+|---|---|---|---|
+| W900 0 to 60 mph | 21.95 s | 22.24 | 21.81 |
+| W900 60 to 0 | 107.9 ft | 108.5 | 108.7 |
+| W900 shifts 9>11, 11>13, 13>15, 15>17, 17>18 | 4.6, 6.9, 10.4, 15.4, 24.3 s | 4.70, 7.08, 10.48, 15.67, 24.55 | 4.60, 6.92, 10.23, 15.32, 24.12 |
+| Volvo 0 to 10 / 20 / 30 mph | 4.08 / 10.03 / 17.88 s | 4.16 / 10.40 / 19.04 | 4.06 / 10.13 / 18.57 |
+| Volvo shifts 5>8, 8>10, 10>12, 12>14, 14>16 | 4.20, 6.95, 10.05, 15.05, 23.93 s | 4.43, 7.32, 10.58, 15.97, 25.43 | 4.33, 7.12, 10.32, 15.62, 24.97 |
+| Volvo stop from 19.82 mph | 15.9 ft, 1.07 s | 15.4 ft, 0.90 s | 15.5 ft, 0.92 s |
+| Volvo stop from 15.70 mph | 11.4 ft, 0.95 s | 10.6 ft, 0.77 s | 10.6 ft, 0.77 s |
+
+Decision to engage is 0.683 s in ours (clutch opens 0.167 s, waits 0.5 s, one step). Stock's 0.775 s was tried as
+0.09 s extra wait: every shift then came 0.1 to 0.4 s late and W900 0 to 60 went to 22.34 s, so it is not in.
+The W900 60 to 0 is 0.2 ft longer because the stop now starts a little earlier in a slightly different engine state.
+
+Brakes: nothing changed. Ours has no pedal smoothing or air-pressure term (`brake_rise` is 0), and the trailer
+gets the same level in the same step. Per wheel the trace shows the build-up the spec's tire model gives:
+bristle deflection rises with the 0.32 s time constant toward brake torque over load, the force passes
+1.5 times the load before any wheel dives, and the ABS gate (0.8 / 0.4) first closes 0.5 to 0.6 s after the
+pedal. The W900 full stop, which matches stock to 0.8 ft, has the same 0.35 s build-up. Stock's "flat 0.86 g"
+is two numbers (4.85 m, 1.07 s) fitted with a first-order lag, not a measured curve. With a trailer wheel at
+1.4 times the load in torque (spec 1.6), the spec's own equations cannot reach the 0.9 grip in 0.05 s (they need
+a torque of 6 times the load), so the spec does not explain a flat 0.86 g here. Open question for the next
+stock capture: the per-frame speed of the loaded stop and the cargo mass, not just distance and time.
+
 ## Run it again
 
 ```text

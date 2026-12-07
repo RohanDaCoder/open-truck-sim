@@ -94,6 +94,12 @@ pub(crate) struct Cube {
     slot: Option<usize>,
     /// Bit f: face f holds a picture.
     done: u32,
+    /// Reflection quality, 1 or 3 (0: not read yet; env `WTS_REFLECTION_QUALITY`, else 3).
+    quality: u32,
+    /// The game's static cube (quality 1), once the app has handed it over.
+    static_cube: Option<std::sync::Arc<wts_formats::texture::CubeTexture>>,
+    /// The cube image holds the static cube (no live faces are drawn).
+    is_static: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -243,14 +249,108 @@ impl Renderer {
             self.create_vehicle_cube()?;
         }
         if at.is_none() {
-            self.cube.done = 0;
+            self.cube.done = if self.cube.is_static { 63 } else { 0 };
         }
         self.cube.at = at;
         Ok(())
     }
 
+    /// The reflection quality (the player setting `g_reflection`): 1 samples the game's static cube
+    /// (`material/environment/vehicle_static/vehicle_static.tobj`, strength 4.377, `docs/` spec
+    /// vehicle-reflection-numbers section 5), 3 the live cube times 0.761. Default 3, env
+    /// `WTS_REFLECTION_QUALITY=1|3` overrides until the app sets one.
+    pub fn reflection_quality(&mut self) -> u32 {
+        if self.cube.quality == 0 {
+            self.cube.quality = if std::env::var("WTS_REFLECTION_QUALITY").is_ok_and(|v| v.trim() == "1") { 1 } else { 3 };
+        }
+        self.cube.quality
+    }
+
+    /// Sets the reflection quality (1 or anything else for 3). A change rebuilds the cube.
+    pub fn set_reflection_quality(&mut self, q: u32) {
+        let q = if q == 1 { 1 } else { 3 };
+        if self.reflection_quality() != q {
+            self.free_vehicle_cube();
+            self.cube.quality = q;
+            self.cube.done = 0;
+        }
+    }
+
+    /// True while quality 1 is set and the static cube has not been handed over (`set_static_vehicle_cube`).
+    pub fn wants_static_cube(&mut self) -> bool {
+        self.reflection_quality() == 1 && self.cube.static_cube.is_none()
+    }
+
+    /// The game's static vehicle cube (BC1, 6 faces with mips), read by the app.
+    pub fn set_static_vehicle_cube(&mut self, c: std::sync::Arc<wts_formats::texture::CubeTexture>) {
+        self.free_vehicle_cube();
+        self.cube.static_cube = Some(c);
+        self.cube.done = 0;
+    }
+
+    /// The cube image of the static cube: RGBA16F linear, every face and mip, copied from a staging buffer.
+    fn upload_static_cube(&mut self, image: vk::Image, c: &wts_formats::texture::CubeTexture, mips: u32) -> Result<()> {
+        let to_lin = |v: u8| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        };
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut regions = Vec::new();
+        for m in 0..mips {
+            let n = (c.size >> m).max(1) as usize;
+            for (f, face) in c.faces.iter().enumerate() {
+                let Some(level) = face.get(m as usize) else { continue };
+                let mut rgba = vec![0u8; n * n * 4];
+                if n >= 4 {
+                    for (i, b) in level.chunks_exact(8).enumerate() {
+                        let (bx, by) = (i % (n / 4), i / (n / 4));
+                        let mut blk = [0u8; 64];
+                        bcdec_rs::bc1(b, &mut blk, 16);
+                        for y in 0..4 {
+                            rgba[((by * 4 + y) * n + bx * 4) * 4..][..16].copy_from_slice(&blk[y * 16..y * 16 + 16]);
+                        }
+                    }
+                } else if let Some(b) = level.get(..8) {
+                    // 1x1 and 2x2 levels sit in one block.
+                    let mut blk = [0u8; 64];
+                    bcdec_rs::bc1(b, &mut blk, 16);
+                    for y in 0..n {
+                        rgba[y * n * 4..][..n * 4].copy_from_slice(&blk[y * 16..y * 16 + n * 4]);
+                    }
+                }
+                regions.push(vk::BufferImageCopy::default()
+                    .buffer_offset(bytes.len() as u64)
+                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(m).base_array_layer(f as u32).layer_count(1))
+                    .image_extent(vk::Extent3D { width: n as u32, height: n as u32, depth: 1 }));
+                for px in rgba.chunks_exact(4) {
+                    for k in 0..3 {
+                        bytes.extend_from_slice(&f32_to_f16(if c.srgb { to_lin(px[k]) } else { f32::from(px[k]) / 255.0 }).to_le_bytes());
+                    }
+                    bytes.extend_from_slice(&0x3c00u16.to_le_bytes());
+                }
+            }
+        }
+        let mut stage = self.ctx.buffer(bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "static cube staging")?;
+        stage.mapped()[..bytes.len()].copy_from_slice(&bytes);
+        let d = self.ctx.device.clone();
+        let buf = stage.buf;
+        self.ctx.once(|cb| {
+            let all = (0, 6);
+            let w = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+            barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE), w);
+            unsafe { d.cmd_copy_buffer_to_image(cb, buf, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions) };
+            barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, w, (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+        })?;
+        self.ctx.free_buffer(stage);
+        Ok(())
+    }
+
     fn create_vehicle_cube(&mut self) -> Result<()> {
-        let size = std::env::var("WTS_CUBE_SIZE").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(DEFAULT_SIZE).clamp(64, 1024).next_power_of_two();
+        let stat = if self.reflection_quality() == 1 { self.cube.static_cube.clone() } else { None };
+        let size = match &stat {
+            Some(c) => c.size,
+            None => std::env::var("WTS_CUBE_SIZE").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(DEFAULT_SIZE).clamp(64, 1024).next_power_of_two(),
+        };
         let mips = size.ilog2() + 1;
         let d = self.ctx.device.clone();
         let image_info = |extent: u32, layers: u32, mips: u32, format, usage, flags| {
@@ -340,6 +440,13 @@ impl Renderer {
                 d.cmd_clear_color_image(cb, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &vk::ClearColorValue { float32: [0.0; 4] }, &range);
                 barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, w, (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
             })?;
+            if let Some(c) = &stat {
+                self.upload_static_cube(image, c, mips.min(c.faces[0].len() as u32))?;
+                self.cube.is_static = true;
+                self.cube.done = 63;
+            } else {
+                self.cube.is_static = false;
+            }
             let info = [vk::DescriptorImageInfo::default().image_view(cube_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             d.update_descriptor_sets(&[vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(14).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)], &[]);
             let stats = if std::env::var("WTS_CUBE_STATS").is_ok_and(|v| v.trim() == "1") {
@@ -380,7 +487,7 @@ impl Renderer {
     pub(crate) fn plan_cube(&mut self) {
         let c = &mut self.cube;
         c.slot = None;
-        if c.at.is_none() || c.gpu.is_none() || self.mirrors.n >= MAX_MIRRORS {
+        if c.at.is_none() || c.gpu.is_none() || c.is_static || self.mirrors.n >= MAX_MIRRORS {
             return;
         }
         c.half ^= 1;
@@ -407,10 +514,14 @@ impl Renderer {
             f.cube_vp[k] = vp.to_cols_array_2d();
             f.cube_inv_vp[k] = vp.inverse().to_cols_array_2d();
         }
-        let mut info = [u32::MAX, 0, u32::from(c.done == 63), 0];
+        // Word 3: the paint's reflection strength as float bits (quality 1: the static cube's constant
+        // 4.377; quality 3: the live cube times 0.761, the reflection occlusion at the hood, the sun and
+        // cloud term being 1 with the cloud shadow off). Bit 31 of word 1: the static cube is bound.
+        let strength: f32 = if c.is_static { 4.377 } else { 0.761 };
+        let mut info = [u32::MAX, if c.is_static { 1 << 31 } else { 0 }, u32::from(c.done == 63), strength.to_bits()];
         if let Some(s) = c.slot {
             info[0] = s as u32;
-            info[1] = 7 << (3 * c.half);
+            info[1] |= 7 << (3 * c.half);
             f.mirror_n[0] = f.mirror_n[0].max(s as u32 + 1);
             // Projection scale: pixels per unit at 1 m (a 90 degree face spans 2 units).
             f.mirror_eye[s] = [e.x, e.y, e.z, g.size as f32 / 2.0];
@@ -424,6 +535,24 @@ impl Renderer {
     /// Env `WTS_CUBE_STATS=1`: the vehicle cube's mean scene-linear luminance per face (layer order
     /// +X, -X, +Y, -Y, +Z, -Z), as (whole face, top half, bottom half) of its 8x8 mip; read after
     /// the frame's fence. For side faces the top half is above the horizon (sky), the bottom below.
+    /// The lower-half mean colour (scene-linear RGB) of each face's 8x8 mip, same order as [`Renderer::cube_stats`].
+    pub fn cube_stats_rgb(&mut self) -> Option<[[f32; 3]; 6]> {
+        let g = self.cube.gpu.as_mut()?;
+        let m = g.stats.as_mut()?.mapped();
+        Some(std::array::from_fn(|face| {
+            let mut sum = [0.0f32; 3];
+            for y in 4..8 {
+                for x in 0..8 {
+                    let o = face * STATS_FACE as usize + (y * 8 + x) * 8;
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += f16_to_f32(u16::from_le_bytes([m[o + 2 * k], m[o + 2 * k + 1]]));
+                    }
+                }
+            }
+            sum.map(|v| v / 32.0)
+        }))
+    }
+
     pub fn cube_stats(&mut self) -> Option<[[f32; 3]; 6]> {
         let g = self.cube.gpu.as_mut()?;
         let s = g.stats.as_mut()?;
@@ -440,6 +569,25 @@ impl Renderer {
             [(sums[0] + sums[1]) / 64.0, sums[0] / 32.0, sums[1] / 32.0]
         }))
     }
+}
+
+/// f32 to IEEE half (round to nearest, no NaN handling: pixel values only).
+fn f32_to_f16(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let m = b & 0x7f_ffff;
+    if e >= 31 {
+        return sign | 0x7bff;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = (m | 0x80_0000) >> (1 - e);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    sign | (((e as u32) << 10) + ((m + 0x1000) >> 13)) as u16
 }
 
 /// IEEE half to f32 (no `half` crate in this workspace's renderer).

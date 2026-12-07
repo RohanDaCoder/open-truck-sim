@@ -64,7 +64,7 @@ pub const FLAGS: &[Flag] = &[
     f!("tsnmapcalc", Missing, "tangents computed in the shader (no public graph)", "flag ignored: as `tsnmap`", "all normal mapping", "name only; no public graph (5)"),
     f!("weight", Partial, "vertex colour weights the highlight (`dif.spec.weight`) or blends layers (`weight.dif`)", "single `dif.spec.weight`: FX_DIF with the x2 vertex colour on the diffuse; `weight.dif` layers: FX_WEIGHT", "vertex colour on the highlight", "BT eut2/dif_spec_weight, dif_weight_dif (4.3, 4.15)"),
     f!("tg0", Missing, "UV of texture 1 comes from the world position divided by `aux[0]` (tiled terrain)", "flag ignored: the mesh UV is used", "world-space tiling", "BT flavors/tg0.py (5)"),
-    f!("tg1", Missing, "same for texture 2", "such a material draws its base layer only (scene.rs)", "second layer", "BT flavors/tg1.py (5)"),
+    f!("tg1", Missing, "same for texture 2", "`weight.weight` with `tg0` and `tg1`: FX_WEIGHT_TG (both layers tiled by `texgen_0_gen` and `texgen_1_gen` from the world position, mixed by vertex alpha); other `tg1` effects draw their base layer only (scene.rs)", "second layer of the other effects", "BT flavors/tg1.py (5)"),
     f!("heightmap", Missing, "height texture for terrain layer blending", "flag ignored: `texture_heightmap` not bound", "height blending", "name only; no public graph (5)"),
     f!("amod", Partial, "two layers blended by a mask and vertex alpha", "FX_AMOD from our behavior spec of the stock frame", "the stock formula is a fit, not a public graph", "no public graph (4.31)"),
     f!("oclu", Done, "occlusion texture scales colour and reflection", "FX_OCLU", "-", "BT eut2/dif_spec_oclu (4.17)"),

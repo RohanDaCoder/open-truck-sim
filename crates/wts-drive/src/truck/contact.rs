@@ -583,6 +583,8 @@ impl Truck {
             // The truck's way out is the trailer's too, or the coupling would open.
             t.pos += moved[0] + moved[1];
         }
+        // The pushes differ by body: the hard lock closes the pivot again (spec 3.3).
+        self.lock_fifth_wheel();
         report.ticks_touching += 1;
         report.ticks_overflowed += u64::from(overflowed);
         report.most_contacts = report.most_contacts.max(count as u32);
