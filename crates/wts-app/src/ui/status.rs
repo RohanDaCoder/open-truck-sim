@@ -174,7 +174,7 @@ mod tests {
 }
 
 /// The money row's right string as the stock picture shows it: "/ 7d: $2,841".
-pub fn week(out: &mut String, metric: bool) {
-    out.push_str("/ 7d: ");
+pub fn week<W: std::fmt::Write>(out: &mut W, metric: bool) {
+    let _ = out.write_str("/ 7d: ");
     amount(out, EARNED.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }
