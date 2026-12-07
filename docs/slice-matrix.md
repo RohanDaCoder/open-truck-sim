@@ -77,8 +77,8 @@ before it turns round (`docs/jobs.md`, "Pick-ups at load points"). The vehicle-b
 made (spec L5) runs at every take; it hits nothing in the 14 rows. Row 9:1 (job 9, seed 1) is checked too, and it
 now delivers: the rig backs through the 4 m gap between American Lines' logo sign and a construction light on a
 line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines"). `just land-self` runs 3:1 as well as 45:34.
-3:3 does not deliver: at Angel City Airport a raised edge beside the staging point and a parked car across the
-axis stop it (`docs/jobs.md`, "Job 3, seeds 1 to 6").
+3:3 does not deliver (a known row): Angel City Airport leaves 39 m of axis before two parked cars, too short for the
+turn-and-straighten backing (`docs/jobs.md`, "Job 3, seeds 1 to 6").
 
 ## Routes end at the yard's gate (2026-12-07)
 
