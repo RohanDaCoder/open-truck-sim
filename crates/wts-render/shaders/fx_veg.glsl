@@ -23,7 +23,8 @@ void leaves_shading(Material M, vec3 L, float dist, inout vec3 n, inout vec3 spe
     vec4 mask = tex_or_white(M.m.z, i_uv);
     if (M.m.z == 0xFFFFFFFFu) mask = vec4(0.0, 1.0, 0.0, 1.0);
     spec_c = M.spec.rgb * mask.g;
-    add_amb = 2.0 * mask.r;
+    // effects/leaves.md 5: add ambient = mask.r != 0 ? 2 mask.r : the material additional_ambient (kept in add_amb).
+    if (mask.r != 0.0) add_amb = 2.0 * mask.r;
     // A leaf card that lies almost along the sun's rays cannot be resolved by the shadow
     // map: every point on a line along the rays reads the same texel, so the leaves just
     // above it draw long streaks down the card. Such a card takes its shadow from a point
