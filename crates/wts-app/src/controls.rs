@@ -52,7 +52,7 @@ keyboard.pedal_rate = 3.0
 
 /// The key list shown with F1.
 pub const HELP: [&str; 5] = [
-    "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer    B (held) engine brake    ; ' retarder up, down",
+    "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer    E engine start, stop    B (held) engine brake    ; ' retarder up, down",
     "L light switch (parking, low beam, off)    K high beam    [ ] turn signals    F hazards    H horn    P wipers    C cruise control    0 / - cruise speed up, down",
     "1 cab    2 behind    3 top    4 roof    5 window    6 bumper    7 wheel    8 roadside    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
     "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
