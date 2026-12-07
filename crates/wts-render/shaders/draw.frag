@@ -95,7 +95,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
     if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
-    if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
+    // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
+    if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a : base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
 }
 
