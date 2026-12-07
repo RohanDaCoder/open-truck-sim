@@ -133,7 +133,9 @@ void night_glow(Material M, vec4 c, float base_a, inout vec3 body) {
 // vehicle. A lit lamp adds its base colour; the gain is ours (4 at display exposure),
 // BT's preview has none and the game's HDR scale is not known.
 // Returns what the lit lamps add to the highlight.
-vec3 vehicle_lamps(Material M) {
+// The lit lens takes the vertex colour like the unlit one: the trailer's round lamps are painted
+// red or amber there on a paint-coloured base texture, and lit without it they came out white.
+vec3 vehicle_lamps(Material M, vec3 vc2) {
     vec4 m = tex(M.m.z, i_uv12.xy);
     float tile = floor(i_uv12.x);
     float on = F.lamps.x * m.a;
@@ -143,5 +145,5 @@ vec3 vehicle_lamps(Material M) {
     // high beam: the mask's green on the front tiles (mask channels table, docs/materials.md 4.7).
     if (tile < 4.0) on += (mod(tile, 2.0) < 0.5 ? F.signals.x : F.signals.y) * m.r;
     if (tile < 2.0) on += F.signals.z * m.g;
-    return tex_or_white(M.m.x, i_uv).rgb * on * (20.0 / F.sun_color.w);
+    return tex_or_white(M.m.x, i_uv).rgb * vc2 * on * (20.0 / F.sun_color.w);
 }

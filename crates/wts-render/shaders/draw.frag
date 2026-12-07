@@ -197,7 +197,7 @@ void main() {
         if ((ek & ENV_VEHICLE) != 0u) env += vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
         shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
     }
-    if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M);
+    if (M.k.x == FX_LAMP && M.m.z != 0xFFFFFFFFu) shine += vehicle_lamps(M, vc2);
     vec3 col = tonemap(apply_fog(body + shine, i_rel));
     float alpha = c.a;
     if (M.k.x == FX_GLASS) glass_blend(M, extras, vc2, body, shine, col, alpha);
