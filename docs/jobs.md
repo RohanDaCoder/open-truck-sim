@@ -726,3 +726,30 @@ the line's radius and L the truck-to-tail length less 3 m. The truck moves out b
 by less (three quarters, then half) where its own way would be blocked. Elegrid's 38:2 passes the 1.2 m post at
 the power network yard's gate this way. A swing on every turn put the truck's side on a bollard outside the
 turn at American Lines (1:1).
+
+### The way out planned with the trailer (2026-12-07)
+
+Where the driver's own turn round finds nothing (Bitumen's lot at 9:1 and 10:2, Eddy's bay at 34:1, 34:3 and
+35:3), `rig_way.rs` searches a way forwards for the truck and trailer together: hybrid A* over the rear axles'
+place, the truck's heading and the hitch angle (1 m, 32 headings, 8 hitch angles to 55 degrees), arcs of 2 m at
+five steering angles, the trailer pulled along about its tandem as `pursuit_path` does. The truck's centre line
+keeps 1.0 m and the trailer's 1.3 m from any blocked cell of the way-out grid (a distance field built once);
+ground within 1.5 m of where the trailer waits does not count. The way ends in line on the lane's axis, 2 to 40 m
+before its start, with the line on to the start clear. The driver follows it by pure pursuit of the rear axles,
+4 m ahead, at 2 m/s, then goes on as from any pose on the axis. Searches take 30 to 310 ms on a worker thread;
+Bitumen's ways are 96 to 138 m long, Eddy's 196 m.
+
+The way-out grid now also holds 35 m ahead of the truck: Eddy's only room to turn round is 25 to 45 m ahead of
+the truck, with the lane's start 49 m behind it.
+
+A rig that stands 3 s with the throttle open on its way out backs 4 m straight and plans its way out again from
+there, at most 3 times; the 15 s give-up stays.
+
+At a delivery place the same search runs when the yard driver goes round its Recover twice or stands 3 s with
+the throttle open (at most 3 times). Its goal is the rig in line on the place's axis heading out, the tail 8 to
+60 m out, with the trailer's straight reverse to 2 m out clear. The rig goes into drive at a standstill (two range
+presses), follows the way, and a new yard driver backs from where it ends. The search lets the rig move off what
+its truck stands against and open out a hitch folded past 55 degrees, but not fold it further. Oxnard's Page &
+Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the rig folded 116 degrees off the
+axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
+search.

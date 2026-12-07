@@ -412,3 +412,6 @@ Differences from stock, by position on the screen:
 | Trailer cables | the model looks for a `trlr_cables` locator; the chassis has `trlr_cables1` |
 | Cabin suspension, `tire_shift`, fake shadow | not read |
 | Driver, plates, the player's own accessories | the default set of the chassis is always used |
+
+## Normal map UV set
+The normal map of `tsnmapuv` effects reads the UV set named by mask nibble 6 (`Piece::uv_nmap`); `nmap_uv.rs` moves it into vertex UV1 (or UV2 when the paint mask uses `alternate_uvset`). No v flip.

@@ -39,6 +39,9 @@ allowed when it is faster for the job. Never leave a Python call waiting on stdi
 Before calling a render good, list every defect with its position (wrong or missing textures, seams,
 floating or buried objects, flicker, pop-in, aliasing, lighting, anything unlike the real game at
 the same spot). "Looks good" only when that list is empty. Name what is wrong first.
+Pictures find defects and check fixes; they never choose the fix (owner 2026-12-08). No trying values, UV
+sets, flips or factors until a picture lines up: find the rule in `A:/dev/wts-re/specs` and implement it; if no
+spec states it, stop and send the question to the coordinator.
 
 ## Build, run, git
 - Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
