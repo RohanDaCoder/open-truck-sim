@@ -3,7 +3,7 @@
 //! Source (public): the country files (`def/country.sii` and what it includes) with `fuel_price`,
 //! `petrol_price`, `driving_tired_offence`; field names as the files write them.
 //!
-//! Not specified: the garage discount's use and the emergency liters of a tank under 100 l.
+//! Not specified: the emergency liters of a tank under 100 l.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +55,12 @@ pub struct StationRefuel {
 }
 
 impl StationRefuel {
+    /// The price at a fuel-pump map item (spec 1.7): the country price times `1 - fuel_discount_in_garage`.
+    /// Gas-station prefabs pay the full price, so pass the country price to `new` for those.
+    pub fn garage_price(d: &RulesDefs, country_price: f32) -> f32 {
+        country_price * (1.0 - d.economy.fuel_discount_in_garage)
+    }
+
     pub fn new(price_per_liter: f32) -> Self {
         StationRefuel { price_per_liter, total: 0.0, timer_s: 0.0, steps: 0 }
     }
