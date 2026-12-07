@@ -125,7 +125,7 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 Err(e) => println!("    material does not load: {e:#}"),
             }
-            if mesh.extras.len() == mesh.vertices.len() {
+            if mesh.extras_subs.is_empty() && mesh.extras.len() == mesh.vertices.len() {
                 let mut col = [0.0f32; 4];
                 for (k, i) in hit.tri.iter().enumerate() {
                     let b = mesh.extras[*i as usize].color;
