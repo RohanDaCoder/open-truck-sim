@@ -330,3 +330,43 @@ paint/chrome/mirror reflection terms". That is the spec-backed live vehicle cube
 light to chrome and paint, so the cab picture is brighter than the version with a clipped cube. It is not reverted. What stays open for the
 renderer owner: stock is dimmer than ours by 0.43 stops at b27 with the cube in, so a term of the reflection (cube gain, mip blur or
 the sky level at 1:00 pm) is still too bright; the picture before the cube was closer (+2.8). Run log: `A:/dev/wts-parity/slice/bis/drive.log`.
+
+## hm-1207 stills: exact cameras and cab pairs at reflection quality 1 (2026-12-07, main with `919ebe2`)
+
+New stock stills (`<id>.hm.png` chase, `<id>.cab.hm.png` cab, 1280x720, no trailer, preview truck, 13:00). Ours drawn with
+`WTS_REFLECTION_QUALITY=1` (the stills' static cube; parity defaults to it). Sky is a random draw in stock, so a sky band (top 16% of
+the picture, the horizon of cam2 sits near 14%) is masked in both rows on top of the file mask; truck box unmasked.
+
+| Camera, 54 poses | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old (9.0 m back, 5.03 m up, pitch 21, yaw 2, fov 48.517) | 18.8 | 13 | 15 | +10.7 | 15 |
+| `--cameras slice-cameras.json` (cam2, vfov 48.517) | **13.6** | **4** | **6** | +8.7 | 12 |
+
+The corrected file wins, so the camera is no longer defect row 13. `--cameras` stays opt-in only because the file lives outside the repo
+(`A:/dev/wts-re/specs/`, and lint forbids user paths); run it with that path. Brightness is still high (dL +8.7 over the whole picture; poses
+over dE 20 are the terrain/sky-band ones, see the rows above).
+
+Cab pairs (cam1 stand and heading from the file, HUD box blanked, ours scaled to 1280x720 with area filter, quality 1):
+
+| Pose | dE | dL | stops |
+|---|---|---|---|
+| a00 | 11.5 | +0.5 | +0.08 |
+| a01 | 11.2 | +3.6 | +0.40 |
+| a05 | 10.7 | +2.1 | +0.26 |
+| a10 | 10.5 | +2.7 | +0.34 |
+| a13 | 9.1 | +3.1 | +0.30 |
+| b12 | 15.7 | +5.1 | +0.42 |
+| b20 | 11.1 | +4.9 | +0.45 |
+| b27 | 12.3 | +2.8 | +0.26 |
+| b36 | 11.0 | +3.5 | +0.30 |
+| b43 | 9.0 | +2.9 | +0.25 |
+| **mean** | **11.2** | **+3.1** | **+0.31** |
+
+Quality 1 takes the cab from +0.43 to +0.31 stops but not to zero: ours is still brighter than stock in every cab pose (b12, b20 worst, red hood
+too bright). Owner: renderer (SSAO/reflection), not changed here. Run dir `A:/dev/wts-parity/slice/cab3` and `hmc`, `hmo`.
+
+### Row 14 (sb_whs pines) probe, 2026-12-07
+
+At the item (terrain `5371fcf3e91a00df`, right side, sets `76` 0 to 90 m and `ut_8` 0 to 130 m) the pines stand 0 to 90 m from the curve with painted band
+value 0 at 26 of 27 probed plants (one has 4), so neither the quad flag bits nor start/end remove them. The spec gives no lattice layout or PRNG seed,
+so the lattice rule cannot be implemented as stock does it.
