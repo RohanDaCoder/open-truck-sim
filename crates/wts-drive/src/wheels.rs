@@ -539,4 +539,71 @@ mod tests {
             assert!(p.y.abs() < 1e-3 && n.y > 0.9, "{p:?} {n:?}");
         }
     }
+
+    fn consts() -> WheelConsts {
+        WheelConsts {
+            stiffness: [247.0, 250.0],
+            damping: [80.0, 80.0],
+            viscous: [0.1, 0.1],
+            mu_k: [0.75, 0.79],
+            mu_s: [0.9, 0.85],
+            rolling_hold: 0.0,
+            rolling: 0.0,
+            crr_ratio: 1.0,
+            wheel_viscous: 0.0,
+            rebound: 1.0,
+            high_speed: 1.0,
+            sway: 0.0,
+            contact_hold: 3,
+            curve_peak: 1.0,
+            curve_rpm: 1.0,
+        }
+    }
+
+    /// A wheel that holds a steady slip (its inertia is huge) ends with `k z = mu_k^2 |s| / q`, the friction curve
+    /// (`tire-slip` third pass, 2), whatever the load, for the same constants on a tractor or a trailer wheel.
+    #[test]
+    fn steady_slip_gives_the_friction_curve() {
+        let c = consts();
+        let pose = Pose::new([0.0; 3], Vec3::ZERO, Quat::IDENTITY, Vec3::NEG_Z * 10.0, Vec3::ZERO, Vec3::ZERO);
+        for (slip, load) in [(0.05f32, 20_000.0f32), (0.5, 30_000.0), (1.0, 100_000.0), (4.0, 25_000.0)] {
+            let mut w = [Wheel { radius: 0.5, radius_data: 0.5, inertia: 1.0e9, contact: true, load, abs_open: true, ..Wheel::default() }];
+            // v_x = -10 along the wheel: s_x = -10 + r * omega = -slip.
+            w[0].omega = (10.0 - slip) / 0.5;
+            let input = WheelInput { pedal: 0.0, parking: false, fade: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
+            let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: Vec3::ZERO };
+            for _ in 0..600 {
+                tires(&mut w, &pose, &c, &input, &[Vec3::Y; MAX_WHEELS], &mut acc);
+            }
+            let curve = 0.75 + 0.15 * (-0.25 * slip).exp();
+            let kz = 247.0 * w[0].z[0].abs();
+            assert!((kz - curve).abs() < 0.01, "slip {slip}: k z {kz} against {curve}");
+        }
+    }
+
+    /// The ABS gate is all or nothing per wheel: it closes under 0.8 (the yaw side) or 0.4 (the other), and
+    /// stays closed until the wheel's speed ratio is back over 0.95 (`tire-slip` third pass, 4).
+    #[test]
+    fn abs_gate_closes_under_a_threshold_and_reopens_at_095() {
+        let pose = Pose::new([0.0; 3], Vec3::ZERO, Quat::IDENTITY, Vec3::NEG_Z * 10.0, Vec3::ZERO, Vec3::ZERO);
+        let wheel = |rho: f32, open: bool| Wheel { radius: 0.5, radius_data: 0.5, mount: Vec3::ZERO, abs_open: open, omega: rho * 10.0 / 0.5, ..Wheel::default() };
+        let mut w = [wheel(0.85, true)];
+        abs_gates(&mut w, &pose, true);
+        assert!(w[0].abs_open, "0.85 is over both thresholds");
+        // No yaw: the sign test is false, so a wheel on the left (right = false) uses 0.8.
+        w[0] = wheel(0.75, true);
+        abs_gates(&mut w, &pose, true);
+        assert!(!w[0].abs_open, "0.75 closes");
+        for rho in [0.5, 0.9, 0.94] {
+            w[0] = wheel(rho, false);
+            abs_gates(&mut w, &pose, true);
+            assert!(!w[0].abs_open, "{rho} stays closed");
+        }
+        w[0] = wheel(0.96, false);
+        abs_gates(&mut w, &pose, true);
+        assert!(w[0].abs_open, "0.96 reopens");
+        w[0] = wheel(0.0, true);
+        abs_gates(&mut w, &pose, false);
+        assert!(w[0].abs_open, "ABS off never closes");
+    }
 }
