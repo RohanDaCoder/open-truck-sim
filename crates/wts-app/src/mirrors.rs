@@ -300,8 +300,8 @@ pub(super) struct Mirrors {
     /// `OTS_MIRROR_VIEWS=0`: the glass stays but no view is drawn (for timing the rest).
     blind: bool,
     frames: u64,
-    /// Where the vehicle reflection cube is drawn from, chassis frame: over the cab's middle at
-    /// the driver's eye, a little higher (the truck's own cab is left out of the cube).
+    /// Where the vehicle reflection cube is drawn from, chassis frame: (0, 3.5, 4.19) m, centre line, 3.5 m up,
+    /// 4.19 m behind the model origin (behaviour spec of the stock game, measured on the Peterbilt 389).
     cube_at: Vec3,
 }
 
@@ -337,7 +337,7 @@ impl Mirrors {
         let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(80.0);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
-        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, eye.y + 0.4, eye.z) })
+        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, 3.5, 4.19) })
     }
 
     /// Before each frame: the views at the truck's pose, and which truck parts each view draws.

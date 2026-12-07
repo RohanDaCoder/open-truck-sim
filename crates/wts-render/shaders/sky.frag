@@ -11,7 +11,7 @@ void main() {
     // Reverse-Z: depth 1 is the near plane, so this point lies on the view ray.
     // A mirror view has its own eye (common.glsl, view_eye).
     bool mirror = pc.bucket >= MIRROR_BUCKET;
-    vec4 p = (mirror ? F.mirror_inv_vp[mirror_of(pc.bucket)] : F.inv_view_proj) * vec4(i_ndc, 1.0, 1.0);
+    vec4 p = (is_cube_view() ? F.cube_inv_vp[cube_face_of(pc.bucket)] : mirror ? F.mirror_inv_vp[mirror_of(pc.bucket)] : F.inv_view_proj) * vec4(i_ndc, 1.0, 1.0);
     vec3 dir = normalize(p.xyz / p.w - view_eye());
     o_color = vec4(tonemap(sky_radiance(dir, 1.0)), 1.0);
 }

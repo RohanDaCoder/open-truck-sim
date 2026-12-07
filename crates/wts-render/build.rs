@@ -39,6 +39,8 @@ fn main() {
         ("prefix_top.comp", "prefix.comp", Some("-DWTS_TOP")),
         ("emit.comp", "emit.comp", None),
         ("occl.comp", "occl.comp", None),
+        ("cube_down.comp", "cube_down.comp", None),
+        ("cube_up.comp", "cube_up.comp", None),
         ("draw.vert", "draw.vert", None),
         ("draw.task", "draw.task", None),
         ("draw.mesh", "draw.mesh", None),
