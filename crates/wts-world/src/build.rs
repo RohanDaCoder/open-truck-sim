@@ -176,6 +176,20 @@ impl Region {
         }
     }
 
+    /// Whether a road from `a` to `b` that another sector builds comes close enough to this
+    /// sector to press or uncover its ground: its ends' box, grown by the widest road plus
+    /// `RoadIndex::REACH` and some room for the curve's bulge, meets the square.
+    pub(crate) fn near_curve(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+        const ROOM: f64 = 96.0;
+        match self {
+            Region::Circle(_) => false,
+            Region::Sector { x0, z0 } => {
+                let s = crate::map::SECTOR_SIZE;
+                a[0].max(b[0]) >= x0 - ROOM && a[0].min(b[0]) < x0 + s + ROOM && a[2].max(b[2]) >= z0 - ROOM && a[2].min(b[2]) < z0 + s + ROOM
+            }
+        }
+    }
+
     /// The circle that also cuts single plants, if this is one.
     pub(crate) fn circle(&self) -> Option<&Area> {
         match self {
@@ -914,6 +928,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut wants: Vec<ModelWant> = Vec::new();
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
+    // Roads a neighbor sector builds that pass close by: they go into the road index only.
+    let mut edge_roads = Vec::new();
     let mut terrains = Vec::new();
     let mut model_grounds: Vec<Built> = Vec::new();
     let mut patches = Vec::new();
@@ -990,6 +1006,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 ItemData::Road(r) => {
                     let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
                     if !region.holds_curve(node_position(a), node_position(b)) {
+                        if region.near_curve(node_position(a), node_position(b)) {
+                            let data = match map.data.get(&item.header.uid) {
+                                Some(DataPayload::Road(d)) => Some(d.clone()),
+                                _ => None,
+                            };
+                            edge_roads.push((r.clone(), a.clone(), b.clone(), data));
+                        }
                         continue;
                     }
                     *stats.items.entry("Road").or_default() += 1;
@@ -1136,6 +1159,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roads and terrain, one built mesh per item, built on the jobs.
     let template_paths: Vec<String> = roads
         .iter()
+        .chain(&edge_roads)
         .filter_map(|(r, ..)| defs.road_looks.get(&r.road_look.to_string()))
         .flat_map(|u| u.get("template_right").into_iter().chain(u.get("template_left")).map(str::to_string))
         .collect::<HashSet<_>>()
@@ -1240,6 +1264,28 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let half = if *half > 0.5 { f64::from(*half) } else { 6.0 };
             road_index.add(a, b, dpos(a).distance(dpos(b)), half, road);
         }
+    }
+    // A neighbor's road presses and uncovers this sector's ground too, with the same width
+    // the neighbor gives it: without it the ground near the edge stood up to 1.2 m over the road.
+    for (i, (r, a, b, _)) in edge_roads.iter().enumerate() {
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
+        let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let mut half = 0.0f32;
+        for (key, variant) in [("template_right", r.right_template_variant.0), ("template_left", r.left_template_variant.0)] {
+            if let Some(t) = look.get(key).and_then(|p| templates.get(p)).and_then(Option::as_ref) {
+                let (own, across) = template_reach(t, variant, offset);
+                half = half.max(own).max(across);
+            }
+        }
+        if crate::legacy_road::is_legacy(look) {
+            if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
+                let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
+                let h = crate::legacy_road::surface(a, b, length, look, mat, &mut Built::new(MeshClass::Terrain, dpos(a)));
+                half = h[0].max(h[1]);
+            }
+        }
+        let half = if half > 0.5 { f64::from(half) } else { 6.0 };
+        road_index.add(a, b, dpos(a).distance(dpos(b)), half, roads.len() + i);
     }
     // A road's side ground does not lie as a lid over another road (see `RoadIndex::uncover`).
     let mut road_builds = road_builds;
