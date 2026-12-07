@@ -21,6 +21,7 @@
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
 //! ots census [--game ats|ets2] [--radius M] [--top N] [--csv PATH]   CPU-only count of triangles, instances and textures around every city and over the map (docs/census.md)
 //! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
+//! ots econ SAVE/game.sii [--city CITY]   bank, XP, skills and our pay for the current job and every job-market offer of a stock save (lane B1)
 //!
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)
 //!         --cache DIR (default: cache)  --map NAME (default: usa)  --jobs N
@@ -41,6 +42,7 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
+mod econ; // lane B1: ots econ SAVE
 mod effect_cov;
 mod effect_flags;
 mod compare;
@@ -980,6 +982,7 @@ fn main() -> Result<()> {
         "pick" => pick::pick(&c, args),
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
+        "econ" => econ::econ(&c, args),
         "census" => census::census(&c, args),
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
