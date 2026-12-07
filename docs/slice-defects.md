@@ -519,6 +519,10 @@ Cause of the missing far-left canopy: `items.rs` skipped vegetation-only curve m
 
 Curve plants per spec section 9 (BUILDER_VERSION 66): sequence, mid-slot positions, laterals, rotation, scale, start/end offset blend and `height_offsets[i]` now follow the spec; hi-poly unless item flag bit 20. Not done: frame yaw is not added when the rotation range is empty (our rows use uniform ranges), collision, lateral handedness still taken as right. Rerun a02 9.0, a03 9.7, b05 14.9 (was 15.2). a02 and a03 did not move at all between the two plant layouts, so their rise from 7.5 / 7.6 is not from tree positions (a merged main change to the leaf shader landed between those runs; not isolated).
 
+## Rows 3 and 5 (detail vegetation), 2026-12-07
+
+Detail vegetation now skips a painted cell whose quad word has bit 28 (0x10000000) set (spec yard-rows-14-17 8.2); `Paint::shares` in `detail.rs` returns no share there. Effect on the 54 poses is small: mean dE 9.2 both before and after, b06 8.2 to 8.0, b20 6.2 to 6.1, a03 unchanged at 9.7, tufts a little less bright (mean dL 2.7 to 2.6). It does not fix row 3 (bare verges at b06, b08, b10, b25 to b28, b31, b39, b40 where stock has shrub masses) or row 5 (not seen since the ground3 branch). The spec has no detail-vegetation density rule: our tuft count is `area * def.density * defs.density / RATE_DIV`, fitted, not read from stock.
+Question for RE: for detail vegetation (`grass_dry_1`, shrub sprites; terrain-item `detail_vegetation_min/max` and the road look's `vegetation` entries), what decides how many instances a triangle or cell gets (the lattice of 8.1 or an area rate), what is the per-side density value's unit, and which model list a ground material picks? Also: do the shrubs at b06/b25 to b28 come from the tree-vegetation sets (placed) or from detail vegetation?
 ### Canal water width (2026-12-07, main `69cb16c`)
 Checked against the spec's 28 to 55 m: at z 17300 the canal floor and water run from about x -102600 to -102555 (floor meshes at -0.08 to -0.12 m, water `water_calm` at -0.03 m, banks rising east of -102555 and west of -102600), so the channel is about 45 m wide and the banks stand outside it, as reading B says. The water looks 13 m wide from above because the mud decals (`wa_mud_decal`, curve `35`, Blend material, scale 0.65, 10 to 14 m wide, flags 0 and 1, lying 0.1 m over the water from the channel edges inward) cover the rest. Whether stock draws those decals over the water is not known (no stock still within 6 km: `b19` at -97870, 12670).
 
@@ -540,6 +544,20 @@ Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to t
 
 Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
 Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
+
+### Starter job walk-through, second visit (2026-12-07, main `a8a5074`, with the yards Leave fix `61d3437`)
+
+Same run (`--menu-script 9 --seed 1`, twice). Stages 5 to 7 were not reached in either run, so no delivery pictures exist yet. Both runs ended in the pick-up yard (Bitumen, trailer at -95892.5, 26.9, 13115.0), and the two runs differ from each other and from the run before the merge, which coupled by driving. The scripted drive is not repeatable on this build.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 8 | 3, yard drive, run 1 at 127 to 130 s | -95878, y 26.9 to -15 in 3 s, z 13134 (about 19 m in front of the trailer, truck moving 3-4 mph forwards) | The truck fell through the world: y reached -39109 and 520 mph by 210 s; the script then put it 6 m in front of the trailer. Ground under it had no collision for that spot | ground / collision (yard) |
+| 9 | 4, backing, run 2 at 150 to 160 s | -95897, z 13125 (about 10 m behind the trailer's rear end, 1.5 m left of its axis) | Backing past the trailer, the truck dropped 26.9 to 21.1 m (a 5.8 m step with no curb, wall or collision) and stood there in reverse until the time ran out; the coupling never happened | ground (yard edge), then the script's backing (it does not stop at a drop) |
+| 10 | 4, mirror recheck, `recheck-interior-15ft.jpg` | x 0-110, y 460-590 | Fixed: the round mirror now shows a convex reflection (sky, a building, the truck's chrome). The black disc is gone | (was renderer) |
+| 11 | 4, backing, same picture | rectangular mirror x 0-95, y 205-470; round mirror above | Neither mirror shows the trailer while backing at 15 ft from the kingpin: the rectangular one shows sky and a little ground, the round one trees and a building. Whether a stock mirror would show it at this angle is not verified | renderer (mirror cameras) or the truck's mirror angle, unverified |
+| 12 | 4, same picture | x 560-740, y 495-600 | The steering wheel spoke covers the left half of the gauge cluster and the dash clock, because the wheel is turned to full lock; the clock cannot be read. Normal for a turned wheel in stock | none |
+
+Still to do: stages 5 to 7 (drive the route, park, deliver) once the pick-up yard is passable in the scripted run (defects 8 and 9 first), sound cues, a stock picture for each unverified row.
 
 ## World-content survey `b06` to `b43` (2026-12-07, build of main `61d3437`)
 
@@ -580,3 +598,30 @@ RE questions from this survey:
 4. Does stock draw curve `ks_0i001` at -98327, 11539, and if not, what rule hides it (row 28)?
 5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
 6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?
+
+### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
+
+Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
+
+What it shows (1280 px preview): the game draws a picture-in-picture rear view at x 1110-1265, y 58-265 (right-hand side, over the windscreen) in which the trailer and its load show; the left mirror glass at x 0-40 is cut off by the frame. Ours has no such picture in the seat view. Whether the picture is a default setting or the owner profile's option (`adj_uimirror`) is not known: the profile in this home may have set it. No renderer defect is written for it until that is checked on a fresh profile.
+
+Needed for a like-for-like picture: a save with a Kenworth W900 and an uncoupled trailer at a yard, plus a driving control in the bridge (throttle and steering axes) or a working teleport command.
+
+### Stock rear picture-in-picture: default or profile option (2026-12-07)
+
+Settled from the config files, no drive. The game's "HUD mirrors" (the UI mirrors, `adj_ui_mirrors` in its texts; the option text says `mirrors_keep_hidden`: "Keeps both HUD mirrors hidden", the checkbox comment says "no popups") are on by default:
+
+| Variable | Fresh generated profiles (`preview_profiles/70726576696577` in vegfix-parity, parity-cams, cr-run/home-stock65; `p2` in exposure-zones, spec-wc2, hookmatch) | ots-control profile now | ots-control profile, older backup |
+|---|---|---|---|
+| `g_mirrors_keep_hidden` | 0 | 0 | 0 |
+| `g_mirrors` | 1 | 1 | 2 |
+| `g_mirrors_visibility_setup` | 5 | 5 | 5 |
+| `r_deferred_mirrors`, `r_mirror_view_distance` (global `config.cfg`) | 1, 80 | 1, 80 | |
+
+So the picture in the stock interior picture is not a profile option: a fresh profile has the same values.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
+
+When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
