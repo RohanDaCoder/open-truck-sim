@@ -132,6 +132,7 @@ mod stock_fuel {
         let tick = |t: f32| ((5.0 + t) * TICK_HZ as f32).round() as u32;
         let mut marks = Vec::new();
         let mut gear = 0;
+        let mut second = (0.0, 0.0);
         for step in 0..(45 * TICK_HZ) as u32 {
             let t = step as f32 * dt - 5.0;
             let c = wts_input::Controls { throttle: if t < 0.0 { 0.0 } else { 1.0 }, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
@@ -143,11 +144,17 @@ mod stock_fuel {
                 println!("t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l", state.gear, state.speed, state.rpm, full - fuel.liters());
                 gear = state.gear;
             }
-            if step == tick(0.0) || step == tick(0.7) || step == tick(32.4) {
+            if t >= 0.0 && step % TICK_HZ as u32 == 0 {
+                let (used, x) = (full - fuel.liters(), state.position[0]);
+                println!("s {t:4.0}  gear {:2}  rpm {:5.0}  T_g {torque:5.0}  {:5.2} m/s  {:.3} l/s  {:5.1} m/s mean", state.gear, state.rpm, state.speed, used - second.0, x - second.1);
+                second = (used, x);
+            }
+            if step == tick(0.0) || step == tick(0.7) || step == tick(32.4) || step == tick(39.4) {
                 marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start, state.speed));
             }
         }
-        let (idle, a, b) = (marks[0], marks[1], marks[2]);
+        let (idle, a, b, c) = (marks[0], marks[1], marks[2], marks[3]);
+        println!("32.4 to 39.4 s: {:.3} l (stock about 1.8), {:.1} model m (stock about 143); 0 to 39.4 s: {:.3} l (stock 7.763)", c.0 - b.0, c.2 - b.2, c.0 - idle.0);
         let liters = b.0 - a.0;
         println!("idle, 5 s: {:.4} l (stock about 0.010)", idle.0);
         println!("0.7 to 32.4 s: {liters:.3} l (stock 5.912, {:+.1} %), {:.1} model m (stock 373.7), {:.2} m/s at 32.4 s (stock 19.25), {:.3} game km (stock 6.07)", (liters / 5.912 - 1.0) * 100.0, b.2 - a.2, b.3, b.1 - a.1);
