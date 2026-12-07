@@ -14,13 +14,13 @@
 //! quad flags. Nothing here comes from the game binaries.
 //!
 //! Our own rules (the public sources leave these open):
-//! - plants per square metre is `density * global density / RATE_DIV`,
-//!   fitted by eye to the stock pictures of the parity set. One constant does
-//!   not fit every spot (2026-12-06): the `grade` verge (definitions of density
-//!   17 to 30) matches stock at 2,400, the `rest` verge (35 to 55) is already
-//!   too full at 12,000. 4,800 sits between; the real rule is not known;
+//! - plants per square metre is `616 / density^2` (spec yard-rows-14-17 section 10.5: the
+//!   stock lattice has 616 points in a cell whose side is the definition's `density` in metres,
+//!   graphics setting 2; a cell of two materials takes the mean density). Stock places them on
+//!   its lattice; ours draws random points of the triangle, so counts match and positions do not;
 //! - a plant is placed at a random point of a ground triangle, turned by a
-//!   random angle, scaled 0.8 to 1.2;
+//!   random angle, scaled `1 +- N/100` from the model string's `|N` suffix (stock uses C `rand()`
+//!   for both, so no per-plant match is possible);
 //! - only the whole-area build grows them, within `max_distance` of the area
 //!   centre (a still's camera);
 //! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
@@ -60,21 +60,19 @@ use wts_formats::map::kdop::node_position;
 
 use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile};
 
-/// See the module doc: `density * global density / RATE_DIV` plants per m2.
-const RATE_DIV: f64 = 4_800.0;
 /// Cap on plants from one [`scatter`] call.
 pub const MAX_DETAIL: usize = 60_000;
 
 /// One `detail_vegetation_def`.
 struct Def {
-    models: Vec<(String, f64)>,
+    /// Model path (with its `|N|..` suffix), occurrence weight, scale jitter (N percent as a fraction).
+    models: Vec<(String, f64, f64)>,
     total: f64,
     density: f64,
 }
 
 /// Detail vegetation definitions by ground texture path.
 pub struct DetailDefs {
-    by_texture: HashMap<String, Def>,
     density: f64,
     max_distance: f64,
 }
@@ -85,13 +83,13 @@ impl DetailDefs {
         for u in definitions(vfs, "def/world", "detail_vegetation_def").values() {
             let Some(texture) = u.get("texture") else { continue };
             let occ: Vec<f64> = u.all("occurrence").filter_map(|v| v.trim().parse().ok()).collect();
-            let models: Vec<(String, f64)> = u.all("model").enumerate().map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0))).collect();
+            let models: Vec<(String, f64, f64)> = u.all("model").enumerate().map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0), model_jitter(m))).collect();
             let total: f64 = models.iter().map(|m| m.1).sum();
             let density = u.get("density").and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
             if std::env::var_os("WTS_DUMP_DEFS").is_some() {
                 eprintln!("def {texture} density {density}: {}", models.iter().map(|m| format!("{}x{}", m.0, m.1)).collect::<Vec<_>>().join(" "));
             }
-            if total > 0.0 && density > 0.0 {
+            if total > 0.0 {
                 by_texture.insert(texture.to_ascii_lowercase(), Def { models, total, density });
             }
         }
@@ -102,8 +100,24 @@ impl DetailDefs {
             }
         }
         let num = |key: &str, default: f64| global.values().find_map(|u| u.get(key)).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
-        DetailDefs { by_texture, density: num("density", 60.0), max_distance: num("max_distance", 105.0) }
+        let density = num("density", 60.0);
+        // Spec yard-rows-14-17 10.2: a def without a density takes the global one.
+        for d in by_texture.values_mut().filter(|d| d.density <= 0.0) {
+            d.density = density;
+        }
+        DetailDefs { by_texture, max_distance: num("max_distance", 105.0) }
     }
+}
+
+/// The scale jitter of a model string `path|N|kind|true`: N percent as a fraction (0 without one).
+fn model_jitter(model: &str) -> f64 {
+    model.split('|').nth(1).and_then(|n| n.trim().parse::<f64>().ok()).map_or(0.0, |n| (n / 100.0).clamp(0.0, 1.0))
+}
+
+/// Lattice points per square metre of a cell of `density` metres side (spec 10.5: 616 points per cell, setting 2 so
+/// the grass factor is 1; cells aligned to the world origin in stock, ours spread them at random).
+fn lattice_rate(density: f64) -> f64 {
+    616.0 / (density * density)
 }
 
 /// The first texture a `.mat` file names (its base texture), as a full path.
@@ -485,10 +499,13 @@ fn place<'a>(
                     }
                     None => plans.extend(def.map(|d| (d, 1.0, 0))),
                 }
+                // Spec 10.5: a cell of two materials has the mean of their densities.
+                let weight: f64 = plans.iter().map(|p| p.1).sum();
+                let cell_density = if weight > 0.0 { plans.iter().map(|p| p.0.density * p.1).sum::<f64>() / weight } else { 1.0 };
                 for &(def, share, stream) in &plans {
                     // Seeded by where the triangle is, so a rebuild grows the same plants.
                     let mut state = (p0.x * 16.0).to_bits() ^ (p0.z * 16.0).to_bits().rotate_left(21) ^ (p1.x * 16.0).to_bits().rotate_left(42) ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d) ^ stream;
-                    let expected = area_m2 * def.density * defs.density / RATE_DIV * share;
+                    let expected = area_m2 * lattice_rate(cell_density) * share;
                     let count = expected.floor() as usize + usize::from(next(&mut state) < expected.fract());
                     for _ in 0..count {
                         let (mut u, mut v) = (next(&mut state), next(&mut state));
@@ -498,7 +515,7 @@ fn place<'a>(
                         let w = p0 + (p1 - p0) * u + (p2 - p0) * v;
                         let mut pick = next(&mut state) * def.total;
                         let yaw = next(&mut state) * std::f64::consts::TAU;
-                        let scale = 0.8 + 0.4 * next(&mut state);
+                        let jitter = next(&mut state);
                         let refused = if !keep(w) {
                             4
                         } else if roads.on_road(w) {
@@ -523,6 +540,7 @@ fn place<'a>(
                             pick < 0.0
                         });
                         let Some(model) = model.or(def.models.last()) else { continue };
+                        let scale = (1.0 - model.2) + 2.0 * model.2 * jitter;
                         if !emit(w, &model.0, yaw, scale) {
                             break 'all;
                         }
