@@ -399,3 +399,13 @@ New rows from this pass:
 |---|---|---|---|
 | 18 | ground | Thin blue hairline across the lane after the gore fix | `b05` camera view (coordinator's report; not re-read here) |
 | 19 | truck | Pale blue-lilac frame/chassis between the cab and the rear wheels in every chase view; stock's is dark grey | all poses (b25, b38, b34 pictures); seen at the lower middle of the picture, below the cab |
+
+### Row 16 hedges, checked at main `edd2ac9` (2026-12-07)
+
+The hedges at `pnp_wd_pln` are map Curve items (111 `hedge_buxus1`, 113 `hedge_buxus1_concrete`), not prefab meshes: for example 111 at -106413, 13762 (len 33.7),
+-106470, 13785 (49.7), -106407, 13803 (48.3), all with centre variation `medium`, first/last part `med_start1`/`med_end1`, no height offsets, scale 1; the item at
+-106487, 13776 (122.7 m, flags 0x200000) has look, first and last part empty. `items.rs` already builds curves by the item's variation name with the
+`curve_model.sii` weights and start/end lists, so the part choice is the spec's. The part heights read from the model: `medium` parts (`cen_sml*`, `sw_cent1..5`, `med_start*`, `med_end*`)
+are 1.56 to 1.71 m high, `tall` parts (`center1..9`, `tall_s*`, `tall_e*`) 2.5 to 2.9 m, `low_*` 1.0 to 1.2 m. A rough size comparison against the cab in the stock picture puts stock's hedge near 1.7 m, which is the
+`medium` height; so no change to the part rule was found, and the apparent extra height in our picture is not shown to come from the choice of parts. What would settle it: one stock
+screenshot with a measured reference next to the hedge (a stand at the hedge, side-on), or the parts we drew (`ots parity --ids` gives mesh and submesh, not part name). Not changed.
