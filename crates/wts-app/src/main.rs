@@ -42,6 +42,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 mod census;
 mod compare;
 mod controls;
+mod truck_lights;
 mod daynight;
 mod fly;
 mod gputimes;
@@ -52,6 +53,7 @@ mod parity;
 mod pick;
 mod save;
 mod shot;
+mod sign_route;
 mod spikes;
 mod ui;
 mod logo;
@@ -197,7 +199,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 // UV sets of the pieces with this material: the mask and the span of each set.
                 for p in m.pieces.iter().filter(|p| p.material as usize == index) {
                     let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
-                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({})", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len());
+                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
                 }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
@@ -281,6 +283,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
             }
         }
+        "route-signs" => sign_route::probe(c, &args)?,
         "signs" => {
             // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
             let verbose = args.iter().any(|a| a == "-v");
@@ -319,7 +322,9 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 templated += 1;
                 // A templated sign with nothing to show on its boards was whole before too.
                 before[if res.wanted == 0 { 0 } else { 1 }] += 1;
-                let whole = res.drawn == res.wanted && res.problems.is_empty();
+                // A template may name more areas than its model has (the small Aron totem's names
+                // `ml7` to `ml10`, the model stops at `ml6`): there is nothing to draw on those.
+                let whole = res.drawn == res.wanted && res.problems.iter().all(|p| p.contains(" has no area "));
                 after[if whole { 0 } else { 1 }] += 1;
                 if verbose || !whole {
                     println!("{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads", if whole { "full   " } else { "partial" }, s.override_template.to_string_lossy(), p[0], p[1], p[2], res.drawn, res.wanted, res.quads.len());

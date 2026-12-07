@@ -544,14 +544,18 @@ impl App {
             Act::ViewNext => self.view_key = Some(0),
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
+            Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
+            Act::Signal(k) => crate::truck_lights::key(k),
+            Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
 
     /// A scripted key (OTS_KEYS): the same path as a key of the keyboard.
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
+        crate::controls::held(code, down);
         if down && !job_menu::key(code) {
-            crate::controls::act(code).into_iter().for_each(|a| self.act(a));
+            crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
     }
 }
@@ -576,10 +580,13 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => self.resized = true,
             WindowEvent::KeyboardInput { event, .. } => {
                 self.mapper.key_event(&event);
+                if let PhysicalKey::Code(k) = event.physical_key {
+                    crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
+                }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
                         // job menu hook 3 of 9: J, and the list's own keys while it is up
-                        crate::controls::act(k).into_iter().for_each(|a| self.act(a)); // controls hook (controls.rs): stock keys
+                        crate::controls::key(k).into_iter().for_each(|a| self.act(a)); // controls hook (controls.rs): stock keys, pause menu
                     }
                 }
             }
@@ -1215,7 +1222,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // Every stock truck engine is a six; the cylinder count is not in the game's data.
     let mut sound = {
         let vfs = vfs.clone();
-        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
+        wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
     let peak_torque = spec.engine.torque_nm.max(1.0);
 
@@ -1491,6 +1498,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut drivable_told = false;
     // Private bytes, MiB: after the first minute, the highest and the latest of the 5 s samples.
     let (mut ram_minute, mut ram_high, mut ram_now) = (0.0f64, 0.0f64, 0.0f64);
+    // Sectors held when each memory reading was taken: memory steps up with every sector that
+    // comes into range, so the growth check compares memory per held sector.
+    let (mut held_minute, mut held_now) = (0u64, 0u64);
     let mut skip_frame = false;
     // Wall time per frame of each part: sum and worst, ms.
     const PARTS: [&str; 6] = ["events + input", "truck: ground, exchange, pose", "stream", "render (CPU + wait for the GPU)", "GPU", "present"];
@@ -1670,6 +1680,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         top_speed = top_speed.max(cur.speed);
 
         crate::spikes::section("play: sound state");
+        let signal_lights = crate::truck_lights::frame(dt as f32, controls.steer, app.lights); // lights hook (truck_lights.rs): signals, hazards, high beam, horn
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
@@ -1682,6 +1693,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 brake: cur.brake,
                 parking_brake: cur.flags & 2 != 0,
                 in_cab: view_mode == View::Interior,
+                turn_signal: signal_lights.signal,
+                horn: signal_lights.horn,
+                trailer_coupled: coupled,
                 ..Default::default()
             },
             app.window.as_ref().is_some_and(Window::has_focus),
@@ -1803,6 +1817,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
+        if let Some(o) = hud.overlay() {
+            crate::controls::draw(o, presenter.extent()); // controls hook: the pause menu
+        }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
             app.resized = false;
@@ -1845,7 +1862,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::frame(n, time_s, (took * 1e3) as f32, !skip_frame); // longest-frame hook (spikes.rs)
         skip_frame = false;
         n += 1;
-        dt = if fixed_step { 1.0 / 60.0 } else { took.max(1e-6) };
+        dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
         time_s += dt;
         wts_trace::threads::frame();
 
@@ -1881,11 +1898,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (working, private) = start::memory_bytes();
             ram_now = mib(private);
             ram_high = ram_high.max(ram_now);
+            held_now = f.streamer.stats().loaded - f.streamer.stats().unloaded;
             if ram_minute == 0.0 && time_s >= 60.0 {
                 ram_minute = ram_now;
+                held_minute = held_now;
             }
             if route_follow {
-                println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  sectors needed {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), f.need.len(), autopilot.at + 1, autopilot.route.len());
+                println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  streamer counts {:.0} MiB  sectors needed {} held {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), mib(f.streamer.used_bytes()), f.need.len(), held_now, autopilot.at + 1, autopilot.route.len());
             }
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
@@ -1988,7 +2007,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         print!("{}", f.renderer.vram_report());
     }
     if route_follow {
-        println!("long drive: private memory {ram_minute:.0} MiB after the first minute, {ram_now:.0} MiB at the end, highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
+        println!("long drive: private memory {ram_minute:.0} MiB after the first minute ({held_minute} sectors held), {ram_now:.0} MiB at the end ({held_now} held), highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
     if teleports > 0 {
         println!("moves to another city: {teleports}");
@@ -2030,8 +2049,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if waits > 0 {
                 failures.push(format!("{waits} frames waited for the ground under the truck"));
             }
-            if ram_minute > 0.0 && ram_now > 1.25 * ram_minute {
-                failures.push(format!("private memory grew from {ram_minute:.0} MiB after the first minute to {ram_now:.0} MiB"));
+            // A leak shows as more memory for the same sectors. More sectors in range is not one:
+            // an ETS2 city sector costs 0.8 to 1.9 GiB, and a 2 km drive goes from 8 held to 10 or 11.
+            let (per_minute, per_now) = (ram_minute / held_minute.max(1) as f64, ram_now / held_now.max(1) as f64);
+            if ram_minute > 0.0 && per_now > 1.25 * per_minute {
+                failures.push(format!("private memory per held sector grew from {per_minute:.0} MiB after the first minute ({held_minute} held) to {per_now:.0} MiB ({held_now} held)"));
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
