@@ -1,0 +1,13 @@
+//! Stock profiles and saves (`profile.sii`, `game.sii`, `info.sii`).
+//!
+//! Sources, per part (cited, no code copied):
+//! - Container (`ScsC`): AES-256-CBC + zlib, key and header layout as published by the open
+//!   SII_Decrypt tool (TheLazyTomcat) and the SCS modding wiki page "Save file format".
+//! - Text form (`SiiNunit`): SCS modding wiki "Unit (SII) format".
+//! - Binary form (`BSII`): SII_Decrypt's format notes (structure blocks, value type ids).
+//! - Field meanings: leonlarsson/truck-save-editor (MIT) schema notes and the game's own saves.
+
+pub mod bsii;
+pub mod container;
+
+pub use container::{decode, Encoding, Error};
