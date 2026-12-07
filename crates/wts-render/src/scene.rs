@@ -255,7 +255,7 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
 }
 
 /// One material as the renderer needs it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MaterialDesc {
     /// `MAT_*` bits.
     pub flags: u32,
@@ -279,6 +279,28 @@ pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
     let materials = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten");
     assemble(&scene.meshes, &scene.instances, &scene.draws, &materials, None)
+}
+
+/// The scene for the ID view of `ots parity --ids`: every distinct (mesh, submesh, material) of the
+/// draws gets a material slot of its own (a copy of the material), so the material index a pixel
+/// shows names the draw. Returns the flat scene and, per slot, `(mesh, submesh, scene material)`.
+pub fn flatten_ids(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> (Flat, Vec<(u32, u32, u32)>) {
+    let base = resolve(vfs, jobs, cache, &scene.materials);
+    let mut slots: HashMap<(u32, u32, u32), u32> = HashMap::new();
+    let (mut keys, mut materials) = (Vec::new(), Vec::new());
+    let draws: Vec<wts_world::Draw> = scene
+        .draws
+        .iter()
+        .map(|d| {
+            let slot = *slots.entry((d.mesh, d.submesh, d.material)).or_insert_with(|| {
+                keys.push((d.mesh, d.submesh, d.material));
+                materials.push(base[d.material as usize].clone());
+                keys.len() as u32 - 1
+            });
+            wts_world::Draw { material: slot, ..*d }
+        })
+        .collect();
+    (assemble(&scene.meshes, &scene.instances, &draws, &materials, None), keys)
 }
 
 /// One sector's scene for `Renderer::add_chunk`: instance positions are stored
