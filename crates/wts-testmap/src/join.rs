@@ -315,10 +315,18 @@ pub fn place_and_join(cuts: Vec<Cut>, world: &mut MapOut, make_loop: bool) -> Re
     }
     gaps.push(closing);
 
+    let rects: Vec<Rect> = cuts
+        .iter()
+        .zip(&shifts)
+        .map(|(c, s)| {
+            let r = c.piece.src;
+            [r[0] + s[0], r[1] + s[2], r[2] + s[0], r[3] + s[2]]
+        })
+        .collect();
     for (cut, shift) in cuts.into_iter().zip(&shifts) {
         joined.reports.push(commit(world, cut, *shift));
     }
-    let cleared = clear_corridor(world, &gaps);
+    let cleared = clear_corridor(world, &gaps, &rects);
     eprintln!("cleared {cleared} stock items out of the joining roads' way");
     let mut ids = Ids::new(world);
     let count = ends.len();
@@ -547,33 +555,49 @@ fn inside_joined(points: &[[f64; 3]], a: &End, b: &End, joined: &[Rect; 2]) -> b
 /// Half the width of the strip kept clear along a joining road, in metres.
 const CLEAR: f64 = 9.0;
 
+/// Half the width of the strip cleared where a joining road runs inside a piece, in metres.
+const INSIDE_CLEAR: f64 = 45.0;
+
+/// A joining road keeps the narrow strip this close to its own ends, in metres.
+const END_KEEP: f64 = 60.0;
+
 /// Takes out the stock scenery a joining road runs through. A road leaves a piece along the
 /// stock road's last direction, but the stock road went on its own way from there, so what stood
 /// beside it (rails, rocks, signs, a strip of terrain) can lie across the new road. Returns the
 /// number of items removed.
-fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
-    // The joining roads' centre lines, a point every 4 m or less.
-    let mut line: Vec<[f64; 2]> = Vec::new();
+fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>], rects: &[Rect]) -> usize {
+    // The joining roads' centre lines, a point every 4 m or less, each with the extra width to
+    // clear there. Inside a piece's square the road runs through that piece's own streets, yards
+    // and junction ground (Oakland: 555 m of them, 0.6 m above the road), so the strip is
+    // `INSIDE_CLEAR` wide there, except near the road's ends, where the loop's own way lies.
+    let ends: Vec<[f64; 2]> = gaps.iter().flat_map(|g| [g[0], g[g.len() - 1]]).map(|p| [p[0], p[2]]).collect();
+    let extra = |p: [f64; 2]| {
+        let inside = rects.iter().any(|r| hits(r, p, 0.0));
+        let by_end = ends.iter().any(|e| (e[0] - p[0]).hypot(e[1] - p[1]) < END_KEEP);
+        if inside && !by_end { INSIDE_CLEAR - CLEAR } else { 0.0 }
+    };
+    let mut line: Vec<([f64; 2], f64)> = Vec::new();
     for g in gaps {
         for w in g.windows(2) {
             let n = ((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]) / 4.0).ceil().max(1.0) as usize;
             line.extend((0..=n).map(|k| {
                 let t = k as f64 / n as f64;
-                [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][2] + (w[1][2] - w[0][2]) * t]
+                let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][2] + (w[1][2] - w[0][2]) * t];
+                (p, extra(p))
             }));
         }
     }
     // Looked up by 32 m cell.
     let cell = |p: [f64; 2]| ((p[0] / 32.0).floor() as i64, (p[1] / 32.0).floor() as i64);
-    let mut grid: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+    let mut grid: HashMap<(i64, i64), Vec<([f64; 2], f64)>> = HashMap::new();
     for p in &line {
-        grid.entry(cell(*p)).or_default().push(*p);
+        grid.entry(cell(p.0)).or_default().push(*p);
     }
-    // Within `reach` metres of the path.
+    // Within `reach` metres of the path (plus the path's extra width there).
     let within = |p: [f64; 2], reach: f64| {
         let (cx, cz) = cell(p);
-        let c = (reach / 32.0).ceil() as i64;
-        (-c..=c).any(|dx| (-c..=c).any(|dz| grid.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < reach))))
+        let c = ((reach + INSIDE_CLEAR) / 32.0).ceil() as i64;
+        (-c..=c).any(|dx| (-c..=c).any(|dz| grid.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|(q, more)| (q[0] - p[0]).hypot(q[1] - p[1]) < reach + more))))
     };
     let near = |p: [f64; 2]| within(p, CLEAR);
     let mut gone: HashSet<u64> = HashSet::new();
@@ -608,7 +632,6 @@ fn clear_corridor(world: &mut MapOut, gaps: &[Vec<[f64; 3]>]) -> usize {
     // A piece's own road, rail or junction in the path goes too: the straight run into Oakland
     // crossed a rail yard and the truck rolled on the rail beds. The roads at the joining roads'
     // own ends stay (they have a node on the line's end). This runs before the joining roads are added.
-    let ends: Vec<[f64; 2]> = gaps.iter().flat_map(|g| [g[0], g[g.len() - 1]]).map(|p| [p[0], p[2]]).collect();
     for (_, item) in &world.items {
         if !matches!(item.data, ItemData::Road(_) | ItemData::Prefab(_)) {
             continue;
