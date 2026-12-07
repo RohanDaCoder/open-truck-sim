@@ -1359,6 +1359,65 @@ Build-up from the speed column (deceleration per 50 ms from the pedal frame, m/s
   16 % short in time. The cause is the one the spec lists as unknown (the rolling wheel's 1.2 to 1.4 grip over the spring load,
   `tire-slip.md` 7), and the rise of `C(w)` as the wheels slow. Nothing was fitted to close it.
 
+### 2026-12-07, tire cap and ABS against `tire-slip` third pass (branch `claude/ots-tirecap`)
+
+Question: does `wts-drive` follow the spec's bristle cap (`k z = mu_k^2 |s_new| / q`, q from the slip at the start of the
+sub-step, no road multiplier, load term or slip-velocity term, same k, d, c, W on tractor and trailer) and its ABS (one
+all-or-nothing gate a wheel, closes under 0.8 or 0.4 by yaw sign, reopens over 0.95, cuts the wheel's whole torque, once a
+physics step)? Answer: yes already, nothing to change. `wheels::tires` reads q from the entry slip, solves
+`z_new = (z + h s_new) / (1 + h sigma)` with `sigma = k q / mu_k^2` (so a steady slip gives the curve, and a slip that grows
+in a step raises the cap by the same ratio), and the trailer reuses the truck's `WheelConsts`. `abs_gates` is the gate above and
+`tires` zeroes `pressure` when it is closed. Two unit tests in `wheels.rs` pin this: a wheel held at a steady slip of 0.05, 0.5, 1
+and 4 m/s ends at `k z` within 0.01 of `mu_k + (mu_s - mu_k) exp(-s/4)` for loads 20 to 100 kN, and the gate closes at 0.75,
+stays closed through 0.94 and reopens at 0.96.
+
+Bench, cold, defaults, from the pedal frame (`drive_scripts`, W900 `brake_20,brake_full,accel`; Volvo with the bottom dump at
+16,100 kg `brake_20,brake_full`). Before and after are the same code. Stock from the table above.
+
+| Measure | Stock | Ours (before = after) |
+|---|---|---|
+| W900 20 mph: distance, time | 4.37 m, 0.917 s | 4.32 m, 0.833 s |
+| Volvo 16,100 kg, 20 mph: distance, time | 4.92 m, 1.050 s | 4.69 m, 0.900 s |
+| W900 60 to 0, from the pedal | 107.9 ft, 2.43 s | 107.7 ft, 2.350 s |
+| W900 0 to 60 | 21.95 s | 21.81 s |
+| Volvo 20 mph deceleration, 0.3 to 0.6 s and 0.6 to 0.9 s | plateau 10 to 11, tail 7 to 8 | 12.4, 11.8 (no tail) |
+| ABS dive period, trailer wheels (60 mph Volvo stop) | 0.25 to 0.32 s | 0.5 to 1.0 s; 20 mph stop: one dive, no second |
+| ABS dive period, W900 rear wheels, 20 mph | not measured | 0.30 s |
+| Closed time of a trailer gate | 0.02 to 0.12 s | about 0.11 s (7 frames) |
+
+What differs from stock, found in a per-sub-step print of the wheel step (temporary, not kept):
+- Ours trailer wheels climb along `kz' = (k/d)(f - kz)` (4 per second at first, `f = T/(r N)` about 2.4) to 1.9 times load, then dive and the
+  gate closes: the same 1.9 as stock's 1.8 to 2.0. The tractor wheels in ours never dive: a steer wheel sits at `k z` 1.3 and a drive wheel
+  creeps 0.6 to 1.5 at 0.01 to 0.03 m/s slip with the slip before the step near 0 (spec 3rd pass item 3 describes the same creep), and
+  they roll to the end of the stop. Stock's tractor wheels 1 and 5 cycle with periods of 0.18 to 0.38 s. So the Volvo's tractor carries
+  1.3 to 1.5 times load for the whole stop in ours, where stock's cut wheels pull the vehicle total to 0.9 to 1.07 times load. That is the 12.4 against 10 to 11.
+- After the trailer gate reopens, `k z` starts again at 0.6 (the zero-crossing preset 0.8, decayed while the wheel spins up) and needs
+  about 0.3 s to climb to 1.9 again, so a period is 0.5 s or more.
+
+Tried and not kept (local edits, reverted):
+- A hard cap `|z| <= |s_new| / sigma` after the solve: W900 0 to 60 25.6 s (stock 21.95). With slip near 0 the ratio `s_new / s_old` is noise, so
+  the cap throws away the drive force. The spec's relation holds only "at equilibrium" (change per step under 15 % of slip), not as a clamp.
+- The same with `max(|s_new|, |s_old|)`: 0 to 60 21.9 s (worse than 21.81), W900 60 to 0 108.1 ft, Volvo 4.69 m unchanged, tractor wheels still
+  never dive. Invented rule, nothing in the spec supports it.
+
+Open questions for the spec (nothing was fitted):
+1. What makes stock's tractor wheel break away at `k z` 1.2 to 1.4 while ours rolls on to 1.5 at the same load and torque? Log, on a steady
+   tractor wheel: |s| before and after the step, z, sigma and the wheel torque at the step where its gate closes.
+2. What is the bristle state right after a trailer gate reopens, and how long is the gate closed? Ours restarts at 0.6 times load and stays closed 7 frames.
+3. Which speed does a trailer wheel's ratio use: the trailer's own contact velocity (ours) or the truck's?
+
+Update after `tire-slip` fourth pass (same branch): the ABS speed is already per vehicle (`abs_gates` takes the trailer's own pose and
+`radius_data`). Implemented: a wheel that is fully locked (ratio under 0.02) has its longitudinal bristle zeroed in the step its gate closes.
+Result, cold: W900 60 to 0 108.9 ft (107.7 before, stock 107.9), 0 to 60 21.81 s (unchanged), Volvo 20 mph 4.74 m, 0.917 s (4.69, 0.900), Volvo 60 mph
+121.5 ft; trailer dive period still 0.6 to 0.8 s, because the climb from zero follows `kz' = (k/d)(f - kz)` (0.5 s to 1.9 at f 2.4) and
+stock's trailer wheels carry 18 to 20 kN where ours carry 23 kN (stock trailer total 107 to 121 kN, ours 138 kN: a mass and pin-load
+question, not tire). Why our tractor wheel holds `kz` 1.5 at 0.03 m/s: the entry slip of each sub-step is the exit slip of the last one
+plus the chassis' own change in that sub-step (about 0.07 m/s at 12 m/s2, against the wheel's), so entry slip is 0.6 of the exit slip every step and the
+cap `g * s_new / s_old` stays at 1.5 at any slip size, a steady state the backward Euler solve allows. Stock rows under 0.1 m/s hold 0.86 to 0.95. A hard cap
+(`|z| <= max(|s_new|, |s_old|) / sigma`, three passes) makes the W900 rears cycle at 0.18 s but leaves the Volvo tractor wheels rolling, and 0 to 60 goes to 21.9 s:
+not kept. The solve against the chassis velocity of the previous step (spec 8.3, the 0.018 s offset) is the untried candidate. Load transfer: ours
+puts the steer axle from 26 to 39 kN per wheel (+50 %) and takes 35 to 24 kN off a drive wheel; stock gains 29 % on the steer axle and loses 9 to 12 kN on drive 2.
+4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 
 ```text
