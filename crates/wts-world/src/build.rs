@@ -573,8 +573,8 @@ pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
     layer_streams(vfs, mat) != 0
 }
 
-/// What a material reads besides UV set 0: 0 nothing, 1 the vertex colour and UV set 1
-/// (every layered effect), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
+/// What a material reads besides UV set 0 and the vertex colour: 0 nothing, 1 UV set 1
+/// (every layered effect, and `billboard`), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
 /// renderer's `draw.frag` reads set 2 nowhere else).
 pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u8>>> = std::sync::OnceLock::new();
@@ -586,7 +586,8 @@ pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
     let v = wts_formats::material::Material::load(vfs, path).map_or(0, |m| {
         let e = m.effect.as_str();
         let layered = !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k));
-        u8::from(layered) + u8::from(layered && e.contains(".iamod."))
+        // `eut2.billboard` quads have no width in the file; the shader widens them from UV set 1.
+        u8::from(layered || e.contains(".billboard")) + u8::from(layered && e.contains(".iamod."))
     });
     memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
     v
@@ -761,7 +762,7 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
 /// smallest), counting only the parts the road's `variant` shows. A template
 /// that spans the whole road (an asymmetric `template_right` with no
 /// `template_left`) reaches different distances on the two sides.
-fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
+pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
     let variant = template.variant_index(variant);
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
     for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions) {
@@ -1212,7 +1213,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
     {
         wts_trace::zone!("world vegetation");
-        let scattered = crate::vegetation::scatter_in(defs, map, region, plant_cap);
+        let scattered = crate::vegetation::scatter_in(vfs, defs, map, region, plant_cap);
         if std::env::var_os("WTS_VERBOSE").is_some() {
             eprintln!("vegetation: {} plants placed, cap {plant_cap}", scattered.len());
         }
@@ -1243,14 +1244,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     };
     clock.mark(&mut stage_ms, "items");
     // Sidewalks, kerbs and shoulders along roads; prefab corners and their ground (see sidewalk.rs).
-    let sidewalk_builds = {
+    let (sidewalk_builds, sidewalk_strips) = {
         let g = crate::sidewalk::collect(vfs, jobs, defs, ground, map, region);
         wants.extend(g.wants);
         missing.extend(g.missing);
+        // Prefab node grounds come first in the list, so their numbers stay valid.
+        let strips: HashMap<usize, crate::detail::Strip> = g.strips.into_iter().collect();
         let mut builds = g.builds;
         builds.append(&mut stand_in_builds);
         builds.append(&mut model_grounds);
-        builds
+        (builds, strips)
     };
     clock.mark(&mut stage_ms, "sidewalks");
     // Roads and terrain, one built mesh per item, built on the jobs.
@@ -1295,10 +1298,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
             let left = look.get("template_left").and_then(|p| templates.get(p)).and_then(Option::as_ref);
-            // Parts the road look adds to its template on top of the variant's own (`add_parts_right[]`,
-            // `add_parts_left[]` in `def/world/road_look*.sii`): the rumble strips `rmbl` of `us_tmpl12`,
-            // reflectors. Collision parts are never drawn.
-            let add = ["add_parts_right", "add_parts_left"].map(|k| look.all(k).map(|p| wts_formats::token(p.trim())).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect::<Vec<u64>>());
+            // Parts the road item switches on for each side on top of the variant's own: the rumble strips
+            // `rmbl` and reflectors `refl_*` of a freeway. The item's `.data` payload lists them
+            // (`right_additional_parts`, `left_additional_parts`; SCS modding wiki map format, as parsed by
+            // `rw_scsmap`). The look's `add_parts_right[]` in `def/world/road_look*.sii` is only the menu
+            // the item picks from: drawing the whole menu put every reflector kind on every road and rumble
+            // strips on roads that have none. Collision parts are never drawn.
+            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| v.iter().map(|t| t.0).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect()));
             let mut half = [0.0f32; 2];
             // Inner edges of the two carriageways, for the ground between them (standin.rs).
             let mut inner = [f32::MAX; 2];
@@ -1435,10 +1441,12 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     clock.mark(&mut stage_ms, "terrain");
     // Grass tufts and small bushes on the ground (see detail.rs): stills only.
     // Each ground mesh with where its item lets detail plants grow (see `detail::Strip`).
-    let (road_strips, terrain_strips) = crate::detail::strips(&roads, &terrains);
+    // A road's strip is measured from the edge of its surface on each side.
+    let road_edges: Vec<[f64; 2]> = roads.iter().map(|(r, ..)| crate::vegetation::road_half(defs, r, &mut |path, variant, offset| Some(template_reach(templates.get(path)?.as_ref()?, variant, offset))).unwrap_or([crate::vegetation::ROAD_HALF_WIDTH; 2])).collect();
+    let (road_strips, terrain_strips) = crate::detail::strips(defs, &roads, &terrains, &road_edges);
     let ground = || {
         let roads = road_builds.iter().zip(&road_strips).filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
-        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().map(|b| (b, None)))
+        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().enumerate().map(|(i, b)| (b, sidewalk_strips.get(&i))))
     };
     let detail_build = region.circle().map(|area| {
         wts_trace::zone!("world detail vegetation");

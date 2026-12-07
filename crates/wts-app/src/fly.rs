@@ -817,6 +817,22 @@ impl Flight {
         self.need.iter().filter(|id| !matches!(self.tracked.get(id), Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c))).count()
     }
 
+    /// The needed sectors not drawn at the last [`Self::not_drawn`]: what each waits for and how far
+    /// inside the load radius it is (the late-frame lines of `ots play`).
+    pub(crate) fn late_detail(&self, cam: WorldPos) -> String {
+        let mut s = String::new();
+        for id in &self.need {
+            let state = match self.tracked.get(id) {
+                Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c) => continue,
+                Some(Tracked::Chunk(_)) => "uploading",
+                Some(Tracked::Preparing(_)) => "preparing",
+                None => "not asked for",
+            };
+            s += &format!(" ({}, {}) {state}, {:.0} m inside the radius;", id.x, id.z, self.cfg.load_radius - id.ground_distance(cam));
+        }
+        s
+    }
+
     /// How many of the sectors of the last [`Self::not_drawn`] the renderer has set aside
     /// because a scene array is full: they are not drawn, and they are not late either.
     pub(crate) fn not_placed(&self) -> usize {

@@ -23,7 +23,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Shift up, down | Left Shift, Right Shift / Left Ctrl, Right Ctrl | install file | same (range up, down) | E / Q | Match |
 | Parking brake | Space | install file | Space | P | Match |
 | Engine start, stop | E | install file | none | none | Missing: the engine always runs. |
-| Lights (off, parking, low beam) | L | install file | L (off, on) | L | Key matches; one step, not two. |
+| Lights (off, parking, low beam) | L | install file | L | L | Matches: off, parking, low beam, off (`truck_lights::switch`). High beam needs the low beam. |
 | High beam | K | install file | K | K | Matches the key. State and the dash lamp only (lit with the light switch on); the beams on the road and the lens do not change: the renderer has no high-beam lamp. |
 | Light horn | J | install file | none (J opens the job list) | none | Missing; J is taken by the job list, which stock opens from its menus. |
 | Beacon | O | install file | none | none | Missing |
@@ -33,7 +33,8 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Horn, air horn | H, N | install file | H, N | H, N | Both keys sound the one horn sample while held. No separate air horn. |
 | Couple or drop the trailer | T | install file | T | H | Match |
 | Cruise control | C | install file | C | C | Matches the key. Holds the speed the truck has at the press, from 30 km/h up; C again or the brake lets go. It only adds throttle, so the truck runs over the set speed downhill. A line above the speed dial shows the set speed in both units; the route advisor's own cruise items (2311, 2312) stay hidden. Stock has no default keys for faster, slower and resume; none here. The 30 km/h floor and the pull back to the set speed are not measured against stock. |
-| Engine brake, retarder up and down | B, ; and ' | install file | none | none | Missing |
+| Engine brake, retarder up and down | B, ; and ' | install file | B held, ; and ' | none | `brakes.rs`: B held is the engine brake (off the throttle only for the sound), ; and ' step the retarder (the W900 has 3 levels). Gamepad: none. |
+| Cruise set speed up, down | none on keyboard (wheel buttons) | install file | 0 and - | none | Ours: steps of 5 km/h like the stock `g_cruise_control_grid`. |
 | Differential lock, lift axle | V, U | install file | none | none | Missing |
 | Camera 1, cab | 1 | install file | 1 | C switched | Match |
 | Camera 2, behind the truck | 2 | manual | 2 | C switched | Match |
@@ -130,3 +131,7 @@ Defects seen in that run:
   do not exist yet; the keys are free for them.
 - Mouse look also turns the head while the world map is open.
 - A real gamepad.
+
+Run of 2026-12-06 (`OTS_KEYS`, I-15 east of Barstow): cruise taken at 72.4 km/h, 0 then - and - stepped the set speed 75, 70, 65 km/h; B held logged on and off; `;` `;` `'` took the retarder 1, 2, 1 of 3. Camera 3 refit: its lane lines are 305 and 645 px in both stock's picture and ours at the Barstow start (height 10.2 m, centre 1.9 m behind our front bumper). Still differs: our W900 is not the preview truck stock draws, so cab and hood shapes are not comparable; cameras 4 to 8 and the cruise overshoot and settle time have no stock picture or telemetry yet (the bridge has no buttons for them); engine start and stop (E) needs a starter input in `wts-drive`; no keyboard defaults exist for look left and right. Night check: the parking-only picture shows a beam pool on the road, which should come from the low beam only. Not resolved.
+
+Cameras 4 to 8 against stock (2026-12-06, Barstow start, stock pictures from the bridge buttons `cam4` to `cam8`; branch `ots-buttons` of Roadwright adds them): camera 6 already matched (horizon 188 vs 190 px, lane lines on the same pixels). Camera 7 matched in framing (wheel at the right, stack above it). Camera 4 now looks 2 degrees above the truck's heading (stock's horizon sat 5 % of the frame lower). Camera 8 now stands on the truck's line, 4.4 m from the grille at rest, 0.9 m above the unit's road uplift, with a zoom that holds the truck's size as it leaves (the 59 m side stand was wrong: stock's picture is square on to the grille). Still differs by position: camera 5 shows our left exhaust stack large at the left edge, stock shows the cab's flat door (different truck); camera 8's stand distance at speed is an estimate (3 s of travel); stock's look-down of camera 8 (about 8 degrees) is estimated from one still.

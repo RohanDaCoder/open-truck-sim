@@ -375,6 +375,8 @@ pub struct Renderer {
     glass_drop_buf: Buf,
     /// See `set_lamps`.
     lamps: [f32; 4],
+    /// See `set_lamp_signals`.
+    signals: [f32; 4],
     readback: Buf,
     /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
     meter: meter::Meter,
@@ -738,6 +740,7 @@ impl Renderer {
             glass_drop_n: 0,
             glass_drop_buf,
             lamps: [0.0; 4],
+            signals: [0.0; 4],
             readback,
             meter,
             exposure_used: EXPOSURE,
@@ -2331,6 +2334,7 @@ impl Renderer {
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
             sky_amb: [day.ambient[0], day.ambient[1], day.ambient[2], saturation_override().unwrap_or(1.0).max(0.0) * if saturation_from_file() { self.grade().saturation } else { 1.0 }],
             lamps: self.lamps,
+            signals: self.signals,
             view: [v.object_m, v.vegetation_m, v.min_pixels * ss, v.veg_lod_scale],
             veg: [v.tree_shadow_m, v.plant_shadow_m, v.plant_radius_m, v.veg_soft_shadow_m],
             band: MeasureBand::uniform(self.band),

@@ -432,3 +432,60 @@ flag and the time in the job row. Still different from stock, by position in the
 - Map: no road shields or icons (I-15, camera) in ours.
 - Clock: the weekday differs only because the stock frames were taken after a time jump.
 Same in both: panel place and size, speed box, speed limit sign, player arrow, zoom key, dial place and size.
+
+## Route advisor against stock, pass of 2026-12-06 (tilted map, money, damage, rest)
+
+Pair at the Barstow spot, stock left, 1920x1080, doubled: `A:/dev/wts-parity/hud2/advisor-spot.jpg` (stock
+`A:/dev/wts-parity/trucklook3/stock-1300-chase.png`). Ours with a job's route, start and under way:
+`A:/dev/wts-parity/hud2/advisor-job.jpg`. No stock picture with a route exists yet.
+
+What changed:
+- The mini-map is the game's 3D map: an eye pitched `map_3d_camera_pitch` (40 degrees) down, looking at the truck
+  from `zoom_uplift[0]` to `[1]` metres up (50 to 220; F5 steps 50, 135, 220, starting on 135), all from
+  `/def/map_data.sii`. The focal length is not in the files: 162 design units puts the horizon where the stock frame
+  has it, 163 pixels above the truck. With these the crossroad 59 m ahead lands on stock's row (900 of 1080) and the
+  interstate ramps on the left meet where stock's do. The line set's vertex shader builds each band on the ground and
+  projects its corners (`overlay_lines.vert`); the flat world map uses the same shader with the tilt at 0.
+- Roads are 2.45 times as wide as their lanes. Measured: the two-lane road under the truck is 22 m wide in stock, the
+  four-lane road across 45 m. The file's `road_size_factor` for these zooms is 1; what the game adds is not in it.
+  At that width a junction's lane curves close into one band.
+- The road or junction under the truck turns to `road_discovered_color` (255 188 32) and stays so for the run
+  (`ui/driven.rs`; a second, growing line set in the overlay). The world map shows it too.
+- The route is `navigation_color` (207 12 12, the red line of the game's GPS). The orange-yellow it had was the driven
+  color: the stock frame it was measured on has no route.
+- Money row (units 4001, 4010, 4020) and damage row (5001 to 5014) above the panel, at stock's place: the script
+  stacks them over the job box, which is not drawn, so they sit 5 units over the panel as in stock. The balance is
+  what this run's delivered jobs paid (`ui/status.rs`); the damage is 0% because nothing wears yet. The percent's box
+  is as wide as its text and the bar runs from 4 units after it to 1410, as measured on the stock frame.
+- Rest indicator (1108 bed, 1103 / 1104 bar) and time to the break (1107, 1106): `maximum_driving_time` (840 min,
+  `/def/economy_data.sii`) counting down on the advisor's clock; red at zero.
+- The truck's arrow and halo are flattened by the tilt (the halo is an ellipse, as in stock).
+
+Still different from stock, by position in the pair (ours right):
+1. Money row, left: stock's amount is about 7% larger than the other texts (digits 10.75 against 10 pixels); ours is
+   the plain normal font. The amount and the sign differ by state (the stock frame's test profile has 500,000 with a
+   euro sign; ours starts at "$0").
+2. Panel, top right: stock's bed, "P" and "0 min" are red and its bar is empty, because that profile's driver is
+   spent; ours is rested (white, full bar, "14 h"). The red state exists in ours but has no picture. There is no
+   sleeping, so the time cannot be filled again.
+3. Map, middle: stock paints the whole T-junction ahead of the truck and the road down to 55 pixels under the arrow;
+   ours paints only the road piece the truck stands on (62 pixels long). The rule stock uses for what counts as
+   driven around a parked truck is not known.
+4. Map, right of the truck's road: ours draws a road from the crossroad down to the bottom right corner; stock has
+   only a short stub under the crossroad there. Bottom left: stock's road under the truck bends left in one wide
+   sweep to the left edge; ours shows a narrower branch that leaves the map at the bottom. Both are roads or junction
+   parts the game keeps off its map or draws from the prefabs' map points; the lane graph has neither.
+5. Map, top middle and above the junction: stock has the interstate shield "15" and a camera icon; ours has none.
+6. Map, the crossroad's left half: ours is 2 to 3 pixels thinner than stock's and its upper edge has small steps where
+   the junction's lane curves end.
+7. Route band (job pictures): edges are stepped on diagonals (plain quads, no smoothing), and it covers one lane
+   where the road band is several lanes wide. Stock's width is unknown without a stock picture.
+8. Damage row with a trailer: stock adds the trailer's and the cargo's icon, percent and bar; ours always shows the
+   truck's alone.
+9. Clock: the weekday differs by state (stock's frame was taken after a time jump).
+
+Same in both: panel, speed box, limit sign, clock place, zoom key, the two rows' place and size, the damage row's
+icon, text and bar, the arrow's place and shape, the crossroad's row, the ramps' place and width.
+
+Cost, 6 s at the Barstow spot on a shared GPU: overlay GPU mean 0.0097 ms, CPU build 19 us, 100 quads (before this
+pass 0.0095 ms and 68 quads in the same kind of run). With a route: 0.0118 ms, 299 quads.
