@@ -29,6 +29,7 @@ wts-bus = { path = "../wts-bus" }
 wts-drive = { path = "../wts-drive" }
 wts-nav = { path = "../wts-nav" }
 wts-freight = { path = "../wts-freight" }
+wts-economy = { path = "../wts-economy" }
 wts-traffic = { path = "../wts-traffic" }
 wts-audio = { path = "../wts-audio" }
 wts-input = { path = "../wts-input" }

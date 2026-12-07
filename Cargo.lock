@@ -3566,6 +3566,7 @@ dependencies = [
  "wts-bus",
  "wts-cook",
  "wts-drive",
+ "wts-economy",
  "wts-formats",
  "wts-freight",
  "wts-input",
@@ -3668,6 +3669,15 @@ dependencies = [
  "wts-trace",
  "wts-world",
  "xxhash-rust",
+]
+
+[[package]]
+name = "wts-economy"
+version = "0.0.1"
+dependencies = [
+ "wts-formats",
+ "wts-rules",
+ "wts-save",
 ]
 
 [[package]]
