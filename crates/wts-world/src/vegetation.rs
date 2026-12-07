@@ -356,6 +356,15 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         if !near {
             continue;
         }
+        if let Some(at) = probe.as_ref() {
+            let dist = curve.pts.iter().map(|p| (p.x - at[0]).hypot(p.z - at[1])).fold(f64::MAX, f64::min);
+            if dist <= at[2] + 40.0 {
+                for (side, width, bands, ..) in &sides {
+                    let b: Vec<String> = bands.iter().map(|v| format!("{} d{} {}-{}", v.name, v.density.to_f64(), v.start.to_f64(), v.end.to_f64())).collect();
+                    eprintln!("veg item: {} {:x} side {side} width {width:.1} base {:.1}/{:.1} near {dist:.0} m | {}", if matches!(item.data, ItemData::Road(_)) { "road" } else { "terrain" }, item.header.uid, base[0], base[1], b.join(" ; "));
+                }
+            }
+        }
         for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
             let is_road = matches!(item.data, ItemData::Road(_));
             let base = base[si];

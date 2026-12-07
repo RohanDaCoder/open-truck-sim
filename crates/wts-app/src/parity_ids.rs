@@ -2,7 +2,7 @@
 //! tiles of each slice pose.
 //!
 //! Each pose is rendered a second time in the renderer's ID view (`wts_render::set_id_view`,
-//! debug view 16 of `draw.frag`) on a scene where every distinct (mesh, submesh, material) of the
+//! debug view 17 of `draw.frag`) on a scene where every distinct (mesh, submesh, material) of the
 //! draws has a material slot of its own (`wts_render::scene::flatten_ids`). A pixel of the ID
 //! picture holds that slot: red and green its number (red the low byte), blue the effect kind,
 //! alpha 255. The sky is slot 65535, kind 255. The nearest surface wins; a blended surface counts

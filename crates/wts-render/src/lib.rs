@@ -740,7 +740,7 @@ impl Renderer {
             glass_drop_n: 0,
             glass_drop_buf,
             lamps: [0.0; 4],
-            signals: [0.0; 4],
+            signals: [0.0, 0.0, 0.0, f32::from(u8::from(std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")))], // w: OTS_ENGINE=off starts the screens dark (stills)
             readback,
             meter,
             exposure_used: EXPOSURE,
@@ -2813,7 +2813,7 @@ fn ab() -> u32 {
     *AB.get_or_init(|| std::env::var("WTS_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// The ID view of `ots parity --ids` (debug view 16 of draw.frag and sky.frag): every pixel holds the
+/// The ID view of `ots parity --ids` (debug view 17 of draw.frag and sky.frag): every pixel holds the
 /// material index and effect kind of the surface there, and `read_rgba` takes one sample per pixel.
 /// Off unless a tool turns it on; for stills only (one switch for the whole program).
 pub fn set_id_view(on: bool) {
@@ -2825,7 +2825,7 @@ static ID_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Debug view from env `WTS_DEBUG`, read once (1 = UV, 2 = unlit texture, 3 = material id).
 fn debug_view() -> u32 {
     if ID_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
-        return 16;
+        return 17;
     }
     static VIEW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| std::env::var("WTS_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
