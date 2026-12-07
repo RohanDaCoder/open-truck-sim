@@ -540,3 +540,17 @@ Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to t
 
 Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
 Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
+
+### Starter job walk-through, second visit (2026-12-07, main `a8a5074`, with the yards Leave fix `61d3437`)
+
+Same run (`--menu-script 9 --seed 1`, twice). Stages 5 to 7 were not reached in either run, so no delivery pictures exist yet. Both runs ended in the pick-up yard (Bitumen, trailer at -95892.5, 26.9, 13115.0), and the two runs differ from each other and from the run before the merge, which coupled by driving. The scripted drive is not repeatable on this build.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 8 | 3, yard drive, run 1 at 127 to 130 s | -95878, y 26.9 to -15 in 3 s, z 13134 (about 19 m in front of the trailer, truck moving 3-4 mph forwards) | The truck fell through the world: y reached -39109 and 520 mph by 210 s; the script then put it 6 m in front of the trailer. Ground under it had no collision for that spot | ground / collision (yard) |
+| 9 | 4, backing, run 2 at 150 to 160 s | -95897, z 13125 (about 10 m behind the trailer's rear end, 1.5 m left of its axis) | Backing past the trailer, the truck dropped 26.9 to 21.1 m (a 5.8 m step with no curb, wall or collision) and stood there in reverse until the time ran out; the coupling never happened | ground (yard edge), then the script's backing (it does not stop at a drop) |
+| 10 | 4, mirror recheck, `recheck-interior-15ft.jpg` | x 0-110, y 460-590 | Fixed: the round mirror now shows a convex reflection (sky, a building, the truck's chrome). The black disc is gone | (was renderer) |
+| 11 | 4, backing, same picture | rectangular mirror x 0-95, y 205-470; round mirror above | Neither mirror shows the trailer while backing at 15 ft from the kingpin: the rectangular one shows sky and a little ground, the round one trees and a building. Whether a stock mirror would show it at this angle is not verified | renderer (mirror cameras) or the truck's mirror angle, unverified |
+| 12 | 4, same picture | x 560-740, y 495-600 | The steering wheel spoke covers the left half of the gauge cluster and the dash clock, because the wheel is turned to full lock; the clock cannot be read. Normal for a turned wheel in stock | none |
+
+Still to do: stages 5 to 7 (drive the route, park, deliver) once the pick-up yard is passable in the scripted run (defects 8 and 9 first), sound cues, a stock picture for each unverified row.
