@@ -663,6 +663,9 @@ impl Job {
         if let Ok(mut c) = super::trailer_model::CARGO.lock() {
             *c = Some((o.cargo.clone(), o.units));
         }
+        if let Ok(mut c) = super::trailer_model::COMPANY.lock() {
+            *c = Some(source.company.clone());
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");

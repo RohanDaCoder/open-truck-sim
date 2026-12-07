@@ -73,7 +73,9 @@ pub const STOCK: [&str; 2] = ["scs.box.single_53.dryvan", "scs.box.single_3.dryv
 
 /// The files of the install's stock dry van ([`STOCK`]) and its name.
 pub fn stock(vfs: &Vfs) -> Option<(String, TrailerAssets)> {
-    STOCK.iter().find_map(|name| {
+    // Env `OTS_TRAILER_DEF=<definition name>`: a check of another trailer (a 3-axle box with a lift axle, say) in place of the stock van.
+    let wanted = std::env::var("OTS_TRAILER_DEF").ok().filter(|v| !v.trim().is_empty());
+    wanted.iter().map(String::as_str).chain(STOCK).find_map(|name| {
         let defs: Vec<TrailerDef> = TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == *name).collect();
         Some((name.to_string(), resolve_all(vfs, &defs).into_iter().next()??))
     })
