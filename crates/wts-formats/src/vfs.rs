@@ -232,6 +232,12 @@ impl Vfs {
         Ok(Vfs { skipped, dirs, archives })
     }
 
+    /// One archive on its own (a mod's `.scs`).
+    pub fn open_archive(path: &Path) -> Result<Self> {
+        let archive = Archive::open(path).and_then(|a| a.complete().map(|()| a)).with_context(|| path.display().to_string())?;
+        Ok(Vfs { skipped: Vec::new(), dirs: Vec::new(), archives: vec![archive] })
+    }
+
     /// Puts a loose folder (a mod) in front of the archives.
     pub fn mount_dir(&mut self, dir: &Path) {
         self.dirs.insert(0, dir.to_path_buf());
