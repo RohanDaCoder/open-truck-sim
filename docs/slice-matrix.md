@@ -41,7 +41,20 @@ The flag word is now read by the spec (`Spot::difficulty`, `is_load`, `is_unload
 still lead to the medium places, the only ones read as unloading places before; the same 14 rows end exactly as
 above. Pick-ups still start on the first easy unloading place: a rig put on a load point stands 0.5 to 1.4 m deep in
 something and cannot leave (rows 1:1, 1:3, 2:2, 34:45), so where a load point's node lies on a waiting trailer is an open
-question. Rows 3:35 and 3:36 traded numbers; re_train is now 3:36.
+question. Row numbers are as before (re_train Bakersfield is still 3:35).
+
+Pull-up (`backing.rs` `Phase::PullUp`): when the tail reaches the node with the trailer more than 2 degrees off the
+axis or the tail more than 0.9 m beside it, the scripted driver pulls forward along the axis (at least 14 m, until the
+rig is straight, at most 36 m) and backs in again, up to three times. All 13 rows deliver again on this build (main
+739b01a plus the pull-up): 1:3 1:10 2:38 end at 0.02 m and 0.1 degrees, 2:10 at 0.13 m and 2.2 degrees, 1:34 at 0.14 m and
+2.9 degrees; the other eight end as before (0.3 to 0.64 m, 1.1 to 2.3 degrees). On the flat strip (`reverse_test`, 21
+starts) the two starts that ended 2.4 and 3.7 degrees off now end at 0.1. Still failing: re_train Bakersfield 3:35 never
+reaches the node. There is no room to straighten on the axis (the rig stops 17 m out, 17 m beside it), so it backs in
+at about 45 degrees and the trailer's rear corner meets the building beside the dock 2 m out and 5.8 m beside the axis;
+unfold and back again repeat the same pose until the time runs out (5.8 m, 36 degrees). A shunt (pull up along the axis
+when blocked near the node) was tried and dropped: it ended 13.7 m out. Getting in there needs a planned approach
+(another staging side or turn direction). Row 1:39 (re_train Los Angeles) stops on the road this time, 17.2 km into a
+13.3 km route (searched twice), before any backing.
 
 ## Routes end at the yard's gate (2026-12-07)
 
