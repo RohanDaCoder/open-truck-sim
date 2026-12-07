@@ -104,6 +104,10 @@ Before calling any render or screenshot good:
   - muted, several games at once is fine (owner 12-05; rw-runner caps them);
   - with its own home under `run/`;
   - never the owner's Documents profiles.
+- To drive the real game (menus, saves, jobs, any game control by name, console, screenshots), use
+  `run/ots-control/bin/rw-run.exe game ...` or the `rw-game` MCP (coordinator 12-07). Set ROADWRIGHT_REPO=A:/dev/roadwright
+  and RW_GAME_HOME to your own home under `run/`. Usage: Roadwright `crates/rw-runner/README.md` on branch `ots-control`.
+- Reverse engineering: `A:/dev/toolchains/bin/rea.cmd` (REA 7, Ghidra 12.2) or the `rea` MCP; direct Ghidra stays `A:/dev/wts-re/ghidra/dec.ps1`.
 - Heavy runs at BelowNormal priority, 10 minutes max. Kill only your own PIDs.
 - Clean up test output, screenshots, target dirs and worktrees once nothing links to them.
 
