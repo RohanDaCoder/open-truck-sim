@@ -604,7 +604,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The corner model's ground stand-in pieces take this node's ground, or any painted
             // node's of the prefab (an unpainted grid lists one material that is not its ground).
             let painted = |q: &wts_formats::map::common::QuadInfo| if q.size_x > 0 && q.size_y > 0 { crate::build::inner_ground(defs, q) } else { None };
-            let swap_ground = w.data.quads.get(i).and_then(painted).or_else(|| w.data.quads.iter().find_map(painted));
+            let swap_ground = w.data.quads.get(i).and_then(painted).or_else(|| w.data.quads.iter().find_map(painted))
+                // None painted: the prefab's own stand-in pieces take a listed material the same way (standin.rs).
+                .or_else(|| w.data.quads.iter().filter(|q| !q.materials.is_empty()).find_map(|q| crate::build::inner_ground(defs, q)));
             let hide = match swap_ground.and_then(|g| crate::standin::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
                 Some((ground, hide)) => {
                     out.builds.push(ground);
