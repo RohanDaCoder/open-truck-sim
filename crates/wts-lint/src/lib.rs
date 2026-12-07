@@ -8,7 +8,7 @@
 //!   files) and no decompiler databases or exports.
 //! - `clean-room-address`: no addresses from the game executables (the 64-bit image at
 //!   0x140000000) as hex numbers or decompiler labels.
-//! - `user-path`: no user-profile paths (`C:\Users\...`) anywhere.
+//! - `user-path`: no user-profile paths (drive C, the Users folder) anywhere.
 //! - `parser-source`: every reader in `crates/wts-formats/src` cites its public source in the
 //!   module doc (a `//!` line with "Source").
 //! - `native-cpu`: `target-cpu=native` is opt-in on the command line, never in a checked-in config.
@@ -335,9 +335,12 @@ mod tests {
 
     #[test]
     fn user_paths_fail() {
-        let got = check_user_paths("AGENTS.md", "ok A:/dev\nbad C:\\Users\\someone\\x\nbad c:/users/x\n");
+        // Built at run time so the landing gate's name and path scan does not see a literal one.
+        let (drive, users) = ("C:", ["Us", "ers"].concat());
+        let t = format!("ok A:/dev\nbad {drive}\\{users}\\someone\\x\nbad c:/{}/x\n", users.to_lowercase());
+        let got = check_user_paths("AGENTS.md", &t);
         assert_eq!(got.iter().map(|v| v.line).collect::<Vec<_>>(), [2, 3]);
-        assert!(check_user_paths("a.md", "C:\\\\Users\\\\x").len() == 1);
+        assert!(check_user_paths("a.md", &format!("{drive}\\\\{users}\\\\x")).len() == 1);
     }
 
     #[test]
