@@ -508,7 +508,18 @@ from the stock map (an Enclave and a Mustang 41 m out, 3.4 m either side of the 
 behind a hedge. That leaves 39 m of axis for a 22 m rig. After the turn the trailer is 120 degrees off, and every
 pull-up stops after 12 to 18 m at those cars, with the trailer parallel to the axis but 4 to 14 m beside it.
 Backing 4 m sideways and arriving square takes about 25 m. More pull-ups gain about 3 degrees a pass and then
-stick at 18. Until the backing learns a short-lot manoeuvre, 3:3 is a known row; that manoeuvre is next.
+stick at 18.
+
+The short-lot back-in (2026-12-07) gets 3:3 delivering. When the axis is blocked within 40 m past the staging
+point and the yard has no gate or lane, the yard driver looks for a line through the place that leans 20, 30, 40
+or 50 degrees off the axis, crosses it 18 m out and has 34 m of clear yard beyond the crossing. It then builds the
+backing on that leaning line and gives it the true axis as a bend. The backing follows one tail path: the lean
+line out to the crossing, a curve into the true axis, then the true axis in. The path's slope 4 m behind the tail
+feeds the reverse steering, and every squareness check (Align, PullUp, the stop) measures against the path. At
+the airport the line leans 40 degrees to the right, clear of the parked cars. 3:3 delivers at 40, 50, 55, 60 and
+65 mph, 0.50 m beside the axis, 0.53 m along it, 1.5 degrees off. At 45 mph it does not: the route hands over at
+7.7 mph on full lock, the cab clips something 5 m ahead, and four forward stalls use up the unstick budget before
+the turn. The other 19 matrix rows still deliver; none of them meets the bend's condition.
 
 ### Barstow Bitumen: the truck falls through the yard (2026-12-07)
 
