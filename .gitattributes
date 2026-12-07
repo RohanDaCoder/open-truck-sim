@@ -1,1 +1,3 @@
 docs/process.md merge=union
+# Byte-exact: the patches carry CRLF source lines under LF diff headers.
+tools/agent-eval/tasks/*/base.patch -text
