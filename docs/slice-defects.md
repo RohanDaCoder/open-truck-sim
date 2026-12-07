@@ -420,3 +420,15 @@ density as the side in metres of a 616-point lattice cell aligned to world x/z, 
 Not done: the hi-poly distance rule, sphere kinds 2 and 3, distribution maps, detail vegetation (grass). BUILDER_VERSION 59.
 At the `sb_whs` item (right side) the pines are now 3 within 70 m of the gate, scale 0.35 to 0.5, with tamarisks at 0.6, 40 within the same radius; the 78 open cells of the grid are the only ones planted.
 The 54-pose census with the new build: mean dE 13.4 (was 13.5), no pose worse by more than 0.2.
+
+### Row 14 follow-up: sphere kinds 2 and 3, hi-poly distance, distribution maps (2026-12-07)
+
+- Sphere kind 2 now draws the set model's `sprite_model` card and kind 3 its hi-poly model (first sphere in list order decides; kind 1 removes). A model without a sprite keeps its hi-poly model.
+- `high_poly_distance` (raw metres) rides on every `Placement` (`hi_distance`, `Placement::low_at(distance)`), with the camera as the reference point (our choice: the spec says the
+  reference is a per-side value computed at generation and not recovered). The world build does NOT apply it: it has no camera, the plants live in static sector meshes, and the renderer
+  has only geometric LODs (meshlet error), not a per-instance model switch. Open question for the renderer owner: how are plants to switch hi-poly to sprite by camera distance (two chunks with
+  distance ranges, or an instance flag)? Until then unforced plants are hi-poly at every distance, as before.
+- Per-side "no hi-poly by distance" item flags (spec 7.5 says bit 29 and bit 6, one per side): which bit belongs to which side is not stated; not read.
+- Distribution maps: section 7.4 gives the rule (byte 0 drops the point, else model index = min((byte+1)>>5, count-1), map tiled over world x/z by `distribution_tex_gen`), but not enough to read the texture: which channel of the
+  `distribution_map_path` texture, whether the u axis is world x and v is world z or the reverse and whether v is flipped, whether `distribution_tex_gen` is the tile side in metres or a scale, and which mip is read. Neither
+  set `76` nor `ut_8` has a map, so Barstow is unaffected. Exact question for the RE agent: for one set with a map (name it), the texel read for a plant at world (x, z): channel, u and v as functions of x and z and the tex_gen value, wrap rule.
