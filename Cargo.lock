@@ -3294,6 +3294,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "ash",
+ "bcdec_rs",
  "bytemuck",
  "fontdue",
  "glam 0.34.3",

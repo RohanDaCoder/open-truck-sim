@@ -104,7 +104,7 @@ pub(crate) fn camera(file: &Value, spot: &Value, pose: &Value) -> Result<Camera>
     })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
+fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>, cube_at: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
@@ -138,6 +138,15 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     weather.init_gpu(&world.vfs, &mut r);
     weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
     r.set_scene(&flat)?;
+    // The stock stills were taken at `g_reflection 1` (spec vehicle-reflection-numbers.md section 5): the static
+    // cube, unless env WTS_REFLECTION_QUALITY says otherwise. The cube sits at the truck.
+    if std::env::var_os("WTS_REFLECTION_QUALITY").is_none() {
+        r.set_reflection_quality(1);
+    }
+    crate::reflection::ensure(&mut r, &world.vfs);
+    if let Some(p) = cube_at {
+        r.set_vehicle_cube(Some([p[0], p[1] + 3.5, p[2]]))?;
+    }
     // The preview truck, at the pose the game reported (parity_truck.rs); the pictures wait for its chunk.
     let truck_chunk = truck.map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt)).transpose()?;
     // The first frame warms the pipelines and drains pending skybox uploads.
@@ -157,6 +166,11 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     println!("  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
     if let Some(s) = r.cube_stats() {
         println!("  cube mean luminance +X -X +Y -Y +Z -Z: {:?}", s.map(|f| (f[0] * 1000.0).round() / 1000.0));
+        if let Some(rgb) = r.cube_stats_rgb() {
+            for (n, f) in ["+X", "-X", "+Y", "-Y", "+Z", "-Z"].iter().zip(rgb) {
+                println!("  cube {n} lower half mean rgb {:.3} {:.3} {:.3}", f[0], f[1], f[2]);
+            }
+        }
     }
     let rgba = r.read_rgba()?;
     let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
@@ -509,7 +523,7 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             };
             if let Some(world) = &world {
                 let t = Instant::now();
-                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck))?;
+                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck), truck_pose(&pose, false).map(|t| t.0))?;
                 id_pic = ids;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
