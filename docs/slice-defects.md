@@ -373,3 +373,29 @@ too bright). Owner: renderer (SSAO/reflection), not changed here. Run dir `A:/de
 At the item (terrain `5371fcf3e91a00df`, right side, sets `76` 0 to 90 m and `ut_8` 0 to 130 m) the pines stand 0 to 90 m from the curve with painted band
 value 0 at 26 of 27 probed plants (one has 4), so neither the quad flag bits nor start/end remove them. The spec gives no lattice layout or PRNG seed,
 so the lattice rule cannot be implemented as stock does it.
+
+## Census at main `61418b5`, default camera = spec rest pose (2026-12-07)
+
+`ots parity` now defaults to the spec's rest camera (main `bafb3db`), so the old camera is gone from the default. All 54 poses against the hm-1207
+chase stills (1280x720), `WTS_REFLECTION_QUALITY=1`, the file mask plus a sky band (top 16%) masked; truck box unmasked.
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL | Poses over dE 20 |
+|---|---|---|---|---|---|
+| Old camera (9.0 m back, 5.03 m up, pitch 21) | 18.8 | 13 | 15 | +10.7 | 15 |
+| New default (spec rest pose) | **13.5** | **4** | **6** | +8.5 | 12 |
+| Sky band only (random sky draw, not comparable) | 17.6 | | | +7.2 | |
+
+Camera rows: row 13 is closed (the framing matches in every picture I read, edges missing 4%, shift 0,0 on nearly all poses).
+
+Top five (dE, dL, edges extra): `b25` 34.3 +32.1 21%; `b38` 31.7 +28.6 11%; `b34` 29.4 +26.1 18%; `b18` 26.9 +23.6 16%; `b30` 26.6 +24.1 7%.
+All five are far brighter than stock (dL +24 to +32) with the framing right: stock's hm-1207 stills for these poses show an overcast or hazy
+sky and flat, grey light (b25 a dark cloud deck, b38 and b34 a pale haze), ours a clear blue sky and full sun. The sky entry is a random draw in the
+stills and was not pinned, so part of this is the stills' weather, not our lighting. To tell the two apart the stills need a pinned sky (owner: camera
+harness), or ours must be drawn with the sky the still shows. Until then these five are not renderer defects.
+
+New rows from this pass:
+
+| # | Owner | Defect | Position |
+|---|---|---|---|
+| 18 | ground | Thin blue hairline across the lane after the gore fix | `b05` camera view (coordinator's report; not re-read here) |
+| 19 | truck | Pale blue-lilac frame/chassis between the cab and the rear wheels in every chase view; stock's is dark grey | all poses (b25, b38, b34 pictures); seen at the lower middle of the picture, below the cab |
