@@ -540,3 +540,43 @@ Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to t
 
 Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
 Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
+
+## World-content survey `b06` to `b43` (2026-12-07, build of main `61d3437`)
+
+Stock `slice/<id>.hms.png` against ours from `ots parity --cameras slice-cameras.json` (reflection quality 1). Pairs (stock on top) in
+`A:/dev/wts-parity/survey/pair/<id>.jpg`. Positions in a picture are fractions of its width and height. World positions come from
+`ots pick --cameras` (new: the pick now uses the same camera as `parity --cameras`) on ours, then `ots probe near X Z R`; the pick and
+probe output is in `A:/dev/wts-parity/survey/pick/`. Rows continue rows 16 to 20 of the ranked list; 21 is taken in the census table,
+so these start at 22. `b12` to `b19` show no content difference. Parked-car colours (`b40`) differ because each slot is a random draw,
+as in stock: not a defect.
+
+| # | Defect | Poses | Where | Cause | File to change | Status |
+|---|---|---|---|---|---|---|
+| 22 | Self-storage units: stock has red doors and red roof trim, ours grey and white | 1 (`b06`, 0.65 to 0.88, 0.15 to 0.30) | 3% | `nm_selfstorage1.pmd` look `default`, variants `open01` (parts `_02`, `_01`) at -96169.8, 23.4, 12732.0 and `open02` at -96159.6, 23.4, 12701.6; the pick at 0.88, 0.21 meets its `doors_00.tobj` at -96155.3, 12695.0. Not traced: the look's colour or the material | model looks (`crates/wts-world/src/items.rs`) | Open |
+| 23 | Yellow and black crash cushion at the guardrail end in ours; stock shows none | 1 (`b07`, ours 0.97, 0.67, 10 m out) | 1% | Generated barrier mesh 2866 (`or_crash_barrier1.tobj`) at -96315.8, 29.0, 12726.9, from road `us_tmpl12` at -96318.4, 12734.5, template variant `brd_brk`. Not traced which end part stock uses there | road side parts, `crates/wts-world/src/build.rs` | Open, RE question |
+| 24 | Wooden utility pole with crossarms and wires on the street right of the freeway wall, in stock only | 1 (`b09`, stock 0.73, 0.00 to 0.25) | 1% | Not found: `probe near -96624 12596 30` (the ground behind the pole, 170 m out) lists trees, four `traffic.parked.car.common` hookups and terrain only. The pole stands nearer the camera; not picked | not yet found | Open |
+| 25 | Emergency scene on the freeway (red fire truck, police car, about five cones) in stock only | 1 (`b24`, stock 0.49 to 0.56, 0.17 to 0.24) | 1% | On ours that spot is the road about 160 m ahead, near -98199, 23.0, 11835. `probe near` within 40 m lists two `us_tmpl12` roads and a wooden fence curve, no prefab, model or sign: the scene is spawned, not placed | `crates/wts-traffic` | Open, RE question |
+| 26 | Moving vehicles far ahead on the freeway in stock only | 2 (`b22` 0.52, 0.14; `b23` 0.56, 0.15 and 0.60, 0.14) | under 1% | As row 18: traffic caught in the still | as row 18 | Open |
+| 27 | White delineator posts at the road edges in stock, none in ours | 5 (`b25` 0.35, 0.26 and 0.61, 0.25; `b26` 0.21, 0.21 and 0.39, 0.17; `b27` 0.36, 0.25 and 0.60, 0.22; `b28` 0.02, 0.20; `b31` 0.36, 0.35) | under 1% each | `probe near -98340 11545 30` (`b25`): one road `us_tmpl12` (variant `brd_brk`, edges `sh sh`) and two fence curves, no sign items. Where posts stand as items (`b07`: `ref_post_white_02_white.pmd` Sign items at -96327.0, 12722.6 and -96312.7, 12727.4) ours draws them, so these come from something we do not read, likely the road template | `crates/wts-world/src/build.rs` | Open, RE question |
+| 28 | Barbed-wire fence along the right verge in ours; stock shows none | 6 (`b25` to `b30`, ours 0.55 to 1.0, 0.12 to 0.33) | 2 to 4% | Curve items `ks_0i001` (look `default`, centre part `metal`, flags 0x0) from -98326.8, 23.1, 11539.3 to -98345.1, 11519.0 and on to -98365.7, 11499.6. Not traced why stock draws none (a flag we do not read, a view-distance rule, or a thinner model). Check a nearer stock still first | curve items (`crates/wts-world/src/build.rs`) | Open, RE question |
+| 29 | Parked trailers in the Coastline Mining yard in ours; stock shows none | 7 (`b33`, `b34` 0.24 to 0.30 and 0.40 to 0.50, 0.15; `b35` to `b39` a far row 0.12 to 0.82, 0.11) | 1 to 2% | Seven hookups `traffic.parked.trailer.custom` with flags 0x20020 from -98682.9 to -98717.1, 27.0, 10029.6 to 10032.2 (the pick at `b33` meets an `scs_bulkfeed` trailer at -98711.2, 29.8, 10036.2). Stock fills none of them at this time | `crates/wts-world/src/content.rs` | Open, RE question |
+| 30 | Lot cars: stock fills two rows (about 20 cars), ours one row (about 10) | 1 (`b43`, 0.00 to 0.19, 0.15 to 0.20) | 1% | 16 hookups `traffic.parked.car.common`, flags 0x100, in two rows: -98231.9 to -98256.3, 27.0, 9807.2 to 9812.3 and -98233.6 to -98258.7, 9785.6 to 9791.7 (the pick meets a `verano` at -98233.5, 9793.6). Not traced: the share of slots filled or what 0x100 means. See row 16 | `crates/wts-world/src/content.rs` | Open, RE question |
+| 31 | Asphalt plant tower drawn near black; stock shows a light, lit structure there | 1 (`b43`, ours 0.27 to 0.31, 0.03 to 0.17) | 1% | `ne_asphalt_plant_batch_tower_mid.pmd` look `gray` at -98200.3, 18.6, 9776.5 and -98202.2, 18.6, 9768.2; the pick meets `ne_asphalt_concrete_plants3.tobj` 143 m out. Not traced; compare row 9 (black far) | `crates/wts-render` or the model's material | Open |
+| 32 | Chain-link fence: stock a dense dark mesh, ours thin and light | 6 (`b33` stock 0.00 to 0.52, 0.13 to 0.19; `b35`, `b36`, `b37`, `b39`, `b41`) | 1 to 3% | As row 13 | as row 13 | Open |
+| 33 | Blue patches and streaks on the ground in ours | 4 (`b22` 0.80 to 1.0, 0.29 to 0.33; `b32` 0.67, 0.19; `b33` 0.55, 0.25; `b36` 0.25 to 0.35, 0.30 and 0.65 to 0.73, 0.40) | under 1% | At `b36` the pick meets ground mesh 727 (`generic_chalky_soil_dry_gravel_01_01`) at -98691.2, 27.1, 10147.0 with no surface nearer; likely sky seen through a gap in the ground, like census row 21. Not traced | ground (`crates/wts-world`) | Open |
+| 34 | Dark pits at the verge in ours, flat ground in stock | 3 (`b32` left 0.22 to 0.35, 0.14 to 0.17; `b33`, `b34` right 0.92 to 1.0, 0.20) | 1% | At `b33` the ray passes into the pit and meets shrubs at -98627.2, 27.6, 10151.4; `probe near -98627 10151 20` lists no item. Likely a terrain hole or a missing ground piece. `b32` not picked | ground (`crates/wts-world`) | Open |
+
+Seen but not picked (one pose each, less sure): `b06` a white truck by the storage gate in stock (0.60, 0.17; a
+`reefer_cargo2.pmd` model stands at -96133.8, 12739.8); `b07` the far wall tan in ours, grey in stock; `b10` smoke plumes in
+ours (0.58, 0.04 and 0.04, 0.04); `b20` three or four power pylons in ours only (0.69 to 0.82, 0.09 to 0.17); `b21` hazard
+markers on the guardrail ends in ours (0.55 and 0.67); `b36`, `b37` a red-roofed building at the pylon base in ours (0.80 to
+0.87, 0.13); `b40` an extra silo and tanks in ours (0.37 to 0.58, 0.03 to 0.10); `b43` a bright green lawn right of the
+crossing in ours (0.65 to 0.75, 0.15 to 0.17).
+
+RE questions from this survey:
+1. Which end part does stock draw where a `brd_brk` barrier starts (row 23)?
+2. How does stock spawn road events such as the `b24` emergency scene, and can one stand there at load (row 25)?
+3. Where do the delineator posts at `b25` to `b31` come from: a road template's side models, their spacing (row 27)?
+4. Does stock draw curve `ks_0i001` at -98327, 11539, and if not, what rule hides it (row 28)?
+5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
+6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?

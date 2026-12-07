@@ -1,7 +1,7 @@
 //! `ots pick`: what is drawn at a pixel of a parity picture.
 //!
 //! ```text
-//! ots pick --spots bench/parity-spots.json --out DIR --id SPOT --px X,Y[;X,Y...] [--hits N]
+//! ots pick --spots bench/parity-spots.json --out DIR --id SPOT --px X,Y[;X,Y...] [--hits N] [--cameras slice-cameras.json]
 //! ```
 //!
 //! Builds the same scene as `ots parity` for the spot (pose from `DIR/<id>.game.json`), sends
@@ -67,7 +67,11 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
     let spot = file["spots"].as_array().context("spots")?.iter().find(|s| s["id"].as_str() == Some(&id)).with_context(|| format!("no spot {id}"))?;
     let pose_path = out.join(format!("{id}.game.json"));
     let pose: Value = serde_json::from_str(&std::fs::read_to_string(&pose_path).with_context(|| pose_path.display().to_string())?)?;
-    let cam = crate::parity::camera(&file, spot, &pose)?;
+    // `--cameras slice-cameras.json`: the game's own chase camera of the pose, as `ots parity --cameras` draws it.
+    let cam = match take(&mut args, "--cameras") {
+        Some(p) => crate::parity::camera_exact(&serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.clone())?)?, &id, "cam2")?,
+        None => crate::parity::camera(&file, spot, &pose)?,
+    };
     let world = World::open(c)?;
     let radius = spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0);
     let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
