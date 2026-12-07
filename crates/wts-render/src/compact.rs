@@ -19,8 +19,8 @@ use crate::ctx::{Buf, Ctx};
 use crate::{Renderer, barrier, shader};
 
 /// Lists the culling fills (`COLS` in compact.glsl): opaque, cut-out, 32 blend bins,
-/// 4 cascades, 12 mirror buckets.
-const COLS: u64 = 50;
+/// 4 cascades, 15 mirror buckets.
+const COLS: u64 = 53;
 const NAMES: [&str; 4] = ["compaction: decisions", "compaction: group counts", "compaction: block counts", "compaction: list starts"];
 
 pub(crate) struct Compact {

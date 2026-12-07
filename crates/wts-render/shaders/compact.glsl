@@ -7,7 +7,7 @@ const uint BLEND_BINS = 32u;
 const uint COL_BLEND = 2u;
 const uint COL_SHADOW = COL_BLEND + BLEND_BINS;
 const uint COL_MIRROR = COL_SHADOW + CASCADES;
-const uint COLS = COL_MIRROR + 4u * MIRROR_PASSES;
+const uint COLS = COL_MIRROR + 5u * MIRROR_PASSES;
 
 // What the culling decided for a draw slot.
 // x: bit 0 in the camera view, 1..3 its LOD, 4..5 material bucket, 6..10 blend column (0 unless
