@@ -310,7 +310,7 @@ impl Painter {
                 line(&mut self.mask, w, rect, a, b, ROUTE_HALF * SUPER);
                 a = b;
             }
-            let c = crate::ui::route::COLOR;
+            let c = crate::ui::route::color();
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }
         if let Some(i) = self.ui.pic(vfs, "/material/ui/map/player.mat") {

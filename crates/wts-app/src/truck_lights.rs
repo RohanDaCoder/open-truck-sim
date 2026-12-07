@@ -107,6 +107,21 @@ pub fn horn(source: usize, down: bool) {
 /// Steps the lights by `dt` seconds. `steer` is the wheel, -1 full left to 1 full right;
 /// `lights` is the light switch (the high beam needs it).
 pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
+    // `OTS_SIGNALS=hazard,high,left,right`: the keys pressed once at the first frame, for a still
+    // picture of the lamps.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for k in std::env::var("OTS_SIGNALS").unwrap_or_default().split(',') {
+            match k.trim() {
+                "left" => key(0),
+                "right" => key(1),
+                "hazard" => key(2),
+                "high" => key(3),
+                "parking" => PARKING_ONLY.store(true, std::sync::atomic::Ordering::Relaxed),
+                _ => {}
+            }
+        }
+    });
     let mut s = state();
     // Auto-cancel: the wheel goes toward the signalled side, then comes back to the middle.
     let toward = match s.side {
@@ -124,13 +139,15 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
     }
     let flashing = s.hazard || s.side != TurnSignal::Off;
     s.phase = if flashing { (s.phase + dt) % PERIOD } else { 0.0 };
-    let lit = flashing && s.phase < PERIOD * 0.5;
+    // `OTS_SIGNALS=steady` holds the arrows lit, for a still picture.
+    let steady = std::env::var_os("OTS_SIGNALS").is_some_and(|v| v.to_string_lossy().contains("steady"));
+    let lit = flashing && (steady || s.phase < PERIOD * 0.5);
     let f = Frame {
         signal: if s.hazard { TurnSignal::Hazard } else { s.side },
         left: lit && (s.hazard || s.side == TurnSignal::Left),
         right: lit && (s.hazard || s.side == TurnSignal::Right),
         hazard: s.hazard,
-        high_beam: s.high_beam && lights,
+        high_beam: s.high_beam && lights && low_beam() > 0.0,
         horn: s.horn[0] || s.horn[1],
     };
     s.last = f;
@@ -197,4 +214,27 @@ mod tests {
         horn(1, false);
         assert!(!frame(0.01, 0.0, false).horn);
     }
+}
+
+/// The light switch's stage after parking lights: 1 while only the parking lights are on.
+static PARKING_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The light switch key (stock L): off, parking lights, low beam, off. `on` is whether the
+/// lights are on now; gives whether they are on after the press.
+pub fn switch(on: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let parking = PARKING_ONLY.load(Relaxed);
+    let (next_on, next_parking, name) = match (on, parking) {
+        (false, _) => (true, true, "parking lights"),
+        (true, true) => (true, false, "low beam"),
+        (true, false) => (false, false, "off"),
+    };
+    PARKING_ONLY.store(next_parking, Relaxed);
+    println!("light switch: {name}");
+    next_on
+}
+
+/// 1 when the low beam is lit with the lights on, 0 on parking lights only.
+pub fn low_beam() -> f32 {
+    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
 }

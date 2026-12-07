@@ -3,7 +3,7 @@
 //! (a local check file; never put it in the repo).
 //!
 //! ```text
-//! play_sound [--game DIR] PATH [--sample NAME] [--play] [--seconds N] [--wav OUT.wav]
+//! play_sound [--game DIR] PATH [--sample NAME] [--play] [--seconds N] [--wav OUT.wav] [--envelope MS]
 //! play_sound [--game DIR] --check-all
 //! ```
 //! - `PATH` ending `.ogg`: an Ogg Vorbis file (the offline radio tracks).
@@ -116,6 +116,7 @@ fn main() -> Result<()> {
     let sample = take("--sample");
     let wav = take("--wav");
     let seconds: f64 = take("--seconds").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    let envelope: Option<f64> = take("--envelope").and_then(|s| s.parse().ok());
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
     if all {
         return check_all(&vfs);
@@ -148,6 +149,14 @@ fn main() -> Result<()> {
     let decode_s = started.elapsed().as_secs_f64();
     let peak = sound.data.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let rms = (sound.data.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / sound.data.len().max(1) as f64).sqrt();
+    if let Some(ms) = envelope {
+        // Loudness over time: one line per window, rms in dBFS, for finding where a sound's phases fall.
+        let step = ((f64::from(sound.rate) * ms / 1000.0) as usize).max(1) * sound.channels as usize;
+        for (k, w) in sound.data.chunks(step).enumerate() {
+            let r = (w.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / w.len() as f64).sqrt();
+            println!("{:7.2} s  {:6.1} dB", k as f64 * ms / 1000.0, 20.0 * r.max(1e-6).log10());
+        }
+    }
     println!(
         "decoded: {:.2} s, {} Hz, {} channels, peak {:.3}, rms {:.3}, in {:.0} ms ({:.0} times real time)",
         sound.seconds(),

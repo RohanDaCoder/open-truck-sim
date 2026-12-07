@@ -51,9 +51,10 @@ keyboard.pedal_rate = 3.0
 ";
 
 /// The key list shown with F1.
-pub const HELP: [&str; 4] = [
-    "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer",
-    "L lights    P wipers    1 cab    2 behind    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
+pub const HELP: [&str; 5] = [
+    "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer    B (held) engine brake    ; ' retarder up, down",
+    "L light switch (parking, low beam, off)    K high beam    [ ] turn signals    F hazards    H horn    P wipers    C cruise control    0 / - cruise speed up, down",
+    "1 cab    2 behind    3 top    4 roof    5 window    6 bumper    7 wheel    8 roadside    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
     "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
     "F1 this help    F3 frame time    F6 save    F10 picture    Esc pause menu (resume, job list, quit)",
 ];
@@ -78,6 +79,12 @@ pub enum Act {
     Signal(u8),
     /// Cruise control on at this speed, or off (`cruise.rs`).
     Cruise,
+    /// The cruise set speed one step up (true) or down.
+    CruiseStep(bool),
+    /// The retarder one level up (true) or down (`brakes.rs`).
+    Retarder(bool),
+    /// The engine key: off when it runs, start when it does not (`brakes.rs`).
+    Engine,
     Wipers,
     /// Camera 1 (cab) or 2 (behind the truck).
     View(u8),
@@ -106,6 +113,10 @@ pub fn act(code: KeyCode) -> Option<Act> {
         KeyCode::KeyF => Act::Signal(2),
         KeyCode::KeyK => Act::Signal(3),
         KeyCode::KeyC => Act::Cruise,
+        KeyCode::KeyE => Act::Engine,
+        // Ours: stock has the set speed steps on wheel buttons only.
+        KeyCode::Digit0 | KeyCode::Minus => Act::CruiseStep(code == KeyCode::Digit0),
+        KeyCode::Semicolon | KeyCode::Quote => Act::Retarder(code == KeyCode::Semicolon),
         KeyCode::KeyP => Act::Wipers,
         KeyCode::Digit1 | KeyCode::Digit2 => {
             crate::cameras::select(0);
@@ -447,7 +458,13 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 48] = [
+const KEYS: [(&str, KeyCode); 54] = [
+    ("KeyE", KeyCode::KeyE),
+    ("KeyB", KeyCode::KeyB),
+    ("Semicolon", KeyCode::Semicolon),
+    ("Quote", KeyCode::Quote),
+    ("Minus", KeyCode::Minus),
+    ("Digit0", KeyCode::Digit0),
     ("Escape", KeyCode::Escape),
     ("Enter", KeyCode::Enter),
     ("KeyW", KeyCode::KeyW),
@@ -638,6 +655,9 @@ mod tests {
 
 /// A key went down or up (every key, before the menus): the horn sounds while H or N is held.
 pub fn held(code: KeyCode, down: bool) {
+    if code == KeyCode::KeyB {
+        crate::brakes::engine_brake(down && !paused());
+    }
     if matches!(code, KeyCode::KeyH | KeyCode::KeyN) {
         crate::truck_lights::horn(0, down && !paused());
     }

@@ -126,6 +126,10 @@ pub enum Lit {
     LowBeam,
     Brake,
     Reverse,
+    /// The arrows (flashing, hazard on both) and the high beam, from `truck_lights.rs`.
+    LeftSignal,
+    RightSignal,
+    HighBeam,
 }
 
 /// The light a vehicle lamp throws (from its unit's `candela_hue_saturation` set-up).
@@ -195,6 +199,9 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
             "low_beam" => Lit::LowBeam,
             "brake" => Lit::Brake,
             "reverse" => Lit::Reverse,
+            "left_blinker" => Lit::LeftSignal,
+            "right_blinker" => Lit::RightSignal,
+            "high_beam" => Lit::HighBeam,
             _ => return None,
         },
         _ => return None,
@@ -394,6 +401,7 @@ impl Flares {
             Self::add(&mut self.near, r, eye, DVec3::from_array(f.position), f.dir, &f.def, on, s.night);
         }
         let vehicles = [(Some(s.truck), &self.truck), (s.trailer, &self.trailer)];
+        let signals = crate::truck_lights::last(); // lights hook (truck_lights.rs)
         for (pose, lamps) in vehicles {
             let Some((pos, rot)) = pose else { continue };
             for l in lamps.iter().filter(|l| !(s.seated && l.outside)) {
@@ -402,6 +410,9 @@ impl Flares {
                     Lit::LowBeam => s.lamps[1],
                     Lit::Brake => s.lamps[2],
                     Lit::Reverse => s.lamps[3],
+                    Lit::LeftSignal => f32::from(u8::from(signals.left)),
+                    Lit::RightSignal => f32::from(u8::from(signals.right)),
+                    Lit::HighBeam => f32::from(u8::from(signals.high_beam)),
                     Lit::Always | Lit::Night => 0.0,
                 };
                 if on <= 0.0 {

@@ -32,7 +32,7 @@ pub const TAPE_SECONDS: usize = 130;
 /// What the command line asked for.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Start muted. M toggles it.
+    /// Start muted. `Session::toggle_mute` (F11 in `ots play`) toggles it.
     pub mute: bool,
     /// Master level, 0 to 2.
     pub volume: f32,
@@ -55,11 +55,11 @@ impl Default for Options {
 impl Options {
     /// The flags' help text, for the caller's `--help`.
     pub const HELP: &'static str = "\
---mute           starts with the sound off (M turns it on and off)
+--mute           starts with the sound off (F11 turns it on and off)
 --volume X       master level, 0 to 2 (default 1)
 --sound MODE     synth (default) or events (authored FMOD banks)
 --sound-wav FILE renders the run's sound (up to 130 s) to a WAV file and prints its measurements
-Sound keys: M mute, H horn, [ and ] turn signals.
+Sound keys when the session reads them itself: M mute, H horn, [ and ] turn signals. In ots play: F11 mute.
 ";
 
     /// Takes `--mute`, `--volume X` and `--sound-wav FILE` out of `args`.
@@ -203,6 +203,11 @@ impl Session {
             signal: TurnSignal::Off,
             firings: SynthBank::firings_per_turn(cylinders),
         }
+    }
+
+    /// Turns the sound off or on (the game binds F11 to this). Takes effect on the next `frame`, with a 40 ms fade.
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
     }
 
     pub fn muted(&self) -> bool {

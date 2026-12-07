@@ -76,6 +76,8 @@ pub const FX_LAMP: u32 = 11;
 pub const FX_SIGN: u32 = 12;
 /// `ui.font.msdf.rfx` on a sign board: text out of a multi-channel distance field, `spec.a` holds the field's range in texels.
 pub const FX_MSDF: u32 = 13;
+/// `unlit.tex` (docs/materials.md 4.26): the texture times the diffuse colour, no vertex colour.
+pub const FX_UNLIT: u32 = 14;
 
 /// Bits 24.. of `Material::k[1]`: the material reflects the environment.
 pub const ENV_ON: u32 = 1 << 24;
@@ -116,6 +118,8 @@ pub const MAT_LIGHT: u32 = 32;
 pub const MAT_LAMP: u32 = 64;
 /// A `decal` effect: lies in the plane under it, so its vertices are pulled toward the eye in the vertex stage (common.glsl `view_clip_mat`, docs/road-paint.md).
 pub const MAT_DECAL: u32 = 1024;
+/// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
+pub const MAT_MULT: u32 = 2048;
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;
@@ -140,6 +144,8 @@ pub struct Frame {
     pub sky_amb: [f32; 4],
     /// Lamp states of the moving object, 0 to 1: parking lights, low beam, brake, reverse.
     pub lamps: [f32; 4],
+    /// Signal lamps of the moving object, 0 to 1: left arrow lit, right arrow lit, high beam.
+    pub signals: [f32; 4],
     /// object draw distance, vegetation draw distance, smallest radius drawn (px), vegetation LOD scale
     pub view: [f32; 4],
     /// tree shadow distance, small-plant shadow distance, small-plant radius, soft-shadow distance
@@ -261,7 +267,7 @@ mod tests {
         assert_eq!(size_of::<Material>(), 64);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 13 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32);
     }
 
     #[test]

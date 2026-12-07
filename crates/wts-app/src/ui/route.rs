@@ -11,10 +11,22 @@ use std::sync::{Arc, Mutex};
 use wts_freight::route::Line;
 use wts_render::overlay::{LineView, Overlay, TextBuf};
 
-/// The route's color. The game's files have no entry for it (`/def/map_data.sii`
-/// colors roads only); measured on a stock 1920x1080 frame with a navigation route
-/// (Barstow, mini-map band at 1734,968): 255 188 32.
-pub const COLOR: [u8; 4] = [255, 188, 32, 255];
+/// The route's color until the game's own is read: `navigation_color` of `/def/map_data.sii`
+/// (`0xFF0C0CCF`, alpha blue green red: the red line of the game's GPS). The orange-yellow
+/// 255 188 32 used here before is the file's `road_discovered_color`: the stock frame it was
+/// measured on has no route, only the road the truck had driven.
+pub const COLOR: [u8; 4] = [207, 12, 12, 255];
+static NAVIGATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::from_le_bytes(COLOR));
+
+/// Sets the route's color from the game's map data (`map.rs`, `MapStyle`).
+pub fn set_color(c: [u8; 4]) {
+    NAVIGATION.store(u32::from_le_bytes(c), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The route's color.
+pub fn color() -> [u8; 4] {
+    NAVIGATION.load(std::sync::atomic::Ordering::Relaxed).to_le_bytes()
+}
 /// Line pieces drawn at most in one map.
 const MAX_PIECES: usize = 2400;
 
@@ -158,6 +170,9 @@ fn pieces(pts: &[[f32; 2]], first: usize, to_px: &dyn Fn(f32, f32) -> [f32; 2], 
 pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
     let Ok(g) = SHOWN.try_lock() else { return };
     let Some(s) = g.as_ref() else { return };
+    if view.tilt != 0.0 {
+        return draw_tilted(o, view, s, half, mark);
+    }
     let pts = &s.line.pts;
     let (cos, sin) = (view.turn.cos(), view.turn.sin());
     let to_px = |x: f32, z: f32| {
@@ -172,9 +187,9 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let len = dx.hypot(dy).max(1e-6);
             let (nx, ny) = (-dy / len * half, dx / len * half);
-            o.solid([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny]], COLOR);
+            o.solid([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny]], color());
             // A square over the joint closes the notch a bend leaves between two pieces.
-            o.rect(b[0] - half, b[1] - half, 2.0 * half, 2.0 * half, COLOR);
+            o.rect(b[0] - half, b[1] - half, 2.0 * half, 2.0 * half, color());
         });
     }
     // The destination: a white square with a dark rim, when it is inside the map.
@@ -183,8 +198,56 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
     if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
         o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
         o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
-        o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, COLOR);
+        o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, color());
     }
+}
+
+/// [`draw`] for a tilted view: the band lies on the ground, `half` ground pixels to each side
+/// (its width at the truck), so it narrows with distance as the roads under it do. The quads are
+/// cut to the map's rectangle by the overlay, not here.
+fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32) {
+    /// Pieces deeper than this are a pixel at the horizon.
+    const FAR: f32 = 24.0;
+    o.clip(Some(view.clip));
+    let pts = &s.line.pts;
+    if pts.len() >= 2 && s.show_line {
+        let first = s.segment.min(pts.len() - 2);
+        let mut last = view.ground(pts[first]);
+        let mut count = 0;
+        for (i, p) in pts.iter().enumerate().skip(first + 1) {
+            let q = view.ground(*p);
+            if (q[0] - last[0]).hypot(q[1] - last[1]) < 2.0 && i != pts.len() - 1 {
+                continue;
+            }
+            let ends = (last, q);
+            last = q;
+            if view.depth(ends.0) > FAR && view.depth(ends.1) > FAR {
+                continue;
+            }
+            let Some((a, b)) = view.in_front(ends.0, ends.1) else { continue };
+            if count == MAX_PIECES {
+                break;
+            }
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy).max(1e-6);
+            let (ax, ay) = (dx / len * half, dy / len * half);
+            // Half a width past each end closes the notch a bend leaves between two pieces.
+            let corner = |p: [f32; 2], along: f32, side: f32| view.window([p[0] + ax * along * 0.5 - ay * side, p[1] + ay * along * 0.5 + ax * side]);
+            if let (Some(c0), Some(c1), Some(c2), Some(c3)) = (corner(a, -1.0, 1.0), corner(b, 1.0, 1.0), corner(a, -1.0, -1.0), corner(b, 1.0, -1.0)) {
+                o.solid([c0, c1, c2, c3], color());
+                count += 1;
+            }
+        }
+    }
+    if let Some(t) = view.window(view.ground([s.target[0] as f32, s.target[1] as f32])) {
+        let d = mark * 1.6;
+        if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
+            o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
+            o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
+            o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, color());
+        }
+    }
+    o.clip(None);
 }
 
 #[cfg(test)]

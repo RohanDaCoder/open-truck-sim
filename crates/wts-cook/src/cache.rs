@@ -154,16 +154,19 @@ impl Cache {
         m
     }
 
-    fn model_uncached(&self, vfs: &Vfs, pmd: &str) -> Result<CookedModel> {
+    fn model_uncached(&self, vfs: &Vfs, name: &str) -> Result<CookedModel> {
+        // A posed model (`crate::posed`) is its body with one frame of a clip baked in.
+        let (pmd, clip) = crate::posed::split(name);
         let pmg = format!("{}.pmg", pmd.trim_end_matches(".pmd"));
         let stamp_text = format!(
-            "{:?}|{:?}|leaf clumps {}",
+            "{:?}|{:?}|leaf clumps {}|{:?}",
             vfs.stamp(pmd).ok_or_else(|| anyhow!("{pmd}: not found"))?,
             vfs.stamp(&pmg).ok_or_else(|| anyhow!("{pmg}: not found"))?,
-            crate::billboard::REV
+            crate::billboard::REV,
+            clip.map(|c| (vfs.stamp(c), crate::posed::REV))
         );
         let stamp = xxh3_64(stamp_text.as_bytes());
-        let file = self.file("models", pmd, "wtsm");
+        let file = self.file("models", name, "wtsm");
         let meta_file = file.with_extension("meta");
         if let (Ok(b), Ok(meta)) = (std::fs::read(&file), std::fs::read_to_string(&meta_file)) {
             if let Some(mesh) = CookedMesh::from_bytes(&b, stamp) {
@@ -172,6 +175,9 @@ impl Cache {
             }
         }
         let mut model = Model::load(vfs, pmd)?;
+        if let Some(c) = clip {
+            crate::posed::pose(&mut model, &wts_formats::anim::Clip::load(vfs, c)?, 0);
+        }
         if std::env::var("WTS_PROBE_CLUMPS").is_ok_and(|s| pmd.contains(&s)) {
             crate::billboard::describe(pmd, &model);
         }
