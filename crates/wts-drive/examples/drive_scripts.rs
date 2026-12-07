@@ -90,7 +90,6 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "fuel_fraction" => tuning.fuel_fraction = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
-        "start_reach_s" => tuning.start_reach_s = value,
         "throttle_follow" => tuning.throttle_follow = value,
         "shift_hold_throttle" => tuning.shift_hold_throttle = value,
         "launch_rpm" => tuning.launch_rpm = value,
