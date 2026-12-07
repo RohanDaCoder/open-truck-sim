@@ -364,19 +364,53 @@ L2/L4, the trailer (`freight.rs` `from_loaded`): the node's position and rotatio
 node's forward; its origin goes the trailer box's centre (z) back from the node, which is the spec's
 reading of an unresolved sign and is marked so in the code. A dropdeck's body then runs from 9.1 m behind
 to 5.5 m ahead of the node, so neither reading puts the box wholly behind it, as the spec says it lies.
-The truck stands coupled in line in front. Not done: L5's overlap test of the trailer box (the sim has
-no other trailers) and the bounding-box height (the sim settles the rig on the ground).
+The truck stands coupled in line in front. L3 (`Job::start_height`, sim and play): at a load point the rig
+starts at the node's height, with no terrain snap. L5: the sim has no other trailers and the spec leaves
+open whether the static world counts, so nothing is refused. `box_in_static` (`freight_yard.rs`) logs how
+many columns of the trailer's box meet the static world: Elegrid's load place 2 has 24 of 45 (the rear 7 m
+of the box, model z 0.6 to 7.6), Aml Rail's place 1 has 8 and Eddy's place 1 has 2. Every other row has 0.
 
 The rig then faces the node's forward, and at four Barstow yards the way out lies behind it. Before
 it heads for the lane, the scripted run turns round (ours, not the game's): of a straight run of 0 to 45 m
 then full lock either way, the first that `turn_round_clear` passes. That check moves the rear axles on the
 circle at 0.95 of full lock, swings the cab (4.9 m ahead of the truck's position) round them and pulls the
-trailer behind as a rod from the axles. Nothing may stand within 1 m of the truck on the straight, 1.5 m
-in the turn, or 1 m of the trailer. Past a 55-degree hitch angle the wheels go straight, in the check and
-on the road, because a 15 m trailer behind a 9 m circle would otherwise fold against the cab.
+trailer behind as a rod from the axles. Nothing may stand within 1 m of the truck or of the trailer
+(`TURN_CLEAR_M`; it was 1.5 m in the turn, but a forward turn does not swing the nose wider than its path,
+and that margin put Eddy's bay wall, 3 m to the left, in the way of every plan). Past a 55-degree hitch
+angle the wheels go straight, in the check and on the road, because a 15 m trailer behind a 9 m circle
+would otherwise fold against the cab. When no plan fits, the rig first swings out the other way, 15 to
+45 degrees, and plans the run and turn from there. Bitumen 10:2 needed that once, before `TURN_CLEAR_M`.
 
-Rows with the switch on (2026-12-07, branch claude/ots-yards; job numbers then change, because the
-pick-up changes each route's length and offers are sorted by it):
+The yard grid for the way out now also has the drive ground's steps (`collide_view::ground_steps`, cast
+on a worker while the truck stands; load points only, so the switch-off path is as before). A cell is
+marked where a neighbour is more than 0.4 m lower, or the cell 2 m away is more than 0.6 m lower. A 30%
+grade per cell marked Bitumen's kerbs and broke 10:2. That puts Eddy's posts, its bay wall and the bank
+north of it into the grid (about 1,600 cells).
+
+Rows with the switch on (2026-12-07, second round, after `fa7839e`; job numbers change with the switch,
+because the pick-up changes each route's length and offers are sorted by it): 10 of 14 deliver: 45:34,
+1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 25:3 and 35:3. Not delivered:
+- 34:1: leaves Eddy's and stops in Coastline Mining's backing leg, as on main.
+- 34:3: no turn round fits Eddy's bay (a 2.3 m wall 3.5 m left of the truck, posts 16 m to the right, the
+  open lot only from 14 to 29 m ahead), so the run goes straight at the lane and stops on the bay wall or
+  the bank. It delivered in 2 of 5 runs. A turn there needs a reversing move.
+- 10:2: turns round (12 m ahead, then right), then stands against something at -95872.4, 13112.2 as it
+  heads for its staging point. Not found yet; it is the same in every run.
+- 38:2, Elegrid: the trailer's rear 7 m stands inside a building that starts 0.7 m behind the node (a ray
+  from 3 m up meets nothing there: it starts inside the solid). The rig is thrown onto the roof (y 33.2 at
+  5 s, the flat yard is 27.0). See the question below.
+- 35:3 delivered here; in 3 of 5 other runs it stopped in Page & Price's backing leg or once on the road
+  at -102413.8, 15656.6. It delivered in every switch-off run.
+
+Question for reverse engineering (from Elegrid's load place 2, node -95893.5, 27.0, 13436.3, node forward
+0.25, -0.97, a building 0.7 m behind it): the spec puts the trailer box behind the node (L2, sign marked
+inferred) and nodes clear of buildings (L5). At this node no trailer fits behind it, so one of these is
+wrong: (1) which side of the node the trailer body lies on (node at the trailer's front or its rear), and
+(2) whether L5's overlap query counts the static world. If it does, does the game draw another node,
+drop the offer, or fail the job? One live read settles (1): a dropdeck at that place, its reported
+position against the node.
+
+Rows with the switch on, first round (2026-12-07, 955623a):
 - Deliver: 45:34 (turns round 35 m, left), 1:1, 2:1, 3:1, 2:2, 12:2 (Bitumen, turns round 17 m, right),
   26:2, 25:3.
 - Coastline Mining backing, as on main: 10:1, 10:2 (both leave Bitumen with a turn round first).
