@@ -15,7 +15,7 @@
 //!   taken from where and how the truck stood on the first traced frame. `phase` is 0 until the throttle
 //!   is first pressed, 1 after, 2 once the brake is pressed after that.
 //!
-//! Nothing is allocated per frame: one buffered file, written with `write!`.
+//! Nothing is allocated per frame: one buffered file, written with `write!` and flushed every 60 frames.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -47,7 +47,7 @@ pub fn open() -> Option<FrameTrace> {
             return None;
         }
     };
-    let mut out = BufWriter::with_capacity(1 << 20, file);
+    let mut out = BufWriter::with_capacity(1 << 16, file);
     let _ = writeln!(out, "# wts drive curve v1");
     let _ = writeln!(out, "# side: ours");
     let _ = writeln!(out, "# source: ots play, OTS_TRACE_FRAME, one line per drawn frame");
@@ -123,6 +123,10 @@ impl FrameTrace {
             r(pitch * 1e6),
         );
         self.frame += 1;
+        // `ots play` can end by `exit`, which skips the drop: hand the lines to the file about once a second.
+        if self.frame % 60 == 0 {
+            let _ = self.out.flush();
+        }
     }
 }
 
