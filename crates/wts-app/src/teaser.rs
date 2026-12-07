@@ -57,7 +57,7 @@ enum Cam {
 pub(super) struct Teaser {
     truck_game: Option<PathBuf>,
     /// `--truck-preset FILE`: a `vehicle` unit of the truck's game listing every accessory (def/vehicle/truck_desktop/*.sii).
-    preset: Option<String>,
+    pub(super) preset: Option<String>,
     /// What the truck loader takes ahead of the truck's own defaults.
     pub(super) truck: Extra,
     /// Chassis, engine and transmission file stems of the preset.

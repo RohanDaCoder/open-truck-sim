@@ -488,7 +488,7 @@ impl Job {
             if self.stage == Stage::Arrived {
                 crate::hud::notice_fmt(format_args!("{}: park the trailer in the unloading place", self.dest_name));
             } else if self.stage == Stage::Parked {
-                crate::hud::notice("Parked: uncouple the trailer (H)");
+                crate::hud::notice("Parked: uncouple the trailer (T)");
             }
         }
     }
@@ -707,7 +707,7 @@ impl Job {
                 Stage::Parked => {
                     println!("job: parked in the unloading place: {:.2} m beside its axis, {:.2} m along it, {:.1} degrees off its direction (allowed {:.1} m, {:.1} m, {:.0} degrees)", fit.side, fit.along, fit.yaw_deg, TOLERANCE.side_m, TOLERANCE.along_m, TOLERANCE.yaw_deg);
                     shown::hide_line(); // the lanes behind the truck are no longer the way
-                    crate::hud::notice("Parked: uncouple the trailer (H)");
+                    crate::hud::notice("Parked: uncouple the trailer (T)");
                     self.parked_s = Some(time_s);
                 }
                 Stage::Delivered => {
