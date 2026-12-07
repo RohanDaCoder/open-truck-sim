@@ -73,6 +73,8 @@ pub(crate) const MOVED_LIMIT: f64 = 400.0;
 pub(crate) struct Ground {
     pub wants: Vec<ModelWant>,
     pub builds: Vec<Built>,
+    /// Where detail plants may grow on a prefab node ground: the number of its mesh in `builds` and its strip (detail.rs).
+    pub strips: Vec<(usize, crate::detail::Strip)>,
     pub missing: HashSet<String>,
     /// Edge copies bent along roads, corner models placed, corner terrain strips.
     pub edges: usize,
@@ -534,6 +536,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
             outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
+                out.strips.push((out.builds.len(), crate::detail::Strip::along(&line, 0.0, [t.detail_vegetation_min, t.detail_vegetation_max])));
                 out.builds.push(built);
                 out.outline_strips += 1;
             }
@@ -644,8 +647,13 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            corner_ground(&arc_points(p0, f0, p1, f1, rows), 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
+            let arc = arc_points(p0, f0, p1, f1, rows);
+            corner_ground(&arc, 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
+                // Counted from the arc, as a road counts from its edge: the corner model lies on the first metres.
+                if let Some(t) = w.data.node_terrain.get(i) {
+                    out.strips.push((out.builds.len(), crate::detail::Strip::along(&arc.iter().map(|(p, d)| (*p, right_of(*d))).collect::<Vec<_>>(), 0.0, [t.detail_vegetation_min, t.detail_vegetation_max])));
+                }
                 out.builds.push(built);
                 out.corner_strips += 1;
             }

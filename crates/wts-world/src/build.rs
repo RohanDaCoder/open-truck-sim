@@ -685,7 +685,7 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
 /// smallest), counting only the parts the road's `variant` shows. A template
 /// that spans the whole road (an asymmetric `template_right` with no
 /// `template_left`) reaches different distances on the two sides.
-fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
+pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
     let variant = template.variant_index(variant);
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
     for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions) {
@@ -1133,7 +1133,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roadside and terrain vegetation (approximate scatter, see vegetation.rs).
     {
         wts_trace::zone!("world vegetation");
-        let scattered = crate::vegetation::scatter_in(defs, map, region, plant_cap);
+        let scattered = crate::vegetation::scatter_in(vfs, defs, map, region, plant_cap);
         if std::env::var_os("WTS_VERBOSE").is_some() {
             eprintln!("vegetation: {} plants placed, cap {plant_cap}", scattered.len());
         }
@@ -1164,14 +1164,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     };
     clock.mark(&mut stage_ms, "items");
     // Sidewalks, kerbs and shoulders along roads; prefab corners and their ground (see sidewalk.rs).
-    let sidewalk_builds = {
+    let (sidewalk_builds, sidewalk_strips) = {
         let g = crate::sidewalk::collect(vfs, jobs, defs, ground, map, region);
         wants.extend(g.wants);
         missing.extend(g.missing);
+        // Prefab node grounds come first in the list, so their numbers stay valid.
+        let strips: HashMap<usize, crate::detail::Strip> = g.strips.into_iter().collect();
         let mut builds = g.builds;
         builds.append(&mut stand_in_builds);
         builds.append(&mut model_grounds);
-        builds
+        (builds, strips)
     };
     clock.mark(&mut stage_ms, "sidewalks");
     // Roads and terrain, one built mesh per item, built on the jobs.
@@ -1350,10 +1352,12 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     clock.mark(&mut stage_ms, "terrain");
     // Grass tufts and small bushes on the ground (see detail.rs): stills only.
     // Each ground mesh with where its item lets detail plants grow (see `detail::Strip`).
-    let (road_strips, terrain_strips) = crate::detail::strips(&roads, &terrains);
+    // A road's strip is measured from the edge of its surface on each side.
+    let road_edges: Vec<[f64; 2]> = roads.iter().map(|(r, ..)| crate::vegetation::road_half(defs, r, &mut |path, variant, offset| Some(template_reach(templates.get(path)?.as_ref()?, variant, offset))).unwrap_or([crate::vegetation::ROAD_HALF_WIDTH; 2])).collect();
+    let (road_strips, terrain_strips) = crate::detail::strips(defs, &roads, &terrains, &road_edges);
     let ground = || {
         let roads = road_builds.iter().zip(&road_strips).filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
-        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().map(|b| (b, None)))
+        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().enumerate().map(|(i, b)| (b, sidewalk_strips.get(&i))))
     };
     let detail_build = region.circle().map(|area| {
         wts_trace::zone!("world detail vegetation");
