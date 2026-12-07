@@ -229,3 +229,27 @@ lane edges in the ATS graph); prefabs carry only tram curves (`rail_tram`, 50). 
 prints the train lanes near a spot; the lane layout is the navigation graph's (checked: the same lanes, ends
 and lengths as `wts-nav rails --near X,Z --r R`). At b37 the rails run from -98355,9934 west to -99176,9754
 and east of the yard.
+
+Step 2, standing depot trains (`wts-world/src/content/train.rs`, called at the end of `content::collect`):
+- Rules used (behavior spec `train-spawning.md`, game data under `def/vehicle`): locomotive = a `traffic_vehicle`
+  of `traffic_storage_train` with tag `cargo` (EMD SD40 or Atlantic Lines); cars = `traffic_trailer` units of
+  `traffic_storage_trailer_train` tagged `depot` (5 to 8) or `depot_short` (2 to 3), each only where its
+  `traffic_spawn_condition` of `type: area` holds (a list that starts `!` means none of the rest; else any of
+  them); `slave_trailer` follows its car. `s_train_dp`: frequency 0.02, one consist per company area.
+  In an area with none of the tags `plane`, `wind_turbine`, `underground` only `train_car.cargo.box.depot`
+  qualifies, so a depot consist is a locomotive and 5 to 8 box cars.
+- A consist stands head first on a rail lane, units end to end behind it along the track (lanes that lead in
+  are chained within 2.25 m); each unit's front sits where the previous unit's rear ends plus 0.5 m
+  (the gap is a guess, not read from data). Not moving: stock's stop-forever rule (`train_stop_f`) is the
+  standing state, no train drives yet.
+- Where: natural spawns only in Traffic Area items whose rule carries the `company` tag (the roll is a hash
+  of the area, see the known difference above). `WTS_FORCE_TRAIN=<x>,<z>` stands one consist on the nearest
+  train lane within 30 m of that spot whatever the area and the roll say; `WTS_TRAIN_DEBUG=1` prints the
+  lane, head and units; `WTS_NO_TRAINS=1` turns it off. Sector caches do not key on these variables: use
+  a private sector cache when forcing.
+- Seen at b37 (`A:/dev/wts-parity/worldcontent/train/`): a forced consist at -98900,9786 (Atlantic Lines
+  locomotive and eight red box cars, 150 m) stands on the west rails where stock's picture shows a longer
+  mixed line of dark flat cars and red cars (about twice as long); positions of the line along the rails differ.
+- Missing rules (asked of RE): see the list in the landing note: what defines a company area where the map has
+  no Traffic Area item (none near b37; Company items sit at -98108,9829 and -99083,9749), the length and mix
+  of the train stock shows there, `crossing_distance_min`, and how many train lanes one area holds.
