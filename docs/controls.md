@@ -48,7 +48,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | HUD on or off | F3 | install file | F3 shows frame times | F3 | Differs: `--no-hud` hides the HUD. |
 | Seat and mirror adjuster | F4 | install file | none | F4 was the collision view | Missing |
 | Picture | F10 | install file | F10, F12 | F12 | Match |
-| Menu, pause | Esc | install file | Esc quits | Esc quits | Differs: there is no pause menu in `ots play`. |
+| Menu, pause | Esc | install file | Esc opens a pause menu | Esc opens a pause menu | Matches the key. The menu has three rows (Resume, Job list, Quit); Up/Down or W/S move, Enter or Space takes a row, Esc resumes. The run clock and the simulation stop while it is up. Stock opens its full menu here; ours is not that menu. |
 | Activate (enter a yard, take a job) | Enter | install file | none in `controls.rs` | none | Belongs to the job menu's files. |
 | Radio | R | install file | none | R was reset | Missing |
 
@@ -89,14 +89,14 @@ with a simulated device.
 | D-pad left, right: short | Indicators | Missing |
 | D-pad left: long | Couple or drop the trailer | Same |
 | D-pad right: long | Engine | Missing |
-| A | Activate | Missing here (job menu) |
+| A | Activate | Takes the pause menu row; nothing else yet (job menu) |
 | B: short, long | Reset the camera, cruise control | Missing |
 | X: short, long | Lights, high beam | Lights; high beam missing |
 | Y: short | Route advisor zoom | Same |
 | Left stick press | Horn | Missing |
 | Right stick press | Zoom the cab view | Missing |
 | Back: short, long | Map, hazard lights | Map; hazards missing |
-| Start: short, long | Menu, route advisor | Quits, as Esc does |
+| Start: short, long | Menu, route advisor | Short opens and closes the pause menu; d-pad up/down move, A takes the row. No long press. |
 
 A long press is 0.4 s or more. Stock's own limit is not public and was not measured.
 
@@ -105,8 +105,9 @@ A long press is 0.4 s or more. Stock's own limit is not public and was not measu
 `OTS_KEYS` sends key presses through the same path as the keyboard and prints what each did:
 
 ```
-OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape" ots play --spot barstow --trailer --hidden --mute
+OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape,48:ArrowDown,49:ArrowDown,50:Enter" ots play --spot barstow --trailer --hidden --mute
 ```
+Pause menu run of 2026-12-06 (14 presses, no trailer): Esc stopped the run clock at 6.004 s and Resume restarted itat 6.004 s six seconds later; the Job list row opened the job list; the Quit row ended the run. The picture key workswhile paused. The scripted keys keep their own time through a pause.
 
 Each item is `seconds:Key[:seconds held]`. Run of 2026-12-06 at Barstow with a trailer, 37 presses: lights on;
 wipers to mode 1; cab camera on with 1, off with 2, on and off with 9; parking brake on and off with Space;
@@ -122,7 +123,7 @@ Defects seen in that run:
 ## Not done
 
 - Stock keyboard steering ramp (needs the measurement above).
-- Cameras 3 to 8, indicators, hazards, horn, high beam, engine key, cruise control, pause menu: the features
+- Cameras 3 to 8, indicators, hazards, horn, high beam, engine key, cruise control: the features
   do not exist yet; the keys are free for them.
 - Mouse look also turns the head while the world map is open.
 - A real gamepad.
