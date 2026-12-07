@@ -475,6 +475,17 @@ impl InputMapper {
         Ok(())
     }
 
+    /// Rebinding from a menu: every keyboard binding of `action` is replaced by one on the key `name` (a
+    /// `winit` `KeyCode` name such as `KeyW`). Gamepad and device bindings of the action stay. The key
+    /// starts released.
+    pub fn rebind_key(&mut self, action: Action, name: &str) {
+        let mut keep = self.bindings.bindings.iter().map(|b| !(b.action == action && b.kind == SourceKind::Key));
+        self.values.retain(|_| keep.next().unwrap_or(true));
+        self.bindings.bindings.retain(|b| !(b.action == action && b.kind == SourceKind::Key));
+        self.bindings.bindings.push(Binding { action, kind: SourceKind::Key, source: name.to_string(), invert: false, centered: false });
+        self.values.push(0.0);
+    }
+
     /// Stores the latest value of a source (a key going down is 1, up is 0).
     /// NaN marks the source absent. Does not allocate.
     pub fn set_source(&mut self, kind: SourceKind, name: &str, value: f32) {

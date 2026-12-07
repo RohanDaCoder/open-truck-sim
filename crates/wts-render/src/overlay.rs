@@ -52,6 +52,9 @@ use gpu_allocator::MemoryLocation;
 use crate::ctx::{Buf, Img};
 use crate::{COLOR, Renderer, image_barrier};
 
+mod mesh;
+pub use mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, MeshVertex};
+
 /// Atlases an overlay can hold: the font atlas and the pictures.
 pub const MAX_ATLASES: usize = 48;
 /// Quads a frame can draw, all atlases together.
@@ -179,6 +182,8 @@ struct LinePush {
 enum Batch {
     Quads { atlas: u8, first: u32, count: u32, clip: [f32; 4] },
     Lines { first: u32, count: u32, clip: [f32; 4], push: LinePush, added: bool },
+    /// An indexed triangle mesh (`Overlay::mesh`).
+    Mesh { atlas: u8, first_index: u32, count: u32, base_vertex: i32, clip: [f32; 4] },
 }
 /// Text sizes the font atlas can hold.
 pub const MAX_FACES: usize = 4;
@@ -321,6 +326,8 @@ pub struct Overlay {
     built: u64,
     uploaded: u64,
     vbuf: Buf,
+    /// Triangle meshes of the frame (`Overlay::mesh`).
+    mesh: mesh::Stage,
     ibuf: Buf,
     sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
@@ -346,6 +353,7 @@ impl Overlay {
         let vertices = vec![Vertex::zeroed(); MAX_QUADS * 4].into_boxed_slice();
         let vbuf = ctx.buffer(size_of_val(&*vertices) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay vertices")?;
         let added = ctx.buffer((MAX_ADDED_LINES * size_of::<MapSeg>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay added lines")?;
+        let mesh = mesh::Stage::new(ctx)?;
         let indices: Vec<u16> = (0..MAX_QUADS as u16).flat_map(|q| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i)).collect();
         let ibuf = ctx.upload(bytemuck::cast_slice(&indices), vk::BufferUsageFlags::INDEX_BUFFER, "overlay indices")?;
         let d = &ctx.device;
@@ -401,6 +409,7 @@ impl Overlay {
             built: 0,
             uploaded: 0,
             vbuf,
+            mesh,
             ibuf,
             sampler,
             set_layout,
@@ -517,6 +526,42 @@ impl Overlay {
     /// Width and height of an atlas in texels.
     pub fn atlas_size(&self, atlas: AtlasId) -> [u32; 2] {
         self.atlases.get(usize::from(atlas.0)).map_or([1, 1], |a| a.size)
+    }
+
+    /// Adds an indexed triangle mesh (a menu library's output) drawn with `atlas`, in order with the
+    /// quads, cut to `clip` (window pixels: x, y, width, height; `None` for no cut). Vertex positions
+    /// are window pixels. Copies into arrays made at start-up: no allocation, no Vulkan. A mesh that
+    /// does not fit ([`MAX_MESH_VERTICES`], [`MAX_MESH_INDICES`], [`MAX_BATCHES`]) is dropped and counted in
+    /// [`Overlay::dropped`].
+    pub fn mesh(&mut self, atlas: AtlasId, clip: Option<[f32; 4]>, vertices: &[MeshVertex], indices: &[u32]) {
+        if indices.is_empty() {
+            return;
+        }
+        if usize::from(atlas.0) >= self.atlases.len() || self.batch_count == MAX_BATCHES {
+            self.dropped += 1;
+            return;
+        }
+        let Some((first_index, base_vertex)) = self.mesh.push(vertices, indices) else {
+            self.dropped += 1;
+            return;
+        };
+        self.batches[self.batch_count] = Batch::Mesh { atlas: atlas.0, first_index, count: indices.len() as u32, base_vertex, clip: clip.unwrap_or(self.clip) };
+        self.batch_count += 1;
+    }
+
+    /// Replaces the pixels (and size) of a picture atlas added with [`Overlay::add_atlas`]. Waits for
+    /// the GPU and allocates: for a font atlas that grew, not for every frame.
+    pub fn replace_atlas(&mut self, r: &mut Renderer, atlas: AtlasId, rgba: &[u8], width: u32, height: u32) -> Result<()> {
+        let id = usize::from(atlas.0);
+        if id == 0 || id >= self.atlases.len() || rgba.len() != (width * height * 4) as usize {
+            bail!("overlay replace_atlas: atlas {id} of {}, {} bytes for {width}x{height}", self.atlases.len(), rgba.len());
+        }
+        let img = Self::texture(r, rgba, width, height, vk::Format::R8G8B8A8_SRGB, "overlay atlas")?;
+        unsafe { r.ctx.device.device_wait_idle()? };
+        let old = std::mem::replace(&mut self.atlases[id], Atlas { view: img.view, img: Some(img), own_view: false, sdf: 0.0, size: [width, height] });
+        Self::free_atlas(r, old);
+        self.bind(r, id);
+        Ok(())
     }
 
     /// Replaces the line set ([`Overlay::lines`] draws ranges of it). Waits
@@ -739,6 +784,7 @@ impl Overlay {
     /// the quads of the frame before.
     pub fn begin(&mut self, width: f32, height: f32) {
         self.quads = 0;
+        self.mesh.clear();
         self.batch_count = 0;
         self.size = [width.max(1.0), height.max(1.0)];
         self.clip = NO_CLIP;
@@ -925,6 +971,7 @@ impl Overlay {
             return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.vertices[..self.quads as usize * 4]);
+        self.mesh.upload();
         self.vbuf.mapped()[..bytes.len()].copy_from_slice(bytes);
         self.uploaded = self.built;
     }
@@ -990,6 +1037,26 @@ impl Overlay {
                             d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(&push));
                             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[usize::from(atlas)]], &[]);
                             d.cmd_draw_indexed(cb, count * 6, 1, first * 6, 0, 0);
+                        }
+                        Batch::Mesh { atlas, first_index, count, base_vertex, clip } => {
+                            let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
+                            let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
+                            let x1 = ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32);
+                            let y1 = ((clip[1] + clip[3]) * sy).ceil().clamp(y0, extent.height as f32);
+                            if x1 <= x0 || y1 <= y0 {
+                                continue;
+                            }
+                            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                            d.cmd_bind_vertex_buffers(cb, 0, &[self.mesh.vbuf.buf], &[0]);
+                            d.cmd_bind_index_buffer(cb, self.mesh.ibuf.buf, 0, vk::IndexType::UINT32);
+                            d.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: x0 as i32, y: y0 as i32 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }]);
+                            let push = [2.0 / self.size[0], 2.0 / self.size[1], self.atlases[usize::from(atlas)].sdf, 0.0];
+                            d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(&push));
+                            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[usize::from(atlas)]], &[]);
+                            d.cmd_draw_indexed(cb, count, 1, first_index, base_vertex, 0);
+                            // The quads that follow use the shared 16-bit index buffer and their own vertices.
+                            d.cmd_bind_index_buffer(cb, self.ibuf.buf, 0, vk::IndexType::UINT16);
+                            bound = 0;
                         }
                         Batch::Lines { first, count, clip, push, added } => {
                             let (Some(lp), Some(buf)) = (line_pipeline, if added { Some(&self.added) } else { self.lines.as_ref().map(|l| &l.0) }) else { continue };
@@ -1066,7 +1133,8 @@ impl Overlay {
         for a in self.atlases.drain(..) {
             Self::free_atlas(r, a);
         }
-        let Overlay { vbuf, ibuf, lines, added, .. } = self;
+        let Overlay { vbuf, ibuf, lines, added, mesh, .. } = self;
+        mesh.free(&mut r.ctx);
         if let Some((b, _)) = lines {
             r.ctx.free_buffer(b);
         }

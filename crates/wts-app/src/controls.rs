@@ -150,7 +150,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
 
 // ---- pause menu (Esc) -----------------------------------------------------------
 
-const MENU: [&str; 3] = ["Resume", "Job list", "Quit"];
+const MENU: [&str; 5] = ["Resume", "Job list", "Options", "Title Screen", "Quit"];
 
 /// A key press. Esc opens the pause menu (stock: Esc is the menu); while it is up the keys are
 /// the menu's: Up/Down or W/S move, Enter or Space takes the row, Esc resumes. Otherwise the
@@ -200,6 +200,46 @@ fn set_paused(s: &mut State, on: bool) {
     println!("controls: {}", if on { "paused" } else { "resumed" });
 }
 
+/// The mouse over the pause menu (`ui/menu_pause.rs` finds the row): the pointer in window pixels, and a left press waiting to be taken.
+pub fn pointer_event(e: &winit::event::WindowEvent) {
+    use winit::event::{ElementState, MouseButton, WindowEvent};
+    let mut s = state();
+    match e {
+        WindowEvent::CursorMoved { position, .. } => s.cursor = [position.x as f32, position.y as f32],
+        WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if s.paused => s.click = true,
+        _ => {}
+    }
+}
+
+/// One frame of the pause menu with the mouse: `row_at` gives the row under the pointer. A hover moves the highlight, a click takes the row.
+pub fn pause_mouse(row_at: impl Fn([f32; 2]) -> Option<usize>) -> Option<Act> {
+    let mut s = state();
+    if !s.paused {
+        s.click = false;
+        return None;
+    }
+    let hit = row_at(s.cursor);
+    if let Some(r) = hit && s.cursor != s.cursor_seen {
+        s.menu_row = r;
+    }
+    s.cursor_seen = s.cursor;
+    if std::mem::take(&mut s.click) && let Some(r) = hit {
+        s.menu_row = r;
+        return take_row(&mut s);
+    }
+    None
+}
+
+/// The highlighted row of the pause menu.
+/// The stock pause menu is drawn by `ui/menu_pause.rs`: [`draw`] then leaves the old list out.
+pub fn stock_pause(on: bool) {
+    state().stock = on;
+}
+
+pub fn pause_row() -> usize {
+    state().menu_row
+}
+
 /// The pause menu is up: the frame loop stops the clock (and with it the simulation).
 pub fn paused() -> bool {
     state().paused
@@ -223,7 +263,7 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
         o.rect(x, y, tw + px(16.0), o.line_height(1) + px(8.0), [8, 10, 14, 200]);
         o.text(1, x + px(8.0), y + px(4.0), [120, 220, 120, 255], text);
     }
-    if !paused || w < 1.0 || h < 1.0 {
+    if !paused || w < 1.0 || h < 1.0 || state().stock {
         return;
     }
     let px = |v: f32| (v * h / 900.0).round();
@@ -303,6 +343,10 @@ struct State {
     paused_s: f64,
     /// The pause state the check last printed.
     pause_seen: bool,
+    cursor: [f32; 2],
+    cursor_seen: [f32; 2],
+    click: bool,
+    stock: bool,
 }
 
 const LB: usize = PAD_BUTTONS.len();
@@ -326,6 +370,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     paused_since: None,
     paused_s: 0.0,
     pause_seen: false,
+    cursor: [0.0; 2],
+    cursor_seen: [0.0; 2],
+    click: false,
+    stock: false,
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {

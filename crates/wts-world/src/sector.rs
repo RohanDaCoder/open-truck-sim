@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 86;
+pub const BUILDER_VERSION: u32 = 88;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -553,6 +553,7 @@ impl SectorBuilder {
         std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
         let mut salt = Vec::new();
         salt.extend_from_slice(&wts_cook::store::CACHE_VERSION.to_le_bytes());
+        salt.push(u8::from(crate::build::dynamic_gates())); // gates left out of the sectors for `ots play --trains`
         if let Ok(m) = std::fs::metadata(store_index) {
             salt.extend_from_slice(&m.len().to_le_bytes());
             let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
@@ -931,7 +932,7 @@ mod tests {
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
-            detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0 }], reach: 105.0 },
+            detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0, color: [10, 20, 30, 0] }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
             bytes: 0,
             decoded: Decoded::default(),

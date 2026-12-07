@@ -95,7 +95,19 @@ impl WorldDefs {
     /// A profile that lists no models uses the one it inherits from. (A profile
     /// that overrides only some slots of its parent is not merged yet: the sii
     /// reader drops array indices.)
-    pub fn semaphore_pmd(&self, profile: &str, id: u32, state: &str) -> Option<&str> {
+    pub fn semaphore_unit(&self, profile: &str, id: u32, state: &str) -> Option<&Unit> {
+        self.semaphore_unit_at(profile, id, state, false)
+    }
+
+    /// Like [`semaphore_unit`] with the profile's `model[id]` taken exactly: a `model: N` count line, which the
+    /// sii reader keeps as the first value, is dropped first. [`semaphore_pmd`] does not do this (it reads the
+    /// entry before `model[id]` on a profile that has a count line, as it always has), so the crossing profiles'
+    /// gates land on the wrong slots there; `ots play --trains` uses this one.
+    pub fn semaphore_unit_exact(&self, profile: &str, id: u32, state: &str) -> Option<&Unit> {
+        self.semaphore_unit_at(profile, id, state, true)
+    }
+
+    fn semaphore_unit_at(&self, profile: &str, id: u32, state: &str, exact: bool) -> Option<&Unit> {
         let mut unit = self.semaphore_profiles.get(profile)?;
         for _ in 0..8 {
             if unit.all("model").next().is_some() {
@@ -105,12 +117,21 @@ impl WorldDefs {
             unit = self.semaphore_profiles.get(parent.split_once('.').map_or(parent, |(_, s)| s))?;
         }
         // The index is clamped to the last entry (spec `world-content-2.md` 13.2).
-        let name = unit.all("model").nth(id as usize).or_else(|| unit.all("model").last())?;
+        let all: Vec<&str> = unit.all("model").collect();
+        let list: &[&str] = match all.first().and_then(|v| v.trim().parse::<usize>().ok()) {
+            Some(_) if exact => &all[1..],
+            _ => &all[..],
+        };
+        let name = list.get(id as usize).or_else(|| list.last())?;
         // The model unit is variant-keyed the same way: `<model>.<state>` first (`.california` heads are the `_ca` models).
         let name = name.trim();
         let variant = format!("{name}.{state}");
         let unit = if state.is_empty() { None } else { self.semaphore_models.get(&variant) };
-        unit.or_else(|| self.semaphore_models.get(name))?.get("model_desc")
+        unit.or_else(|| self.semaphore_models.get(name))
+    }
+
+    pub fn semaphore_pmd(&self, profile: &str, id: u32, state: &str) -> Option<&str> {
+        self.semaphore_unit(profile, id, state)?.get("model_desc")
     }
 
     /// `<token>.<state>` when that profile unit exists, else the plain token (spec `world-content-2.md` 13.1; the fallback

@@ -246,6 +246,8 @@ pub(crate) struct Batch {
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
+    /// Vertex colour (RGBA bytes), per vertex, or empty (detail plants only).
+    pub(crate) col: Vec<[u8; 4]>,
     pub(crate) idx: Vec<u32>,
 }
 
@@ -324,7 +326,9 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
+        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, ..Default::default() }).collect();
+        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
+        (mesh, self.batches.keys().cloned().collect())
     }
 }
 
@@ -1271,6 +1275,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let resolved = defs.semaphore_variant(base, &state_here);
                     let profile = resolved.as_str();
                     let Some(sem) = defs.semaphore_pmd(profile, s.id, &state_here) else { continue };
+                    // Crossing gates are drawn by `ots play --trains`, which animates them (wts-app/src/trains.rs).
+                    if dynamic_gates() && profile.starts_with("crossing") {
+                        continue;
+                    }
                     wants.push(ModelWant {
                         pmd: sem.to_string(),
                         look: 0,
@@ -1741,3 +1749,14 @@ mod tests {
         assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
     }
 }
+
+/// Whether crossing gate models are left out of the sectors because the caller draws them (`ots play --trains`).
+pub fn set_dynamic_gates(on: bool) {
+    DYNAMIC_GATES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn dynamic_gates() -> bool {
+    DYNAMIC_GATES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static DYNAMIC_GATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

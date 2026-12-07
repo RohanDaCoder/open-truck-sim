@@ -114,6 +114,10 @@ pub struct TrailerSave {
     pub coupled: bool,
     pub position: [f64; 3],
     pub orientation: [f32; 4],
+    /// A stock save's trailer definition name (`scs.bottomdumper.single_45_3.horizontal`);
+    /// `None` takes the stock dry van.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +175,15 @@ fn stock_minutes(saved_min: u32, hours: f32) -> u32 {
 }
 
 impl SaveHook {
+    /// `--script` from a stock save: the truck starts idling in D with the parking brake
+    /// off, so the scripted drive moves (a stock load is parked with the engine off).
+    pub fn script_start(&mut self) {
+        if let (Some(_), Some(s)) = (&self.stock, &mut self.loaded) {
+            let t = &mut s.truck;
+            (t.gear, t.range, t.rpm, t.engine_running, t.parking_brake) = (1, "D".into(), 600.0, true, false);
+        }
+    }
+
     pub const HELP: &'static str = "\
 --save FILE      save play state on exit (and with F6) to FILE (e.g. run/save.json)
 --load FILE      restore truck, trailer, position and clock from FILE
@@ -294,6 +307,7 @@ pub fn snapshot(
             coupled,
             position: ts.position,
             orientation: ts.orientation,
+            definition: None,
         }),
         clock: ClockSave { hours, rate: clock_rate },
         headlights,
@@ -339,18 +353,18 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             heading: heading_from_orientation(q(truck.rot)),
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
-            // Stock parks the truck with the engine off; ots has no ignition step yet, so the
-            // truck starts idling in D with the parking brake off, like a fresh `ots play`.
-            gear: 1,
-            range: "D".into(),
-            rpm: 600.0,
-            engine_running: true,
+            // Parked as stock loads it: neutral, engine off (E starts it), parking brake on.
+            // `--script` drives off instead ([`SaveHook::script_start`]).
+            gear: 0,
+            range: "N".into(),
+            rpm: 0.0,
+            engine_running: false,
             brake_temp: None,
             steer: 0.0,
-            parking_brake: false,
+            parking_brake: true,
             odometer_m: 0.0,
         },
-        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot) }),
+        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
         clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
         headlights: false,
         view: "interior".into(),
@@ -562,4 +576,17 @@ mod tests {
         assert_eq!(load_file(&p).unwrap(), s);
         let _ = std::fs::remove_file(&p);
     }
+}
+
+/// The files of a stock save's trailer ([`TrailerSave::definition`]), found the
+/// way wts-freight finds a job's trailer; `None` without a definition or when
+/// the install lacks one of its files (the stock dry van stands in).
+pub fn trailer_assets(vfs: &wts_formats::vfs::Vfs, s: &SaveState) -> Option<wts_freight::assets::TrailerAssets> {
+    let name = s.trailer.as_ref()?.definition.as_deref()?;
+    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == name).collect();
+    let found = wts_freight::assets::resolve_all(vfs, &defs).into_iter().next().flatten();
+    if found.is_none() {
+        println!("save: trailer {name} not found in this install; the stock dry van stands in");
+    }
+    found
 }

@@ -88,6 +88,8 @@ mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_jo
 mod lift_axle; // trailer lift axles, key U (lift_axle.rs)
 #[path = "traffic.rs"]
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
+#[path = "trains.rs"]
+mod trains; // trains hook 1 of 5 (trains.rs): moving trains and level crossing gates behind --trains
 #[path = "collide_view.rs"]
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
@@ -110,6 +112,7 @@ mod freight_yard;
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
+mod egui_menus; // egui menus hook (egui_menus.rs): --ui
 #[path = "teaser.rs"]
 mod teaser; // teaser hook (teaser.rs, docs/teaser.md): another game's truck, a standing pose, scripted stills
 #[path = "parity_truck.rs"]
@@ -172,6 +175,8 @@ Keyboard                         Gamepad
   Esc           quit
 
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
+--trains   Moving trains on the rail lanes, their stop spots, and level crossings whose gates and lights follow the trains (docs/world-content.md, Trains).
+           --train-at X,Z: a train at the rail lane nearest that spot at the start (no natural spawns); with --shots, five pictures of it passing the first crossing on its way.
 --traffic  AI cars and trucks on the lanes near the truck, and lit traffic lights (docs/traffic.md).
            --traffic-park S (with --script): the truck stops in its lane at second S and stays; the run fails if no queue forms behind it or a vehicle drives into it.
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
@@ -393,7 +398,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     // Built outside the lock: the frame thread never waits for it.
                     let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
                     t.set_steering_mode(mode);
-                    let restored = resume_init.take().inspect(|r| t.restore(r)).is_some();
+                    let restored = resume_init.take().inspect(|r| { t.restore(r); if r.stalled { t.set_engine(false) } }).is_some(); // save hook: saved with the engine off, it stays off until E
                     let trailer = hitch.as_mut().map(|h| h.start(&mut t));
                     let rs = t.resume_state();
                     truck = Some(t);
@@ -526,6 +531,8 @@ impl Ground {
 struct App {
     window: Option<Window>,
     mapper: InputMapper,
+    /// Egui menus hook (egui_menus.rs): `--ui`.
+    egui: Option<egui_menus::Hook>,
     size: (u32, u32),
     visible: bool,
     active: bool,
@@ -603,6 +610,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(u) = self.egui.as_mut() && u.event(&event) {
+            return; // egui menus hook: a menu took the event
+        }
         match event {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
@@ -621,7 +631,10 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            e => crate::hud::window_event(&e), // HUD hook (hud.rs): the mouse on the world map
+            e => {
+                crate::controls::pointer_event(&e); // controls hook: the mouse on the pause menu
+                crate::hud::window_event(&e) // HUD hook (hud.rs): the mouse on the world map
+            }
         }
     }
 
@@ -970,9 +983,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let overlap = !flag(&mut args, "--no-overlap"); // threads hook: off = wait for the GPU before the dashboard and present, as before
     let boxes = flag(&mut args, "--boxes");
     let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
+    let trains_on = flag(&mut args, "--trains"); // trains hook 2 of 5: moving trains, stop spots, crossing gates (docs/world-content.md, "Trains")
+    let train_at: Option<(f64, f64)> = take(&mut args, "--train-at").map(|s| { let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect(); (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)) }); // a train at the rail lane nearest X,Z at the start, no natural spawns
+    let train_shots = args.iter().any(|a| a == "--shots"); // pictures of a train passing a crossing only when asked for
+    let train_seed: u64 = take(&mut args, "--train-seed").and_then(|s| s.parse().ok()).unwrap_or(1);
+    wts_world::build::set_dynamic_gates(trains_on); // crossing gates are drawn by trains.rs, not by the sectors
     let traffic_park: Option<f64> = take(&mut args, "--traffic-park").map(|s| s.parse()).transpose().context("--traffic-park")?; // traffic hook: the scripted truck parks in its lane from this second on
     let with_trailer_flag = flag(&mut args, "--trailer");
     crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
+    let egui_ui = egui_menus::take(&mut args, &Bindings::parse(BINDINGS)?); // egui menus hook (egui_menus.rs): --ui, --ui-show
     let cargo_kg_arg = take(&mut args, "--cargo-kg").map(|s| s.parse::<f32>()).transpose().context("--cargo-kg")?;
     let orbit: f64 = take(&mut args, "--orbit").map(|s| s.parse()).transpose().context("--orbit")?.unwrap_or(0.0);
     let spot = take(&mut args, "--spot");
@@ -988,7 +1007,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
-    let save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
+    if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
     let with_trailer = with_trailer_flag || save_hook.loaded.as_ref().is_some_and(|s| s.trailer.is_some());
     let cargo_kg = cargo_kg_arg.unwrap_or_else(|| save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref()).map_or(0.0, |t| t.cargo_kg));
@@ -1171,6 +1191,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (lane, heading) = j.start;
         }
     }
+    let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
     let mut menu = job_menu::Menu::new(menu_args, job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none(), script, &c.map); // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
@@ -1334,7 +1355,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if save_hook.loaded.as_ref().is_some_and(|s| s.truck.parking_brake) {
         mapper.set_parking_brake(true);
     }
-    let mut app = App { window: None, mapper, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, wipers_toggle: false, view_key: None, parking_toggle: false, resized: false, day_keys: Vec::new(), hitch: false };
+    let mut app = App { window: None, mapper, egui: egui_ui, size, visible: !hidden, active: !script, quit: false, reset: false, next_city: false, shot: false, quick_save: false, lights: std::env::var_os("OTS_LIGHTS").is_some() || day.headlights, wipers_toggle: false, view_key: None, parking_toggle: false, resized: false, day_keys: Vec::new(), hitch: false };
     for _ in 0..200 {
         if app.window.is_some() || app.quit {
             break;
@@ -1398,7 +1419,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         })
     };
     // Trailer hook: the trailer's data, its model into the truck's chunk, its side of the simulation thread.
-    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()); // freight hook 8 of 8: the trailer the job's cargo is on
+    let save_trailer = save_hook.loaded.as_ref().and_then(|s| crate::save::trailer_assets(&vfs, s)); // save hook: a stock save's trailer
+    let job_trailer = job.as_ref().and_then(|j| j.trailer_choice()) // freight hook 8 of 8: the trailer the job's cargo is on
+        .or(save_trailer.as_ref().map(|a| wts_drive::TrailerChoice { chassis: &a.chassis, definition: &a.definition, body: &a.body, tire: None }));
     let (mut trailer, mut hitch) = match with_trailer.then(|| trailer_model::setup(&vfs, &f.jobs, &spec, cargo_kg, lane, heading, job_trailer.as_ref()).or_else(|e| match job_trailer {
         Some(_) => {
             println!("job: the job's trailer did not load ({e:#}); the dry van stands in");
@@ -1423,6 +1446,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     phases.mark("truck model");
     let truck_only = menu.as_ref().and_then(|_| shape.chunk.as_ref().map(SharedChunk::duplicate)); // job menu hook 6 of 9: the truck's chunk again, for a taken job's trailer
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
+    let mut trains = if trains_on { Some(trains::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, train_at, train_shots, train_seed)?) } else { None }; // trains hook 3 of 5
     let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
     crate::reflection::ensure(&mut f.renderer, &vfs); // reflection quality hook: the static cube at quality 1
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
@@ -1568,6 +1592,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     crate::spikes::start();
     crate::controls::script_start(); // controls hook: OTS_KEYS check run
+    crate::drive_port::start(); // drive port hook 1 of 3 (drive_port.rs)
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
@@ -1599,6 +1624,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.mapper.sample(dt as f32)
         };
         crate::controls::pad_gears(&mut controls);
+        if let Some(k) = crate::drive_port::apply(&mut controls) {
+            app.key(k, true); // drive port hook 2 of 3
+            app.key(k, false);
+        }
         controls.throttle = crate::cruise::frame(dt as f32, last.speed, controls.throttle, controls.brake); // cruise hook (cruise.rs)
         if std::mem::take(&mut app.parking_toggle) {
             controls.parking_brake = !controls.parking_brake;
@@ -1708,6 +1737,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sim.wake.notify_one();
         crate::controls::observe(time_s, &controls, cur.gear as i32, [app.lights, view_mode == View::Interior, coupled]); // controls hook: OTS_KEYS check run
+        crate::drive_port::observe(time_s, (cur.position, cur.orientation, cur.speed, cur.gear), coupled, (tcur.position, tcur.orientation)); // drive port hook 3 of 3
         if fixed_step {
             sim_settled(&sim, issued);
         }
@@ -1780,6 +1810,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: traffic");
         if let Some(t) = traffic.as_mut() {
             t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7
+        }
+        if let Some(t) = trains.as_mut() {
+            t.frame(&mut f.renderer, dt, pos, rot); // trains hook 4 of 5
         }
         crate::spikes::section("play: day, map lights");
         app.day_keys.drain(..).for_each(|k| day.key(k));
@@ -1885,7 +1918,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         lap(2, &mut part_sum, &mut part_max);
         crate::spikes::section("play: render");
         // threads hook: the dashboard and the present are built while the GPU draws the frame (docs/threads.md)
-        f.renderer.render_submit(traffic.as_mut().and_then(|t| t.camera()).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
+        f.renderer.render_submit(traffic.as_mut().and_then(|t| t.camera()).or_else(|| trains.as_mut().and_then(|t| t.camera())).as_ref().unwrap_or(&cam))?; // traffic hook 5 of 7: its own camera for its pictures
         let early = if overlap { None } else { Some(f.renderer.render_finish()?) };
         lap(3, &mut part_sum, &mut part_max);
         crate::spikes::section("play: hud");
@@ -1894,7 +1927,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if let Some(o) = hud.overlay() {
-            crate::controls::draw(o, presenter.extent()); // controls hook: the pause menu
+            if crate::controls::paused() && pause_menu.is_none() {
+                pause_menu = crate::ui::menu_pause::Pause::new(&vfs, o, &mut f.renderer).ok(); // stock pause menu hook (ui/menu_pause.rs)
+                crate::controls::stock_pause(pause_menu.is_some());
+            }
+            crate::controls::draw(o, presenter.extent()); // controls hook: the cruise text; the old pause list unless the stock one is up
+            if let (true, Some(p)) = (crate::controls::paused(), pause_menu.as_ref()) {
+                let window = presenter.extent();
+                crate::controls::pause_mouse(|pt| p.row_at(window, pt)).into_iter().for_each(|a| app.act(a));
+                p.draw(o, window, crate::controls::pause_row());
+            }
+        }
+        if let (Some(u), Some(o)) = (app.egui.as_mut(), hud.overlay()) {
+            u.frame(o, &mut f.renderer, presenter.extent(), dt as f32, gpu_ms_shown as f32, menu.as_ref())?; // egui menus hook (egui_menus.rs)
+            app.quit |= u.requests(&mut app.mapper);
         }
         crate::spikes::section("play: present");
         if app.resized || !presenter.present_with(&f.renderer, hud.overlay())? {
@@ -2001,6 +2047,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
+            skip_frame = true;
+        }
+        if let Some(name) = trains.as_mut().and_then(|t| t.shot_due()) {
+            save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?; // trains hook 5 of 5
             skip_frame = true;
         }
         if let Some(name) = traffic.as_mut().and_then(|t| t.shot_due()) {
@@ -2120,6 +2170,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut failures: Vec<String> = Vec::new();
     if let Some(t) = traffic.as_mut() {
         t.summary(&mut f.renderer, &mut failures); // traffic hook 7 of 7
+    }
+    if let Some(t) = trains.as_mut() {
+        t.summary(&mut f.renderer, &mut failures);
     }
     if let Some(m) = &menu {
         m.report(&mut failures); // job menu hook

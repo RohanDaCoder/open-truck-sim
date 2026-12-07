@@ -31,6 +31,10 @@ pub struct Cargo {
     pub mass: f32,
     pub unit_reward_per_km: f32,
     pub fragility: f32,
+    /// `valuable: true` (pay and XP bonus with the valuable-cargo skill).
+    pub valuable: bool,
+    /// `adr_class` (0 = not dangerous goods).
+    pub adr_class: u32,
     pub body_types: Vec<String>,
 }
 
@@ -124,7 +128,7 @@ impl Defs {
         let cargoes = definitions(vfs, "/def", "cargo")
             .into_iter()
             .filter(|(_, u)| u.kind == "cargo_data")
-            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), body_types: u.all("body_types").map(word).collect() }))
+            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect() }))
             .collect();
 
         let mut trailers = Vec::new();
