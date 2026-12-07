@@ -121,7 +121,15 @@ pub struct SectorCollision {
 struct Soup {
     vertices: Vec<Vector>,
     indices: Vec<[u32; 3]>,
+    /// Triangles whose model-space vertices all lie higher than this are no ground (roofs of yard buildings); 0 means no limit.
+    roof_y: f32,
 }
+
+/// Model-space height over which a triangle of a `/prefab/depots/` model is no ground: a loading shed's roof 5.3 m over the
+/// Coastline Mining yard (-98002, 9850) was ground and a staging truck drove onto it (job 10 seed 1), while the same models
+/// hold the yard floor (road service at -95892, 13108: without them a truck fell through). The 1.2 m platform and mound beside it (borax mine, -98061, 9818) stalled staging trucks; 0.45 m keeps the floors (0.3 dropped a yard floor: a truck fell through at -95626, 13155) and lets all of
+/// jobs 10:1, 34:1 and 10:2 deliver (1.0 to 1.5 each left one of them stuck: cutting a mound halfway leaves a lip).
+pub const DEPOT_ROOF_Y: f32 = 0.45;
 
 fn cell_of(x: f32, z: f32) -> u16 {
     let c = |v: f32| ((v / TILE).floor() as i32 + GRID_LOW).clamp(0, GRID - 1);
@@ -144,6 +152,9 @@ impl Soup {
         self.vertices.extend(verts.iter().map(|v| Vector::from(local) + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2]));
         for t in idx.chunks_exact(3) {
             if t.iter().any(|&i| i as usize >= count) {
+                continue;
+            }
+            if self.roof_y > 0.0 && t.iter().all(|&i| verts[i as usize].pos[1] > self.roof_y) {
                 continue;
             }
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| self.vertices[(first + i) as usize]);
@@ -300,6 +311,9 @@ impl SectorCollision {
                 let group = &draws[g.clone()];
                 let mesh = group[0].mesh;
                 let mut part = Soup::default();
+                if pkg.models.get(mesh as usize).is_some_and(|m| m.contains("/prefab/depots/")) {
+                    part.roof_y = DEPOT_ROOF_Y;
+                }
                 let mut done = BTreeSet::new();
                 let mut place = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
                     for d in group {
@@ -390,7 +404,7 @@ impl SectorCollision {
 
     /// Collision from plain triangles in sector-local coordinates (test pads).
     pub fn from_triangles(id: SectorId, origin: [f64; 3], vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> SectorCollision {
-        let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec() };
+        let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec(), roof_y: 0.0 };
         soup.finish(id, origin, Instant::now(), None, false)
     }
 
