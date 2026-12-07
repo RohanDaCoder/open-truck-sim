@@ -460,7 +460,23 @@ vec3 tonemap(vec3 c) {
     else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
     // `color_saturation` of the climate file (F.sky_amb.w), round the shown luminance.
     float shown = exp2(y);
-    return clamp(mix(vec3(shown), c * (shown / lum), F.sky_amb.w), 0.0, 1.0);
+    // Hue handling (behaviour spec effects/tonemap.md 3, peak W = 1): where scaling the colour to the shown luminance
+    // would push its largest channel past 1, the colour bends toward a hue-dependent near-white instead of clipping.
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    vec3 hued = c * (shown / lum);
+    float lr = lum / mx;
+    if (lr < shown) {
+        float s = clamp((shown - lr) / (1.0 - lr), 0.0, 1.0);
+        float nf = mix(s, pow(s, 8.0), clamp(lr, 0.0, 1.0));
+        float sat_ = clamp((mx - mn) / mx, 0.0, 1.0);
+        float k = nf * clamp(1.0 - 0.65 * sat_ * sat_, 0.0, 1.0);
+        vec3 ch = (c - mn) / mx;
+        float red = clamp(ch.r - ch.g - ch.b, 0.0, 1.0), green = clamp(ch.g - ch.r - ch.b, 0.0, 1.0);
+        vec3 tint = red > 0.0 ? vec3(1.0, 0.4, 0.35) : vec3(0.6, 1.0, 0.4);
+        vec3 target = mix(vec3(1.0), tint, red > 0.0 ? red : green);
+        hued = mix(c / mx, target, k);
+    }
+    return clamp(mix(vec3(shown), hued, F.sky_amb.w), 0.0, 1.0);
 }
 
 vec3 oct_decode(uint n) {
