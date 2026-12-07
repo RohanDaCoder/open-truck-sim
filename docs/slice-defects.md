@@ -29,8 +29,11 @@ of our frame a defect covers, by eye.
 1. Build main, then `ots parity --spots A:/dev/wts-parity/slice/spots.json --out A:/dev/wts-parity/slice --ours-only`
    in the GPU queue. It renders all 54 poses in about 3 minutes.
 2. Twelve poses keep a full-size stock picture and get a score: `a00`, `a01`, `a05`, `a11`,
-   `a13`, `b04`, `b12`, `b20`, `b27`, `b32`, `b33`, `b43`. Baseline dE at `5454ef0`, in that
-   order: 22.9, 24.2, 19.9, 21.7, 18.7, 14.0, 11.5, 19.5, 13.6, 15.5, 16.8, 13.9.
+   `a13`, `b04`, `b12`, `b20`, `b27`, `b32`, `b33`, `b43`. dE with the clear sky (was at `5454ef0`), in that
+   order: 22.9, 24.2, 19.4, 19.4, 18.2, 12.4, 11.5, 20.5, 11.4, 13.4, 15.1, 13.0 (mean 16.8). With the
+   cloudy entry on the same build: 22.9, 24.2, 19.9, 21.7, 18.7, 13.5, 11.1, 19.2, 13.6, 15.4, 15.7,
+   13.9 (mean 17.5). `b12` and `b20` score 0.4 and 1.3 worse: little sky in view, and the clear
+   entry lights the ground slightly cooler.
 3. The other poses keep a 640 px stock half in `preview/<id>.side.jpg`. Pair it with the
    new render (the `now/` folder) and read the row's letter again.
 
@@ -52,7 +55,7 @@ poses times frame share, with the road surface first because the truck drives on
 | # | Letter | Defect | Poses | Frame | Cause | File to change | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | B | Road pieces at crossings and joints: yellow blocks, cracked white bands, tire-tread bands, "STOP" letters, a hard-edged dark rectangle across the lane | 32 (10 of 14 in town, `b04` to `b06`, `b11`, `b16` to `b21`, `b29`, `b30`, `b32` to `b39`, `b41` to `b43`) | 5 to 25%, on the lane | Road pieces of template prefabs and template roads with `asphalt_granulated_drk.tobj` or `_lgt`, effect `eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc`. The over layer reads another band of the same strip texture through UV set 1 and is mixed in at twice the vertex alpha; stock shows none of it at alpha 0.2 to 0.5 (test by worker `ots-meshattrs2`, `docs/parity-defects.md` row 15, second look). Picked here at vertex alpha 1.00 (`a01`, yellow) and 0.23 (`a13`, letters). The dark rectangles are `/material/special/decal_ground_01.tobj` and `/asset/decal/dirt_decal_04_big.tobj` with effect `eut2.dif.spec.decal.over`, drawn at full strength | `crates/wts-render/shaders/draw.frag` lines 99 to 100 (the `FX_WEIGHT` weight); `crates/wts-render/src/scene.rs:53` (`effect_kind` has no case for `decal.over`) | Open at `5454ef0` |
-| 2 | D | Sky white with cloud where stock is clear blue | 41 (`a07`, `b04` to `b43`) | 10 to 15% | The sky is one fixed weather variant of the climate file: `VARIANT = 5`, picked to fit the light of one measured frame. Its sky texture is cloudy. Stock ran fair weather and shows a clear one. Which variant stock uses for fair weather is not read | `crates/wts-render/src/daylight.rs:161` | Open at `5454ef0` |
+| 2 | D | Sky a flat, more saturated blue where stock is paler with thin cloud wisps (was: white with cloud) | 41 (`a07`, `b04` to `b43`) | 10 to 15% | Was: one fixed entry of the climate arrays, `VARIANT = 5`, a cloudy sky. `def/climate.sii` gives the climate `clear_skyboxes_count: 3`: entries 0 to 2 are the clear skies, and the stock pictures ran weather 0. Now the count is read and entry 0 is used; of the three it scores closest (mean dE of the 12 scored poses: entry 5 17.5, entry 0 16.8, entry 1 17.3, entry 2 17.0) and its sky patch is nearest stock (`b27`: stock 189 212 255, ours 168 209 255, before 238 248 254). Left: the cloud mask (`skycloud_mask_texture`, `/asset/skybox/shared/m_cl_sky.tobj`) is not drawn, and which of the three clear entries stock picks at a given moment is not known | `crates/wts-render/src/daylight.rs` (`clear_variant`); cloud mask: `crates/wts-render/src/lib.rs` sky pass | Better at this landing: white sky gone at all 12 scored poses; wisps and paleness open |
 | 3 | C | Small plants: bare sand where stock has dense dry shrubs; some bushes larger than stock | 31 (`a04`, `b06` to `b08`, `b10`, `b12` to `b20`, `b23` to `b28`, `b30` to `b40`) | 5 to 10%, low contrast | Census row 8. Tufts are the detail sprites, whose density is fitted. The large clumps at `a04` are sprites too: the pick hits only the ground material `sand_stones_shrubs_semidry_01` | `crates/wts-world/src/detail.rs`, `crates/wts-cook/src/billboard.rs` | Open at `5454ef0` |
 | 4 | H | Pale ragged shoulder and gray patches at the lane edge | 27 (`b04` to `b08`, `b10` to `b29`, `b31`, `b40`) | 3% | Census row 3: road edge layer `asphalt_us.tobj` with effect `eut2.dif.spec.weight.a.decal.over`, which `effect_kind` has no case for (picked twice at `b12`) | `crates/wts-render/src/scene.rs:53` | Open at `5454ef0` |
 | 5 | G | Bright green strips along the road edge, green polygons on the sand | 19 (`a03`, `b04` to `b06`, `b20`, `b21`, `b29`, `b30`, `b32` to `b39`, `b41` to `b43`) | 2 to 12% | Two surfaces. `b20`, `a03`: detail sprites with `grass_dry_1.tobj` and a near-white tint (0.98, 1.0, 0.87) in a dense row at the road edge. `b36`, `b42`: the ground itself (`wy_sagebrushes_dry_sparse.tobj`, `ca_sand.tobj`) drawn green; why is **not traced** | `crates/wts-world/src/detail.rs`; ground: `crates/wts-world/src/terrain.rs` | Open at `5454ef0` |
@@ -111,7 +114,7 @@ Letters of the ranked list seen at each pose (`now/<id>.jpg`).
 ## Fix order
 
 1. Row 1. It is on the lane at ten of fourteen town poses and on the last 1.6 km of job 11.
-2. Row 2. One constant, and it is in view at three quarters of the drive.
+2. Row 2 is better; what is left is the cloud mask in the sky pass.
 3. Rows 3, 5 and 11 are one file (`detail.rs`).
 4. Rows 4 and 7 are one function (`effect_kind`).
 
@@ -121,4 +124,4 @@ Letters of the ranked list seen at each pose (`now/<id>.jpg`).
   overlay) and are not scored; their first previews are good.
 - 42 poses have no full-size stock picture any more, so they are read by eye, not scored.
 - Parts marked **not traced** have a surface and no cause.
-- Which weather variant stock draws in fair weather (row 2) is not looked up.
+- Which of the three clear sky entries stock picks at a given moment (row 2) is not known; entry 0 is a fit.
