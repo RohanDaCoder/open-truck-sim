@@ -355,20 +355,21 @@ from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text; `OTS_Y
 | 37 (Elegrid) | stood at -95881.0, 13390.7, 8 m from the pick-up | on its first lane after 48 m with no contact, at Coastline Mining after 6589 m |
 | 9 seed 1 | delivered | delivered (1.30 mi in 4 min 17 s, 0.14 m beside the axis) |
 
-### Pick-ups at load points (`OTS_LOAD_POINTS=1`, off by default)
+### Pick-ups at load points (on by default; `OTS_LOAD_POINTS=0` turns them off)
 
 By the parking spec's load-point section (`trailer-parking.md`, "Load points 2026-12-07"). L1, the node
 (`offers::load_point`): a place with the load bit whose length code plus 14 m covers the trailer (code 15:
 any length), difficulty ignored; places that name no trailer type first, then any; one drawn per offer.
-L2/L4, the trailer (`freight.rs` `from_loaded`): the node's position and rotation unchanged, facing the
-node's forward; its origin goes the trailer box's centre (z) back from the node, which is the spec's
-reading of an unresolved sign and is marked so in the code. A dropdeck's body then runs from 9.1 m behind
-to 5.5 m ahead of the node, so neither reading puts the box wholly behind it, as the spec says it lies.
-The truck stands coupled in line in front. L3 (`Job::start_height`, sim and play): at a load point the rig
-starts at the node's height, with no terrain snap. L5: the sim has no other trailers and the spec leaves
-open whether the static world counts, so nothing is refused. `box_in_static` (`freight_yard.rs`) logs how
-many columns of the trailer's box meet the static world: Elegrid's load place 2 has 24 of 45 (the rear 7 m
-of the box, model z 0.6 to 7.6), Aml Rail's place 1 has 8 and Eddy's place 1 has 2. Every other row has 0.
+L2/L4, the trailer (`freight.rs` `from_loaded`), as corrected on 2026-12-07 (`trailer-parking.md`, "Correction
+2026-12-07 to A1, A2 and A3"): the node marks the rear end of the trailer, which faces the node's forward and lies
+ahead of it. The origin is node + R·(0, 0, -zmax), zmax being the model box's largest z, so the body runs from the
+node forward: a lowboy's origin stands 8.2 m ahead of the node, its body 0 to 14.6 m. The truck stands coupled
+in line in front. L3 (`Job::start_height`, sim and play): at a load point the rig starts at the node's height,
+with no terrain snap. L5: the game sweeps the same box from 5 m above down to that pose against vehicles only
+(collision groups 6 to 8, inferred), not buildings, and fails the job start on a hit. The job test has no
+other vehicles and play's traffic keeps to the road lanes, so the sweep is not in yet. `box_in_static`
+(`freight_yard.rs`) still logs how many columns of the trailer's box meet the static world: 0 in all 14
+rows since the correction. With the box behind the node, Elegrid's place 2 had 24 of 45.
 
 The rig then faces the node's forward, and at four Barstow yards the way out lies behind it. Before
 it heads for the lane, the scripted run turns round (ours, not the game's): of a straight run of 0 to 45 m
@@ -429,6 +430,17 @@ its tail, a 1.5 m square of cells (`TRAILER_LOOSE_M`), and a straight line on fr
 the 20 m staging point, and the trailer clears the bollard. With the true-distance test in that fallback
 it took the 16 m one and the trailer met the bollard.
 
+Rows after the correction (2026-12-07, fifth round, lockstep): 14 of 14 deliver, and load points are now on
+by default (`OTS_LOAD_POINTS=0` turns them off; with it off all 14 deliver too). Elegrid 38:2 delivers: its
+trailer stands ahead of the node, clear of the building. The correction moves every rig 8 to 13 m further
+along the node's forward, which put Bitumen's 10:2 (a 15.9 m lowboy behind a truck with a 13 m circle)
+too near the islands ahead for any turn round: every right turn ended where the way on to the lane was
+blocked, every left one met the lot's west side. The plan now tries a straight reverse of 5, 10 or 15 m
+first when no turn fits from where the rig stands, if the trailer's line behind its tail is clear by 1 m.
+The run shifts into reverse at a standstill (two presses and a little throttle, as the yard driver does),
+backs at walking pace with the wheels straight, and shifts into drive again. 10:2 backs 10.1 m, then turns
+right with no straight run and delivers.
+
 Rows with the switch on (2026-12-07, fourth round, lockstep): 13 of 14 deliver. 34:1, 34:3 and 35:3 turn
 round in Eddy's bay with a forward turn (25 or 30 m ahead, then right), so no row needs a reversing move
 now. Elegrid 38:2 waits on the question below. With the switch off all 14 deliver.
@@ -448,7 +460,7 @@ because the pick-up changes each route's length and offers are sorted by it): 10
 - 35:3 delivered here; in 3 of 5 other runs it stopped in Page & Price's backing leg or once on the road
   at -102413.8, 15656.6. It delivered in every switch-off run.
 
-Question for reverse engineering (from Elegrid's load place 2, node -95893.5, 27.0, 13436.3, node forward
+Answered by the correction of 2026-12-07 above (the trailer lies ahead of the node; L5 counts vehicles only). The question for reverse engineering was (from Elegrid's load place 2, node -95893.5, 27.0, 13436.3, node forward
 0.25, -0.97, a building 0.7 m behind it): the spec puts the trailer box behind the node (L2, sign marked
 inferred) and nodes clear of buildings (L5). At this node no trailer fits behind it, so one of these is
 wrong: (1) which side of the node the trailer body lies on (node at the trailer's front or its rear), and
