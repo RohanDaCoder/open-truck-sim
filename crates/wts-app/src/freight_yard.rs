@@ -630,7 +630,7 @@ fn arrive_env() -> anyhow::Result<()> {
                 println!("  arrive: place {i:?}, lane at {:.1}, {:.1}, {:.1}, {:.1} m off; {}", hit.position[0], hit.position[1], hit.position[2], hit.distance, lane(hit.edge));
             }
             for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| offers::is_unload(s)) {
-                println!("  place {i} kind {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.kind(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
+                println!("  place {i} {} group {} at {:.1}, {:.1}, {:.1} axis {:.2}, {:.2}", s.name(), s.group(), s.position[0], s.position[1], s.position[2], s.axis()[0], s.axis()[1]);
                 for m in [-offers::APPROACH_M, 0.0, offers::APPROACH_M] {
                     let p = [s.position[0] + s.axis()[0] * m, s.position[1], s.position[2] + s.axis()[1] * m];
                     if let Some(h) = graph.nearest_with(p, 1.0, wts_nav::eflag::FROM_MAIN) {
