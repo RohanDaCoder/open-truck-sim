@@ -113,21 +113,25 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
 // shines by itself where its alpha says so (docs/materials.md 4.5 and 4.10, from SCS
 // Blender Tools eut2/std_passes/lum.py). The strength stands in for `aux[5]`, whose
 // mapping to light units is not known.
-void night_glow(Material M, vec4 c, float base_a, inout vec3 body) {
+void night_glow(Material M, vec4 c, float base_a, vec2 uv, inout vec3 body) {
     if ((M.m.y & MAT_CABGLOW) != 0u) {
         // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
         float lum = float((M.m.y >> 16u) & 255u);
-        // A truck whose `backlight_with_lights` is false, and every screen, glows without the light switch.
-        // Screens are blank glass with the engine off. Gauges and icons keep their lit surface always (the dash
-        // backlight spec) and add glow while the engine runs or the lights are on (a truck with
-        // `backlight_with_lights: false` waits for the engine alone).
+        // The dash backlight (wts-re spec dash-backlight.md): a vertex's slot is U + 4V of its raw first UV set,
+        // each part cut to an unsigned integer (a negative one is 0), at most 15. Slots 0..7 carry the interior's
+        // `dashboard_color[]` while the engine runs or the lights are on (a truck with `backlight_with_lights:
+        // false` waits for the engine alone); slot 14 is always lit; slot 15 is the screens, blank glass with the
+        // engine off. Every surface keeps its normal lit layer; the glow is added on top.
+        vec2 t = max(uv, 0.0);
+        uint slot = min(uint(t.x) + 4u * uint(t.y), 15u);
         float eng = 1.0 - F.signals.w;
-        float on = (M.m.y & (MAT_GLOW_ON | MAT_GLOW_ENG)) != 0u ? eng : max(F.lamps.x, eng);
+        float lit = (M.m.y & MAT_GLOW_ENG) != 0u ? eng : max(F.lamps.x, eng);
+        vec3 sc = slot < 8u ? F.dash[slot].rgb * lit : slot == 14u ? vec3(1.0) : slot == 15u ? vec3(eng) : vec3(0.0);
+        if (slot == 15u) body *= 1.0 - 0.96 * F.signals.w; // the screen's picture is diffuse as well as glow
         // By day the material's `luminance_output` (nits, stored over 10 in bits 24 and up), taking
         // sunlit white paper (about 30,000 nits) as 21 scene units. The game's own scale is not known.
-        if ((M.m.y & MAT_GLOW_ON) != 0u) body *= 1.0 - 0.96 * F.signals.w; // engine off: dark glass (the picture is diffuse, not only glow)
         float day = float(M.m.y >> 24u) * (10.0 / 1400.0);
-        body += c.rgb * base_a * on * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
+        body += c.rgb * base_a * sc * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
     }
     else if ((M.m.y & MAT_GLOW) != 0u) body += c.rgb * base_a * base_a * (GLOW_LUM * F.sun.w);
 }

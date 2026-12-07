@@ -11,6 +11,26 @@ Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 becaus
 centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
 when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
 
+## Stock parking limits (2026-12-07)
+
+The delivery check now uses the limits measured in a live stock delivery (clean-room spec `trailer-parking.md`
+section 4): the trailer's tail at most 1.25 m beside the place's axis (was 1.5) and at most 3.5 degrees off its
+direction (was 15). The depth window (1.5 m past the node to 3.0 m short of it) already matched the measured depths.
+Same build otherwise (gate routing), 55 mph, 1500 s a job.
+
+| Rows (seed:job) | End (beside, along, off) | Now |
+|---|---|---|
+| 1:1 1:2 2:2 2:12 2:26 2:27 3:25 3:34, 34:45 | 0.12 to 0.63 m, 0.68 to 0.70 m, 0.4 to 2.3 degrees | deliver |
+| 1:3 1:10 1:34 2:10 2:38 | 0.37 to 0.44 m, 0.67 to 0.70 m, 5.9 to 6.1 degrees | fail: heading only |
+| 1:9 1:26 1:27 1:37 (American Lines) | 1.6 to 7.3 m, 21 to 38 m, 98 to 164 degrees | fail, as before |
+| 1:40 2:13 1:36 3:35 3:42 1:28 3:40 1:46 (the gate table below) | nearest 5.8 m, 2.7 m, 36 degrees (re_train 3:35) | fail, as before |
+
+None of the backing failures ends inside the new limits; the closest, re_train 3:35, is 5.8 m beside and 36 degrees
+off. The five rows that no longer pass finish their backing with the tail 0.4 m off the axis and the trailer turned 6
+degrees to take it out (`backing.rs` aims the trailer at the axis until the tail stops 0.8 m short of the node). Two
+finish changes were tried and dropped: capping that turn at 1.7 degrees in the last 10 m, and fading it to none over
+the last 10 m, left 9 and 11 of the 14 rows at 3.6 to 3.9 degrees. The land gate's job 45 seed 34 still delivers.
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
