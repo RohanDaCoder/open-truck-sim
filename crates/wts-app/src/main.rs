@@ -1068,10 +1068,33 @@ fn main() -> Result<()> {
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
         "menu" => {
-            // The stock front end (ui/front_end.rs); "Continue Career" hands over to `ots play` with the same flags.
-            let rest: Vec<String> = args.iter().filter(|a| !a.starts_with("--shot") && *a != "--continue").cloned().collect();
+            // The stock front end (ui/front_end.rs); Continue Career and Load Game hand over to `ots play` with
+            // the same flags plus `--profile DIR --save-slot SLOT`.
+            let mut rest: Vec<String> = Vec::new();
+            let mut skip = false;
+            for a in &args {
+                if std::mem::take(&mut skip) {
+                    continue;
+                }
+                if matches!(a.as_str(), "--shot" | "--profiles" | "--settings" | "--do" | "--pause" | "--size") {
+                    skip = true;
+                } else {
+                    rest.push(a.clone());
+                }
+            }
+            let shot = args.iter().any(|a| a == "--shot");
             match ui::front_end::run(&c, args)? {
-                ui::front_end::Outcome::Drive => fly::play::play(&c, rest),
+                ui::front_end::Outcome::Drive(from, _) if shot => {
+                    println!("ots menu: would drive {from:?}");
+                    Ok(())
+                }
+                ui::front_end::Outcome::Drive(from, extra) => {
+                    rest.extend(extra);
+                    if let Some((dir, slot)) = from {
+                        rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
+                    }
+                    fly::play::play(&c, rest)
+                }
                 ui::front_end::Outcome::Quit => Ok(()),
             }
         }
