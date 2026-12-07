@@ -41,6 +41,7 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod census;
 mod effect_cov;
+mod effect_flags;
 mod compare;
 mod brakes;
 mod cameras;

@@ -407,6 +407,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
         paint.z,
         t0.elapsed().as_secs_f64(),
     );
+    println!("trailer model: material effects: {}", effects.iter().map(|(e, n)| format!("{e} x{n}")).collect::<Vec<_>>().join(", "));
     for n in &notes {
         println!("trailer model: {n}");
     }

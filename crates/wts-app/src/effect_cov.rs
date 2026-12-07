@@ -5,7 +5,7 @@
 //! effect name of its material. Per effect: draws, LOD 0 triangles, the same within 300 m and 1,500 m of
 //! the spot, the formula and blend class the renderer picks (`wts_render::scene::material_info_of`), the
 //! texture slots the material names that nothing reads, and an example. CPU only, no window.
-//! The vehicles are counted by `ots effects --vehicle-models FILE`: one cooked `.pmd` path per line.
+//! `--md PATH` writes docs/effect-coverage.md (flag table in `effect_flags.rs`); `--vehicle-log FILE` is an `ots play --trailer` log, whose "material effects" lines give the truck and trailer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -23,6 +23,9 @@ use wts_stream::SectorId;
 use wts_world::{SECTOR_SIZE, SectorBuilder};
 
 use crate::Common;
+
+#[path = "effect_md.rs"]
+mod md;
 
 const SPOT_BARSTOW: [f64; 2] = [-95851.8, 12555.4];
 
@@ -88,6 +91,7 @@ fn kind_name(k: u32) -> &'static str {
         FX_LAMP => "lamp",
         FX_SIGN => "sign",
         FX_MSDF => "msdf",
+        FX_UNLIT => "unlit",
         _ => "?",
     }
 }
@@ -98,7 +102,7 @@ fn class_name(flags: u32, hidden: bool) -> String {
         return "hidden".into();
     }
     let mut v = Vec::new();
-    for (bit, n) in [(MAT_CUTOUT, "cutout"), (MAT_BLEND, "blend"), (MAT_WATER, "water"), (MAT_VEG, "veg"), (MAT_GLOW, "glow"), (MAT_LIGHT, "light"), (MAT_DECAL, "decal")] {
+    for (bit, n) in [(MAT_CUTOUT, "cutout"), (MAT_BLEND, "blend"), (MAT_WATER, "water"), (MAT_VEG, "veg"), (MAT_GLOW, "glow"), (MAT_LIGHT, "light"), (MAT_DECAL, "decal"), (MAT_MULT, "multiply")] {
         if flags & bit != 0 {
             v.push(n);
         }
@@ -196,37 +200,17 @@ fn sector_rows(cx: &Ctx, pkg: &wts_world::SectorPackage) -> BTreeMap<String, Row
     out
 }
 
-/// The materials of cooked models (the truck and the trailer): every look's every slot, once each, as a draw at the spot.
-fn vehicle_rows(cx: &Ctx, list: &PathBuf) -> Result<BTreeMap<String, Row>> {
-    let mut dec = Decoder::new()?;
-    let mut dec2 = Decoder::new()?;
-    let mut out = BTreeMap::new();
-    for model in std::fs::read_to_string(list)?.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let Some(mesh) = cx.store.mesh(model, &mut dec).and_then(MeshView::new) else {
-            eprintln!("{model}: not in the cache");
-            continue;
-        };
-        let subs = mesh.submeshes();
-        for slot in 0..mesh.header.material_slots as usize {
-            let (_, path) = mesh.material(0, slot);
-            let tris = subs.iter().enumerate().filter(|(i, _)| *i == slot).map(|(_, s)| u64::from(s.lods[0].index_count / 3)).sum();
-            let rec = cx.mat(path, &mut dec2);
-            bump(&mut out, &rec, path, model, tris, 0.0);
-        }
-    }
-    Ok(out)
-}
-
 pub fn effects(c: &Common, mut args: Vec<String>) -> Result<()> {
     let radius: f64 = crate::take(&mut args, "--radius").map(|s| s.parse()).transpose().context("--radius")?.unwrap_or(5500.0);
     let tsv = crate::take(&mut args, "--tsv").map(PathBuf::from);
-    let vehicles = crate::take(&mut args, "--vehicle-models").map(PathBuf::from);
+    let md = crate::take(&mut args, "--md").map(PathBuf::from);
+    let vehicle_log = crate::take(&mut args, "--vehicle-log").map(PathBuf::from);
     let ets2 = c.map == "europe";
     let cook = PathBuf::from(crate::take(&mut args, "--cook").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-cook-ets2-3002-ets2drive" } else { "A:/dev/cache/wts-cook-3002" }.into()));
     let shared_cache = PathBuf::from(crate::take(&mut args, "--sector-cache").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-world-ets2drive2" } else { "A:/dev/cache/wts-world" }.into()));
     let own_cache = PathBuf::from(crate::take(&mut args, "--own-cache").unwrap_or_else(|| format!("A:/dev/cache/effcov-world-{}", c.map)));
     if !args.is_empty() {
-        bail!("unknown arguments {args:?}: ots effects [--game ats|ets2] [--radius M] [--tsv PATH] [--vehicle-models FILE] [--cook DIR] [--sector-cache DIR] [--own-cache DIR]");
+        bail!("unknown arguments {args:?}: ots effects [--game ats|ets2] [--radius M] [--tsv PATH] [--md PATH] [--vehicle-log FILE] [--cook DIR] [--sector-cache DIR] [--own-cache DIR]");
     }
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let jobs = Jobs::new(c.jobs);
@@ -247,7 +231,7 @@ pub fn effects(c: &Common, mut args: Vec<String>) -> Result<()> {
         .collect();
     println!("{} sectors within {radius} m of the Barstow spot", ids.len());
     let t = Instant::now();
-    let mut parts: Vec<BTreeMap<String, Row>> = jobs.map(&ids, 1, &|&id| {
+    let parts: Vec<BTreeMap<String, Row>> = jobs.map(&ids, 1, &|&id| {
         let key = shared.key(id);
         let mut pkg = None;
         if let Ok(bytes) = std::fs::read(shared.cache_path(id)) {
@@ -265,9 +249,6 @@ pub fn effects(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sector_rows(&cx, &pkg)
     });
-    if let Some(v) = &vehicles {
-        parts.push(vehicle_rows(&cx, v)?);
-    }
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     for p in &parts {
         for (e, r) in p {
@@ -283,8 +264,12 @@ pub fn effects(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     if let Some(p) = &tsv {
         std::fs::write(p, &s)?;
-    } else {
+    } else if md.is_none() {
         print!("{s}");
+    }
+    if let Some(p) = &md {
+        let log = vehicle_log.as_ref().map(std::fs::read_to_string).transpose()?.unwrap_or_default();
+        std::fs::write(p, md::markdown(&rows, &md::vehicle_effects(&log, "truck"), &md::vehicle_effects(&log, "trailer"), ids.len(), radius))?;
     }
     Ok(())
 }
