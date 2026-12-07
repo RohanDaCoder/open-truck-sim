@@ -54,6 +54,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         c *= mult_iamod_layer(M, va);
     } else if (kind == FX_WEIGHT) {
         c.rgb = weight_layer(M, base, va);
+    } else if (kind == FX_WEIGHT_TG) {
+        c.rgb = weight_tg_layer(M, extras, base_a).rgb;
     } else if (kind == FX_OVER_OPAC) {
         c.rgb = over_opac_layer(M, base);
     } else if (kind == FX_OCLU) {
@@ -107,6 +109,7 @@ float normal_map(Material M, bool extras, inout vec3 n) {
     // materials) cannot sample it, so it keeps the vertex normal.
     if (M.n.y != 0u && !extras) return 1.0;
     vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
+    if (M.k.x == FX_WEIGHT_TG) uv = tg_uv(uintBitsToFloat(M.k.z)); // the first layer's map follows its world tiling
     vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
     vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
     t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
