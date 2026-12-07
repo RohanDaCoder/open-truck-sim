@@ -94,6 +94,8 @@ pub struct Scene {
     /// Meshes from this index on were generated from curves (roads, terrain,
     /// kerbs); the ones before are cooked models.
     pub first_generated_mesh: u32,
+    /// What each generated mesh is (index `mesh - first_generated_mesh`), as the sector package stores it.
+    pub generated_classes: Vec<MeshClass>,
     pub stats: Stats,
 }
 
@@ -1709,6 +1711,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
             scene.draws.push(Draw { mesh: mesh_id, submesh: si as u32, instance, material });
         }
         scene.meshes.push(Arc::new(mesh));
+        scene.generated_classes.push(b.class);
     }
     let mut missing: Vec<String> = missing.into_iter().collect();
     missing.sort();
