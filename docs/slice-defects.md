@@ -606,3 +606,22 @@ Question: does stock show the trailer in the mirrors while backing at about 15 f
 What it shows (1280 px preview): the game draws a picture-in-picture rear view at x 1110-1265, y 58-265 (right-hand side, over the windscreen) in which the trailer and its load show; the left mirror glass at x 0-40 is cut off by the frame. Ours has no such picture in the seat view. Whether the picture is a default setting or the owner profile's option (`adj_uimirror`) is not known: the profile in this home may have set it. No renderer defect is written for it until that is checked on a fresh profile.
 
 Needed for a like-for-like picture: a save with a Kenworth W900 and an uncoupled trailer at a yard, plus a driving control in the bridge (throttle and steering axes) or a working teleport command.
+
+### Stock rear picture-in-picture: default or profile option (2026-12-07)
+
+Settled from the config files, no drive. The game's "HUD mirrors" (the UI mirrors, `adj_ui_mirrors` in its texts; the option text says `mirrors_keep_hidden`: "Keeps both HUD mirrors hidden", the checkbox comment says "no popups") are on by default:
+
+| Variable | Fresh generated profiles (`preview_profiles/70726576696577` in vegfix-parity, parity-cams, cr-run/home-stock65; `p2` in exposure-zones, spec-wc2, hookmatch) | ots-control profile now | ots-control profile, older backup |
+|---|---|---|---|
+| `g_mirrors_keep_hidden` | 0 | 0 | 0 |
+| `g_mirrors` | 1 | 1 | 2 |
+| `g_mirrors_visibility_setup` | 5 | 5 | 5 |
+| `r_deferred_mirrors`, `r_mirror_view_distance` (global `config.cfg`) | 1, 80 | 1, 80 | |
+
+So the picture in the stock interior picture is not a profile option: a fresh profile has the same values.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
+
+When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
