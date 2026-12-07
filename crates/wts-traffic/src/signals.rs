@@ -181,7 +181,7 @@ fn list<'a>(unit: &'a Unit, key: &'a str) -> Vec<&'a str> {
 }
 
 /// The first profile, walking up `inherited`, that lists `key`.
-fn inherited_list<'a>(defs: &'a WorldDefs, profile: &str, key: &'a str) -> Vec<&'a str> {
+pub(crate) fn inherited_list<'a>(defs: &'a WorldDefs, profile: &str, key: &'a str) -> Vec<&'a str> {
     let mut unit = defs.semaphore_profiles.get(profile);
     for _ in 0..8 {
         let Some(u) = unit else { break };
@@ -194,7 +194,7 @@ fn inherited_list<'a>(defs: &'a WorldDefs, profile: &str, key: &'a str) -> Vec<&
     Vec::new()
 }
 
-fn floats(text: &str) -> Vec<f32> {
+pub(crate) fn floats(text: &str) -> Vec<f32> {
     text.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }
 

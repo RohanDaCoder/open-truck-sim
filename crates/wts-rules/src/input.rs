@@ -1,0 +1,79 @@
+//! What the simulation tells the rules each frame. Plain numbers: no engine types, so the rules
+//! test without a truck.
+
+/// One frame of truck state. Metres, seconds, kg, m/s unless a name says otherwise. A field the
+/// simulation cannot fill yet stays at its default, which raises nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RulesInput {
+    /// Frame time, seconds of real time.
+    pub dt: f32,
+    /// Game seconds per real second (`fuel::time_scale`): fuel, wear and fatigue run on game time.
+    pub time_scale: f32,
+    pub speed_mps: f32,
+    /// The speed limit in force at the truck, m/s; 0 when unknown.
+    pub speed_limit_mps: f32,
+    pub rpm: f32,
+    /// Torque the cylinders make before friction, N m (spec `rules.md` 1.2).
+    pub gross_torque_nm: f32,
+    pub engine_running: bool,
+    /// The truck drives itself (autopilot, cutscene): no offence is detected.
+    pub autopilot: bool,
+    pub low_beams_on: bool,
+    /// Night or tunnel: the law wants low beams here.
+    pub lights_required: bool,
+    /// Drives against the lane's direction.
+    pub wrong_way: bool,
+    /// The truck's front passed a stop line on red this frame.
+    pub crossed_red: bool,
+    /// A map trigger or console reported an offence this frame (camera 3, weighing 7, inspection 9,
+    /// border 10, shoulder 11): the id and how long it stays active.
+    pub reported: Option<Report>,
+    /// A police car is near the player.
+    pub police_near: bool,
+    /// The country's `driving_tired_offence` flag.
+    pub break_checked_here: bool,
+    /// Player level (the economy lane's), for the fine factor.
+    pub player_level: u32,
+    /// A contact of the truck or its trailer this frame, for damage.
+    pub contact: Option<Contact>,
+    /// A contact with an AI traffic vehicle this frame, for the crash offence.
+    pub car_contact: Option<CarContact>,
+    pub trailer_attached: bool,
+    /// The coupled cargo's `fragility`; 0 when the trailer has no cargo record.
+    pub cargo_fragility: f32,
+    /// The truck is resting (a rest the game recognizes), so the break timer does not run.
+    pub resting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Report {
+    pub offence: u8,
+    pub hold_s: f32,
+}
+
+/// One contact (spec 3.2, 3.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Contact {
+    /// Relative speed of the two bodies along the contact normal, m/s.
+    pub normal_speed_mps: f32,
+    /// Up component of the contact normal in the truck's own frame, -1..1.
+    pub normal_up: f32,
+    /// The other body is a light object (physics group of light objects that passes its test).
+    pub light_object: bool,
+    /// Mass of each vehicle in the contact, kg (None: that body is not a vehicle).
+    pub own_mass_kg: Option<f32>,
+    pub other_mass_kg: Option<f32>,
+    /// The contact is on the trailer, not the truck.
+    pub on_trailer: bool,
+    /// A dragged, badly coupled trailer: the drag contact speed term, m/s.
+    pub drag_speed_mps: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarContact {
+    pub vehicle: u64,
+    pub other_speed_mps: f32,
+    /// The truck's velocity toward the other vehicle, and the other's toward the truck.
+    pub truck_toward_mps: f32,
+    pub other_toward_mps: f32,
+}

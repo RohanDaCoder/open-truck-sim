@@ -57,6 +57,7 @@ use crate::build::{Instance, ModelWant, Region, basis, dquat};
 use crate::map::Loaded;
 
 mod train;
+pub use train::{ConsistKind, TrainUnit, plan_consist};
 
 /// The hour the static world is dressed for, in minutes (the parity pictures are taken at 1 pm).
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
@@ -77,8 +78,9 @@ struct Vehicle {
     /// Rail: the unit name of the car coupled behind this one (`slave_trailer`).
     slave: Option<String>,
     /// Rail: `trailer_chains[]` of a locomotive.
-    #[allow(dead_code)] // read by the moving-train step
     chains: Vec<String>,
+    /// `max_speed` of the definition (km/h by the game's convention), 0 when it gives none.
+    max_speed: f32,
 }
 
 #[derive(Debug)]
@@ -349,7 +351,7 @@ impl Registry {
         for f in files {
             let all = units(vfs, &format!("def/vehicle/{f}"));
             for v in all.iter().filter(|u| u.kind == "traffic_vehicle" || u.kind == "traffic_trailer") {
-                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), spawn_area: Vec::new(), slave: v.get("slave_trailer").map(|s| s.trim().to_string()), chains: v.all("trailer_chains").map(|c| c.trim().trim_matches('"').to_string()).collect() };
+                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), spawn_area: Vec::new(), slave: v.get("slave_trailer").map(|s| s.trim().to_string()), chains: v.all("trailer_chains").map(|c| c.trim().trim_matches('"').to_string()).collect(), max_speed: v.get("max_speed").and_then(|m| m.trim().parse().ok()).unwrap_or(0.0) };
                 for cond in v.all("spawn_condition") {
                     if let Some(c) = all.iter().find(|u| u.kind == "traffic_spawn_condition" && u.name == cond.trim()).filter(|u| u.get("type").is_some_and(|t| t.trim() == "area")) {
                         def.spawn_area.push(c.all("str_param").map(|s| s.trim().trim_matches('"').to_string()).collect());
