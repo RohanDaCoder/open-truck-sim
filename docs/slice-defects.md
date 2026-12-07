@@ -628,3 +628,16 @@ So the picture in the stock interior picture is not a profile option: a fresh pr
 | 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
 
 When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
+
+## Census rerun with the fresh sky-pinned stills (2026-12-07, main `11bf4cc` plus later merges)
+
+Stills replaced by the coordinator: b12, b12 cab, b05, b20 cab, b43 cab (`.old` copies kept). Run dirs `hmt` (54 chase) and `cabt` (10 cab; ours cab pictures are the earlier `cab3s`, not re-rendered).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207s, old five stills (before curve plants) | 9.6 | 3 | 5 | +2.7 |
+| hm-1207s, old five stills, curve plants and detail bit 28 | 9.2 | 3 | 5 | +2.6 |
+| **hm-1207s, fresh five stills, current main** | **8.5** | 3 | 5 | +1.6 |
+| cab pairs, 10 poses, fresh b12, b20, b43 (was 12.3) | 10.9 | 7 | 7 | |
+
+Poses that moved most: b05 14.9 to 7.3 and b12 21.0 to 9.3 (the old stills were the dark outliers; b05 dL +12.4 to +1.4, b12 dL +18.4 to +4.1). The 54-pose mean drop of 0.7 is nearly all those two. Cab: b12 15.3 and b27 12.3 are the worst; a00 11.4. Row 12 worst-case list should now be read from `hmt.log`.
