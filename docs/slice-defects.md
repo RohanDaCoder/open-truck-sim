@@ -599,6 +599,9 @@ RE questions from this survey:
 5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
 6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?
 
+## a02 and a03 rise (7.1 / 7.0 to 8.9 / 9.9), bisected 2026-12-07
+
+Same spots, ours-only, throwaway worktree, stock pictures from hmq. dbe6ea6: a02 7.1, a03 7.0. 90572c2 ("terrain grid of a road side starts after the road edge width", spec terrain-edges 1): a02 8.9, a03 9.9. 71fb307 (before a018234): 8.9 / 9.7. So the leaf dither and billboard cutout (a018234) did not do it, nor the curve plants. In the picture at a03 a flat sky-blue ground hole opens beside the road on the left (about x 0.54 to 0.63, y 0.53 to 0.63 of the frame, the shoulder below the sign post) that dbe6ea6 does not have; the same ground change also shifts the slope edge above it. Owner: the ground worker (`build.rs`, 90572c2). f42b87f (physics) lies between dbe6ea6 and 90572c2 and was not tested alone.
 ### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
 
 Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
@@ -631,3 +634,16 @@ When it shows: seen in two of two stock pictures (the chase picture with the tra
 `crates/wts-app/src/hud_mirror.rs` from `specs/hud-mirrors.md`: right (passenger) window by default in the seat and outside views at any speed; **F4** steps the mode 1, 2, 3, 0 of the camera class in use (setup value 5 = 0b0101, interior bits 0-1, others bits 2-3); layout 1440 x 900 design space scaled by height/900, right window pinned right, 4-unit inset and frame. At 1280 x 720 the picture is x 1110-1264, y 60-264 (unit test), the same box as the stock shot. The picture is the cab mirror camera of slot 2 (left window: slot 0), read from the renderer's mirror sheet: hooks in `wts-render/src/mirrors.rs` (`mirror_sheet`, `force_mirror_views`) and `overlay.rs` (`add_view`), nothing in `lib.rs` or the shaders. Pictures: `run/starter-walk/hud-mirror-chase.jpg`, `hud-mirror-interior.jpg`.
 
 Placeholders (open in the spec): the HUD view's own FOV, far plane and update rate (here the glass's own: 56 x 71 degrees, 80 m, every frame); the frame tint (here a dark grey; the stock frame looks near black); which picture group (1 x 2 as the shot shows); how the 256 x 512 target fills the 154 x 204 box (the sheet's slot is 384 x 512 px, so no crop or stretch); the key (stock F2 is the city list here). Defects against the stock shot: ours shows a narrower view (the stock one is wider, the truck's wheel is large at its left edge); content at the same place and time was not compared like for like.
+
+## Census rerun with the fresh sky-pinned stills (2026-12-07, main `11bf4cc` plus later merges)
+
+Stills replaced by the coordinator: b12, b12 cab, b05, b20 cab, b43 cab (`.old` copies kept). Run dirs `hmt` (54 chase) and `cabt` (10 cab; ours cab pictures are the earlier `cab3s`, not re-rendered).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207s, old five stills (before curve plants) | 9.6 | 3 | 5 | +2.7 |
+| hm-1207s, old five stills, curve plants and detail bit 28 | 9.2 | 3 | 5 | +2.6 |
+| **hm-1207s, fresh five stills, current main** | **8.5** | 3 | 5 | +1.6 |
+| cab pairs, 10 poses, fresh b12, b20, b43 (was 12.3) | 10.9 | 7 | 7 | |
+
+Poses that moved most: b05 14.9 to 7.3 and b12 21.0 to 9.3 (the old stills were the dark outliers; b05 dL +12.4 to +1.4, b12 dL +18.4 to +4.1). The 54-pose mean drop of 0.7 is nearly all those two. Cab: b12 15.3 and b27 12.3 are the worst; a00 11.4. Row 12 worst-case list should now be read from `hmt.log`.
