@@ -226,7 +226,8 @@ impl Trailer {
 
         // Static loads, 6.7 (section 9 rows 26 and 27): the lever rule
         // between the coupling point and the middle of the axle group.
-        let kingpin = Vec3::from(spec.kingpin);
+        // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
+        let kingpin = Vec3::new(0.0, spec.kingpin[1], spec.kingpin[2]);
         let axle_count = spec.axles.len().min(MAX_WHEELS / 2);
         let group_z = spec.axles[..axle_count].iter().map(|x| x.z).sum::<f32>() / axle_count as f32;
         let on_axles = (mass * (com.z - kingpin.z) / (group_z - kingpin.z)).clamp(0.0, mass);

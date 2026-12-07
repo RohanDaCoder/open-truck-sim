@@ -527,7 +527,10 @@ impl Truck {
             SuspensionClass::Bus => (0.4, 0.8),
             SuspensionClass::Heavy => (1.0, 1.0),
         };
-        let table_n = (spec.max_steering_angle.round() as usize).clamp(1, (STEER_TABLE - 1) / 2);
+        // 7.6: `N_deg` is `max_steering_angle` as given; the table runs over whole degrees out to
+        // the first one at or past it, so a fractional lock reads between its last two entries.
+        let lock_deg = spec.max_steering_angle.clamp(1.0, ((STEER_TABLE - 1) / 2) as f32);
+        let table_n = (lock_deg.ceil() as usize).clamp(1, (STEER_TABLE - 1) / 2);
         let w0 = (0.5 + 4.5e-9 * spec.mass_kg).min(0.68);
         let work = ((1.0 - tuning.suspension_stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let c = Consts {
@@ -566,7 +569,7 @@ impl Truck {
                 curve_peak: ph.braking_curve_peak_rel,
                 curve_rpm: ph.brake_characteristic_rpm,
             },
-            lock_deg: table_n as f32,
+            lock_deg,
             table_n,
             weather,
             work,
@@ -630,7 +633,7 @@ impl Truck {
                     continue;
                 }
                 let radius = base_len / delta.tan();
-                *out = if radius.abs() <= w.mount.x.abs() { sign(d) * sign(delta) * (table_n as f32).to_radians() } else { (d / (radius - w.mount.x)).atan() };
+                *out = if radius.abs() <= w.mount.x.abs() { sign(d) * sign(delta) * lock_deg.to_radians() } else { (d / (radius - w.mount.x)).atan() };
             }
         }
 
@@ -651,7 +654,8 @@ impl Truck {
             drop(tick_zone());
         }
         Truck {
-            fifth_wheel: Vec3::from(spec.fifth_wheel),
+            // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
+            fifth_wheel: Vec3::new(0.0, spec.fifth_wheel[1], spec.fifth_wheel[2]),
             trailer: None,
             diff_lock: false,
             slip_request: [0.0; MAX_WHEELS],
@@ -854,8 +858,11 @@ impl Truck {
         if q.is_finite() && q.length_squared() > 1e-4 {
             self.rot = q.normalize();
         }
-        self.linvel = Vec3::from(s.velocity);
-        self.angvel = Vec3::from(s.angular_velocity);
+        // A damaged save can hold NaN or infinity: one such value would spread through every body
+        // and wheel state for good, so each one falls back to the fresh truck's value.
+        let finite3 = |v: [f32; 3]| if v.iter().all(|x| x.is_finite()) { Vec3::from(v) } else { Vec3::ZERO };
+        self.linvel = finite3(s.velocity);
+        self.angvel = finite3(s.angular_velocity);
         let v_fwd = self.linvel.dot(self.rot * Vec3::NEG_Z);
         self.prev_speed = v_fwd;
         for w in &mut self.wheels[..self.wheel_count] {
@@ -875,14 +882,20 @@ impl Truck {
         self.stalled = s.stalled;
         self.engine_omega = if s.stalled {
             0.0
+        } else if !s.rpm.is_finite() {
+            self.c.idle
         } else {
             (s.rpm / RPM).clamp(0.0, self.spec.engine.rpm_limit * 1.1 / RPM)
         };
         let w_c = self.ratio(self.gear) * self.spec.gearbox.final_drive * self.driven_omega();
         self.w_c = w_c;
         self.w_cf = w_c;
-        self.set_brake_temperature(s.brake_temp);
-        self.steer = s.steer.clamp(-1.0, 1.0);
+        if s.brake_temp.is_finite() {
+            self.set_brake_temperature(s.brake_temp);
+        }
+        if s.steer.is_finite() {
+            self.steer = s.steer.clamp(-1.0, 1.0);
+        }
     }
 
     /// Chassis mass with fuel and cabin, kg.
@@ -1683,7 +1696,7 @@ mod tests {
 
     use super::*;
     use crate::collision::{CollisionView, SectorCollision};
-    use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec};
+    use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec, TrailerSpec};
     use wts_stream::SectorId;
 
     fn sample_spec() -> TruckSpec {
@@ -1807,6 +1820,73 @@ mod tests {
             s = truck.tick(Controls::default(), &view);
         }
         assert!(truck.engine_running() && s.rpm > 500.0, "caught: rpm {}", s.rpm);
+    }
+
+    /// Spec 7.6: `N_deg` is the chassis `max_steering_angle` as given, and the centerline angle is
+    /// `s * (N_deg - 0.001)`. A lock of 42.5 degrees must not become 43 (the table is read between
+    /// whole degrees, so its last entry may lie past `N_deg`).
+    #[test]
+    fn steering_lock_keeps_a_fractional_max_steering_angle() {
+        let view = flat_view();
+        let spec = TruckSpec { max_steering_angle: 42.5, ..sample_spec() };
+        let mut truck = Truck::new(spec, Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        truck.set_steering_mode(SteeringMode::Absolute);
+        let s = truck.tick(Controls { steer: 1.0, ..Controls::default() }, &view);
+        let delta = 42.499f32;
+        assert!((s.steer_angle.to_degrees() - delta).abs() < 1e-3, "centerline {} deg", s.steer_angle.to_degrees());
+        // The inner (right) front wheel against exact Ackermann about the rear axles' mean (7.6 step 5).
+        let w = &truck.wheels[1];
+        let base = 0.5 * (1.4 + 2.7) - (-2.6);
+        let radius = base / delta.to_radians().tan();
+        let want = ((0.5 * (1.4 + 2.7) - w.mount.z) / (radius - w.mount.x)).atan().to_degrees();
+        assert!((w.angle.to_degrees() - want).abs() < 0.05, "inner wheel {} deg, Ackermann {} deg", w.angle.to_degrees(), want);
+    }
+
+    fn sample_trailer() -> TrailerSpec {
+        let axle = |z: f32| AxleSpec { z, y: 0.5, half_track: 1.0, radius: 0.5, width: 0.55, dual: true, powered: false, steered: false, kerb_load_kg: 0.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: false };
+        TrailerSpec {
+            chassis: "test.trailer".into(),
+            wheel_parts: Vec::new(),
+            mass_kg: 6000.0,
+            gross_limit_kg: 36_000.0,
+            axles: vec![axle(5.0), axle(6.3)],
+            kingpin: [-0.2, 1.15, -6.0],
+            cog_height: 1.0,
+            cog_cargo_mass: (0.0, 20_000.0),
+            cog_cargo_offset: ([0.0; 3], [0.0, 0.6, 0.0]),
+            joint_limits: [None; 3],
+            suspension_class: SuspensionClass::Heavy,
+            body_min: [-1.3, 0.0, -7.0],
+            body_max: [1.3, 4.0, 7.0],
+            notes: Vec::new(),
+        }
+    }
+
+    /// `brakes-shifts-coupling` 3.2: both coupling anchors come from model locators with the
+    /// lateral x forced to 0. Locators a little off the centerline must not put the trailer beside the truck.
+    #[test]
+    fn coupling_anchors_sit_on_the_centerline() {
+        let spec = TruckSpec { fifth_wheel: [0.3, 1.1, 1.9], ..sample_spec() };
+        let mut truck = Truck::new(spec, Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        truck.attach_trailer(sample_trailer(), 10_000.0);
+        let t = truck.trailer_state().expect("coupled");
+        // Heading -Z: the truck's and the trailer's model origins share x.
+        assert!((t.position[0] - truck.position()[0]).abs() < 1e-4, "trailer x {} against truck x {}", t.position[0], truck.position()[0]);
+    }
+
+    /// A saved state with non-finite numbers (a damaged save) must not turn the whole simulation into NaN.
+    #[test]
+    fn restore_ignores_non_finite_numbers() {
+        let view = flat_view();
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        let bad = ResumeState { velocity: [f32::NAN, 0.0, 1.0], angular_velocity: [0.0, f32::INFINITY, 0.0], rpm: f32::NAN, brake_temp: f32::NAN, steer: f32::NAN, gear: 3, ..ResumeState::default() };
+        truck.restore(&bad);
+        let mut s = TruckState::default();
+        for _ in 0..30 {
+            s = truck.tick(Controls::default(), &view);
+        }
+        let finite = s.position.iter().all(|v| v.is_finite()) && s.velocity.iter().chain(&s.angular_velocity).chain(&[s.rpm, s.steer_angle]).all(|v| v.is_finite());
+        assert!(finite && truck.brake_temperature().is_finite(), "{s:?}, brake {}", truck.brake_temperature());
     }
 
     #[test]
