@@ -1254,6 +1254,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
     let peak_torque = spec.engine.torque_nm.max(1.0);
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -1749,7 +1750,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 horn: signal_lights.horn,
                 air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
-                ..Default::default()
+                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode)) // torque scale and stalk positions (sound_extra.rs)
             },
             app.window.as_ref().is_some_and(Window::has_focus),
             dt as f32,

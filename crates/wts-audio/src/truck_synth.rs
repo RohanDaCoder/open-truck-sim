@@ -33,6 +33,8 @@ use std::sync::{Arc, OnceLock};
 use crate::decode;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
+use crate::fev::db_to_gain;
+use crate::truck_buses::{Bus, bus_gain, event_rolloff, window_gain};
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState, TurnSignal};
 
 /// Frames per second of every synthesized sound.
@@ -319,12 +321,69 @@ impl SynthBank {
 /// synthesized one-shot it replaces has.
 pub type Sample = (Arc<Sound>, f32);
 
+/// Which air brake event plays is unknown (spec section 5: `air_brake`, `_2` and `_3` all exist, the choice per
+/// event was not decoded). PLACEHOLDER: ours plays `air_brake_2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirVariant {
+    Two,
+    Three,
+}
+
+const AIR_VARIANT: AirVariant = AirVariant::Two;
+
+/// `air_pressure` bands of `effects/air_brake_2` (spec section 5, `[data]`): `0..0.08`, `0.08..0.65`, `0.65..0.995`,
+/// `0.995..1`. Index of the band for a pressure.
+fn air2_band(pressure: f32) -> usize {
+    match pressure {
+        p if p < 0.08 => 0,
+        p if p < 0.65 => 1,
+        p if p < 0.995 => 2,
+        _ => 3,
+    }
+}
+
+/// The stalk and switch click samples, one per event (spec section 8), each at its event's volume.
+#[derive(Default)]
+pub struct Sticks {
+    pub blinker: Option<Sample>,
+    pub blinker_off: Option<Sample>,
+    pub hazard: Option<Sample>,
+    pub wipers: Option<Sample>,
+    pub retarder: Option<Sample>,
+    pub lights: Option<Sample>,
+    pub high_beam: Option<Sample>,
+    pub flash: Option<Sample>,
+}
+
+/// The stalk and switch positions the click sounds follow, from one state.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Stalks {
+    stalk: TurnSignal,
+    hazard: bool,
+    wiper_mode: u8,
+    retarder: u8,
+    lights: u8,
+    high_beam: bool,
+    flash: bool,
+}
+
+impl Stalks {
+    fn of(s: &TruckSoundState) -> Stalks {
+        Stalks { stalk: s.stalk, hazard: s.hazard_switch, wiper_mode: s.wiper_mode, retarder: s.retarder_level, lights: s.lights_stage, high_beam: s.high_beam, flash: s.flash_to_pass }
+    }
+}
+
 /// One-shot samples decoded from the player's own install at run time. Any
 /// of them may be missing; the synthesized sound plays then.
 #[derive(Default)]
 pub struct RealSamples {
-    /// `air_brake_1` .. `air_brake_7` of `sound/truck/effects.bank`.
-    pub air: Vec<Sample>,
+    /// `air_brake_1` .. `air_brake_37` of `sound/truck/effects.bank`, grouped by the `air_pressure` band of event
+    /// `effects/air_brake_2` that plays them (see `air2_band`), each at that band's volume.
+    pub air2: [Vec<Sample>; 4],
+    /// `air_brake_coach_3..13` (pressure 0.5 to 1) and `air_brake_coach_14..24` (0 to 0.5), event `effects/air_brake_3`, -3 dB.
+    pub air3: [Vec<Sample>; 2],
+    /// Stalk and switch clicks (`interior_sticks.bank`; the truck's own bank for the blinker).
+    pub sticks: Sticks,
     /// `gear_air_1` .. `gear_air_3` of the same bank.
     pub gear: Vec<Sample>,
     /// `handbrake_1` of the truck's own bank.
@@ -410,6 +469,18 @@ fn leveled(s: Sound, peak: f32) -> Sample {
 }
 
 impl RealSamples {
+    /// The air release sample for `pressure` (spec section 5): `air_brake_2` takes one of four sample groups by
+    /// `air_pressure` band, `air_brake_3` splits at 0.5; `n` rotates through the group. The game does not simulate
+    /// air pressure (the state holds 1), so PLACEHOLDER: a pressure at or above 0.995 plays the 0.65..0.995 group
+    /// (what ours played before) instead of the single full-tank sample.
+    pub fn air_pick(&self, variant: AirVariant, pressure: f32, n: usize) -> Option<Sample> {
+        let group = match variant {
+            AirVariant::Two => &self.air2[air2_band(pressure).min(2)],
+            AirVariant::Three => &self.air3[usize::from(pressure >= 0.5)],
+        };
+        if group.is_empty() { None } else { Some(group[n % group.len()].clone()) }
+    }
+
     /// Reads and decodes what can be found. `read` returns a file of the
     /// game's archives by path (no leading slash), or `None`. `truck_bank` is
     /// the truck's own bank, for example `sound/truck/kenworth_w900.bank`.
@@ -420,7 +491,13 @@ impl RealSamples {
         let mut missing: Vec<&str> = Vec::new();
         if let Some(bank) = read("sound/truck/effects.bank") {
             let numbered = |name: &str, stem: &str, max: u32| name.strip_prefix(stem).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=max).contains(&n));
-            r.air = bank_samples(&bank, &|n| numbered(n, "air_brake_", 7)).into_iter().map(|(_, s)| leveled(s, peak::AIR_BRAKE)).collect();
+            // `effects/air_brake_2` (spec section 5, `[data]`): samples air_brake_N by pressure band, volumes -8 dB
+            // (0..0.08) and -3 dB (the others). `peak::AIR_BRAKE` was set for `effects/air_brake` at -4 dB: scaled by
+            // the volume difference.
+            let ranged = |name: &str, stem: &str, lo: u32, hi: u32| name.strip_prefix(stem).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (lo..=hi).contains(&n));
+            let band = |stem: &str, lo: u32, hi: u32, vol_db: f32| -> Vec<Sample> { bank_samples(&bank, &|n| ranged(n, stem, lo, hi)).into_iter().map(|(_, s)| leveled(s, peak::AIR_BRAKE * db_to_gain(vol_db + 4.0))).collect() };
+            r.air2 = [band("air_brake_", 21, 36, -8.0), band("air_brake_", 11, 20, -3.0), band("air_brake_", 1, 10, -3.0), band("air_brake_", 37, 37, -3.0)];
+            r.air3 = [band("air_brake_coach_", 14, 24, -3.0), band("air_brake_coach_", 3, 13, -3.0)];
             r.gear = bank_samples(&bank, &|n| numbered(n, "gear_air_", 3)).into_iter().map(|(_, s)| leveled(s, peak::GEAR)).collect();
             // No synthesized stand-in for these four: silent when the bank lacks them.
             for (slot, sample, name, level) in [(&mut r.reverse, "reverse", "reverse beeper", peak::REVERSE), (&mut r.hook_attach, "clunk", "trailer couple", peak::HOOK_ATTACH), (&mut r.hook_detach, "clunk_off", "trailer uncouple", peak::HOOK_DETACH), (&mut r.cables, "trailer_cables_connecting", "trailer cables", peak::CABLES)] {
@@ -430,11 +507,12 @@ impl RealSamples {
                 }
             }
         }
-        for (list, name) in [(&r.air, "air release"), (&r.gear, "gear change")] {
+        let air_count: usize = r.air2.iter().map(Vec::len).sum();
+        for (list, name) in [(&r.air2[2], "air release"), (&r.gear, "gear change")] {
             if list.is_empty() {
                 missing.push(name);
             } else {
-                found.push(format!("{name} ({} samples, effects.bank)", list.len()));
+                found.push(format!("{name} ({} samples, effects.bank)", if name == "air release" { air_count } else { list.len() }));
             }
         }
         match read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == "handbrake_1").pop()) {
@@ -450,6 +528,50 @@ impl RealSamples {
                     *slot = Some(leveled(s, level));
                     found.push(format!("{name} ({sample}, interior_wipers.bank)"));
                 }
+            }
+        }
+        // Stalk and switch clicks: the volume of each event at its own bank (`bank_dump --events`): common_stick is the sample
+        // of the retarder, wipers, high beam and flash-to-pass events at -3, -3, -2 and -3.5 dB. The truck's own bank
+        // has the blinker stalk's two events (blinker_stick_3 and _2, 0 dB); the others come from `interior_sticks.bank`.
+        // The sample is at its natural level times the event volume, which is how the one-shot levels above are set
+        // (the mixer's centre pan makes the post-mixer level 3 dB lower).
+        let natural = |s: Sound, db: f32| -> Sample { (Arc::new(s), db_to_gain(db)) };
+        if let Some(bank) = read("sound/truck/interior_sticks.bank") {
+            let mut all = bank_samples(&bank, &|_| true);
+            let mut take = |name: &str| all.iter().position(|(n, _)| n == name).map(|i| all.swap_remove(i).1);
+            let common = take("common_stick");
+            if let Some(s) = take("warning_triangl_button") {
+                r.sticks.hazard = Some(natural(s, -4.0));
+            }
+            if let Some(s) = take("light_stick") {
+                r.sticks.lights = Some(natural(s, -3.5));
+            }
+            if let Some(s) = take("blinker_stick") {
+                r.sticks.blinker = Some(natural(s, -5.5));
+            }
+            if let Some(s) = take("blinker_off_stick") {
+                r.sticks.blinker_off = Some(natural(s, -5.0));
+            }
+            if let Some(s) = common {
+                let s = Arc::new(s);
+                r.sticks.wipers = Some((s.clone(), db_to_gain(-3.0)));
+                r.sticks.retarder = Some((s.clone(), db_to_gain(-3.0)));
+                r.sticks.high_beam = Some((s.clone(), db_to_gain(-2.0)));
+                r.sticks.flash = Some((s, db_to_gain(-3.5)));
+            }
+        }
+        if let Some(bank) = read(truck_bank) {
+            for (slot, name, db) in [(&mut r.sticks.blinker, "blinker_stick_3", 0.0), (&mut r.sticks.blinker_off, "blinker_stick_2", 0.0)] {
+                if let Some((_, s)) = bank_samples(&bank, &|n| n == name).pop() {
+                    *slot = Some(natural(s, db));
+                }
+            }
+        }
+        {
+            let k = &r.sticks;
+            let have: Vec<&str> = [(&k.blinker, "blinker"), (&k.hazard, "hazard"), (&k.wipers, "wipers"), (&k.retarder, "retarder"), (&k.lights, "lights"), (&k.high_beam, "high beam"), (&k.flash, "flash")].into_iter().filter(|(s, _)| s.is_some()).map(|(_, n)| n).collect();
+            if !have.is_empty() {
+                found.push(format!("stalk clicks ({})", have.join(", ")));
             }
         }
         for (slot, sample, name, level) in [(&mut r.engine_start, "start", "engine start", peak::ENGINE_START), (&mut r.engine_stop, "stop", "engine stop", peak::ENGINE_STOP)] {
@@ -532,6 +654,9 @@ pub(crate) struct OneShots {
     last_engine: bool,
     last_cranking: bool,
     last_wiper: f32,
+    last_stalk: Stalks,
+    /// Per looping voice (blinker, reverse, air horn, horn): its base level and the bus gain last sent.
+    loop_level: [(f32, f32); 4],
     started: bool,
     last_gear: i32,
     last_parking: bool,
@@ -554,6 +679,8 @@ impl OneShots {
             last_engine: true,
             last_cranking: false,
             last_wiper: 0.0,
+            last_stalk: Stalks::default(),
+            loop_level: [(1.0, 1.0); 4],
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -579,10 +706,14 @@ impl OneShots {
     }
 
     pub fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32, cab: f32) {
-        let seat = |out: f32, ins: f32| out + (ins - out) * cab;
+        // Bus routing (`truck_buses`, spec section 2): `Interior` is the cabin bus (cab view only); the others are
+        // outside buses that reach the cab through the window returns, at `interior_sound_volume` 0.25 times them.
+        let window = window_gain(s.cabin_out, s.wnd_left, s.wnd_right);
+        let bus = |b: Bus, event: &str| bus_gain(b, cab, peak::CAB_OUTSIDE, window) * event_rolloff(event, s.source_distance);
         if !self.started {
             self.started = true;
             (self.last_gear, self.last_parking, self.last_coupled, self.last_engine, self.last_cranking) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on, s.cranking);
+            self.last_stalk = Stalks::of(s);
         }
         self.since_hiss += dt;
         if s.gear != self.last_gear {
@@ -590,13 +721,13 @@ impl OneShots {
             self.variant = self.variant.wrapping_add(1);
             let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
             let clunk = self.bank.clunk.clone();
-            self.shot(audio, real, &clunk, seat(1.0, peak::CAB_OUTSIDE));
+            self.shot(audio, real, &clunk, bus(Bus::Effects, "effects/air_gear_3"));
         }
         if s.parking_brake != self.last_parking {
             self.last_parking = s.parking_brake;
             let real = self.real.get().and_then(|r| r.parking.clone());
             let parking = self.bank.parking.clone();
-            self.shot(audio, real, &parking, seat(0.3, 1.0));
+            self.shot(audio, real, &parking, bus(Bus::Interior, "interior/stick_park_brake"));
         }
         let brake = s.brake.clamp(0.0, 1.0);
         self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
@@ -604,19 +735,58 @@ impl OneShots {
         if (released || s.air_release) && self.since_hiss > 0.4 {
             let gain = if s.air_release { 1.0 } else { 0.45 + 0.55 * self.brake_peak };
             self.variant = self.variant.wrapping_add(1);
-            let real = self.real.get().and_then(|r| if r.air.is_empty() { None } else { Some(r.air[self.variant % r.air.len()].clone()) });
+            let real = self.real.get().and_then(|r| r.air_pick(AIR_VARIANT, s.air_pressure, self.variant));
             let hiss = self.bank.hiss.clone();
-            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * seat(1.0, peak::CAB_OUTSIDE));
+            let event = if AIR_VARIANT == AirVariant::Two { "effects/air_brake_2" } else { "effects/air_brake_3" };
+            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * bus(Bus::Effects, event));
             self.since_hiss = 0.0;
         }
         if brake <= 0.05 {
             self.brake_peak = 0.0;
         }
-        let blink_gain = seat(0.05, 1.0);
+        // Stalk and switch clicks (cabin bus). The first four are `[code]` in the spec, the last three `[inferred]`.
+        let now = Stalks::of(s);
+        let last = std::mem::replace(&mut self.last_stalk, now);
+        let click = |me: &mut Self, audio: &mut Handle, pick: fn(&Sticks) -> &Option<Sample>, event: &str| {
+            let real = me.real.get().and_then(|r| pick(&r.sticks).clone());
+            if let Some((sound, level)) = real {
+                me.shots.real += 1;
+                audio.play(&sound, VoiceParams { gain: level * bus(Bus::Interior, event), ..VoiceParams::default() }, false);
+            }
+        };
+        if now.stalk != last.stalk {
+            // [code] stick_blinker: the stalk moves into left or right; stick_blinker_off: it returns to center.
+            if now.stalk == TurnSignal::Off {
+                click(self, audio, |s| &s.blinker_off, "interior/stick_blinker_off");
+            } else {
+                click(self, audio, |s| &s.blinker, "interior/stick_blinker");
+            }
+        }
+        if now.hazard != last.hazard {
+            click(self, audio, |s| &s.hazard, "interior/stick_hazard_warning"); // [code] hazard switch press
+        }
+        if now.wiper_mode != last.wiper_mode {
+            click(self, audio, |s| &s.wipers, "interior/stick_wipers"); // [code] wiper stalk position change
+        }
+        if now.retarder != last.retarder {
+            click(self, audio, |s| &s.retarder, "interior/stick_retarder"); // [code] retarder lever change
+        }
+        if now.lights != last.lights {
+            click(self, audio, |s| &s.lights, "interior/stick_lights"); // [inferred] light switch step
+        }
+        if now.high_beam != last.high_beam {
+            click(self, audio, |s| &s.high_beam, "interior/stick_high_beam"); // [inferred] high beam toggle
+        }
+        if now.flash && !last.flash {
+            click(self, audio, |s| &s.flash, "interior/stick_light_horn"); // [inferred] flash-to-pass
+        }
+        // Loops: the gains follow the camera, so they are sent again when the bus gain changes.
+        let blink = bus(Bus::Interior, "interior/blinker_on");
         match (s.turn_signal != TurnSignal::Off, self.blinker) {
             (true, None) => {
                 let (sound, level) = self.real.get().and_then(|r| r.blinker.clone()).unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
-                self.blinker = audio.play(&sound, VoiceParams { gain: blink_gain * level, ..VoiceParams::default() }, true);
+                self.blinker = audio.play(&sound, VoiceParams { gain: blink * level, ..VoiceParams::default() }, true);
+                self.loop_level[0] = (level, blink);
             }
             (false, Some(id)) => {
                 audio.stop(id, 0.01).ok();
@@ -633,11 +803,11 @@ impl OneShots {
             let pick = self.real.get().and_then(|r| if starting { r.engine_start.clone() } else { r.engine_stop.clone() });
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: level * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, false);
+                audio.play(&sound, VoiceParams { gain: level * bus(Bus::Engine, "engine/engine"), ..VoiceParams::default() }, false);
             }
         }
         // Wipers: the out stroke starts when the sweep leaves its park, the back stroke at the outer edge.
-        // The sound is the cab's (the bank routes both events to the interior bus), so outside it is faint.
+        // The bank routes both events to the interior bus (cab view only).
         let (w0, w1) = (self.last_wiper, s.wiper_phase);
         self.last_wiper = w1;
         let (out, back) = ((w0 <= 0.0 && w1 > 0.0), (w0 < 0.5 && w1 >= 0.5));
@@ -645,14 +815,16 @@ impl OneShots {
             let pick = self.real.get().and_then(|r| if out { r.wiper_up.clone() } else { r.wiper_down.clone() });
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: level * seat(0.08, 1.0), ..VoiceParams::default() }, false);
+                audio.play(&sound, VoiceParams { gain: level * bus(Bus::Interior, "interior/wipers_up"), ..VoiceParams::default() }, false);
             }
         }
-        // Backing-up beeper: loops while reverse is selected and the engine runs. Outside the cab; quieter inside.
+        // Backing-up beeper: loops while reverse is selected and the engine runs.
+        let reverse = bus(Bus::Effects, "effects/reverse");
         match (s.gear < 0 && s.engine_on, self.reverse) {
             (true, None) => {
                 if let Some((sound, level)) = self.real.get().and_then(|r| r.reverse.clone()) {
-                    self.reverse = audio.play(&sound, VoiceParams { gain: level * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, true);
+                    self.reverse = audio.play(&sound, VoiceParams { gain: level * reverse, ..VoiceParams::default() }, true);
+                    self.loop_level[1] = (level, reverse);
                 }
             }
             (false, Some(id)) => {
@@ -665,18 +837,23 @@ impl OneShots {
         if s.trailer_coupled != self.last_coupled {
             self.last_coupled = s.trailer_coupled;
             let picks = self.real.get().map(|r| if s.trailer_coupled { [r.hook_attach.clone(), r.cables.clone()] } else { [r.hook_detach.clone(), None] });
-            for (sound, level) in picks.into_iter().flatten().flatten() {
-                self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: level * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, false);
+            let events = if s.trailer_coupled { ["effects/hook_attach", "effects/trailer_cables"] } else { ["effects/hook_detach", ""] };
+            for (pick, event) in picks.into_iter().flatten().zip(events) {
+                if let Some((sound, level)) = pick {
+                    self.shots.real += 1;
+                    audio.play(&sound, VoiceParams { gain: level * bus(Bus::Effects, event), ..VoiceParams::default() }, false);
+                }
             }
         }
         // Air horn (N): the start, then the looped note while held, then the stop tail.
+        let air_horn = bus(Bus::Effects, "horn_air/default");
         match (s.air_horn, self.air_horn) {
             (true, None) => {
                 if let Some([start, looped, _]) = self.real.get().and_then(|r| r.air_horn.clone()) {
                     self.shots.real += 1;
-                    audio.play(&start.0, VoiceParams { gain: start.1 * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, false);
-                    self.air_horn = audio.play(&looped.0, VoiceParams { gain: looped.1 * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, true);
+                    audio.play(&start.0, VoiceParams { gain: start.1 * air_horn, ..VoiceParams::default() }, false);
+                    self.air_horn = audio.play(&looped.0, VoiceParams { gain: looped.1 * air_horn, ..VoiceParams::default() }, true);
+                    self.loop_level[2] = (looped.1, air_horn);
                 }
             }
             (false, Some(id)) => {
@@ -684,21 +861,33 @@ impl OneShots {
                 self.air_horn = None;
                 if let Some([_, _, stop]) = self.real.get().and_then(|r| r.air_horn.clone()) {
                     self.shots.real += 1;
-                    audio.play(&stop.0, VoiceParams { gain: stop.1 * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, false);
+                    audio.play(&stop.0, VoiceParams { gain: stop.1 * air_horn, ..VoiceParams::default() }, false);
                 }
             }
             _ => {}
         }
+        let horn = bus(Bus::Effects, "horn/default");
         match (s.horn, self.horn) {
             (true, None) => {
                 let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
-                self.horn = audio.play(&sound, VoiceParams { gain: level * seat(1.0, peak::CAB_OUTSIDE), ..VoiceParams::default() }, true);
+                self.horn = audio.play(&sound, VoiceParams { gain: level * horn, ..VoiceParams::default() }, true);
+                self.loop_level[3] = (level, horn);
             }
             (false, Some(id)) => {
                 audio.stop(id, 0.06).ok();
                 self.horn = None;
             }
             _ => {}
+        }
+        // Follow the bus gain of the loops that are playing (camera changes while a loop runs).
+        let targets = [(self.blinker, blink), (self.reverse, reverse), (self.air_horn, air_horn), (self.horn, horn)];
+        for (k, (id, gain)) in targets.into_iter().enumerate() {
+            if let Some(id) = id
+                && (self.loop_level[k].1 - gain).abs() > 1e-4
+                && audio.set(id, VoiceParams { gain: self.loop_level[k].0 * gain, ..VoiceParams::default() }).is_ok()
+            {
+                self.loop_level[k].1 = gain;
+            }
         }
     }
 
