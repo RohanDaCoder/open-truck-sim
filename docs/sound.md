@@ -19,17 +19,17 @@ opt-in until its pitch check passes.
 | Engine stop | the truck bank sample `stop` | real sample when the engine switches off; added 12-06, not heard | plays |
 | Engine idle and load | `engine/engine` and `engine/exhaust`, by `engine/rpm` and `engine/load` | synthesized loops by rpm and load; pitch checked against rpm in every scripted sound run | plays, not the truck's samples |
 | Turbo | `engine/turbo` by `turbo` | synthesized, boost estimated from load and rpm (the physics has no turbo) | plays, estimated |
-| Engine brake | `engine/engine` by `engine/brake` | nothing: the state field is never set, and there is no engine brake key | missing |
+| Engine brake | `engine/engine` by `engine/brake` | the `brake` parameter is now (1 - throttle) x engine-brake level (inferred, 2026-12-07) in `--sound events`; the synth has its own jake layer | plays (events) |
 | Retarder | `retarder` by `retarder` | nothing | missing |
 | Gear change | `air_gear` (`effects.bank`, samples `gear_air_1..3`) | real samples, on every change of the gear number | plays |
-| Air brake release | `air_brake` (`effects.bank`, samples `air_brake_1..7`) | real samples when the brake pedal is let go, louder after a harder press | plays |
+| Air brake release | `air_brake_2` by `air_pressure` bands (spec section 5; which of `air_brake`, `_2`, `_3` stock plays is unknown, ours plays `_2`) | real samples by pressure band when the brake pedal is let go, louder after a harder press; air pressure is not simulated, so the 0.65 to 0.995 group plays (placeholder) | plays |
 | Air dryer purge | `air_cutoff` by `air_pressure` | nothing: air pressure is not simulated (`air_pressure` stays 1) | missing |
 | Parking brake | the truck bank's interior stick sample (`handbrake_1` on the W900) | real sample on set and release | plays |
 | Tires by speed | `tires.bank`: `asphalt`, `rumble`, `gravel`, `grass` by `<event>/speed`, `skid_speed`, `wetness` | synthesized noise by speed; the surface is never set, so always asphalt; no skid, no wet road | plays, one surface |
 | Wind by speed | `noise_aero` by `aero_speed`, `aero_wnd` | synthesized by speed | plays |
 | Rain on the cab | `noise_rain` by `rain_int` | nothing, though rain is drawn | missing |
 | Indicator tick | `interior_blinkers.bank`: `blinker_on`, `blinker_off` | real samples, on `[` and `]`. No lamps, no stalk, no self-cancel; the keys are read only by the sound | plays, sound only |
-| Indicator stalk | the truck bank's `blinker_stick_*` samples | nothing | missing |
+| Indicator stalk | the truck bank's `stick_blinker` and `stick_blinker_off` (samples `blinker_stick_3`, `_2`) | real samples when the stalk moves into left or right and when it returns to center (added 12-07, not heard) | plays |
 | Wipers | `interior_wipers.bank`: `interior/wipers_up`, `interior/wipers_down` (samples `wiper_up`, `wiper_down`), stalk click `interior/stick_wipers` | both strokes as real samples, the out stroke when the sweep leaves its park and the back stroke at the outer edge (added 12-07, not heard; a scripted run with P, E, E went from 22 to 60 real one-shots); the stalk click and the `rain_int` level are not done | plays |
 | Horn | `horn_default.soundref` | real sample while H is held (couple and uncouple moved to T) | plays |
 | Air horn | `air_horn_default.bank`, event `horn_air/default`, samples `ahorn_w900_start`, `_loop`, `_stop` | N (stock `airhorn=keyboard.n`): the start, the looped note while held, the stop tail; added 12-07, not heard; N held 2 s in a scripted run: 12 to 14 real one-shots (start and stop tail) | plays |
@@ -37,8 +37,8 @@ opt-in until its pitch check passes.
 | Trailer couple | `effects/hook_attach` (sample `clunk`), `effects/trailer_cables` (sample `trailer_cables_connecting`) | both real samples when the trailer couples | plays (added 12-06) |
 | Trailer uncouple | `effects/hook_detach` (sample `clunk_off`) | real sample when the trailer uncouples | plays (added 12-06) |
 | Lift axle | `lift_axle` | nothing; no lift axle | not on this job |
-| Cab against outside view | the `cabin_out` parameter and the `cabin` and `outside` buses; windows by `wnd_left`, `wnd_right` | cab copies of the loops with the low-pass baked in, switched by the camera; no windows | plays, coarse |
-| Lights, wiper and other switches | interior stick and switch samples in the truck bank | nothing | missing |
+| Cab against outside view | the `cabin_out`, `wnd_left`, `wnd_right`, `cabin_rot` parameters and the `cabin` and `outside` buses | one-shots and event loops follow the bus table and the window return curves (`truck_buses.rs`); the synth loops keep their baked cab copies; the game has no windows, so the parameters stay at closed | plays, coarse |
+| Lights, wiper and other switches | interior stick samples (`interior_sticks.bank`) | hazard, wiper, retarder lever, light switch, high beam and flash-to-pass clicks (12-07, not heard; the last three inferred; flash-to-pass has no key in `ots play`) | plays |
 | Other traffic | traffic banks, placed in 3D | nothing | missing |
 | World ambience | `sound/world/ambients/` banks | nothing | missing |
 | Job and interface sounds | the `ui` bus | nothing | missing |
@@ -72,10 +72,10 @@ What the captures gave and did not give:
 
 | Sound | Stock (capture, cab) | Ours before | Ours now | Bank data (event render) |
 |---|---|---|---|---|
-| Engine idle, cab: rms dBFS | -25.4 | -25.6 | -25.6 (unchanged) | n/a |
+| Engine idle, cab: rms dBFS | -25.4 | -25.6 | -25.6 synth (unchanged); `--sound events` -24.3 | n/a |
 | Engine idle, cab: peak dBFS | -13.3 | -22.3 | unchanged | |
 | Engine idle, cab: dominant Hz | 122 (64 also present) | 64 | unchanged | |
-| Engine idle, cab: bands <120 / 120-500 / 500-2k / >2k Hz, dB | -30 / -32 / -36 / -36 | -26 / -39 / -50 / -60 | unchanged | `--sound events`: -36 / -45 / -49 / -52 |
+| Engine idle, cab: bands <120 / 120-500 / 500-2k / >2k Hz, dB | -30 / -32 / -36 / -36 | -26 / -39 / -50 / -60 | `--sound events` after sound4: -27 / -33 / -37 / -38 (synth: -22 / -29 / -39 / -48 in the same window) | `--sound events`: -36 / -45 / -49 / -52 |
 | Engine stop: level falls to silence | about 3 s (-29 to -97 dB) | about 3.5 s | same | |
 | Engine start, cab: rms over the first 4 s, peak | -39 dB, -27 dB | -- | start sample peak -22.1 dBFS now (computed: bank -10.1 outside, x0.25) | -10.1 dBFS outside |
 | Horn, outside / cab peak dBFS | not captured | -17.0 cab, outside about -11 | -5.3 / -17.3 | -5.3 |
@@ -126,3 +126,55 @@ Not checked: the run backs in and uncouples after the 130 s the WAV keeps, so th
 not in the recording, and the one-shot count does not say which sounds played. Nobody listened. The levels are
 ours (peak 0.5 like the other one-shots, 0.35 to 0.45 of that inside the cab), not read from the events' volumes
 and distances. The job started with the trailer already coupled, so the couple sound did not occur in this run.
+
+## Added on 2026-12-07 (worker sound4): the stock rules from `sound-rules.md`
+
+Source: the behavior spec `sound-rules.md` (marks `[data]`, `[code]`, `[inferred]`). Code: `truck_buses.rs` (new), `truck_events.rs`,
+`truck_synth.rs`, `truck_sound.rs`, and in `ots` the hook file `sound_extra.rs`.
+
+What each piece does and how sure it is:
+
+- Engine (`--sound events`, the stock banks): `rpm` from the simulation; `load` is the spec's smoothing of the normalized engine torque
+  (running `s = 0.8 s + 0.2 x`, shutting down `s = 0.07 x + 0.93 s`, then the A mapping) `[code]`, run at 60 Hz per frame (the
+  spec has no dt; the rate is our choice). `x` is the clutch torque scaled between the engine's friction torque (0) and its peak
+  torque (1) and `A` is the friction share: this normalization is `[inferred]`. `brake = (1 - throttle) x engine-brake level`
+  and `thr_change` = throttle change per second are `[inferred]`; this truck's engine and exhaust events have no `thr_change`
+  input, so it does nothing here. The engine event also reads `turbo`, now set (it was not). The idle layers and the turbo curve
+  are the bank's own; the spec's numbers are what the reader already evaluates.
+  Idle in the cab, four bands against the stock row: see the Step 2 table (events -27 / -33 / -37 / -38 dB against stock -30 / -32 /
+  -36 / -36; the synth was -26 / -39 / -50 / -60). Full-throttle driving in `events` is about 3 dB quieter than before
+  (`wav_events`, 12 s to 15 s of the Barstow script: -8.6 to -11.6 dBFS), because `load` now follows the delivered torque and not the
+  pedal; no stock recording of driving exists to say which is right.
+- Buses: `event_bus` is the spec's event-to-bus table. Interior events (stalks, wipers, blinker, parking brake) play on the cabin
+  bus: full in the cab view, silent in an exterior view `[code]` (they had a faint outside level of ours before). Outside events
+  (horn, air horn, effects, engine start and stop, loops) reach the cab through `window_gain(cabin_out, wnd_left, wnd_right)`,
+  built from the return curves `[data]` (window_out -6 dB at `cabin_out` 0 to +4 dB at 1; left and right -7 dB to -42 dB); the
+  straight line in dB between the end points and the weighting of the side returns by `wnd_left` and `wnd_right` are `[inferred]`.
+  The cab level stays `interior_sound_volume` 0.25 times that gain, and 1.0 with the windows shut: the spec did not find where
+  stock applies `interior_sound_volume`, so this is the old level, unchanged. The game has no windows, so `ots` keeps the globals
+  at closed. `cabin_rot` is carried and nothing reads it (the spec gives no use).
+- Distances: the `[data]` minimum and maximum per event are in `truck_buses::DISTANCE`. The roll-off shape (inverse, `[inferred]`
+  from FMOD's default) and the source offsets are placeholders, and `play.rs` passes a distance of 0, so nothing is attenuated
+  today (the same as before).
+- Air brake: the samples now come from `air_brake_2`'s four pressure groups (volumes -3, -3, -3 and -8 dB `[data]`), with
+  `air_brake_3` split at 0.5 loaded as well. Which event stock plays is unknown: ours plays `_2` (`AIR_VARIANT`, placeholder). Air
+  pressure is not simulated (the state holds 1), so the full-tank group (one sample, `air_brake_37`) never plays and the
+  0.65 to 0.995 group stands in (placeholder).
+- Stalk clicks `[code]`: blinker stalk into left or right (`stick_blinker`) and back to center (`stick_blinker_off`), hazard switch
+  (`stick_hazard_warning`), wiper stalk position change (`stick_wipers`), retarder lever change (`stick_retarder`). `[inferred]`:
+  light switch step (`stick_lights`), high beam toggle (`stick_high_beam`), flash-to-pass (`stick_light_horn`, no key in `ots play`,
+  so it never fires). Levels are the sample's own level times the event volume.
+
+Left alone because the spec is silent (not guessed): the horn gate (the horn plays with the engine off here), where stock applies
+`interior_sound_volume` and `interior_sound_pitch`, roll-off and source offsets, which air brake event plays, the `air_gear` rule,
+the reverse beeper level, the cranking rpm wobble (needs a gearbox value the spec does not name), the `temperature` input, the
+`Event Cone Angle` input (exhaust -7 dB at 0 degrees), `retarder` and `trans_rpm` for the retarder sound, the stock `engine_off` states
+(ours plays the start and stop samples as one-shots on the engine bus, not through the engine event's `play`), the parking brake
+release sound (the bank has a longer `handbrake_2`; ours reuses `handbrake_1`), `start_bad`, and every sound the spec's
+parameter list names but the game does not drive yet (`rain_int`, `aero_wnd`, `window_stop`, `obj_distance`, `axle_speed`).
+
+Checked: `ots play --job 9 --script --seconds 40 --hidden --mute --vsync --sound events` (and `synth`) before and after, WAV
+measured with `wav_events` (same window of each run, 20 s to 22.5 s, the engine idling): rms -24.6 to -24.3 dBFS, bands as in the
+table. A run with `OTS_KEYS` pressing the blinker, hazard, wiper, light, high beam and retarder keys played 44 real one-shots
+(17 without them). Not checked: nobody listened; the clicks' levels are not compared with a stock recording; the `--sound events`
+pitch check prints SOUND FAIL for the events mode after this change (the mode is documented as opt-in until it passes; the before-run result was not captured).

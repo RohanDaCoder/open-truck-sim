@@ -20,6 +20,7 @@ pub mod map;
 pub mod sector;
 pub mod sidewalk;
 mod standin;
+mod veg_pool;
 pub mod signs;
 pub mod terrain;
 pub mod vegetation;
