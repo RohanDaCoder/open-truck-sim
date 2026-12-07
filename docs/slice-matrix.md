@@ -73,7 +73,8 @@ the yard grid does not see it. A ground defect, for the ground worker.
 Pick-ups at load points (spec "Load points 2026-12-07" and its correction of the same day: the trailer lies ahead of
 the node) are on by default; `OTS_LOAD_POINTS=0` turns them off. All 14 rows deliver either way, the same in every run
 since the job test waits for its workers (lockstep). Elegrid 38:2 delivers, and Bitumen's 10:2 backs 10 m straight up
-before it turns round (`docs/jobs.md`, "Pick-ups at load points").
+before it turns round (`docs/jobs.md`, "Pick-ups at load points"). The vehicle-body sweep before the trailer is
+made (spec L5) runs at every take; it hits nothing in the 14 rows.
 
 ## Routes end at the yard's gate (2026-12-07)
 
