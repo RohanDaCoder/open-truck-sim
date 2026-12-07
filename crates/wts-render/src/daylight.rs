@@ -12,8 +12,8 @@
 //! Approximated here, not read from the game (see docs/day-night.md):
 //! - the sun's path (a plain solar model fitted to the one measured sun
 //!   direction; the game's own path code was not read);
-//! - which array entry is in use (the game picks a weather variant; we take
-//!   one and keep it);
+//! - which of the clear array entries is in use (`def/climate.sii` says how many
+//!   are clear; we take one of those and keep it, see `clear_variant`);
 //! - exposure (the game adapts it to the picture; we fit one curve of sun
 //!   height through the day and night frames);
 //! - the moon, stars and the sky's cloud textures.
@@ -79,12 +79,40 @@ pub(crate) fn numbers(s: &str) -> Option<Vec<f32>> {
 #[derive(Debug, Clone, Default)]
 pub struct Climate {
     pub profiles: Vec<Profile>,
+    /// Which entry of each array is in use (see [`clear_variant`]).
+    pub variant: usize,
 }
 
+/// The array entry clear weather shows. `def/climate.sii` gives each climate a
+/// `clear_skyboxes_count`: the first that many entries of every array are the
+/// clear skies (in the file they share one cloud mask and have no cloud shadow),
+/// the rest are cloudy. Which of the clear ones the game shows at a given moment
+/// is not known, so `CLEAR_PICK` names the one that scores closest to the stock
+/// pictures taken with weather 0 (docs/slice-defects.md). `OTS_SKY_VARIANT=n`
+/// forces an entry, for measuring. Without a count the old fitted entry stays.
+pub fn clear_variant(vfs: &Vfs, climate: &str) -> usize {
+    if let Some(n) = std::env::var("OTS_SKY_VARIANT").ok().and_then(|v| v.parse().ok()) {
+        return n;
+    }
+    let name = format!("climate.{climate}");
+    let count = units(vfs, "def/climate.sii")
+        .iter()
+        .find(|u| u.kind == "climate_profile" && u.name == name)
+        .and_then(|u| u.get("clear_skyboxes_count").and_then(number))
+        .map_or(0, |n| n as usize);
+    if count == 0 { VARIANT } else { CLEAR_PICK.min(count - 1) }
+}
+
+/// Which of the clear entries is shown (see [`clear_variant`]).
+pub const CLEAR_PICK: usize = 0;
+
 impl Climate {
-    /// Reads `def/climate/<climate>/nice.sii`. Empty when the file is not there.
+    /// Reads `def/climate/<climate>/nice.sii` and picks its clear-weather entry.
+    /// Empty when the file is not there.
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
-        Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"))
+        let mut c = Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"));
+        c.variant = clear_variant(vfs, climate);
+        c
     }
 
     /// Reads any climate `.sii` file (`nice.sii` or `bad.sii`). Empty when the file is not there.
@@ -112,7 +140,7 @@ impl Climate {
             let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
             profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values, strings });
         }
-        Climate { profiles }
+        Climate { profiles, variant: VARIANT }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -155,9 +183,9 @@ pub fn sun_angles(hours: f32) -> (f32, f32) {
     (az.rem_euclid(360.0), el.to_degrees())
 }
 
-/// Which entry of each array is used. The game moves between its weather
-/// variants; this one is the closest single fit to the measured 1:00 pm frame
-/// (sun and ambient within 4%).
+/// The entry used when `def/climate.sii` gives no clear count, and for files
+/// read through `load_file`. It was the closest single fit to one measured
+/// 1:00 pm frame (sun and ambient within 4%); its sky is cloudy.
 pub const VARIANT: usize = 5;
 /// Measured in the stock night frame (behaviour spec): the directional light's
 /// diffuse colour is its specular colour over 4.5 once the sun is down. The
@@ -221,7 +249,7 @@ impl Default for Grade {
 impl Daylight {
     /// The light at a clock hour using the default clear-weather variant.
     pub fn at(c: &Climate, hours: f32, lamps_on: f32) -> Self {
-        Self::at_variant(c, hours, lamps_on, VARIANT)
+        Self::at_variant(c, hours, lamps_on, c.variant)
     }
 
     /// The light at a clock hour and array variant. `lamps_on` is the sun elevation under which lamps are lit.
@@ -317,16 +345,16 @@ impl Climate {
         let around = self.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
-            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, VARIANT), b.get(key, VARIANT));
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, self.variant), b.get(key, self.variant));
             std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
         };
         let mix1 = |key: &str| mix3(key)[0];
         let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
             (
-                a.get_str("skybox_texture", VARIANT).map(str::to_string),
-                b.get_str("skybox_texture", VARIANT).map(str::to_string),
+                a.get_str("skybox_texture", self.variant).map(str::to_string),
+                b.get_str("skybox_texture", self.variant).map(str::to_string),
                 w,
-                a.get_str("stars_texture", VARIANT).or_else(|| b.get_str("stars_texture", VARIANT)).map(str::to_string),
+                a.get_str("stars_texture", self.variant).or_else(|| b.get_str("stars_texture", self.variant)).map(str::to_string),
             )
         } else {
             (None, None, 0.0, None)
