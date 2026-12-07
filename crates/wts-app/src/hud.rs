@@ -42,7 +42,7 @@ pub const NOTICE_CAPACITY: usize = 8;
 /// Longest notice, bytes; the rest is cut off.
 pub const NOTICE_BYTES: usize = 96;
 
-static SHOW_HELP: AtomicBool = AtomicBool::new(true);
+static SHOW_HELP: AtomicBool = AtomicBool::new(false);
 static SHOW_TIMES: AtomicBool = AtomicBool::new(false);
 /// `--no-hud`: no overlay at all.
 static HIDE: AtomicBool = AtomicBool::new(false);
@@ -150,12 +150,8 @@ pub fn key(code: KeyCode) {
     }
 }
 
-const HELP: [&str; 4] = [
-    "W/S throttle, brake    A/D steer    E/Q range up, down    C camera    P parking brake",
-    "R reset    H couple trailer    L lights    F2 next city    M map    F5 map zoom",
-    "T/G clock +/- 30 min    Y clock runs, stops    F4 collision view",
-    "F1 this help    F3 frame time    F6 save    F12 picture    Esc quit",
-];
+/// The key list (F1), kept with the bindings in controls.rs.
+const HELP: [&str; 4] = crate::controls::HELP;
 
 const TEXT: [u8; 4] = [240, 242, 245, 255];
 const DIM: [u8; 4] = [176, 182, 192, 255];
