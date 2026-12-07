@@ -16,7 +16,7 @@ Last full read: 2026-12-06, main at `5454ef0`, 54 poses, release build, shared c
   traffic off), then ours at the pose the game reports. All stock poses are within 0.04 m of
   the pose asked for.
 - Cab pairs at ten poses: `ots parity --also cam1` (new) saves the stock seat view as
-  `<id>.also1.game.png`. Ours is `ots play --stand POSE --cam seat --preview-paint --still`.
+  `<id>.also1.game.png`. Ours is `ots play --stand POSE --cam seat --preview-truck --still`.
 - Reading: Sonnet subagents fill one checklist per pair, the letters A to N below.
 - Causes: `ots pick` on the faulty pixel, `ots probe near`, `probe roads`, `probe model`,
   then the code. **Not traced** means the surface is named and nothing more.
@@ -56,7 +56,7 @@ poses times frame share, with the road surface first because the truck drives on
 |---|---|---|---|---|---|---|---|
 | 1 | B | Road pieces at crossings and joints: yellow blocks, cracked white bands, tire-tread bands, "STOP" letters, a hard-edged dark rectangle across the lane | 32 (10 of 14 in town, `b04` to `b06`, `b11`, `b16` to `b21`, `b29`, `b30`, `b32` to `b39`, `b41` to `b43`) | 5 to 25%, on the lane | Road pieces of template prefabs and template roads with `asphalt_granulated_drk.tobj` or `_lgt`, effect `eut2.dif.spec.weight.weight.dif.spec.weight.tsnmapcalc`. The over layer reads another band of the same strip texture through UV set 1 and is mixed in at twice the vertex alpha; stock shows none of it at alpha 0.2 to 0.5 (test by worker `ots-meshattrs2`, `docs/parity-defects.md` row 15, second look). Picked here at vertex alpha 1.00 (`a01`, yellow) and 0.23 (`a13`, letters). The dark rectangles are `/material/special/decal_ground_01.tobj` and `/asset/decal/dirt_decal_04_big.tobj` with effect `eut2.dif.spec.decal.over`, drawn at full strength | `crates/wts-render/shaders/draw.frag` lines 99 to 100 (the `FX_WEIGHT` weight); `crates/wts-render/src/scene.rs:53` (`effect_kind` has no case for `decal.over`) | Open at `5454ef0` |
 | 2 | D | Sky a flat, more saturated blue where stock is paler with thin cloud wisps (was: white with cloud) | 41 (`a07`, `b04` to `b43`) | 10 to 15% | Was: one fixed entry of the climate arrays, `VARIANT = 5`, a cloudy sky. `def/climate.sii` gives the climate `clear_skyboxes_count: 3`: entries 0 to 2 are the clear skies, and the stock pictures ran weather 0. Now the count is read and entry 0 is used; of the three it scores closest (mean dE of the 12 scored poses: entry 5 17.5, entry 0 16.8, entry 1 17.3, entry 2 17.0) and its sky patch is nearest stock (`b27`: stock 189 212 255, ours 168 209 255, before 238 248 254). Left: the cloud mask (`skycloud_mask_texture`, `/asset/skybox/shared/m_cl_sky.tobj`) is not drawn, and which of the three clear entries stock picks at a given moment is not known | `crates/wts-render/src/daylight.rs` (`clear_variant`); cloud mask: `crates/wts-render/src/lib.rs` sky pass | Better at this landing: white sky gone at all 12 scored poses; wisps and paleness open |
-| 3 | C | Small plants: bare sand where stock has dense dry shrubs; some bushes larger than stock | 31 (`a04`, `b06` to `b08`, `b10`, `b12` to `b20`, `b23` to `b28`, `b30` to `b40`) | 5 to 10%, low contrast | Census row 8. Tufts are the detail sprites, whose density is fitted. The large clumps at `a04` are sprites too: the pick hits only the ground material `sand_stones_shrubs_semidry_01` | `crates/wts-world/src/detail.rs`, `crates/wts-cook/src/billboard.rs` | Open at `5454ef0` |
+| 3 | C | Small plants: bare sand where stock has dense dry shrubs; some bushes larger than stock | 31 (`a04`, `b06` to `b08`, `b10`, `b12` to `b20`, `b23` to `b28`, `b30` to `b40`) | 5 to 10%, low contrast | Census row 8. Tufts are the detail sprites, whose density is fitted. The large clumps at `a04` are sprites too: the pick hits only the ground material `sand_stones_shrubs_semidry_01` | `crates/wts-world/src/detail.rs`, `crates/wts-cook/src/billboard.rs` | Better at `add79df` plus branch `claude/ots-plants3` (2026-12-06, 54 poses re-rendered, pairs in `A:/dev/wts-parity/plants3/s3/pair/`). Fixed: bushes on the asphalt at `a04` and on the shoulder at `b27` (band plants now count from the road look's real edge, 8.0 m there, not a fixed 4.5 m); tufts on the paved shoulder at `b20` (tufts count from the road edge and from the prefab ground line); bare cells of mixed ground. Still wrong: `a04` bush at 0.85, 0.40 about twice stock size; `b06`, `b08`, `b10` left verge 0.00 to 0.30, 0.25 to 0.40 nearly bare where stock has green shrubs; `b25` to `b28` right verge 0.75 to 0.95, 0.20 to 0.50 misses the row of tall gray shrubs beside the shoulder; `b24` misses the bush at 0.90, 0.47; `b31` left 0.00 to 0.35, 0.60 to 0.90 gravel where stock has a shrub mass; `b32`, `b34` bushes at 0.70 to 0.95, 0.20 to 0.60 larger and greener than stock's low gray ones; `b39`, `b40` left verge fewer and paler than stock's gray shrubs; everywhere the tufts read paler and less yellow than stock (whole frame is brighter) and stones (`|distance|model` entries) are not grown |
 | 4 | H | Pale ragged shoulder and gray patches at the lane edge | 27 (`b04` to `b08`, `b10` to `b29`, `b31`, `b40`) | 3% | Census row 3: road edge layer `asphalt_us.tobj` with effect `eut2.dif.spec.weight.a.decal.over`, which `effect_kind` has no case for (picked twice at `b12`) | `crates/wts-render/src/scene.rs:53` | Open at `5454ef0` |
 | 5 | G | Bright green strips along the road edge, green polygons on the sand | 19 (`a03`, `b04` to `b06`, `b20`, `b21`, `b29`, `b30`, `b32` to `b39`, `b41` to `b43`) | 2 to 12% | Two surfaces. `b20`, `a03`: detail sprites with `grass_dry_1.tobj` and a near-white tint (0.98, 1.0, 0.87) in a dense row at the road edge. `b36`, `b42`: the ground itself (`wy_sagebrushes_dry_sparse.tobj`, `ca_sand.tobj`) drawn green; why is **not traced** | `crates/wts-world/src/detail.rs`; ground: `crates/wts-world/src/terrain.rs` | Open at `5454ef0` |
 | 6 | J | Sky-blue flat panels on lawns, lots, curbs and shoulders | 11 (`a00`, `a01`, `a04` to `a07`, `a10`, `a11`, `b04`, `b05`, `b11`) | 1 to 12% | Two causes. `a10`: a generated mesh with `/umatlib/special/none_umat.mat` (effect `eut2.none`) is drawn; it should be skipped. `b05`: a hole, 0 surfaces (census row 4) | `crates/wts-world/src/build.rs` (drop `eut2.none` pieces); holes: `terrain.rs`, `sidewalk.rs` | Open at `5454ef0` |
@@ -76,15 +76,26 @@ a raised pale curb at `b31` (0.20, 0.70), red polygons on the ground at `b41` an
 
 ## Cab pairs
 
-Ten poses: `a00`, `a01`, `a05`, `a10`, `a13`, `b12`, `b20`, `b27`, `b36`, `b43`. The cab
-differs the same way in all ten; the world through the glass shows the rows above.
+Ten poses: `a00`, `a01`, `a05`, `a10`, `a13`, `b12`, `b20`, `b27`, `b36`, `b43`.
+
+The stock pictures show a Peterbilt 389, not a W900. Preview mode starts from
+`def/initial_save/preview/vehicle.sui`, which includes `peterbilt_389.sui`: chassis `long`,
+cabin `exclusive`, interior `hi_std`, mirror `shape03`, paint `color2`. The first cab pairs
+set that truck against our W900, so their dashboard, mirror and vent rows were a comparison
+gap and are gone. `ots play --preview-truck` (new) reads the same file and builds the same
+truck and parts. The 389 did not load before: its chassis part carries one wheel under two
+locator suffixes, fixed in `crates/wts-drive/src/data.rs`.
+
+With the same truck on both sides the cab, dashboard, windshield post and mirror arm line up
+in all ten pairs. What still differs, the same way in all ten:
 
 | Position | Stock | Ours | Cause | File to change | Status |
 |---|---|---|---|---|---|
-| 0.50, 0.85, 14% | Black dashboard and wheel, dark gauges | Wood-grain dashboard and wheel, white gauges; a wood strip along the top edge | The stock picture shows the game's preview truck: `def/initial_save/preview/kenworth_w900.sui` lists cabin `exclusive.sii` and interior `exclusive.sii`. Ours builds the dealer's truck (cabin `s86.sii`). `--preview-paint` takes the paint only | `crates/wts-app/src/truck_paint.rs` (`preview`) and the part list in `truck_model.rs`: read the whole accessory list of the preview file | Open at `5454ef0`; a comparison gap, not a fault of the dealer truck |
-| 0.10, 0.55, 8% | Red mirror housing at the far left, thick black A-pillar | Large round black mirror on chrome bars, mirror glass shows flat sky, no black pillar in view | Same: the preview truck has `accessory/mirror/shape1.sii`. The flat mirror glass is ours in both cases, **not traced** | as above; `crates/wts-app/src/mirrors.rs` | Open at `5454ef0` |
-| 0.12, 0.82, 4% | Gray vent | Chrome mesh cylinder (the air cleaner of the dealer truck) | Same accessory difference (`accessory/filters/shape01.sii`) | as above | Open at `5454ef0` |
-| 0.55, 0.60, 3% | Saturated red hood | Pale pink hood, thinner and lower in the glass | Paint is the same file (`color2.sii`, 0.18 0.00 0.00). The pale look from the seat is **not traced**. The lower hood follows from the seat camera: ours sits at -0.406, 2.425, -1.617 with 55.4 degrees; stock's seat pose is not read | `crates/wts-app/src/truck_model.rs` (interior camera, hood material) | Open at `5454ef0` |
+| 0.55, 0.62, 5% | Saturated red hood | Pale pink hood | Same paint file on both sides (`color2.sii`, 0.18 0.00 0.00). The truck's rear is the right red in chase views, so it is the hood seen at a shallow angle: reflection or fresnel on the paint material. **Not traced** | truck paint material in `crates/wts-render/shaders/draw.frag` | Open at this landing |
+| whole frame | Sunlit sand and road bright, cab roof dark | World through the glass about a stop darker, cab lining lighter | Seat-view exposure: ours uses the outside exposure curve; what stock adapts to inside the cab is not read | `crates/wts-render/src/daylight.rs` (exposure) | Open at this landing |
+| 0.02, 0.55, 3% | Red mirror housing and glass at the left edge | A flat pale pane; the glass shows plain sky | Mirror `shape03.sii` is placed, its glass picture is not what stock shows. **Not traced** | `crates/wts-app/src/mirrors.rs` | Open at this landing |
+| 0.12, 0.90, 4% | Dark perforated air cleaner | Bright chrome cylinder with a blue reflection | Environment reflection too strong on chrome from the seat. **Not traced** | truck materials in `draw.frag` | Open at this landing |
+| 0.52, 0.75, 2% | Dark displays | Orange display and map screen lit | Ours draws the dashboard displays lit at 1:00 pm | `crates/wts-app/src/truck_model.rs` (dashboard display parts) | Open at this landing |
 
 ## Per pose at `5454ef0`
 
@@ -125,3 +136,4 @@ Letters of the ranked list seen at each pose (`now/<id>.jpg`).
 - 42 poses have no full-size stock picture any more, so they are read by eye, not scored.
 - Parts marked **not traced** have a surface and no cause.
 - Which of the three clear sky entries stock picks at a given moment (row 2) is not known; entry 0 is a fit.
+- The route advisor (money and damage rows, rest indicator, tilted mini-map) has its own defect list by position: `docs/ui.md`, "Route advisor against stock, pass of 2026-12-06 (tilted map, money, damage, rest)".
