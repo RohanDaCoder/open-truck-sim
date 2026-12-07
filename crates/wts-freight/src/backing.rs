@@ -36,6 +36,9 @@ pub enum Phase {
     Reverse,
     /// Forward again after the rig folded too far or the way was blocked.
     Recover,
+    /// Forward along the axis after the tail reached the node with the trailer turned off it:
+    /// straighten the rig, then back again.
+    PullUp,
     /// The tail is on the node.
     Hold,
 }
@@ -83,11 +86,21 @@ pub struct Backing {
     travelled: f64,
     stalled_s: f64,
     folds: u32,
+    pull_ups: u32,
     pub log: Option<String>,
 }
 
 /// Where the tail should stop: this far short of the node, metres (the check allows -1.5 to 3).
 const STOP_U: f64 = 0.8;
+/// The tail on the node with the trailer more than this off the axis (radians; the delivery check allows
+/// 3.5 degrees) or the tail more than `SQUARE_SIDE` beside it (metres; the check allows 1.25): pull up.
+const SQUARE_NOSE: f64 = 0.035;
+const SQUARE_SIDE: f64 = 0.9;
+/// Pull-ups at most; after them the rig holds where it stands.
+const PULL_UPS: u32 = 3;
+/// A pull-up drives forward at least this far, metres, and gives up straightening after `PULL_MAX_M`.
+const PULL_M: f64 = 14.0;
+const PULL_MAX_M: f64 = 36.0;
 /// Backing speed, m/s, far and near.
 const BACK_FAST: f64 = 2.1;
 const BACK_SLOW: f64 = 0.7;
@@ -111,7 +124,7 @@ fn wrap(a: f64) -> f64 {
 impl Backing {
     /// `origin` is the node, `axis` the way it faces (out over the lot).
     pub fn new(origin: [f64; 2], axis: [f64; 2], p: Params) -> Backing {
-        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, log: None }
+        Backing { phase: Phase::Turn, pulses: 0, wait: 0.0, p, origin, axis, right_turn: None, lane: 0.0, since: 0.0, travelled: 0.0, stalled_s: 0.0, folds: 0, pull_ups: 0, log: None }
     }
 
     fn v_axis(&self) -> [f64; 2] {
@@ -190,6 +203,13 @@ impl Backing {
             true
         } else {
             false
+        }
+    }
+
+    /// Ends a pull-up early when the way ahead is closed: back in from where the rig stands.
+    pub fn end_pull_up(&mut self, i: &Input) {
+        if self.phase == Phase::PullUp {
+            self.enter(Phase::Reverse, "no room to pull up further", i);
         }
     }
 
@@ -277,6 +297,11 @@ impl Backing {
             }
             Phase::Reverse => {
                 if u_tail <= STOP_U {
+                    if (nose.abs() > SQUARE_NOSE || v_tail.abs() > SQUARE_SIDE) && self.pull_ups < PULL_UPS {
+                        self.pull_ups += 1;
+                        self.enter(Phase::PullUp, "tail on the node, trailer not square", i);
+                        return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
+                    }
                     self.enter(Phase::Hold, "tail on the node", i);
                     return Cmd { brake: 1.0, reverse: true, ..Cmd::default() };
                 }
@@ -322,6 +347,33 @@ impl Backing {
                     return self.step(i);
                 }
                 self.gear_gate(i, false, Cmd { steer: (delta / self.p.max_steer) as f32, throttle, brake, reverse: false, ..Cmd::default() })
+            }
+            Phase::PullUp => {
+                // Forward on the axis itself: a rig pulled straight ahead straightens behind the truck
+                // within about a trailer's length, and backing in again from straight takes little turning.
+                self.travelled += f64::from(i.speed.max(0.0)) * i.dt;
+                let (u_truck, v_truck) = self.uv(i.truck);
+                let v = self.v_axis();
+                let (aim_u, aim_v) = (u_truck + 12.0, v_truck * 0.2);
+                let target = [self.origin[0] + self.axis[0] * aim_u + v[0] * aim_v, self.origin[1] + self.axis[1] * aim_u + v[1] * aim_v];
+                let steer = self.pursue(i, target);
+                let (throttle, brake) = Self::speed_to(i, 1.6, true);
+                let square = phi.abs() < 0.02 && nose.abs() < 0.02 && head.abs() < 0.03 && v_tail.abs() < 0.3;
+                // Not moving forward: the way ahead is closed; back in from here.
+                if self.since > 4.0 && i.speed < 0.1 && i.gear > 0 {
+                    self.stalled_s += i.dt;
+                } else {
+                    self.stalled_s = 0.0;
+                }
+                if (self.travelled > PULL_M && square) || self.travelled > PULL_MAX_M || self.stalled_s > 2.5 {
+                    if i.speed.abs() > 0.25 {
+                        return Cmd { brake: 0.6, reverse: false, ..Cmd::default() };
+                    }
+                    self.stalled_s = 0.0;
+                    self.enter(Phase::Reverse, "pulled up straight", i);
+                    return self.step(i);
+                }
+                self.gear_gate(i, false, Cmd { steer, throttle, brake, reverse: false, ..Cmd::default() })
             }
             Phase::Hold => Cmd { brake: 1.0, reverse: true, ..Cmd::default() },
         }

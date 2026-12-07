@@ -22,9 +22,9 @@ eight hooks marked `freight hook`.
 | Roads | the lane graph of `wts-nav` | lanes, their links, landmark tables |
 
 Sources: the unit pages of the SCS modding wiki and the comments in `economy_data.sii` itself.
-The Company item layout comes from the open map parsers already cited in `rw_scsmap`. The place
-types in the low four bits of a flag word (1 trailer, 2 easy unloading, 19 and 20 the harder
-unloading places) are the ts-map list in `wts_formats::ppd::spawn_kind_name`. Nothing here comes
+The Company item layout comes from the open map parsers already cited in `rw_scsmap`. A place's
+flag word (clean-room spec `trailer-parking.md`): bits 0-1 difficulty (1 easy, 2 medium, 3 hard),
+bit 2 load point (else an unloading place), bits 4-7 length (14 m plus the code, 15 any), bits 16-19 trailer type. Nothing here comes
 from the game's program.
 
 On the ATS install used here: 302 cargoes, 562 trailer definitions, 220 companies, 2186 yards.
@@ -56,8 +56,8 @@ None of these rules is in a public source, and none was checked against the game
   of the trailer may lead, so a trailer pulled in forward counts. The game very likely wants it
   backed in.
 - **Arrived.** Within 80 m of the unloading place.
-- **Upper flag bits.** Places carry more bits than the type (`0xf0`, `0xa0`, `0x70`, `0x60000`,
-  `0x10000` seen). Their meaning is unknown and they are ignored.
+- **Upper flag bits.** The length (bits 4-7) and trailer type (bits 16-19) are read (`Spot::length_m`, `Spot::group`)
+  but no route checks the length yet, and which type number is which trailer is not known.
 
 ## The route
 
@@ -347,7 +347,7 @@ triangle passes, not everywhere under its box, so a slanted fence stays thin). W
 from the truck's nose or the trailer's tail to the lane is not clear by 2 m, the truck first goes to
 a point on the lane's axis before its start (8, 12, 16, 20, 25 or 30 m before; the nearest with a
 clear line from the truck and on to the lane; then the same with 1.5 m), and turns up the axis 6 m
-from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text.
+from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text; `OTS_YARD_TRACE=1` adds, each time the rig starts backing, the grid in the place's own frame (a row a metre out from the node, a column a metre to the axis's right) with where the truck (T) and the tail (t) went.
 
 | job | before | now |
 | --- | --- | --- |

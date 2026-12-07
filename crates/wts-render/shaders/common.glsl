@@ -49,7 +49,7 @@ const uint MAT_GLOW_ENG = 4096u; // with MAT_CABGLOW: glows with the engine only
 const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u, FX_WEIGHT_TG = 15u;
 // Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
 const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
@@ -126,6 +126,9 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cube_eye;        // xyz: the cube's centre relative to the main camera; w: its far plane (m)
     uvec4 cube_info;      // x: the mirror view slot that culls for the cube (~0 = none), y: bit f = face f
                           // drawn this frame, z: 1 once every face holds a picture
+    uvec4 ao_info;        // x: 1 when the camera passes read the SSAO texture (src/ssao.rs)
+    vec4 ao_cam[3];       // camera right, up, forward in world axes
+    vec4 ao_apply;        // SSAO constants: power, direction strength, reflection strength, floor
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -153,7 +156,8 @@ layout(set = 0, binding = 12, std430) readonly buffer Chunks { vec4 chunk_off[];
 layout(set = 0, binding = 13, std430) readonly buffer GlassDrops { GlassDrop glass_drops[]; };
 // The live vehicle reflection cube (src/cube.rs): scene-linear radiance before exposure, HDR.
 layout(set = 0, binding = 14) uniform textureCube env_cube;
-layout(set = 0, binding = 15) uniform texture2D textures[];
+layout(set = 0, binding = 15) uniform texture2D ssao_tex; // RGBA8: bent normal rg, reflection occlusion b, AO a (src/ssao.rs)
+layout(set = 0, binding = 16) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
@@ -494,7 +498,7 @@ void fetch_vertex(uint i, out vec3 pos, out vec3 nrm, out vec2 uv) {
 //   the mesh's: hi = mesh centre (sector-local), 1; then two per curve:
 //   curve 0: hi = start - mesh centre, copies along the curve;  c0 = end - start, kind;
 //           c1 = start tangent, cover * copies;  c2 = end tangent, z_hi
-//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset
+//   curve 1: hi = div, scale, offset, -;  c0 = start offset, end offset;  c1.x, c2.x = roll at the start, the end
 // The math is wts-world/src/bent.rs (BendParams::bend) in 32-bit, relative to
 // the mesh centre; wts-world/src/bent_gpu.rs (bend_f32) is its Rust twin.
 // Copies of a bent draw; 0 for every other draw.
@@ -541,6 +545,13 @@ void bend_vertex(uint mesh, uint e, vec3 v, vec3 n, out vec3 pos, out vec3 nrm) 
     vec3 up = cross(right, fwd);
     float ul = length(up);
     up = ul > 1e-12 ? up / ul : vec3(0.0, 1.0, 0.0);
+    if (B.c1.x != 0.0 || B.c2.x != 0.0) {
+        float rl = mix(B.c1.x, B.c2.x, t);
+        float sr = sin(rl), cr = cos(rl);
+        vec3 r2 = right * cr - up * sr;
+        up = up * cr + right * sr;
+        right = r2;
+    }
     pos = p + right * x + up * y;
     nrm = right * nn.x + up * nn.y - fwd * nn.z;
 }

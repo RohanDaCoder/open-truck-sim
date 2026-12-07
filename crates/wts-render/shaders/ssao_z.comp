@@ -1,0 +1,20 @@
+#version 460
+#include "ssao_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Level 0: the distance of the pre-pass (the sky where nothing was drawn). Levels 1 to 3: the box average of the
+// four texels above (the game's D3D11 path calls the driver's mip generation, a box filter).
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(zdst)))) return;
+    float z;
+    if (pc.level == 0u) {
+        z = texelFetch(gbuf, p, 0).w;
+        if (z <= 0.0) z = 60000.0;
+    } else {
+        ivec2 hi = textureSize(zsrc, 0) - 1;
+        z = 0.25 * (texelFetch(zsrc, min(2 * p, hi), 0).r + texelFetch(zsrc, min(2 * p + ivec2(1, 0), hi), 0).r
+                  + texelFetch(zsrc, min(2 * p + ivec2(0, 1), hi), 0).r + texelFetch(zsrc, min(2 * p + ivec2(1, 1), hi), 0).r);
+    }
+    imageStore(zdst, p, vec4(z, 0.0, 0.0, 0.0));
+}

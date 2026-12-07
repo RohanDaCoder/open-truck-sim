@@ -3,10 +3,9 @@
 //!
 //! Source for the item's layout: `rw_scsmap::items::triggers::Company` (city
 //! token, company token, the item's node, then one node and one flag word per
-//! spawn place). The low four bits of a flag word are the place's type with
-//! the same numbers as a prefab descriptor's spawn points
-//! (`wts_formats::ppd::spawn_kind_name`, the list ts-map publishes); ts-map's
-//! company item reader documents that split.
+//! spawn place). What the flag word's bits mean is in the clean-room spec
+//! `trailer-parking.md` section 2 (see [`spot`]); before 12-07 the low four bits
+//! were read as a prefab descriptor's spawn type, which they are not.
 //!
 //! Reading the items takes every sector file of the map, so the list is kept
 //! as a text file beside the lane graph's cache, named by the same hash of
@@ -21,13 +20,22 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 
-/// Types of a company's places (`wts_formats::ppd::spawn_kind_name`).
+/// A company place's flag word (clean-room spec `trailer-parking.md` section 2;
+/// on the 2186 ATS yards the low four bits are only 1, 2, 3 and 5: easy, medium
+/// and hard unloading places and easy load points). Until 12-07 the low four
+/// bits were read as prefab spawn types, which made the easy unloading places
+/// pick-up places (they still are, see `offers::leave`) and left only the
+/// medium ones to deliver to.
 pub mod spot {
-    /// A trailer waiting to be picked up.
-    pub const TRAILER: u8 = 1;
-    pub const UNLOAD_EASY: u8 = 2;
-    pub const UNLOAD_MEDIUM: u8 = 19;
-    pub const UNLOAD_HARD: u8 = 20;
+    /// Bits 0 and 1: how hard the place is to back into.
+    pub const DIFFICULTY: u32 = 0x3;
+    pub const EASY: u8 = 1;
+    pub const MEDIUM: u8 = 2;
+    pub const HARD: u8 = 3;
+    /// Bit 2: a load point, where a trailer waits to be picked up; without it the place is an unloading place.
+    pub const LOAD: u32 = 0x4;
+    /// The length code (bits 4 to 7) that takes a trailer of any length.
+    pub const ANY_LENGTH: u8 = 15;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,14 +60,44 @@ impl Spot {
         [-self.heading[0], -self.heading[1]]
     }
 
-    pub fn kind(&self) -> u8 {
-        (self.flags & 0xF) as u8
+    /// [`spot::EASY`], [`spot::MEDIUM`] or [`spot::HARD`]; 0 on no place of the ATS map.
+    pub fn difficulty(&self) -> u8 {
+        (self.flags & spot::DIFFICULTY) as u8
     }
 
-    /// Bits 16 to 18 of the flag word: 0 on most places, 1 to 6 on the extra
-    /// places of a yard. Its meaning is unknown (`docs/jobs.md`).
+    /// A load point: a trailer waits here to be picked up.
+    pub fn is_load(&self) -> bool {
+        self.flags & spot::LOAD != 0
+    }
+
+    /// A place a trailer is delivered to.
+    pub fn is_unload(&self) -> bool {
+        !self.is_load() && self.difficulty() != 0
+    }
+
+    /// For listings: "load easy", "unload medium" and so on.
+    pub fn name(&self) -> &'static str {
+        match (self.is_load(), self.difficulty()) {
+            (true, spot::EASY) => "load easy",
+            (true, spot::MEDIUM) => "load medium",
+            (true, spot::HARD) => "load hard",
+            (false, spot::EASY) => "unload easy",
+            (false, spot::MEDIUM) => "unload medium",
+            (false, spot::HARD) => "unload hard",
+            _ => "none",
+        }
+    }
+
+    /// The longest trailer the place takes, metres (14 plus bits 4 to 7); `None` for any length.
+    pub fn length_m(&self) -> Option<f32> {
+        let code = ((self.flags >> 4) & 0xF) as u8;
+        (code != spot::ANY_LENGTH).then_some(14.0 + f32::from(code))
+    }
+
+    /// Bits 16 to 19: the trailer type the place is for; 0 on most places, 1 to 6
+    /// on a yard's extra places. Which number is which trailer is not in the spec.
     pub fn group(&self) -> u8 {
-        ((self.flags >> 16) & 7) as u8
+        ((self.flags >> 16) & 0xF) as u8
     }
 }
 
@@ -76,9 +114,9 @@ pub struct Site {
 }
 
 impl Site {
-    /// The places of one type.
-    pub fn spots_of(&self, kind: u8) -> impl Iterator<Item = &Spot> {
-        self.spots.iter().filter(move |s| s.kind() == kind)
+    /// The unloading places of one difficulty.
+    pub fn unload_of(&self, difficulty: u8) -> impl Iterator<Item = &Spot> {
+        self.spots.iter().filter(move |s| s.is_unload() && s.difficulty() == difficulty)
     }
 }
 
@@ -168,5 +206,27 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
     match cached(nav_cache, map_name) {
         Some(list) => Ok(list),
         None => read(vfs, jobs, map_name, nav_cache),
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+
+    fn at(flags: u32) -> Spot {
+        Spot { position: [0.0; 3], heading: [0.0, 1.0], flags }
+    }
+
+    #[test]
+    fn flag_words_of_the_spec() {
+        // re_train, Bakersfield: the spec's measured job unloads at 0xf1 (easy) or 0x62 (medium); 0x63 is hard.
+        let easy = at(0xf1);
+        assert!(easy.is_unload() && easy.difficulty() == spot::EASY && easy.length_m().is_none());
+        let medium = at(0x62);
+        assert!(medium.is_unload() && medium.difficulty() == spot::MEDIUM && medium.length_m() == Some(20.0));
+        assert_eq!(at(0x63).difficulty(), spot::HARD);
+        let load = at(0x65);
+        assert!(load.is_load() && !load.is_unload() && load.length_m() == Some(20.0));
+        assert_eq!(at(0x10000 | 0xf2).group(), 1);
     }
 }

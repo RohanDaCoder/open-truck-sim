@@ -2,7 +2,8 @@
 #include "common.glsl"
 // 0 opaque, 1 cut-out (alpha test), 2 blended (decals, glass), 3 cut-out after a
 // depth pre-pass (the depth test is "equal", so nothing is discarded here), 4 that
-// pre-pass itself (the cut-out discard rule, then nothing).
+// pre-pass itself (the cut-out discard rule, then nothing), 5 the SSAO pre-pass (src/ssao.rs): depth, and
+// the shading normal and the view distance in the colour target, for opaque and cut-out draws.
 layout(constant_id = 0) const uint PASS = 0u;
 #ifdef WTS_EARLY
 // The opaque pass has no discard (see main), so depth is tested and written before shading.
@@ -25,6 +26,7 @@ layout(location = 0) out vec4 o_color;
 #include "fx_mult.glsl"
 #include "fx_glass.glsl"
 #include "fx_water.glsl"
+#include "fx_ao.glsl"
 #include "fx_lamps.glsl"
 #include "fx_veg.glsl"
 
@@ -54,6 +56,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         c *= mult_iamod_layer(M, va);
     } else if (kind == FX_WEIGHT) {
         c.rgb = weight_layer(M, base, va);
+    } else if (kind == FX_WEIGHT_TG) {
+        c.rgb = weight_tg_layer(M, extras, base_a).rgb;
     } else if (kind == FX_OVER_OPAC) {
         c.rgb = over_opac_layer(M, base);
     } else if (kind == FX_OCLU) {
@@ -93,7 +97,8 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
     if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
-    if (kind == FX_DIF) c.a = base.a * clamp(2.0 * va, 0.0, 1.0);
+    // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
+    if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a : base.a * clamp(2.0 * va, 0.0, 1.0);
     return c;
 }
 
@@ -107,6 +112,7 @@ float normal_map(Material M, bool extras, inout vec3 n) {
     // materials) cannot sample it, so it keeps the vertex normal.
     if (M.n.y != 0u && !extras) return 1.0;
     vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
+    if (M.k.x == FX_WEIGHT_TG) uv = tg_uv(uintBitsToFloat(M.k.z)); // the first layer's map follows its world tiling
     vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
     vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
     t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
@@ -120,11 +126,37 @@ float normal_map(Material M, bool extras, inout vec3 n) {
     return t.z;
 }
 
+// The SSAO pre-pass: the cut-out rules of passes 1 and 4, then the shading normal in world axes and the
+// distance along the view axis (behaviour spec effects/ssao.md 1.3: the G-buffer's normal and depth).
+void ao_prepass(Material M, bool extras) {
+    if (pc.bucket == 1u) {
+        float base_a;
+        vec3 vc2;
+        float env_strength;
+        vec4 c = surface(M, extras, base_a, vc2, env_strength);
+        if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
+        if ((M.m.y & MAT_VEG) != 0u) veg_fade();
+        if ((M.k.x == FX_SIGN || M.k.x == FX_MSDF) && dot(i_nrm, i_rel) > 0.0) discard;
+        glass_one_sided(M);
+    }
+    vec3 n = normalize(i_nrm);
+    if (dot(n, i_rel) > 0.0) n = -n;
+    if (M.n.x != 0xFFFFFFFFu) normal_map(M, extras, n);
+    if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
+    // A leaf card is a billboard in the stock G-buffer: its normal is straight at the camera.
+    if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
+    o_color = vec4(n, (F.view_proj * vec4(i_rel, 1.0)).w);
+}
+
 void main() {
     bool extras = (i_mat & HAS_EXTRAS) != 0u;
     uint mat = i_mat & ~HAS_EXTRAS;
     Material M = mats[mat];
     i_rel = i_cam - view_eye();
+    if (PASS == 5u) {
+        ao_prepass(M, extras);
+        return;
+    }
     if ((M.m.y & MAT_MIRROR) != 0u) {
         // Behaviour spec of the stock game: the glass adds 2 x vertex colour x the mirror's picture.
         o_color = vec4(mirror_color(M.k.y & 1u, i_uv, i_cam) * (extras ? 2.0 * i_col.rgb : vec3(1.0)), 1.0);
@@ -169,6 +201,7 @@ void main() {
     vec3 L = F.sun.xyz;
     vec3 V = -normalize(i_rel);
     float dist = length(i_rel);
+    if (F.ao_info.x != 0u && pc.bucket < MIRROR_BUCKET && PASS != 2u) ao_read();
     // Highlight colour: the material's specular times the base alpha (docs/materials.md
     // sections 3.6 and 4.2, from SCS Blender Tools eut2/dif_spec/__init__.py); zero on
     // effects with no `spec` part.
@@ -186,15 +219,24 @@ void main() {
     float sh = d <= 0.0 ? 0.0 : is_cube_view() ? 1.0 : sun_shadow(i_cam, n, soft);
     if (graze < 1.0 && d > 0.0 && !is_cube_view()) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
     sh = mix(1.0, sh, F.weather2.y);
+    if (g_ao_on) sh = min(sh, 1.0 + F.weather2.y * (ao_light(L) - 1.0));
     float wet, wet_puddle;
     float spec_exp = M.spec.a;
     wet_surface(M, n, c, spec_c, spec_exp, wet, wet_puddle);
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
     // by screen-space occlusion, which we do not have yet (taken as 1).
+    // Screen-space occlusion (behaviour spec effects/ssao.md 2): camera passes of opaque and cut-out draws only.
+    // The directional ambient terms read the bent normal, the ambient also the occlusion itself.
+    vec3 bn = n;
+    float ao_amb = 1.0;
+    if (g_ao_on) {
+        bn = g_bent;
+        ao_amb = clamp(F.ao_apply.w + (1.0 - F.ao_apply.w) * pow(g_ao, F.ao_apply.x), 0.0, 1.0);
+    }
     float c0 = 0.6 + 0.4 * min(dist * dist * 0.000044, 1.0);
-    float A = (1.0 - 0.75 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * d, 0.0, 1.0))
-        * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0);
+    float A = (1.0 - 0.75 * clamp(-bn.y, 0.0, 1.0)) * (1.0 - 0.27 * clamp(0.5 - 0.5 * dot(bn, L), 0.0, 1.0))
+        * min(c0 + (1.0 - c0) * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0), 1.0) * ao_amb;
     if (is_cube_view()) A = 1.0;
     vec3 diffuse = F.sun_color.rgb * max(d, 0.0) * sh + (F.sky_amb.rgb + F.lamp_fill.rgb) * A;
     vec3 H = normalize(L + V);
@@ -247,7 +289,11 @@ void main() {
         // Truck paint (behaviour spec of the stock game): cube x 2 x vertex colour x Schlick Fresnel x base
         // alpha; no env_factor and no specular colour.
         // The paint's reflection strength rides in cube_info.w (cube.rs): 4.377 static, 0.761 live.
-        if (M.k.x == FX_PAINT) shine += env * (cube ? uintBitsToFloat(F.cube_info.w) : 1.0) * vc2 * fk * base_a;
+        // Live cube: the stock paint's reflection is dimmed by m = sat(reflection occlusion x occl x ambient_env.w)
+        // (specs vehicle-reflection-numbers.md 5, effects/ssao.md 2.4). The occlusion is the SSAO result's blue
+        // channel; occl is 1 in sun without cloud shadow. Without SSAO the constant 0.761 measured at b12 stands in.
+        float paint_gain = cube ? (g_ao_on && !static_cube ? clamp(g_ro, 0.0, 1.0) : uintBitsToFloat(F.cube_info.w)) : 1.0;
+        if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a;
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
         dbg_n = n * 0.5 + 0.5;
@@ -299,6 +345,10 @@ void main() {
     if (F.flags.y >= 21u && F.flags.y <= 22u && PASS == 2u) discard; // glass and other blended draws would cover the numbers
     if (F.flags.y == 21u) col = dbg_n;
     if (F.flags.y == 22u) col = dbg_rd;
+    // 23 = screen-space occlusion (1 open), 24 = its reflection occlusion, 25 = the bent normal (world, x 0.5 + 0.5).
+    if (F.flags.y == 23u) col = vec3(g_ao_on ? g_ao : 1.0);
+    if (F.flags.y == 24u) col = vec3(g_ao_on ? g_ro : 1.0);
+    if (F.flags.y == 25u) col = g_ao_on ? g_bent * 0.5 + 0.5 : vec3(0.5);
     if (F.flags.y == 19u && F.cube_info.z != 0u && !is_cube_view()) col = tonemap(texture(samplerCube(env_cube, samp), normalize(i_rel)).rgb);
     o_color = vec4(col, PASS == 2u ? alpha : 1.0);
 }

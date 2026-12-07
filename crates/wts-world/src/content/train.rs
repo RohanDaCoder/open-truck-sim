@@ -22,10 +22,10 @@ use crate::rail::{Kind, RailLane, rail_lanes};
 
 /// `s_train_dp`: chance per area and at most one train alive per area.
 const DEPOT_FREQUENCY: f32 = 0.02;
-/// Placeholder for `P_lo`/`P_hi`, the two unknown interval constants of the spawn timer (`train-spawning.md`,
-/// "Answers 2026-12-07", section 6): both taken as 1.0, so the mean wait between attempts is 1 / 0.015 = 67 s.
-/// MEASURE IN A LIVE STOCK RUN AND REPLACE.
-const P_INTERVAL_PLACEHOLDER: f64 = 1.0;
+/// Spawn-timer interval constants `P_lo`, `P_hi`, measured in a live stock run (`runtime-measured.md`); the
+/// timer uses `lerp(P_LO, P_HI, u)` with `u` a 15-bit random over 32767 (0..1 inclusive).
+const P_LO: f64 = 0.5;
+const P_HI: f64 = 1.5;
 /// `s_train_crg` frequency (`def/world/traffic_rules_spawn.sui`).
 const CARGO_FREQUENCY: f64 = 0.015;
 /// Seconds a train stays alive near the player: from 600 m ahead (where it spawns) to 250 m behind (where it
@@ -344,9 +344,10 @@ impl Placer<'_> {
         }
         // `WTS_TRAIN_SEED=<n>` re-rolls every natural train, as stock does at each load.
         let seed = std::env::var("WTS_TRAIN_SEED").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 7919;
-        let wait = P_INTERVAL_PLACEHOLDER / CARGO_FREQUENCY;
-        let alive = CARGO_LIFETIME_S / (CARGO_LIFETIME_S + wait) / RAIL_SECTORS_IN_VIEW;
         let key = lanes[mine[0]].points[0].to_array();
+        let u = f64::from(chance(key, 43 + seed));
+        let wait = (P_LO + (P_HI - P_LO) * u) / CARGO_FREQUENCY;
+        let alive = CARGO_LIFETIME_S / (CARGO_LIFETIME_S + wait) / RAIL_SECTORS_IN_VIEW;
         if f64::from(chance(key, 40 + seed)) >= alive {
             return self.count("train: none alive in this sector (natural roll)");
         }
