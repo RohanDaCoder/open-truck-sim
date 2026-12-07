@@ -75,7 +75,7 @@ texture named by those files are absent from the archives. The durable fix is to
      chosen parts do not overlap in z, and subtract the chosen part's own least z (not the
      variation's) when the copy is laid, so every copy puts its card at the copy's start.
   Not tested: neither change was built, the file belongs to the ground worker.
-- `crates/wts-cook/src/billboard.rs:41` (`expand`): leaf-card expansion hits vehicle models; see "Parked trailers" below.
+- `eut2.billboard` cards (77 materials in the map cook) still go through the leaf-card spread; they need a camera-facing path (mesh worker).
 - Lamp state in stills: `ots parity` and `ots shot` have no signal state; `wts-app/src/traffic.rs`
   owns it.
 
@@ -127,14 +127,16 @@ texture named by those files are absent from the archives. The durable fix is to
 - `parked_trailer` hookups are read (`allowed_trailer[]`, `rear_align`, `probability_day`) and matched
   to `traffic_trailer` units in `def/vehicle/traffic_storage_trailer*.sii`. A trailer backs up to the
   hookup with its rear at the locator when `rear_align` is set, else centred.
-- They are off unless `WTS_PARKED_TRAILERS=1`, for two reasons:
-  1. The cook spreads thin triangles of any model with a second texture set into leaf cards
-     (`crates/wts-cook/src/billboard.rs:41`, `expand`), so trailers and the yard forklift draw with
-     shards and their cooked boxes are tens of meters too big. The fix is to expand only pieces whose
-     material effect contains `leaves` (the test `wts-formats/src/material.rs` already uses), at the
-     two callers in `cache.rs` and `blob.rs`, and raise `billboard::REV`.
-  2. Trailer chassis models are not in the cooked store; `def/vehicle/trailer` has to join
-     `MAP_ROOTS` in `crates/wts-cook/src/all.rs`.
+- On by default since the cook fix of 2026-12-06. The cook used to spread every squeezed triangle
+  with a second texture set into leaf cards, whatever its material; `billboard::expand_model` now asks
+  for the material and spreads only `leaves` effects (and `eut2.billboard` cards, unchanged for now).
+  Census of the ATS map cook: 494,442 triangles in 81 other effects were being spread (lamps 116,181,
+  building layers 86,209). `billboard::REV` is 2, so every model cooks again (46,909 models, 25 s).
+  `WTS_CLUMP_CENSUS=1` on `wts-cook all` lists the materials left alone.
+- `def/vehicle/trailer` is in `MAP_ROOTS`; a store cooked before that leaves trailers out in streamed
+  play (no "not in the store" count).
+- Checked: car transporter at the Barstow dealer (-97038, 11983) and a box trailer at a Los Angeles
+  dock draw whole; `long_view` bushes and `forest` trees keep their volume.
 - The trailer's own length comes from its model file (`Registry::ends`), not the cooked box.
 - Not built: landing gear down, company paint (`company_look`).
 
