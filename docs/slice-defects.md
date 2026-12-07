@@ -545,6 +545,20 @@ Reached: 1 list on screen, 2 route to the trailer, 3 drive through the yard to t
 Works as intended in these four stages: list opaque, sorted nearest first with SHORT marks, key help and map hidden while it is up, Enter takes the job, route band and 13.4 mi prompt appear, the trailer stands at the pick-up place, T couples, the "Drive to American Lines" prompt and a new route (30.2 mi) appear.
 Not covered yet: drive the route, park, delivered panel, camera behind a coupled trailer, sound cues, controls beyond Up/Down/Enter/T.
 
+### Starter job walk-through, second visit (2026-12-07, main `a8a5074`, with the yards Leave fix `61d3437`)
+
+Same run (`--menu-script 9 --seed 1`, twice). Stages 5 to 7 were not reached in either run, so no delivery pictures exist yet. Both runs ended in the pick-up yard (Bitumen, trailer at -95892.5, 26.9, 13115.0), and the two runs differ from each other and from the run before the merge, which coupled by driving. The scripted drive is not repeatable on this build.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 8 | 3, yard drive, run 1 at 127 to 130 s | -95878, y 26.9 to -15 in 3 s, z 13134 (about 19 m in front of the trailer, truck moving 3-4 mph forwards) | The truck fell through the world: y reached -39109 and 520 mph by 210 s; the script then put it 6 m in front of the trailer. Ground under it had no collision for that spot | ground / collision (yard) |
+| 9 | 4, backing, run 2 at 150 to 160 s | -95897, z 13125 (about 10 m behind the trailer's rear end, 1.5 m left of its axis) | Backing past the trailer, the truck dropped 26.9 to 21.1 m (a 5.8 m step with no curb, wall or collision) and stood there in reverse until the time ran out; the coupling never happened | ground (yard edge), then the script's backing (it does not stop at a drop) |
+| 10 | 4, mirror recheck, `recheck-interior-15ft.jpg` | x 0-110, y 460-590 | Fixed: the round mirror now shows a convex reflection (sky, a building, the truck's chrome). The black disc is gone | (was renderer) |
+| 11 | 4, backing, same picture | rectangular mirror x 0-95, y 205-470; round mirror above | Neither mirror shows the trailer while backing at 15 ft from the kingpin: the rectangular one shows sky and a little ground, the round one trees and a building. Whether a stock mirror would show it at this angle is not verified | renderer (mirror cameras) or the truck's mirror angle, unverified |
+| 12 | 4, same picture | x 560-740, y 495-600 | The steering wheel spoke covers the left half of the gauge cluster and the dash clock, because the wheel is turned to full lock; the clock cannot be read. Normal for a turned wheel in stock | none |
+
+Still to do: stages 5 to 7 (drive the route, park, deliver) once the pick-up yard is passable in the scripted run (defects 8 and 9 first), sound cues, a stock picture for each unverified row.
+
 ## World-content survey `b06` to `b43` (2026-12-07, build of main `61d3437`)
 
 Stock `slice/<id>.hms.png` against ours from `ots parity --cameras slice-cameras.json` (reflection quality 1). Pairs (stock on top) in
@@ -588,3 +602,29 @@ RE questions from this survey:
 ## a02 and a03 rise (7.1 / 7.0 to 8.9 / 9.9), bisected 2026-12-07
 
 Same spots, ours-only, throwaway worktree, stock pictures from hmq. dbe6ea6: a02 7.1, a03 7.0. 90572c2 ("terrain grid of a road side starts after the road edge width", spec terrain-edges 1): a02 8.9, a03 9.9. 71fb307 (before a018234): 8.9 / 9.7. So the leaf dither and billboard cutout (a018234) did not do it, nor the curve plants. In the picture at a03 a flat sky-blue ground hole opens beside the road on the left (about x 0.54 to 0.63, y 0.53 to 0.63 of the frame, the shoulder below the sign post) that dbe6ea6 does not have; the same ground change also shifts the slope edge above it. Owner: the ground worker (`build.rs`, 90572c2). f42b87f (physics) lies between dbe6ea6 and 90572c2 and was not tested alone.
+### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
+
+Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
+
+What it shows (1280 px preview): the game draws a picture-in-picture rear view at x 1110-1265, y 58-265 (right-hand side, over the windscreen) in which the trailer and its load show; the left mirror glass at x 0-40 is cut off by the frame. Ours has no such picture in the seat view. Whether the picture is a default setting or the owner profile's option (`adj_uimirror`) is not known: the profile in this home may have set it. No renderer defect is written for it until that is checked on a fresh profile.
+
+Needed for a like-for-like picture: a save with a Kenworth W900 and an uncoupled trailer at a yard, plus a driving control in the bridge (throttle and steering axes) or a working teleport command.
+
+### Stock rear picture-in-picture: default or profile option (2026-12-07)
+
+Settled from the config files, no drive. The game's "HUD mirrors" (the UI mirrors, `adj_ui_mirrors` in its texts; the option text says `mirrors_keep_hidden`: "Keeps both HUD mirrors hidden", the checkbox comment says "no popups") are on by default:
+
+| Variable | Fresh generated profiles (`preview_profiles/70726576696577` in vegfix-parity, parity-cams, cr-run/home-stock65; `p2` in exposure-zones, spec-wc2, hookmatch) | ots-control profile now | ots-control profile, older backup |
+|---|---|---|---|
+| `g_mirrors_keep_hidden` | 0 | 0 | 0 |
+| `g_mirrors` | 1 | 1 | 2 |
+| `g_mirrors_visibility_setup` | 5 | 5 | 5 |
+| `r_deferred_mirrors`, `r_mirror_view_distance` (global `config.cfg`) | 1, 80 | 1, 80 | |
+
+So the picture in the stock interior picture is not a profile option: a fresh profile has the same values.
+
+| # | Stage | Position | Defect | Likely owner |
+|---|---|---|---|---|
+| 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
+
+When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
