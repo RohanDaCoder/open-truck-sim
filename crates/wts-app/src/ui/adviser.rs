@@ -56,7 +56,12 @@ enum Kind {
     Map,
     /// An indicator of the tachometer's bottom row: the button template's normal and lit looks.
     Lamp(Markup, Markup),
-    Needle { img: Img, angles: [f32; 2], values: [f32; 2], reference: [f32; 2] },
+    Needle {
+        img: Img,
+        angles: [f32; 2],
+        values: [f32; 2],
+        reference: [f32; 2],
+    },
 }
 
 struct Item {
@@ -121,19 +126,51 @@ const HIDDEN: [i32; 5] = [1770, 2311, 2312, 2313, 2110];
 const TRAILER_DAMAGE: std::ops::RangeInclusive<i32> = 5021..=5034;
 
 impl Adviser {
-    pub fn new(vfs: &Arc<Vfs>, game: &Path, o: &mut Overlay, r: &mut Renderer, graph: &Graph, rpm_limit: f32, metric: bool) -> Result<Adviser> {
+    pub fn new(
+        vfs: &Arc<Vfs>,
+        game: &Path,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        graph: &Graph,
+        rpm_limit: f32,
+        metric: bool,
+    ) -> Result<Adviser> {
         let mut assets = Assets::new(vfs)?;
         let mut items = Vec::new();
         let mut dial_label = [-54.5, 22.0];
         let mut tick_spec = DialTickSpec::default();
         let (mut rest_bar, mut damage_row) = (43.0, [1170.0, 4.0, 1410.0]);
         // The indicator looks: `n_pml` is the lamp off, `p_pml` the lamp lit.
-        let buttons: HashMap<String, (String, String)> = wts_formats::defs::units(vfs, "/ui/template/button.sii")
-            .into_iter()
-            .filter_map(|u| Some((super::header(&u).1, (u.get("n_pml")?.to_string(), u.get("p_pml")?.to_string()))))
-            .filter(|(name, _)| name.starts_with("btn.adv_"))
-            .collect();
-        let roots: [(&str, Widget, &[&str]); 2] = [("/ui/adviser_gps.sii", Widget::Gps, &["_nameless._.adviser.widget", "_nameless._.finances", "_nameless._.damage"]), ("/ui/adviser_tachometer.sii", Widget::Tachometer, &["_nameless._.tachometer.widget", "_nameless._.indicator.widget"])];
+        let buttons: HashMap<String, (String, String)> =
+            wts_formats::defs::units(vfs, "/ui/template/button.sii")
+                .into_iter()
+                .filter_map(|u| {
+                    Some((
+                        super::header(&u).1,
+                        (u.get("n_pml")?.to_string(), u.get("p_pml")?.to_string()),
+                    ))
+                })
+                .filter(|(name, _)| name.starts_with("btn.adv_"))
+                .collect();
+        let roots: [(&str, Widget, &[&str]); 2] = [
+            (
+                "/ui/adviser_gps.sii",
+                Widget::Gps,
+                &[
+                    "_nameless._.adviser.widget",
+                    "_nameless._.finances",
+                    "_nameless._.damage",
+                ],
+            ),
+            (
+                "/ui/adviser_tachometer.sii",
+                Widget::Tachometer,
+                &[
+                    "_nameless._.tachometer.widget",
+                    "_nameless._.indicator.widget",
+                ],
+            ),
+        ];
         for (path, widget, groups) in roots {
             let script = Script::load(vfs, path)?;
             let electric = script.by_id(2200).map(|e| e.name.clone());
@@ -141,43 +178,93 @@ impl Adviser {
             // route stock hides the row and the map reaches the panel's bottom, with the margin it has
             // at the sides; the zoom key (group 1400) sits in the map's corner and moves down with it.
             let grow = match (script.by_id(1001), script.by_id(1700)) {
-                (Some(panel), Some(map)) if widget == Widget::Gps => (map.coords[3] - panel.coords[3] - (map.coords[0] - panel.coords[0])).max(0.0),
+                (Some(panel), Some(map)) if widget == Widget::Gps => {
+                    (map.coords[3] - panel.coords[3] - (map.coords[0] - panel.coords[0])).max(0.0)
+                }
                 _ => 0.0,
             };
             let zoom_group = script.by_id(1400).map(|e| e.name.clone());
             // The money and damage rows: the script stacks them over the job box (group 7000), which is not
             // drawn here, so they come down onto the panel with the gap the script leaves between rows, as in stock.
             let rows_drop = match (script.by_id(1000), script.by_id(4000), script.by_id(5000)) {
-                (Some(panel), Some(money), Some(damage)) => (damage.coords[3] - (money.coords[3] - damage.coords[2]) - panel.coords[2]).max(0.0),
+                (Some(panel), Some(money), Some(damage)) => {
+                    (damage.coords[3] - (money.coords[3] - damage.coords[2]) - panel.coords[2])
+                        .max(0.0)
+                }
                 _ => 0.0,
             };
-            let pivot = script.by_id(2101).map(|e| [(e.coords[0] + e.coords[1]) * 0.5, (e.coords[2] + e.coords[3]) * 0.5]);
+            let pivot = script.by_id(2101).map(|e| {
+                [
+                    (e.coords[0] + e.coords[1]) * 0.5,
+                    (e.coords[2] + e.coords[3]) * 0.5,
+                ]
+            });
             if let (Some(p), Some(label)) = (pivot, script.by_id(2180)) {
-                dial_label = [(label.coords[0] + label.coords[1]) * 0.5 - p[0], p[1] - (label.coords[2] + label.coords[3]) * 0.5];
+                dial_label = [
+                    (label.coords[0] + label.coords[1]) * 0.5 - p[0],
+                    p[1] - (label.coords[2] + label.coords[3]) * 0.5,
+                ];
             }
             if widget == Widget::Tachometer {
                 tick_spec = DialTickSpec::from_script(&script);
             } else {
-                rest_bar = script.by_id(1103).map_or(rest_bar, |e| e.coords[1] - e.coords[0]);
-                if let (Some(text), Some(bar), Some(pad), Some(last)) = (script.by_id(5012), script.by_id(5013), script.by_id(5015), script.by_id(5034)) {
-                    damage_row = [text.coords[0], bar.coords[0] - text.coords[1], last.coords[1] - (pad.coords[1] - pad.coords[0])];
+                rest_bar = script
+                    .by_id(1103)
+                    .map_or(rest_bar, |e| e.coords[1] - e.coords[0]);
+                if let (Some(text), Some(bar), Some(pad), Some(last)) = (
+                    script.by_id(5012),
+                    script.by_id(5013),
+                    script.by_id(5015),
+                    script.by_id(5034),
+                ) {
+                    damage_row = [
+                        text.coords[0],
+                        bar.coords[0] - text.coords[1],
+                        last.coords[1] - (pad.coords[1] - pad.coords[0]),
+                    ];
                 }
             }
             for e in &script.elements {
-                let Some(group) = groups.iter().position(|g| script.under(e, g)) else { continue };
-                if HIDDEN.contains(&e.id) || electric.as_deref().is_some_and(|g| script.under(e, g)) || e.id == 2180 {
+                let Some(group) = groups.iter().position(|g| script.under(e, g)) else {
+                    continue;
+                };
+                if HIDDEN.contains(&e.id)
+                    || electric.as_deref().is_some_and(|g| script.under(e, g))
+                    || e.id == 2180
+                {
                     continue;
                 }
-                let widget = if widget == Widget::Tachometer && group == 1 { Widget::Lamps } else { widget };
-                let layer = e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-                let value: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(str::to_string).collect();
+                let widget = if widget == Widget::Tachometer && group == 1 {
+                    Widget::Lamps
+                } else {
+                    widget
+                };
+                let layer = e
+                    .unit
+                    .get("layer")
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                let value: Vec<String> = e
+                    .unit
+                    .get("value")
+                    .unwrap_or("")
+                    .split('|')
+                    .map(str::to_string)
+                    .collect();
                 let kind = match e.kind.as_str() {
                     "ui::text_common" => {
                         let template = e.unit.get("look_template").unwrap_or("");
                         if e.id == 1200 {
                             // Freight hook: the destination row. Its value is the row's own markup (the icon, then a sample time); the text after the last tag is ours.
-                            let own = value[0].rfind('>').map_or(String::new(), |i| value[0][..=i].to_string());
-                            let Some(text) = assets.template(template).map(|t| t.replace("%0", &format!("{own}%0"))) else { continue };
+                            let own = value[0]
+                                .rfind('>')
+                                .map_or(String::new(), |i| value[0][..=i].to_string());
+                            let Some(text) = assets
+                                .template(template)
+                                .map(|t| t.replace("%0", &format!("{own}%0")))
+                            else {
+                                continue;
+                            };
                             Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if template == "txt.window.bcg_rect4" {
                             // Opaque script panels take `PANEL_ALPHA`; translucent boxes (e.g. `9A595959` speed box) keep their alpha.
@@ -185,16 +272,28 @@ impl Adviser {
                             Kind::Panel(adviser_parity::panel_color(rgba, PANEL_ALPHA))
                         } else if template == "txt.adviser.damagebar" {
                             // The bar's first layer is its gray base; the two after it are the fills, as wide as the damage (none yet: nothing wears).
-                            let Some(base) = assets.template(template).and_then(|t| t.split("<ret>").next()).map(str::to_string) else { continue };
+                            let Some(base) = assets
+                                .template(template)
+                                .and_then(|t| t.split("<ret>").next())
+                                .map(str::to_string)
+                            else {
+                                continue;
+                            };
                             Kind::Text(assets.compile(vfs, o, r, &base), Vec::new())
-                        } else if let Some(text) = assets.template(template).filter(|t| t.contains("src=%0")).map(|t| t.replace("%0", value[0].trim())) {
+                        } else if let Some(text) = assets
+                            .template(template)
+                            .filter(|t| t.contains("src=%0"))
+                            .map(|t| t.replace("%0", value[0].trim()))
+                        {
                             // A template whose picture is the unit's value (the damage row's icons).
                             Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if let Some(text) = assets.template(template).map(str::to_string) {
                             // A template written over several lines (the money row's) can come with its opening quote: text
                             // before the first tag would start the line before the alignment is set.
-                            let text = text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
-                            if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") && e.id == 4020 {
+                            let text =
+                                text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
+                            if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") && e.id == 4020
+                            {
                                 println!("ots ui: money row template {text:?}");
                             }
                             Kind::Text(assets.compile(vfs, o, r, text), value)
@@ -204,19 +303,40 @@ impl Adviser {
                     }
                     "ui::text" => match e.unit.get("text") {
                         // The pump icon beside the fuel bar: the script holds its low-fuel look (red); with fuel in the tank stock shows it in the text color.
-                        Some(text) if e.id == 2406 => Kind::Text(assets.compile(vfs, o, r, &text.replace("@@clr_red@@", "@@clr_txt@@")), Vec::new()),
-                        Some(text) if !text.is_empty() => Kind::Text(assets.compile(vfs, o, r, &text.to_string()), Vec::new()),
+                        Some(text) if e.id == 2406 => Kind::Text(
+                            assets.compile(vfs, o, r, &text.replace("@@clr_red@@", "@@clr_txt@@")),
+                            Vec::new(),
+                        ),
+                        Some(text) if !text.is_empty() => {
+                            Kind::Text(assets.compile(vfs, o, r, text), Vec::new())
+                        }
                         _ => continue,
                     },
-                    "ui::button_common" => match buttons.get(e.unit.get("look_template").unwrap_or("")) {
-                        Some((off, on)) => Kind::Lamp(assets.compile(vfs, o, r, off), assets.compile(vfs, o, r, on)),
-                        None => continue,
-                    },
+                    "ui::button_common" => {
+                        match buttons.get(e.unit.get("look_template").unwrap_or("")) {
+                            Some((off, on)) => Kind::Lamp(
+                                assets.compile(vfs, o, r, off),
+                                assets.compile(vfs, o, r, on),
+                            ),
+                            None => continue,
+                        }
+                    }
                     "ui_map" => Kind::Map,
                     "ui_gauge" => {
                         let n = |k: &str| e.unit.get(k).and_then(script_number).unwrap_or(0.0);
-                        let Some(img) = e.unit.get("material").and_then(|m| assets.mat(vfs, o, r, m)) else { continue };
-                        Kind::Needle { img, angles: [n("min"), n("max")], values: [n("value_min"), n("value_max")], reference: [n("xref_pos"), n("yref_pos")] }
+                        let Some(img) = e
+                            .unit
+                            .get("material")
+                            .and_then(|m| assets.mat(vfs, o, r, m))
+                        else {
+                            continue;
+                        };
+                        Kind::Needle {
+                            img,
+                            angles: [n("min"), n("max")],
+                            values: [n("value_min"), n("value_max")],
+                            reference: [n("xref_pos"), n("yref_pos")],
+                        }
                     }
                     _ => continue,
                 };
@@ -234,10 +354,20 @@ impl Adviser {
                     coords[2] -= grow;
                     coords[3] -= grow;
                 }
-                items.push(Item { widget, id: e.id, layer, coords, routed, kind });
+                items.push(Item {
+                    widget,
+                    id: e.id,
+                    layer,
+                    coords,
+                    routed,
+                    kind,
+                });
             }
         }
-        anyhow::ensure!(items.iter().any(|i| matches!(i.kind, Kind::Map)), "the route advisor script has no map unit");
+        anyhow::ensure!(
+            items.iter().any(|i| matches!(i.kind, Kind::Map)),
+            "the route advisor script has no map unit"
+        );
         items.sort_by_key(|i| (i.widget as u8, i.layer));
         let style = MapStyle::load(vfs);
         super::route::set_color(style.navigation);
@@ -246,8 +376,18 @@ impl Adviser {
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
         super::map::load_cities(vfs.clone(), game.to_path_buf(), cities.clone());
-        println!("ots play: route advisor from the game's UI files; map of {} road segments in {} sectors ({:.1} MiB on the GPU)", segments.len(), sectors.len(), std::mem::size_of_val(&segments[..]) as f64 / 1048576.0);
-        let map = MapData { sectors, total: segments.len() as u32, style, cities };
+        println!(
+            "ots play: route advisor from the game's UI files; map of {} road segments in {} sectors ({:.1} MiB on the GPU)",
+            segments.len(),
+            sectors.len(),
+            std::mem::size_of_val(&segments[..]) as f64 / 1048576.0
+        );
+        let map = MapData {
+            sectors,
+            total: segments.len() as u32,
+            style,
+            cities,
+        };
         let arrow = assets.mat(vfs, o, r, "/material/ui/map/player.mat");
         let tick = assets.mat(vfs, o, r, &tick_spec.material);
         let dial_color = assets.color("@@clr_txt@@").unwrap_or([236, 236, 236, 255]);
@@ -255,7 +395,32 @@ impl Adviser {
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // Round engine limit up to the next 500 rpm dial step (`2000 -> 2000`, `2100..2500 -> 2500`).
         let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+        Ok(Adviser {
+            assets,
+            items,
+            map,
+            world: WorldMap::new(),
+            arrow,
+            tick,
+            tick_spec,
+            dial_color,
+            font_normal,
+            font_small,
+            dial_label,
+            metric,
+            rpm_scale,
+            zoom_step: MINI_START,
+            hours: None,
+            clock: AdvisorClock::new(FIXED_HOUR),
+            lights: false,
+            lamp_test: false,
+            limit: 0,
+            limit_age: f64::INFINITY,
+            rest: super::status::Rest::load(vfs),
+            rest_bar,
+            damage_row,
+            driven,
+        })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -282,13 +447,24 @@ impl Adviser {
     }
 
     /// Builds this frame's quads. `window` is the window's size in pixels.
-    pub fn draw(&mut self, o: &mut Overlay, window: (f32, f32), s: &TruckState, graph: &Graph, dt: f64, input: UiInput) {
+    pub fn draw(
+        &mut self,
+        o: &mut Overlay,
+        window: (f32, f32),
+        s: &TruckState,
+        graph: &Graph,
+        dt: f64,
+        input: UiInput,
+    ) {
         let (w, h) = window;
         let u = h / DESIGN_HEIGHT;
         // The GPS panel keeps to the right edge, the tachometer to the left.
         let right = w - DESIGN_WIDTH * u;
         let [qx, qy, qz, qw] = s.orientation;
-        let forward = [-2.0 * (qx * qz + qw * qy), -(1.0 - 2.0 * (qx * qx + qy * qy))];
+        let forward = [
+            -2.0 * (qx * qz + qw * qy),
+            -(1.0 - 2.0 * (qx * qx + qy * qy)),
+        ];
         if input.zoom_cycle {
             self.zoom_step = (self.zoom_step + 1) % MINI_STEPS;
         }
@@ -300,19 +476,44 @@ impl Adviser {
         if self.limit_age > 0.25 {
             self.limit_age = 0.0;
             // Junction curves carry no limit: the last road's stays up, as in the game.
-            if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
+            if let Some(hit) = graph
+                .nearest(s.position, 1.0)
+                .filter(|hit| hit.distance < 12.0)
+            {
                 self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
                 let e = &graph.edges[hit.edge as usize];
-                let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
+                let kph = f32::from(if e.truck_kph > 0 {
+                    e.truck_kph
+                } else {
+                    e.speed_kph
+                });
                 if kph > 0.0 {
-                    self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
+                    self.limit = if self.metric {
+                        kph.round() as u32
+                    } else {
+                        ((kph / 1.609_344 / 5.0).round() * 5.0) as u32
+                    };
                 }
             }
         }
 
         // The texts this frame, formatted on the stack.
-        let (mut speed, mut limit, mut clock, mut gear): (TextBuf<8>, TextBuf<8>, TextBuf<24>, TextBuf<8>) = (TextBuf::new(), TextBuf::new(), TextBuf::new(), TextBuf::new());
-        let (factor, unit) = if self.metric { (3.6, "km/h") } else { (2.236_936, "mph") };
+        let (mut speed, mut limit, mut clock, mut gear): (
+            TextBuf<8>,
+            TextBuf<8>,
+            TextBuf<24>,
+            TextBuf<8>,
+        ) = (
+            TextBuf::new(),
+            TextBuf::new(),
+            TextBuf::new(),
+            TextBuf::new(),
+        );
+        let (factor, unit) = if self.metric {
+            (3.6, "km/h")
+        } else {
+            (2.236_936, "mph")
+        };
         let _ = write!(speed, "{:.0}", (f64::from(s.speed) * factor).abs());
         let _ = write!(limit, "{}", self.limit);
         adviser_parity::format_clock(&mut clock, day, hours, self.metric);
@@ -324,10 +525,15 @@ impl Adviser {
         let parking = s.flags & 2 != 0 || self.lamp_test;
         // Status (ui/status.rs): the balance, and the time to the mandatory break on the advisor's clock.
         self.rest.tick(day, hours);
-        let (mut money, mut rest_left): (TextBuf<24>, TextBuf<12>) = (TextBuf::new(), TextBuf::new());
+        let (mut money, mut rest_left): (TextBuf<24>, TextBuf<12>) =
+            (TextBuf::new(), TextBuf::new());
         super::status::money(&mut money, self.metric);
         self.rest.text(&mut rest_left);
-        let rest_color = if self.rest.spent() { "@@clr_red@@" } else { "@@clr_white@@" };
+        let rest_color = if self.rest.spent() {
+            "@@clr_red@@"
+        } else {
+            "@@clr_white@@"
+        };
 
         // Freight hook (ui/route.rs): with a job's route up, the destination row shows and the map makes room for it.
         let mut route_row: TextBuf<64> = TextBuf::new();
@@ -336,10 +542,16 @@ impl Adviser {
             self.world.show(open, center, scale);
         }
         let assets = &self.assets;
-        let percent_w = self.font_normal.map_or(18.0 * u, |f| assets.font(f).width(assets.font(f).scale * u, "0%"));
+        let percent_w = self.font_normal.map_or(18.0 * u, |f| {
+            assets.font(f).width(assets.font(f).scale * u, "0%")
+        });
         let mut lamp_x = 0.0f32;
         for item in &self.items {
-            let shift = if item.widget == Widget::Gps { right } else { 0.0 };
+            let shift = if item.widget == Widget::Gps {
+                right
+            } else {
+                0.0
+            };
             let [l, r, t, b] = if has_route { item.routed } else { item.coords };
             let mut rect = [l * u + shift, h - t * u, (r - l) * u, (t - b) * u];
             match item.id {
@@ -363,7 +575,10 @@ impl Adviser {
                     continue;
                 }
                 match item.id {
-                    1001 => rect[2] = (7.0 + 24.0 + 7.0 + if parking && hazard { 27.0 } else { 0.0 }) * u,
+                    1001 => {
+                        rect[2] =
+                            (7.0 + 24.0 + 7.0 + if parking && hazard { 27.0 } else { 0.0 }) * u
+                    }
                     1030 | 1080 if (item.id == 1030 && parking) || (item.id == 1080 && hazard) => {
                         rect[0] = (172.0 + 7.0) * u + lamp_x;
                         lamp_x += rect[2] + 3.0 * u;
@@ -374,7 +589,15 @@ impl Adviser {
             match &item.kind {
                 Kind::Panel(color) => panel(o, rect, 4.0 * u, *color),
                 Kind::Map => {
-                    self.map.mini(o, rect, s.position, forward, self.zoom_step, u, self.arrow.as_ref());
+                    self.map.mini(
+                        o,
+                        rect,
+                        s.position,
+                        forward,
+                        self.zoom_step,
+                        u,
+                        self.arrow.as_ref(),
+                    );
                 }
                 Kind::Text(markup, own) => {
                     let white = "@@clr_white@@";
@@ -397,21 +620,50 @@ impl Adviser {
                         2403 => args = ["1.0", white, "", ""],
                         _ => {}
                     }
-                    assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
+                    assets.draw(
+                        o,
+                        markup,
+                        &args,
+                        rect,
+                        u,
+                        if item.id == 2001 {
+                            f32::from(PANEL_ALPHA) / 255.0
+                        } else {
+                            1.0
+                        },
+                    );
                 }
                 Kind::Lamp(off, on) => {
                     // The low beam from the light switch; turn signals and the high beam from `truck_lights.rs`.
-                    let lit = crate::truck_lights::lamp(item.id).unwrap_or(item.id == 2402 && self.lights); // lights hook (truck_lights.rs)
+                    let lit = crate::truck_lights::lamp(item.id)
+                        .unwrap_or(item.id == 2402 && self.lights); // lights hook (truck_lights.rs)
                     assets.draw(o, if lit { on } else { off }, &[""; 4], rect, u, 1.0);
                 }
-                Kind::Needle { img, angles, values, reference } => {
+                Kind::Needle {
+                    img,
+                    angles,
+                    values,
+                    reference,
+                } => {
                     let pivot = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
-                    let angle = |rpm: f32| (angles[0] + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();
+                    let angle = |rpm: f32| {
+                        (angles[0]
+                            + (angles[1] - angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0))
+                        .to_radians()
+                    };
                     let _ = values;
                     // The dial: a mark and a number every 500 rpm from 0, using `id: 2110` geometry from `adviser_tachometer.sii`.
-                    let radius = (self.dial_label[0] * self.dial_label[0] + self.dial_label[1] * self.dial_label[1]).sqrt() * u;
+                    let radius = (self.dial_label[0] * self.dial_label[0]
+                        + self.dial_label[1] * self.dial_label[1])
+                        .sqrt()
+                        * u;
                     let tick_angles = self.tick_spec.angles_deg;
-                    let tick_angle = |rpm: f32| (tick_angles[0] + (tick_angles[1] - tick_angles[0]) * (rpm / self.rpm_scale).clamp(0.0, 1.0)).to_radians();
+                    let tick_angle = |rpm: f32| {
+                        (tick_angles[0]
+                            + (tick_angles[1] - tick_angles[0])
+                                * (rpm / self.rpm_scale).clamp(0.0, 1.0))
+                        .to_radians()
+                    };
                     let mut mark = 0.0;
                     while mark <= self.rpm_scale + 1.0 {
                         let a = tick_angle(mark);
@@ -422,7 +674,13 @@ impl Adviser {
                             let mut text: TextBuf<4> = TextBuf::new();
                             let _ = write!(text, "{:.0}", mark / 100.0);
                             let px = font.scale * u;
-                            let at = adviser_parity::dial_label_origin(pivot, a, radius, font.width(px, text.as_str()), font.ascent * px);
+                            let at = adviser_parity::dial_label_origin(
+                                pivot,
+                                a,
+                                radius,
+                                font.width(px, text.as_str()),
+                                font.ascent * px,
+                            );
                             font.draw(o, at[0], at[1], px, self.dial_color, text.as_str());
                         }
                         mark += 500.0;
@@ -433,8 +691,24 @@ impl Adviser {
         }
 
         if self.world.open {
-            self.world.input(&self.map.style, window, u, input.drag, input.wheel, input.cursor);
-            self.world.draw(o, &self.map, window, u, s.position, forward, self.font_normal.map(|f| assets.font(f)), self.arrow.as_ref());
+            self.world.input(
+                &self.map.style,
+                window,
+                u,
+                input.drag,
+                input.wheel,
+                input.cursor,
+            );
+            self.world.draw(
+                o,
+                &self.map,
+                window,
+                u,
+                s.position,
+                forward,
+                self.font_normal.map(|f| assets.font(f)),
+                self.arrow.as_ref(),
+            );
         }
     }
 }
@@ -445,12 +719,27 @@ impl Adviser {
 /// reference means is not written anywhere; the near edge matches a stock picture.
 fn needle(o: &mut Overlay, img: &Img, pivot: [f32; 2], reference: [f32; 2], angle: f32, u: f32) {
     let (c, s) = (angle.cos(), angle.sin());
-    let corner = |x: f32, y: f32| [pivot[0] + (x * c - y * s) * u, pivot[1] + (x * s + y * c) * u];
+    let corner = |x: f32, y: f32| {
+        [
+            pivot[0] + (x * c - y * s) * u,
+            pivot[1] + (x * s + y * c) * u,
+        ]
+    };
     let (w, h) = (img.natural[0], img.natural[1]);
     let (x0, y0) = (-reference[0], -reference[1]);
     let (x1, y1) = (x0 + w, y0 + h);
     for (atlas, tint) in img.layers.iter().flatten() {
-        o.image_corners(*atlas, [corner(x0, y0), corner(x1, y0), corner(x0, y1), corner(x1, y1)], [0.0, 0.0, 1.0, 1.0], *tint);
+        o.image_corners(
+            *atlas,
+            [
+                corner(x0, y0),
+                corner(x1, y0),
+                corner(x0, y1),
+                corner(x1, y1),
+            ],
+            [0.0, 0.0, 1.0, 1.0],
+            *tint,
+        );
     }
 }
 
@@ -464,7 +753,13 @@ pub fn panel(o: &mut Overlay, [x, y, w, h]: [f32; 4], radius: f32, color: [u8; 4
         let dy = rad - (i as f32 + 0.5);
         let inset = (rad - (rad * rad - dy * dy).max(0.0).sqrt()).round();
         o.rect(x + inset, y + i as f32, w - 2.0 * inset, 1.0, color);
-        o.rect(x + inset, y + h - 1.0 - i as f32, w - 2.0 * inset, 1.0, color);
+        o.rect(
+            x + inset,
+            y + h - 1.0 - i as f32,
+            w - 2.0 * inset,
+            1.0,
+            color,
+        );
     }
     o.rect(x, y + rad, w, h - 2.0 * rad, color);
 }

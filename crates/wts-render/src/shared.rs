@@ -31,7 +31,10 @@ use wts_stream::{SectorId, WorldPos};
 use crate::chunks::ChunkId;
 use crate::gpu_types::{DrawItem, Instance, MAT_VEG, MAX_CHUNKS, Material, NO_TEXTURE};
 use crate::scene::Flat;
-use crate::{A_DRAW, A_INDEX, A_INST, A_MAT, A_MESHLET, A_MTRI, A_MVERT, A_VERT, Chunk, ELEM, JobKind, NO_CHUNK, Renderer, flat_info};
+use crate::{
+    A_DRAW, A_INDEX, A_INST, A_MAT, A_MESHLET, A_MTRI, A_MVERT, A_VERT, Chunk, ELEM, JobKind,
+    NO_CHUNK, Renderer, flat_info,
+};
 
 /// The geometry arrays of a mesh, in upload order.
 pub(crate) const MESH_ARENAS: [usize; 5] = [A_VERT, A_INDEX, A_MESHLET, A_MVERT, A_MTRI];
@@ -54,7 +57,12 @@ const COARSEN_MARGIN: f32 = 0.75;
 /// streamed in a different order show the same textures.
 fn coarsen_margin() -> f32 {
     static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("WTS_TEX_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(COARSEN_MARGIN))
+    *M.get_or_init(|| {
+        std::env::var("WTS_TEX_MARGIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(COARSEN_MARGIN)
+    })
 }
 /// Texture changes started per evaluation.
 const RESTREAMS_PER_PASS: u32 = 8;
@@ -117,7 +125,14 @@ pub struct SharedShading {
 
 impl Default for SharedShading {
     fn default() -> Self {
-        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None], add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        SharedShading {
+            kind: crate::gpu_types::FX_DIF,
+            layers: [None, None],
+            add_ambient: 0.0,
+            specular: [0.0; 3],
+            shininess: 1.0,
+            k: [0; 3],
+        }
     }
 }
 
@@ -186,8 +201,21 @@ pub struct SharedChunk {
 }
 
 impl SharedChunk {
-    pub fn new(meshes: Vec<SharedMesh>, materials: Vec<SharedMaterial>, instances: usize, draws: usize) -> Self {
-        let flat = Flat { instances: Vec::with_capacity(instances), draws: Vec::with_capacity(draws), missing_textures: materials.iter().filter(|m| !m.hidden && m.texture.is_none()).count(), ..Default::default() };
+    pub fn new(
+        meshes: Vec<SharedMesh>,
+        materials: Vec<SharedMaterial>,
+        instances: usize,
+        draws: usize,
+    ) -> Self {
+        let flat = Flat {
+            instances: Vec::with_capacity(instances),
+            draws: Vec::with_capacity(draws),
+            missing_textures: materials
+                .iter()
+                .filter(|m| !m.hidden && m.texture.is_none())
+                .count(),
+            ..Default::default()
+        };
         SharedChunk {
             mesh_slots: Vec::with_capacity(meshes.len()),
             mat_slots: Vec::with_capacity(materials.len()),
@@ -231,10 +259,16 @@ impl SharedChunk {
     /// to `new`) at an instance with a material (index into the materials).
     /// False when it is left out: hidden material, or a number out of range.
     pub fn draw(&mut self, mesh: u32, submesh: u32, instance: u32, material: u32) -> bool {
-        let Some(mat) = self.materials.get(material as usize) else { return false };
+        let Some(mat) = self.materials.get(material as usize) else {
+            return false;
+        };
         let (hidden, veg) = (mat.hidden, mat.flags & MAT_VEG != 0);
-        let Some(data) = self.meshes.get(mesh as usize).map(|m| m.data.mesh()) else { return false };
-        let Some(s) = data.submeshes.get(submesh as usize).copied() else { return false };
+        let Some(data) = self.meshes.get(mesh as usize).map(|m| m.data.mesh()) else {
+            return false;
+        };
+        let Some(s) = data.submeshes.get(submesh as usize).copied() else {
+            return false;
+        };
         // Vertex extras sit this many elements after their vertex (see `mesh_part`); 0 = none.
         let extras = extras_bits(data, submesh as usize);
         let f = self.flat_mut();
@@ -249,9 +283,19 @@ impl SharedChunk {
             f.vegetation_draws += 1;
         }
         // a[3] holds the chunk's mesh number until the draw is copied to the GPU.
-        let mut item = DrawItem { a: [instance, material, s.vertex_base, mesh], b: [0, 0, 0, s.lod_count.max(1) | extras], sphere: [s.center[0], s.center[1], s.center[2], s.radius], ..Default::default() };
+        let mut item = DrawItem {
+            a: [instance, material, s.vertex_base, mesh],
+            b: [0, 0, 0, s.lod_count.max(1) | extras],
+            sphere: [s.center[0], s.center[1], s.center[2], s.radius],
+            ..Default::default()
+        };
         for (l, lod) in s.lods.iter().enumerate().take(4) {
-            item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
+            item.lods[l] = [
+                lod.first_index,
+                lod.index_count,
+                lod.first_meshlet,
+                lod.meshlet_count,
+            ];
             item.lod_error[l] = lod.error;
         }
         f.draws.push(item);
@@ -261,7 +305,14 @@ impl SharedChunk {
     /// [`SharedChunk::draw`] for a mesh whose `vertices` hold its vertex extras
     /// (colour, UV sets 1 and 2 as `wts_cook::mesh::VertexExtra`) after the
     /// `extras` real vertices, the way `scene::assemble` lays them out.
-    pub fn draw_extras(&mut self, mesh: u32, submesh: u32, instance: u32, material: u32, extras: u32) -> bool {
+    pub fn draw_extras(
+        &mut self,
+        mesh: u32,
+        submesh: u32,
+        instance: u32,
+        material: u32,
+        extras: u32,
+    ) -> bool {
         let drawn = self.draw(mesh, submesh, instance, material);
         if let (true, Some(d)) = (drawn, self.flat_mut().draws.last_mut()) {
             d.b[3] |= extras << 3;
@@ -287,7 +338,13 @@ impl SharedChunk {
             c1: [b.tangent0[0], b.tangent0[1], b.tangent0[2], b.cover_copies],
             c2: [b.tangent1[0], b.tangent1[1], b.tangent1[2], b.z_hi],
         });
-        f.instances.push(Instance { hi: [b.div, b.scale, b.offset, 0.0], lo: [0.0; 4], c0: [b.start_off[0], b.start_off[1], b.end_off[0], b.end_off[1]], c1: [0.0; 4], c2: [0.0; 4] });
+        f.instances.push(Instance {
+            hi: [b.div, b.scale, b.offset, 0.0],
+            lo: [0.0; 4],
+            c0: [b.start_off[0], b.start_off[1], b.end_off[0], b.end_off[1]],
+            c1: [0.0; 4],
+            c2: [0.0; 4],
+        });
     }
 
     /// Adds the middle of the bounds of bent draws of the mesh at instance
@@ -296,7 +353,13 @@ impl SharedChunk {
     pub fn bend_bounds(&mut self, mesh: u32, center: [f32; 3]) -> u32 {
         let f = self.flat_mut();
         let back = (f.instances.len() as u32).saturating_sub(mesh);
-        f.instances.push(Instance { hi: [center[0], center[1], center[2], 1.0], lo: [0.0; 4], c0: [0.0, 0.0, 0.0, back as f32], c1: [0.0; 4], c2: [0.0; 4] });
+        f.instances.push(Instance {
+            hi: [center[0], center[1], center[2], 1.0],
+            lo: [0.0; 4],
+            c0: [0.0, 0.0, 0.0, back as f32],
+            c1: [0.0; 4],
+            c2: [0.0; 4],
+        });
         f.instances.len() as u32 - 1
     }
 
@@ -311,12 +374,22 @@ impl SharedChunk {
             return false;
         }
         let item = self.flat_mut().draws.last_mut().expect("just pushed");
-        item.sphere = [b.first_copy as f32, b.copies as f32, b.batch.clamp(1, 31) as f32, b.radius];
+        item.sphere = [
+            b.first_copy as f32,
+            b.copies as f32,
+            b.batch.clamp(1, 31) as f32,
+            b.radius,
+        ];
         let lods = &b.lods[..b.lods.len().min(4)];
         item.lods = [[0; 4]; 4];
         item.lod_error = [0.0; 4];
         for (l, lod) in lods.iter().enumerate() {
-            item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
+            item.lods[l] = [
+                lod.first_index,
+                lod.index_count,
+                lod.first_meshlet,
+                lod.meshlet_count,
+            ];
             item.lod_error[l] = lod.error;
         }
         item.b[3] = lods.len() as u32;
@@ -329,7 +402,8 @@ impl SharedChunk {
     /// Both chunks are still being built. Bent draws are not carried over.
     pub fn append(&mut self, other: SharedChunk) -> u32 {
         let (mesh0, mat0) = (self.meshes.len() as u32, self.materials.len() as u32);
-        let theirs = Arc::try_unwrap(other.flat).unwrap_or_else(|_| panic!("a chunk is built before it is added"));
+        let theirs = Arc::try_unwrap(other.flat)
+            .unwrap_or_else(|_| panic!("a chunk is built before it is added"));
         self.meshes.extend(other.meshes);
         self.materials.extend(other.materials);
         self.mesh_slots.reserve(self.meshes.len());
@@ -382,6 +456,9 @@ impl SharedChunk {
 
 /// Spent payloads, handed out by [`Renderer::take_garbage`] to be dropped off
 /// the render thread.
+// `Spent` carries a whole SharedChunk: at most one per chunk retirement, so the
+// fat enum is cheaper than a boxing allocation on that path.
+#[allow(clippy::large_enum_variant)]
 pub enum Garbage {
     Flat(Arc<Flat>),
     Mesh(Arc<dyn MeshData>),
@@ -463,7 +540,15 @@ pub(crate) fn mesh_part(m: &CookedMesh, part: usize) -> &[u8] {
 /// vertex count), or 0 when the mesh has no extras. The same layout as
 /// `scene::assemble`; `DrawItem.b[3]` carries it shifted left by 3.
 pub(crate) fn extras_offset(m: &CookedMesh) -> u32 {
-    if m.extras_subs.is_empty() && !m.vertices.is_empty() && m.extras.len() == m.vertices.len() && m.vertices.len() < 1 << 26 { m.vertices.len() as u32 } else { 0 }
+    if m.extras_subs.is_empty()
+        && !m.vertices.is_empty()
+        && m.extras.len() == m.vertices.len()
+        && m.vertices.len() < 1 << 26
+    {
+        m.vertices.len() as u32
+    } else {
+        0
+    }
 }
 
 /// Vertex-array elements the mesh's extras take after its vertices: one per vertex, or
@@ -471,7 +556,13 @@ pub(crate) fn extras_offset(m: &CookedMesh) -> u32 {
 pub(crate) fn extras_rows(m: &CookedMesh) -> usize {
     if m.extras_subs.is_empty() {
         extras_offset(m) as usize
-    } else if m.extras_subs.len() == m.submeshes.len() && m.vertices.len() < 1 << 25 && m.extras.len() < 1 << 25 && m.extras_subs.iter().all(|s| (1..8).contains(&s[0]) && (s[1] as usize) < m.extras.len()) {
+    } else if m.extras_subs.len() == m.submeshes.len()
+        && m.vertices.len() < 1 << 25
+        && m.extras.len() < 1 << 25
+        && m.extras_subs
+            .iter()
+            .all(|s| (1..8).contains(&s[0]) && (s[1] as usize) < m.extras.len())
+    {
         m.extras.len()
     } else {
         0
@@ -503,7 +594,11 @@ pub(crate) fn max_base(t: &CookedTexture) -> u32 {
 }
 
 pub(crate) fn mip_bytes(t: &CookedTexture, base: u32) -> u64 {
-    t.mips.iter().skip(base as usize).map(|m| m.len() as u64).sum()
+    t.mips
+        .iter()
+        .skip(base as usize)
+        .map(|m| m.len() as u64)
+        .sum()
 }
 
 /// First mip wanted at `dist` metres with the budget `bias` steps over. Each of
@@ -513,7 +608,11 @@ pub(crate) fn mip_bytes(t: &CookedTexture, base: u32) -> u64 {
 fn mip_level(dist: f32, bias: u32) -> u32 {
     let near = bias.min(NEAR_STEPS);
     let full = FULL_MIPS_M / (1u32 << near) as f32;
-    let l = if dist < full { 0 } else { (dist / (full * 0.5)).log2().floor() as u32 };
+    let l = if dist < full {
+        0
+    } else {
+        (dist / (full * 0.5)).log2().floor() as u32
+    };
     l + (bias - near)
 }
 
@@ -529,7 +628,8 @@ impl Renderer {
     /// when everything it uses is on the GPU ([`Renderer::chunk_ready`]).
     pub fn add_chunk_shared(&mut self, sector: SectorId, mut c: SharedChunk) -> Result<ChunkId> {
         wts_trace::zone!("add shared chunk");
-        let _load = wts_trace::load::scope("add chunk").text(|| format!("{},{}", sector.x, sector.z));
+        let _load =
+            wts_trace::load::scope("add chunk").text(|| format!("{},{}", sector.x, sector.z));
         let slot = match self.chunk_free.pop() {
             Some(s) => s,
             None => {
@@ -556,14 +656,30 @@ impl Renderer {
             visible: false,
             info,
         });
-        self.incoming.push_back(Incoming { slot, payload: c, next_mesh: 0, next_mat: 0, waited: false });
-        Ok(ChunkId { slot, generation: self.generation })
+        self.incoming.push_back(Incoming {
+            slot,
+            payload: c,
+            next_mesh: 0,
+            next_mat: 0,
+            waited: false,
+        });
+        Ok(ChunkId {
+            slot,
+            generation: self.generation,
+        })
     }
 
     /// True while a shared chunk is not placed because a scene array is full. It waits and is
     /// tried again when other chunks give space back ([`Renderer::chunks_waiting`]).
     pub fn chunk_failed(&self, id: ChunkId) -> bool {
-        self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).is_some_and(|c| c.generation == id.generation && c.ready_seq == u64::MAX && !self.incoming.iter().any(|i| i.slot == id.slot))
+        self.chunks
+            .get(id.slot as usize)
+            .and_then(|c| c.as_ref())
+            .is_some_and(|c| {
+                c.generation == id.generation
+                    && c.ready_seq == u64::MAX
+                    && !self.incoming.iter().any(|i| i.slot == id.slot)
+            })
     }
 
     /// Moves the spent payloads into `out`. Drop them on another thread.
@@ -594,7 +710,12 @@ impl Renderer {
     /// Elements in use and one past the last used element, per scene array
     /// (vertices, indices, meshlets, meshlet vertices, meshlet triangles, draws, instances, materials).
     pub fn arena_usage_now(&self) -> [(u32, u32); 8] {
-        std::array::from_fn(|a| (self.arenas[a].ranges.used(), self.arenas[a].ranges.high_water()))
+        std::array::from_fn(|a| {
+            (
+                self.arenas[a].ranges.used(),
+                self.arenas[a].ranges.high_water(),
+            )
+        })
     }
 
     /// Shared meshes and materials on the GPU.
@@ -605,7 +726,11 @@ impl Renderer {
     /// True when no chunk is being taken in or given back, nothing waits for
     /// upload and no texture is changing its mips.
     pub fn streaming_idle(&self) -> bool {
-        self.incoming.is_empty() && self.outgoing.is_empty() && self.queue.is_empty() && self.tex_swaps.is_empty() && !self.tex.iter().flatten().any(|e| e.pending.is_some())
+        self.incoming.is_empty()
+            && self.outgoing.is_empty()
+            && self.queue.is_empty()
+            && self.tex_swaps.is_empty()
+            && !self.tex.iter().flatten().any(|e| e.pending.is_some())
     }
 
     /// Where the camera will be, before the first frame: new textures pick their mips from it.
@@ -614,11 +739,18 @@ impl Renderer {
     }
 
     pub fn texture_budget(&self) -> u64 {
-        self.config.texture_budget.unwrap_or_else(|| self.config.view.texture_budget())
+        self.config
+            .texture_budget
+            .unwrap_or_else(|| self.config.view.texture_budget())
     }
 
     pub fn texture_stats(&self) -> TextureStats {
-        let mut s = TextureStats { budget_bytes: self.texture_budget(), bias: self.tex_bias, restreams: self.tex_restreams, ..Default::default() };
+        let mut s = TextureStats {
+            budget_bytes: self.texture_budget(),
+            bias: self.tex_bias,
+            restreams: self.tex_restreams,
+            ..Default::default()
+        };
         for e in self.tex.iter().flatten().filter(|e| !e.pinned) {
             s.textures += 1;
             s.resident_bytes += e.bytes;
@@ -635,8 +767,16 @@ impl Renderer {
             return Ok((slot, e.ranges.map(|r| r.0)));
         }
         let mesh = m.data.mesh();
-        let counts = [mesh.vertices.len() + extras_rows(mesh), mesh.indices.len(), mesh.meshlets.len(), mesh.meshlet_vertices.len(), mesh.meshlet_triangles.len()];
-        let bytes: u64 = (0..5).map(|i| counts[i] as u64 * ELEM[MESH_ARENAS[i]]).sum();
+        let counts = [
+            mesh.vertices.len() + extras_rows(mesh),
+            mesh.indices.len(),
+            mesh.meshlets.len(),
+            mesh.meshlet_vertices.len(),
+            mesh.meshlet_triangles.len(),
+        ];
+        let bytes: u64 = (0..5)
+            .map(|i| counts[i] as u64 * ELEM[MESH_ARENAS[i]])
+            .sum();
         let back = bytes < SMALL_MESH_BYTES;
         let reserve = self.config.reserve.unwrap_or_default().as_array();
         let mut ranges = [(0u32, 0u32); 5];
@@ -649,7 +789,9 @@ impl Renderer {
                 Ok(start) => ranges[i] = (start, counts[i] as u32),
                 Err(e) => {
                     for j in 0..i {
-                        self.arenas[MESH_ARENAS[j]].ranges.free(ranges[j].0, ranges[j].1);
+                        self.arenas[MESH_ARENAS[j]]
+                            .ranges
+                            .free(ranges[j].0, ranges[j].1);
                     }
                     return Err(e);
                 }
@@ -659,9 +801,23 @@ impl Renderer {
             self.meshes.push(None);
             self.meshes.len() as u32 - 1
         });
-        self.meshes[slot as usize] = Some(MeshEntry { key: m.key, refs: 1, ranges, data: m.data.clone(), seq: self.next_seq });
+        self.meshes[slot as usize] = Some(MeshEntry {
+            key: m.key,
+            refs: 1,
+            ranges,
+            data: m.data.clone(),
+            seq: self.next_seq,
+        });
         self.mesh_ids.insert(m.key, slot);
-        self.push_job(NO_CHUNK, bytes, JobKind::Mesh { slot, part: 0, done: 0 });
+        self.push_job(
+            NO_CHUNK,
+            bytes,
+            JobKind::Mesh {
+                slot,
+                part: 0,
+                done: 0,
+            },
+        );
         Ok((slot, ranges.map(|r| r.0)))
     }
 
@@ -677,7 +833,9 @@ impl Renderer {
             self.cancel_jobs(|j| matches!(&j.kind, JobKind::Mesh { slot: s, .. } if *s == slot));
         }
         for i in 0..5 {
-            self.arenas[MESH_ARENAS[i]].ranges.free(e.ranges[i].0, e.ranges[i].1);
+            self.arenas[MESH_ARENAS[i]]
+                .ranges
+                .free(e.ranges[i].0, e.ranges[i].1);
         }
         self.trash(Garbage::Mesh(e.data));
         self.mesh_free.push(slot);
@@ -697,7 +855,9 @@ impl Renderer {
         };
         let mut layers = [NO_TEXTURE; 2];
         for l in 0..2 {
-            let Some(t) = &m.shading.layers[l] else { continue };
+            let Some(t) = &m.shading.layers[l] else {
+                continue;
+            };
             match self.tex_acquire(t.key, &t.tex, Some(level)) {
                 Ok(s) => layers[l] = s,
                 Err(e) => {
@@ -732,9 +892,22 @@ impl Renderer {
             m: [tex, m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
-            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
+            spec: [
+                s.specular[0],
+                s.specular[1],
+                s.specular[2],
+                s.shininess.max(1.0),
+            ],
         };
-        self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, layers, value, seq: self.next_seq });
+        self.mats[slot as usize] = Some(MatEntry {
+            key: m.key,
+            refs: 1,
+            element,
+            tex,
+            layers,
+            value,
+            seq: self.next_seq,
+        });
         self.mat_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, ELEM[A_MAT], JobKind::Mat { slot });
         Ok((slot, element))
@@ -763,7 +936,10 @@ impl Renderer {
     /// Gives back what removed chunks held, then takes waiting chunks in, for
     /// at most `budget_ms` (checked every few items).
     pub(crate) fn pump_streaming(&mut self, budget_ms: f32) {
-        if self.outgoing.is_empty() && self.incoming.is_empty() && !(self.space_freed && !self.parked.is_empty()) {
+        if self.outgoing.is_empty()
+            && self.incoming.is_empty()
+            && !(self.space_freed && !self.parked.is_empty())
+        {
             return;
         }
         wts_trace::zone!("stream chunks");
@@ -777,7 +953,11 @@ impl Renderer {
         loop {
             let next = match self.outgoing.front_mut() {
                 None => break,
-                Some(o) => o.mats.pop().map(|m| (true, m)).or_else(|| o.meshes.pop().map(|m| (false, m))),
+                Some(o) => o
+                    .mats
+                    .pop()
+                    .map(|m| (true, m))
+                    .or_else(|| o.meshes.pop().map(|m| (false, m))),
             };
             match next {
                 Some((true, m)) => self.mat_release(m),
@@ -802,13 +982,30 @@ impl Renderer {
             // Nearest sector first, so when the arrays run full it is a far one that waits.
             let cam = WorldPos(self.cam_pos);
             let moving = self.dynamic_slot();
-            let dist_of = |r: &Renderer, i: &Incoming| if moving == Some(i.slot) { 0.0 } else { r.chunks[i.slot as usize].as_ref().and_then(|c| c.sector).map_or(0.0, |s| s.ground_distance(cam)) };
-            let Some(first) = (0..self.incoming.len()).min_by(|&a, &b| dist_of(self, &self.incoming[a]).total_cmp(&dist_of(self, &self.incoming[b]))) else { break };
+            let dist_of = |r: &Renderer, i: &Incoming| {
+                if moving == Some(i.slot) {
+                    0.0
+                } else {
+                    r.chunks[i.slot as usize]
+                        .as_ref()
+                        .and_then(|c| c.sector)
+                        .map_or(0.0, |s| s.ground_distance(cam))
+                }
+            };
+            let Some(first) = (0..self.incoming.len()).min_by(|&a, &b| {
+                dist_of(self, &self.incoming[a]).total_cmp(&dist_of(self, &self.incoming[b]))
+            }) else {
+                break;
+            };
             let mut inc = self.incoming.remove(first).unwrap();
             let slot = inc.slot as usize;
             // The moving object is at the camera, whatever its stand-in sector says.
             let moving = self.dynamic_slot() == Some(inc.slot);
-            let dist = self.chunks[slot].as_ref().and_then(|c| c.sector).filter(|_| !moving).map_or(0.0, |s| s.ground_distance(WorldPos(self.cam_pos)) as f32);
+            let dist = self.chunks[slot]
+                .as_ref()
+                .and_then(|c| c.sector)
+                .filter(|_| !moving)
+                .map_or(0.0, |s| s.ground_distance(WorldPos(self.cam_pos)) as f32);
             let level = mip_level(dist, self.tex_bias);
             let step = loop {
                 if inc.next_mesh < inc.payload.meshes.len() {
@@ -860,14 +1057,20 @@ impl Renderer {
                 }
                 Step::Done => {
                     if inc.waited {
-                        eprintln!("wts-render: chunk {:?} placed after waiting for space", self.chunks[slot].as_ref().and_then(|c| c.sector));
+                        eprintln!(
+                            "wts-render: chunk {:?} placed after waiting for space",
+                            self.chunks[slot].as_ref().and_then(|c| c.sector)
+                        );
                     }
                 }
                 Step::Failed(e) => {
                     // Keeps what it took so far and waits: tried again when space is given back.
                     if !inc.waited {
                         self.stream_errors += 1;
-                        eprintln!("wts-render: chunk {:?} not placed, waiting for space: {e:#}", self.chunks[slot].as_ref().and_then(|c| c.sector));
+                        eprintln!(
+                            "wts-render: chunk {:?} not placed, waiting for space: {e:#}",
+                            self.chunks[slot].as_ref().and_then(|c| c.sector)
+                        );
                     }
                     inc.waited = true;
                     self.parked.push(inc);
@@ -897,10 +1100,26 @@ impl Renderer {
             }
         };
         if ni > 0 {
-            self.push_job(slot, u64::from(ni) * ELEM[A_INST], JobKind::Inst { chunk: slot, data: flat.clone(), done: 0 });
+            self.push_job(
+                slot,
+                u64::from(ni) * ELEM[A_INST],
+                JobKind::Inst {
+                    chunk: slot,
+                    data: flat.clone(),
+                    done: 0,
+                },
+            );
         }
         if nd > 0 {
-            self.push_job(slot, u64::from(nd) * ELEM[A_DRAW], JobKind::Draws { chunk: slot, data: flat.clone(), done: 0 });
+            self.push_job(
+                slot,
+                u64::from(nd) * ELEM[A_DRAW],
+                JobKind::Draws {
+                    chunk: slot,
+                    data: flat.clone(),
+                    done: 0,
+                },
+            );
         }
         let ready = self.next_seq - 1;
         let c = self.chunks[slot as usize].as_mut().unwrap();
@@ -930,7 +1149,11 @@ impl Renderer {
                 continue;
             }
             // The moving object (the truck) is always next to the camera: every mip.
-            let d = if moving == Some(slot as u32) { 0.0 } else { sector.ground_distance(cam) as f32 };
+            let d = if moving == Some(slot as u32) {
+                0.0
+            } else {
+                sector.ground_distance(cam) as f32
+            };
             for &m in &c.mats {
                 let entry = self.mats[m as usize].as_ref().unwrap();
                 for t in [entry.tex, entry.layers[0], entry.layers[1]] {
@@ -944,7 +1167,13 @@ impl Renderer {
         let budget = self.texture_budget();
         let mut bias = 0;
         loop {
-            let total: u64 = self.tex.iter().flatten().filter(|e| !e.pinned && e.dist.is_finite()).map(|e| e.full >> (2 * mip_level(e.dist, bias).min(e.max_base))).sum();
+            let total: u64 = self
+                .tex
+                .iter()
+                .flatten()
+                .filter(|e| !e.pinned && e.dist.is_finite())
+                .map(|e| e.full >> (2 * mip_level(e.dist, bias).min(e.max_base)))
+                .sum();
             if total <= budget || bias >= MAX_BIAS {
                 break;
             }
@@ -957,7 +1186,9 @@ impl Renderer {
         let mut started = 0;
         for i in 0..n {
             let slot = (first + i) % n;
-            let Some(e) = self.tex[slot].as_ref() else { continue };
+            let Some(e) = self.tex[slot].as_ref() else {
+                continue;
+            };
             if e.pinned || e.pending.is_some() || !e.dist.is_finite() {
                 continue;
             }
@@ -987,9 +1218,17 @@ impl Renderer {
     /// mip change, so the old picture shows until the new one is complete. False when the key is
     /// not on the GPU (yet), the previous swap is still uploading, or the shape differs.
     pub fn replace_texture(&mut self, key: u64, t: &Arc<CookedTexture>) -> bool {
-        let Some(&slot) = self.tex_ids.get(&key) else { return false };
-        let Some(e) = self.tex[slot as usize].as_mut() else { return false };
-        if e.pending.is_some() || e.tex.width != t.width || e.tex.height != t.height || e.tex.mips.len() != t.mips.len() {
+        let Some(&slot) = self.tex_ids.get(&key) else {
+            return false;
+        };
+        let Some(e) = self.tex[slot as usize].as_mut() else {
+            return false;
+        };
+        if e.pending.is_some()
+            || e.tex.width != t.width
+            || e.tex.height != t.height
+            || e.tex.mips.len() != t.mips.len()
+        {
             return false;
         }
         let base = e.base;
@@ -1021,7 +1260,20 @@ impl Renderer {
         e.pending = Some((img, base, bytes));
         e.seq = seq;
         self.tex_restreams += 1;
-        self.push_job(NO_CHUNK, bytes, JobKind::Tex { slot, tex, image, base, mip: base, row: 0, started: false, swap: true });
+        self.push_job(
+            NO_CHUNK,
+            bytes,
+            JobKind::Tex {
+                slot,
+                tex,
+                image,
+                base,
+                mip: base,
+                row: 0,
+                started: false,
+                swap: true,
+            },
+        );
         Ok(())
     }
 }
@@ -1046,7 +1298,14 @@ mod tests {
 
     #[test]
     fn small_textures_keep_their_top() {
-        let t = |side: u32, mips: usize| CookedTexture { width: side, height: side, format: wts_formats::texture::Format::Bc1, srgb: true, repeat: [true; 2], mips: vec![vec![0; 8]; mips] };
+        let t = |side: u32, mips: usize| CookedTexture {
+            width: side,
+            height: side,
+            format: wts_formats::texture::Format::Bc1,
+            srgb: true,
+            repeat: [true; 2],
+            mips: vec![vec![0; 8]; mips],
+        };
         assert_eq!(max_base(&t(2048, 12)), 6);
         assert_eq!(max_base(&t(16, 5)), 0);
         assert_eq!(max_base(&t(2048, 3)), 2);

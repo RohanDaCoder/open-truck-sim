@@ -72,7 +72,14 @@ pub struct AdaptiveBudget {
 
 impl Default for AdaptiveBudget {
     fn default() -> Self {
-        AdaptiveBudget { floor_bytes: 3 << 29, ceiling_bytes: 6 << 30, reserve_bytes: 4 << 30, regrow_margin_bytes: 512 << 20, vram_reserve_bytes: 1 << 30, hold_radius: 12_000.0 }
+        AdaptiveBudget {
+            floor_bytes: 3 << 29,
+            ceiling_bytes: 6 << 30,
+            reserve_bytes: 4 << 30,
+            regrow_margin_bytes: 512 << 20,
+            vram_reserve_bytes: 1 << 30,
+            hold_radius: 12_000.0,
+        }
     }
 }
 
@@ -101,7 +108,13 @@ impl MemoryStatus {
     /// No readings yet: the adaptive budget stays at the configured fixed
     /// budget (within floor and ceiling) until the first one.
     pub fn new() -> Self {
-        MemoryStatus(Arc::new(Inner { avail: AtomicU64::new(0), total: AtomicU64::new(0), lowest: AtomicU64::new(UNKNOWN), seq: AtomicU64::new(0), vram_free: AtomicU64::new(UNKNOWN) }))
+        MemoryStatus(Arc::new(Inner {
+            avail: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            lowest: AtomicU64::new(UNKNOWN),
+            seq: AtomicU64::new(0),
+            vram_free: AtomicU64::new(UNKNOWN),
+        }))
     }
 
     /// Stores a reading of available and total physical RAM, bytes.
@@ -114,7 +127,10 @@ impl MemoryStatus {
 
     /// The renderer's hook: free VRAM in bytes, or `None` when unknown.
     pub fn set_vram_free(&self, bytes: Option<u64>) {
-        self.0.vram_free.store(bytes.map_or(UNKNOWN, |b| b.min(UNKNOWN - 1)), Ordering::Relaxed);
+        self.0.vram_free.store(
+            bytes.map_or(UNKNOWN, |b| b.min(UNKNOWN - 1)),
+            Ordering::Relaxed,
+        );
     }
 
     /// Available physical RAM at the last reading, bytes.
@@ -189,7 +205,10 @@ impl MemoryProbe {
                 }
             })
             .expect("the memory probe thread starts");
-        MemoryProbe { stop, thread: Some(thread) }
+        MemoryProbe {
+            stop,
+            thread: Some(thread),
+        }
     }
 }
 
@@ -205,6 +224,8 @@ impl Drop for MemoryProbe {
 
 #[cfg(test)]
 mod tests {
+    // The only test here is Windows-only.
+    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]

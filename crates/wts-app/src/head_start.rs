@@ -35,7 +35,9 @@ use wts_world::{SectorPackage, WorldLoader};
 use super::{Assets, Handoff, Prepared, SECTOR_SIZE, prepare};
 
 /// Makes the renderer on its own thread. `make` is what the main thread would have called.
-pub(super) fn renderer(make: impl FnOnce() -> Result<Renderer> + Send + 'static) -> Result<JoinHandle<Result<Renderer>>> {
+pub(super) fn renderer(
+    make: impl FnOnce() -> Result<Renderer> + Send + 'static,
+) -> Result<JoinHandle<Result<Renderer>>> {
     std::thread::Builder::new()
         .name("renderer start".into())
         .spawn(move || {
@@ -47,9 +49,14 @@ pub(super) fn renderer(make: impl FnOnce() -> Result<Renderer> + Send + 'static)
 
 /// The renderer [`renderer`] started.
 pub(super) fn join_renderer(thread: JoinHandle<Result<Renderer>>) -> Result<Renderer> {
-    thread.join().map_err(|_| anyhow::anyhow!("the renderer start thread panicked"))?
+    thread
+        .join()
+        .map_err(|_| anyhow::anyhow!("the renderer start thread panicked"))?
 }
 
+// `Done` carries a whole SharedChunk: one per sector retirement, so the fat
+// enum is cheaper than a boxing allocation on that path.
+#[allow(clippy::large_enum_variant)]
 enum Early {
     /// The chunk is being prepared (or its package is still loading).
     Running,
@@ -74,7 +81,17 @@ impl HeadStart {
     /// Starts loading everything a camera at `eye` draws and the ground a
     /// truck at `truck` stands on. `world` only says which ground is missing.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn begin(loader: &mut WorldLoader, index: &SectorIndex, cfg: &StreamConfig, jobs: &Jobs, assets: &Arc<Assets>, store: &Arc<Store>, world: &CollisionWorld, eye: [f64; 3], truck: [f64; 3]) -> Arc<HeadStart> {
+    pub(super) fn begin(
+        loader: &mut WorldLoader,
+        index: &SectorIndex,
+        cfg: &StreamConfig,
+        jobs: &Jobs,
+        assets: &Arc<Assets>,
+        store: &Arc<Store>,
+        world: &CollisionWorld,
+        eye: [f64; 3],
+        truck: [f64; 3],
+    ) -> Arc<HeadStart> {
         let cam = WorldPos::new(eye[0], eye[1], eye[2]);
         let c = cam.sector();
         let reach = (cfg.load_radius / SECTOR_SIZE).ceil() as i32 + 1;
@@ -91,7 +108,13 @@ impl HeadStart {
         ids.sort_by(|a, b| a.ground_distance(cam).total_cmp(&b.ground_distance(cam)));
         // The ground `Ground::view` asks for at the start: under the truck and 1.2 km around it.
         let mut ground_ids: Vec<SectorId> = Vec::new();
-        for (dx, dz) in [(0.0, 0.0), (1200.0, 0.0), (-1200.0, 0.0), (0.0, 1200.0), (0.0, -1200.0)] {
+        for (dx, dz) in [
+            (0.0, 0.0),
+            (1200.0, 0.0),
+            (-1200.0, 0.0),
+            (0.0, 1200.0),
+            (0.0, -1200.0),
+        ] {
             for id in world.missing([truck[0] + dx, truck[1], truck[2] + dz]) {
                 if ids.contains(&id) && !ground_ids.contains(&id) {
                     ground_ids.push(id);
@@ -120,31 +143,54 @@ impl HeadStart {
         let id = pkg.id;
         let ground = {
             let mut ids = self.ground_ids.lock().unwrap_or_else(|e| e.into_inner());
-            ids.iter().position(|g| *g == id).map(|i| ids.swap_remove(i)).is_some()
+            ids.iter()
+                .position(|g| *g == id)
+                .map(|i| ids.swap_remove(i))
+                .is_some()
         };
         if ground {
             // Started first: it and the chunk job below share the decoded meshes.
             let (pkg, store, pool) = (pkg.clone(), self.store.clone(), self.jobs.clone());
-            let handle = self.jobs.spawn_in(Priority::Streaming, move || Some(SectorCollision::build_on(&pkg, Some(&store), Some(&pool))));
-            self.ground.lock().unwrap_or_else(|e| e.into_inner()).push((id, handle));
-        }
-        if matches!(self.chunks.lock().unwrap_or_else(|e| e.into_inner()).get(&id), Some(Early::Running)) {
-            let (me, pkg) = (self.clone(), pkg.clone());
-            self.jobs.spawn_at(Priority::Streaming, "early chunk", move || {
-                let chunk = prepare(&pkg, &me.assets, &me.jobs);
-                let mut chunks = me.chunks.lock().unwrap_or_else(|e| e.into_inner());
-                match chunks.remove(&id) {
-                    Some(Early::Wanted(generation)) => {
-                        drop(chunks);
-                        me.prepared.list.lock().unwrap_or_else(|e| e.into_inner()).push(Prepared { id, generation, chunk });
-                    }
-                    Some(Early::Running) => {
-                        chunks.insert(id, Early::Done(chunk));
-                    }
-                    // Given up (`finish`), or prepared twice: not needed.
-                    _ => {}
-                }
+            let handle = self.jobs.spawn_in(Priority::Streaming, move || {
+                Some(SectorCollision::build_on(&pkg, Some(&store), Some(&pool)))
             });
+            self.ground
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((id, handle));
+        }
+        if matches!(
+            self.chunks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id),
+            Some(Early::Running)
+        ) {
+            let (me, pkg) = (self.clone(), pkg.clone());
+            self.jobs
+                .spawn_at(Priority::Streaming, "early chunk", move || {
+                    let chunk = prepare(&pkg, &me.assets, &me.jobs);
+                    let mut chunks = me.chunks.lock().unwrap_or_else(|e| e.into_inner());
+                    match chunks.remove(&id) {
+                        Some(Early::Wanted(generation)) => {
+                            drop(chunks);
+                            me.prepared
+                                .list
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(Prepared {
+                                    id,
+                                    generation,
+                                    chunk,
+                                });
+                        }
+                        Some(Early::Running) => {
+                            chunks.insert(id, Early::Done(chunk));
+                        }
+                        // Given up (`finish`), or prepared twice: not needed.
+                        _ => {}
+                    }
+                });
         }
     }
 
@@ -155,7 +201,15 @@ impl HeadStart {
         match chunks.remove(&id) {
             Some(Early::Done(chunk)) => {
                 drop(chunks);
-                self.prepared.list.lock().unwrap_or_else(|e| e.into_inner()).push(Prepared { id, generation, chunk });
+                self.prepared
+                    .list
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Prepared {
+                        id,
+                        generation,
+                        chunk,
+                    });
                 true
             }
             Some(Early::Running | Early::Wanted(_)) => {
@@ -169,7 +223,12 @@ impl HeadStart {
     /// Gives the ground builds started so far to the collision world. Call it
     /// after the streamer's update and before asking for a view.
     pub(super) fn hand_ground(&self, world: &mut CollisionWorld) {
-        for (id, handle) in self.ground.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for (id, handle) in self
+            .ground
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
             world.adopt(id, handle);
         }
     }
@@ -177,7 +236,13 @@ impl HeadStart {
     /// The start is drawn: what was prepared and never asked for is let go.
     pub(super) fn finish(&self, loader: &mut WorldLoader) {
         loader.drop_prefetched();
-        self.chunks.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, e| matches!(e, Early::Wanted(_)));
-        self.ground_ids.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.chunks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, e| matches!(e, Early::Wanted(_)));
+        self.ground_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }

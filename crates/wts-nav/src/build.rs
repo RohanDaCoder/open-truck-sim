@@ -38,7 +38,10 @@ use wts_formats::ppd;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::{CELL_SIZE, CELLS, Cell, Edge, Graph, ItemInfo, LookInfo, NONE, SECTOR_SIZE, SectorInfo, Seg, eflag, kind, link};
+use crate::{
+    CELL_SIZE, CELLS, Cell, Edge, Graph, ItemInfo, LookInfo, NONE, SECTOR_SIZE, SectorInfo, Seg,
+    eflag, kind, link,
+};
 
 /// Lane width in meters (ts-map `Consts.LaneWidth`).
 pub const LANE_WIDTH: f64 = 4.5;
@@ -74,12 +77,20 @@ fn norm(a: P3) -> f64 {
 }
 fn unit(a: P3) -> P3 {
     let l = norm(a);
-    if l > 1e-9 { mul(a, 1.0 / l) } else { [0.0, 0.0, -1.0] }
+    if l > 1e-9 {
+        mul(a, 1.0 / l)
+    } else {
+        [0.0, 0.0, -1.0]
+    }
 }
 /// Level unit vector to the right of a direction of travel (north is -Z, east +X).
 fn right_of(t: P3) -> P3 {
     let l = t[0].hypot(t[2]);
-    if l > 1e-9 { [-t[2] / l, 0.0, t[0] / l] } else { [1.0, 0.0, 0.0] }
+    if l > 1e-9 {
+        [-t[2] / l, 0.0, t[0] / l]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
 }
 fn q64(q: [f32; 4]) -> [f64; 4] {
     q.map(f64::from)
@@ -95,18 +106,38 @@ fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 }
 fn qrot(q: [f64; 4], v: P3) -> P3 {
     let axis = [q[1], q[2], q[3]];
-    let cross = |a: P3, b: P3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
     let t = mul(cross(axis, v), 2.0);
     let u = cross(axis, t);
-    [v[0] + q[0] * t[0] + u[0], v[1] + q[0] * t[1] + u[1], v[2] + q[0] * t[2] + u[2]]
+    [
+        v[0] + q[0] * t[0] + u[0],
+        v[1] + q[0] * t[1] + u[1],
+        v[2] + q[0] * t[2] + u[2],
+    ]
 }
 const FORWARD: P3 = [0.0, 0.0, -1.0];
 
 /// Position and tangent of the cubic Hermite curve at `t`.
 fn hermite(p0: P3, m0: P3, p1: P3, m1: P3, t: f64) -> (P3, P3) {
     let (t2, t3) = (t * t, t * t * t);
-    let at = [0, 1, 2].map(|i| (2.0 * t3 - 3.0 * t2 + 1.0) * p0[i] + (t3 - 2.0 * t2 + t) * m0[i] + (-2.0 * t3 + 3.0 * t2) * p1[i] + (t3 - t2) * m1[i]);
-    let tan = [0, 1, 2].map(|i| (6.0 * t2 - 6.0 * t) * p0[i] + (3.0 * t2 - 4.0 * t + 1.0) * m0[i] + (-6.0 * t2 + 6.0 * t) * p1[i] + (3.0 * t2 - 2.0 * t) * m1[i]);
+    let at = [0, 1, 2].map(|i| {
+        (2.0 * t3 - 3.0 * t2 + 1.0) * p0[i]
+            + (t3 - 2.0 * t2 + t) * m0[i]
+            + (-2.0 * t3 + 3.0 * t2) * p1[i]
+            + (t3 - t2) * m1[i]
+    });
+    let tan = [0, 1, 2].map(|i| {
+        (6.0 * t2 - 6.0 * t) * p0[i]
+            + (3.0 * t2 - 4.0 * t + 1.0) * m0[i]
+            + (-6.0 * t2 + 6.0 * t) * p1[i]
+            + (3.0 * t2 - 2.0 * t) * m1[i]
+    });
     (at, tan)
 }
 
@@ -115,7 +146,11 @@ fn segment_count(d0: P3, d1: P3, chord: P3, degrees_per_segment: f64, max: usize
     let c = unit(chord);
     let angle = |a: P3, b: P3| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
     let turn = angle(unit(d0), c) + angle(c, unit(d1));
-    let by_turn = if turn < 0.5 { 1 } else { (turn / degrees_per_segment).ceil() as usize };
+    let by_turn = if turn < 0.5 {
+        1
+    } else {
+        (turn / degrees_per_segment).ceil() as usize
+    };
     let by_length = (norm(chord) / MAX_SEGMENT_M).ceil() as usize;
     by_turn.max(by_length).clamp(1, max.max(by_length))
 }
@@ -131,9 +166,20 @@ fn segment_count(d0: P3, d1: P3, chord: P3, degrees_per_segment: f64, max: usize
 /// one-way road is laid around the node line with the odd lane on the left.
 /// `shift` is the lane's `lane_offsets_*[]` first component when
 /// [`APPLY_LANE_SHIFTS`] is on.
-pub fn lane_offset(side: f64, index: usize, same_side: usize, two_way: bool, offset: f64, shift: f64) -> f64 {
+pub fn lane_offset(
+    side: f64,
+    index: usize,
+    same_side: usize,
+    two_way: bool,
+    offset: f64,
+    shift: f64,
+) -> f64 {
     let along = LANE_WIDTH * (index as f64 + 0.5) + shift;
-    if two_way { side * (offset + along) } else { side * (along - LANE_WIDTH * same_side.div_ceil(2) as f64) }
+    if two_way {
+        side * (offset + along)
+    } else {
+        side * (along - LANE_WIDTH * same_side.div_ceil(2) as f64)
+    }
 }
 
 /// Whether the first number of a look's `lane_offsets_left[]` /
@@ -147,8 +193,29 @@ impl Look {
     fn lanes(&self, left_hand: bool, shifts: bool) -> (Vec<f64>, Vec<f64>) {
         let two_way = !self.left.is_empty() && !self.right.is_empty();
         let mirror = if left_hand { -1.0 } else { 1.0 };
-        let side = |s: f64, n: usize, sh: &[f64]| (0..n).map(|i| mirror * lane_offset(s, i, n, two_way, self.offset, if shifts { sh.get(i).copied().unwrap_or(0.0) } else { 0.0 })).collect::<Vec<f64>>();
-        (side(1.0, self.right.len(), &self.shift_right), side(-1.0, self.left.len(), &self.shift_left))
+        let side = |s: f64, n: usize, sh: &[f64]| {
+            (0..n)
+                .map(|i| {
+                    mirror
+                        * lane_offset(
+                            s,
+                            i,
+                            n,
+                            two_way,
+                            self.offset,
+                            if shifts {
+                                sh.get(i).copied().unwrap_or(0.0)
+                            } else {
+                                0.0
+                            },
+                        )
+                })
+                .collect::<Vec<f64>>()
+        };
+        (
+            side(1.0, self.right.len(), &self.shift_right),
+            side(-1.0, self.left.len(), &self.shift_left),
+        )
     }
 }
 
@@ -195,13 +262,40 @@ struct Raw {
 }
 
 fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
-    out.nodes.extend(nodes.iter().map(|n| RawNode { uid: n.uid, pos: node_position(n), rot: n.rotation, back: n.backward_item_uid, fwd: n.forward_item_uid, flags: n.flags }));
+    out.nodes.extend(nodes.iter().map(|n| RawNode {
+        uid: n.uid,
+        pos: node_position(n),
+        rot: n.rotation,
+        back: n.backward_item_uid,
+        fwd: n.forward_item_uid,
+        flags: n.flags,
+    }));
     for item in items {
         let (uid, hflags) = (item.header.uid, item.header.flags);
         match &item.data {
-            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid }),
-            ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
-            ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
+            ItemData::Road(r) => out.roads.push(RawRoad {
+                uid,
+                hflags,
+                rflags: r.road_flags,
+                look: r.road_look.0,
+                n0: r.node0_uid,
+                n1: r.node1_uid,
+            }),
+            ItemData::Prefab(p) => out.prefabs.push(RawPrefab {
+                uid,
+                hflags,
+                model: p.head.model.0,
+                nodes: p.head.node_uids.clone(),
+                origin: p.head.origin_index,
+                profile: p.semaphore_profile.0,
+            }),
+            ItemData::Ferry(f) => out.ferries.push(RawFerry {
+                uid,
+                hflags,
+                port: f.port.0,
+                prefab: f.prefab_uid,
+                node: f.node_uid,
+            }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
@@ -217,7 +311,16 @@ pub fn map_name(vfs: &Vfs) -> Result<String> {
     }
     let (_, dirs) = vfs.list("map");
     dirs.into_iter()
-        .map(|d| (vfs.list(&format!("map/{d}")).0.iter().filter(|f| f.ends_with(".base")).count(), d))
+        .map(|d| {
+            (
+                vfs.list(&format!("map/{d}"))
+                    .0
+                    .iter()
+                    .filter(|f| f.ends_with(".base"))
+                    .count(),
+                d,
+            )
+        })
         .filter(|(n, _)| *n > 0)
         .max()
         .map(|(_, d)| d)
@@ -227,7 +330,11 @@ pub fn map_name(vfs: &Vfs) -> Result<String> {
 fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
     wts_trace::zone!("nav load sectors");
     let (files, _) = vfs.list(&format!("map/{map}"));
-    let stems: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".base")).map(str::to_string).collect();
+    let stems: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.strip_suffix(".base"))
+        .map(str::to_string)
+        .collect();
     if stems.is_empty() {
         bail!("map '{map}' has no sectors");
     }
@@ -301,7 +408,11 @@ struct PrefabDef {
 pub fn speed_class(lane_type: &str) -> &'static str {
     for class in ["freeway", "motorway", "expressway", "divided", "slow_road"] {
         if lane_type.contains(class) {
-            return if class == "divided" { "divided_road" } else { class };
+            return if class == "divided" {
+                "divided_road"
+            } else {
+                class
+            };
         }
     }
     "local_road"
@@ -323,9 +434,20 @@ fn load_limits(vfs: &Vfs, miles: bool) -> Limits {
     let mut out = Limits::default();
     let (files, _) = vfs.list("def/country");
     let to_kph = |v: f64| if miles { (v * 1.609344).round() } else { v }.clamp(0.0, 255.0) as u8;
-    for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+    for f in files
+        .iter()
+        .filter(|f| f.ends_with(".sii") || f.ends_with(".sui"))
+    {
         let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-        let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u32>().ok())) else { continue };
+        let Some(id) = units(vfs, &format!("def/country/{f}"))
+            .iter()
+            .find_map(|u| {
+                u.get("country_id")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+        else {
+            continue;
+        };
         let mut any = false;
         for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")) {
             let truck = u.name.ends_with(".truck");
@@ -333,9 +455,15 @@ fn load_limits(vfs: &Vfs, miles: bool) -> Limits {
                 continue;
             }
             let classes: Vec<&str> = u.all("lane_speed_class").collect();
-            let limits: Vec<f64> = u.all("limit").filter_map(|v| v.trim().parse().ok()).collect();
+            let limits: Vec<f64> = u
+                .all("limit")
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
             for (c, l) in classes.iter().zip(&limits) {
-                let slot = out.by_country.entry((id as u8, c.to_string())).or_insert((0, 0));
+                let slot = out
+                    .by_country
+                    .entry((id as u8, c.to_string()))
+                    .or_insert((0, 0));
                 if truck {
                     slot.1 = to_kph(*l);
                 } else {
@@ -405,7 +533,24 @@ fn push_edge(out: &mut Chunk, pts: &[P3], mut e: PEdge) {
 }
 
 fn blank(kind: u8, item: u32) -> PEdge {
-    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0 }
+    PEdge {
+        pt0: 0,
+        npt: 0,
+        kind,
+        flags: 0,
+        item,
+        def: u16::MAX,
+        lane_type: u16::MAX,
+        traffic_rule: u16::MAX,
+        lane: 0,
+        curve_flags: 0,
+        semaphore: -1,
+        country: 0,
+        length: 0.0,
+        start_node: NONE,
+        end_node: NONE,
+        lat: 0.0,
+    }
 }
 
 fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
@@ -431,7 +576,10 @@ fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
     let first = out.edges.len();
     let mut pts: Vec<P3> = Vec::with_capacity(n + 1);
     let (lat_right, lat_left) = look.lanes(left_hand, APPLY_LANE_SHIFTS);
-    for (side, lanes, lats) in [(1.0, &look.right, &lat_right), (-1.0, &look.left, &lat_left)] {
+    for (side, lanes, lats) in [
+        (1.0, &look.right, &lat_right),
+        (-1.0, &look.left, &lat_left),
+    ] {
         for (i, &lane_type) in lanes.iter().enumerate() {
             let lat = lats[i];
             pts.clear();
@@ -444,14 +592,25 @@ fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
                 pts.reverse();
             }
             let mut e = blank(kind::ROAD, item);
-            e.flags = if reverse { eflag::REVERSE } else { 0 } | if left_hand { eflag::LEFT_HAND } else { 0 } | if one_way { eflag::ONE_WAY } else { 0 } | if ctx.lane_ok[usize::from(lane_type)] { 0 } else { eflag::NOT_ROAD_LANE };
+            e.flags = if reverse { eflag::REVERSE } else { 0 }
+                | if left_hand { eflag::LEFT_HAND } else { 0 }
+                | if one_way { eflag::ONE_WAY } else { 0 }
+                | if ctx.lane_ok[usize::from(lane_type)] {
+                    0
+                } else {
+                    eflag::NOT_ROAD_LANE
+                };
             e.def = look.index;
             e.lane_type = lane_type;
             e.lane = i as i16;
             (e.start_node, e.end_node) = if reverse { (b, a) } else { (a, b) };
             // Country of the node the lane starts at, on the side the lane is on.
             let start = if reverse { nb } else { na };
-            e.country = if reverse { (start.flags >> 16) as u8 } else { (start.flags >> 8) as u8 };
+            e.country = if reverse {
+                (start.flags >> 16) as u8
+            } else {
+                (start.flags >> 8) as u8
+            };
             e.lat = if reverse { -lat } else { lat } as f32;
             push_edge(out, &pts, e);
         }
@@ -461,12 +620,23 @@ fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
     for x in made.clone() {
         for y in made.clone() {
             let (ex, ey) = (&out.edges[x], &out.edges[y]);
-            if x == y || (ex.flags ^ ey.flags) & eflag::REVERSE != 0 || (ex.flags | ey.flags) & eflag::NOT_ROAD_LANE != 0 {
+            if x == y
+                || (ex.flags ^ ey.flags) & eflag::REVERSE != 0
+                || (ex.flags | ey.flags) & eflag::NOT_ROAD_LANE != 0
+            {
                 continue;
             }
             let gap = ey.lat - ex.lat;
             if gap.abs() < (LANE_WIDTH * 1.5) as f32 && gap.abs() > 0.1 {
-                out.links.push((x as u32, y as u32, if gap > 0.0 { link::CHANGE_RIGHT } else { link::CHANGE_LEFT }));
+                out.links.push((
+                    x as u32,
+                    y as u32,
+                    if gap > 0.0 {
+                        link::CHANGE_RIGHT
+                    } else {
+                        link::CHANGE_LEFT
+                    },
+                ));
             }
         }
     }
@@ -481,7 +651,10 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
     if def.desc.curves.is_empty() || n == 0 {
         return;
     }
-    let (Some(origin), Some(&node0)) = (def.desc.nodes.get(usize::from(p.origin)), p.nodes.first().and_then(|u| ctx.node_index.get(u))) else {
+    let (Some(origin), Some(&node0)) = (
+        def.desc.nodes.get(usize::from(p.origin)),
+        p.nodes.first().and_then(|u| ctx.node_index.get(u)),
+    ) else {
         out.no_node += 1;
         return;
     };
@@ -495,13 +668,19 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         let origin = &def.desc.nodes[o];
         let dir = origin.direction.map(f64::from);
         let yaw = (-dir[0]).atan2(-dir[2]);
-        let rot = qmul(q64(node.rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
+        let rot = qmul(
+            q64(node.rot),
+            [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0],
+        );
         let at = sub(node.pos, qrot(rot, origin.position.map(f64::from)));
         let mut worst = 0.0f64;
         for (ni, pn) in def.desc.nodes.iter().enumerate() {
             let slot = (ni + n - o) % n;
             if let Some(&mi) = p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)) {
-                worst = worst.max(norm(sub(add(at, qrot(rot, pn.position.map(f64::from))), ctx.nodes[mi as usize].pos)));
+                worst = worst.max(norm(sub(
+                    add(at, qrot(rot, pn.position.map(f64::from))),
+                    ctx.nodes[mi as usize].pos,
+                )));
             }
         }
         (rot, at, worst)
@@ -552,7 +731,11 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
     let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
     let map_node = |desc_node: usize| -> u32 {
         let slot = (desc_node + n - origin_used) % n;
-        p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)).copied().unwrap_or(NONE)
+        p.nodes
+            .get(slot)
+            .and_then(|u| ctx.node_index.get(u))
+            .copied()
+            .unwrap_or(NONE)
     };
     let country = (node.flags >> 8) as u8;
     let first = out.edges.len() as u32;
@@ -589,19 +772,28 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         }
         for &next in &c.next {
             if (next as usize) < def.desc.curves.len() {
-                out.links.push((first + ci as u32, first + next, link::CONTINUE));
+                out.links
+                    .push((first + ci as u32, first + next, link::CONTINUE));
             }
         }
     }
     for (ni, pn) in def.desc.nodes.iter().enumerate() {
         let node = map_node(ni);
         for &c in &pn.input_lanes {
-            if let Some(e) = out.edges.get_mut((first + c) as usize).filter(|_| (c as usize) < def.desc.curves.len()) {
+            if let Some(e) = out
+                .edges
+                .get_mut((first + c) as usize)
+                .filter(|_| (c as usize) < def.desc.curves.len())
+            {
                 e.start_node = node;
             }
         }
         for &c in &pn.output_lanes {
-            if let Some(e) = out.edges.get_mut((first + c) as usize).filter(|_| (c as usize) < def.desc.curves.len()) {
+            if let Some(e) = out
+                .edges
+                .get_mut((first + c) as usize)
+                .filter(|_| (c as usize) < def.desc.curves.len())
+            {
                 e.end_node = node;
             }
         }
@@ -621,7 +813,9 @@ fn load_defs(vfs: &Vfs, jobs: &Jobs, raw: &Raw) -> Defs {
     let mut names = Names::default();
     let mut looks = HashMap::new();
     let mut look_infos = Vec::new();
-    let num = |u: &wts_formats::sii::Unit, key: &str| u.get(key).and_then(|v| v.trim().parse::<f32>().ok());
+    let num = |u: &wts_formats::sii::Unit, key: &str| {
+        u.get(key).and_then(|v| v.trim().parse::<f32>().ok())
+    };
     for (token, u) in definitions(vfs, "def/world", "road_look") {
         let left: Vec<u16> = u.all("lanes_left").map(|l| names.id16(l)).collect();
         let right: Vec<u16> = u.all("lanes_right").map(|l| names.id16(l)).collect();
@@ -632,12 +826,37 @@ fn load_defs(vfs: &Vfs, jobs: &Jobs, raw: &Raw) -> Defs {
             lanes_left: left.len() as u16,
             lanes_right: right.len() as u16,
             offset,
-            shoulder_left: num(&u, "shoulder_space_left").or_else(|| num(&u, "shoulder_size_left")).unwrap_or(-1.0),
-            shoulder_right: num(&u, "shoulder_space_right").or_else(|| num(&u, "shoulder_size_right")).unwrap_or(-1.0),
+            shoulder_left: num(&u, "shoulder_space_left")
+                .or_else(|| num(&u, "shoulder_size_left"))
+                .unwrap_or(-1.0),
+            shoulder_right: num(&u, "shoulder_space_right")
+                .or_else(|| num(&u, "shoulder_size_right"))
+                .unwrap_or(-1.0),
         });
-        let shifts = |key: &str| u.all(key).map(|v| v.trim().trim_start_matches('(').split(',').next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0)).collect::<Vec<f64>>();
+        let shifts = |key: &str| {
+            u.all(key)
+                .map(|v| {
+                    v.trim()
+                        .trim_start_matches('(')
+                        .split(',')
+                        .next()
+                        .and_then(|x| x.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0)
+                })
+                .collect::<Vec<f64>>()
+        };
         let (shift_left, shift_right) = (shifts("lane_offsets_left"), shifts("lane_offsets_right"));
-        looks.insert(wts_formats::token(&token), Look { index, left, right, offset: f64::from(offset), shift_left, shift_right });
+        looks.insert(
+            wts_formats::token(&token),
+            Look {
+                index,
+                left,
+                right,
+                offset: f64::from(offset),
+                shift_left,
+                shift_right,
+            },
+        );
     }
     let lane_ok = names.list.iter().map(|n| road_lane(n)).collect();
 
@@ -662,11 +881,46 @@ fn load_defs(vfs: &Vfs, jobs: &Jobs, raw: &Raw) -> Defs {
         let Some((desc, extras)) = p else { continue };
         // Which way a curve's rotation faces is not documented: take the sign
         // that agrees with the curves' own start-to-end direction.
-        let vote: f64 = desc.curves.iter().map(|c| dot(qrot(q64(c.start_rotation), FORWARD), sub(c.end.map(f64::from), c.start.map(f64::from)))).sum();
-        let extras = extras.iter().map(|x| (x.semaphore_id.clamp(-1, 127) as i8, if x.traffic_rule.is_empty() { u16::MAX } else { names.id16(&x.traffic_rule) })).collect();
-        prefabs.insert(*token, PrefabDef { name: names.id16(text), desc, extras, facing: if vote < 0.0 { -1.0 } else { 1.0 } });
+        let vote: f64 = desc
+            .curves
+            .iter()
+            .map(|c| {
+                dot(
+                    qrot(q64(c.start_rotation), FORWARD),
+                    sub(c.end.map(f64::from), c.start.map(f64::from)),
+                )
+            })
+            .sum();
+        let extras = extras
+            .iter()
+            .map(|x| {
+                (
+                    x.semaphore_id.clamp(-1, 127) as i8,
+                    if x.traffic_rule.is_empty() {
+                        u16::MAX
+                    } else {
+                        names.id16(&x.traffic_rule)
+                    },
+                )
+            })
+            .collect();
+        prefabs.insert(
+            *token,
+            PrefabDef {
+                name: names.id16(text),
+                desc,
+                extras,
+                facing: if vote < 0.0 { -1.0 } else { 1.0 },
+            },
+        );
     }
-    Defs { names, looks, look_infos, prefabs, lane_ok }
+    Defs {
+        names,
+        looks,
+        look_infos,
+        prefabs,
+        lane_ok,
+    }
 }
 
 /// Ferry and train connections: (from port, to port).
@@ -724,15 +978,24 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let mut node_index: HashMap<u64, u32> = HashMap::with_capacity(raw.nodes.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(raw.nodes.len());
     for n in raw.nodes.drain(..) {
-        if !node_index.contains_key(&n.uid) {
-            node_index.insert(n.uid, nodes.len() as u32);
+        if let std::collections::hash_map::Entry::Vacant(e) = node_index.entry(n.uid) {
+            e.insert(nodes.len() as u32);
             nodes.push(n);
         }
     }
     // Items: roads, then prefabs, then ferries.
     let item_total = raw.roads.len() + raw.prefabs.len();
-    let ranges: Vec<Range<usize>> = (0..item_total).step_by(1024).map(|s| s..(s + 1024).min(item_total)).collect();
-    let ctx = Ctx { node_index: &node_index, nodes: &nodes, looks: &defs.looks, prefabs: &defs.prefabs, lane_ok: &defs.lane_ok };
+    let ranges: Vec<Range<usize>> = (0..item_total)
+        .step_by(1024)
+        .map(|s| s..(s + 1024).min(item_total))
+        .collect();
+    let ctx = Ctx {
+        node_index: &node_index,
+        nodes: &nodes,
+        looks: &defs.looks,
+        prefabs: &defs.prefabs,
+        lane_ok: &defs.lane_ok,
+    };
     let chunks = {
         wts_trace::zone!("nav lanes");
         jobs.map(&ranges, 1, &|range| {
@@ -809,7 +1072,15 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             }
         };
         let item_node = |i: usize| -> Option<u32> {
-            if i < raw.roads.len() { node_index.get(&raw.roads[i].n0).copied() } else { raw.prefabs[i - raw.roads.len()].nodes.first().and_then(|u| node_index.get(u)).copied() }
+            if i < raw.roads.len() {
+                node_index.get(&raw.roads[i].n0).copied()
+            } else {
+                raw.prefabs[i - raw.roads.len()]
+                    .nodes
+                    .first()
+                    .and_then(|u| node_index.get(u))
+                    .copied()
+            }
         };
         for r in &raw.roads {
             if let (Some(&a), Some(&b)) = (node_index.get(&r.n0), node_index.get(&r.n1)) {
@@ -825,7 +1096,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             }
         }
         let mut weight: HashMap<u32, u32> = HashMap::new();
-        let roots: Vec<Option<u32>> = (0..item_total).map(|i| item_node(i).map(|n| find(&mut parent, n))).collect();
+        let roots: Vec<Option<u32>> = (0..item_total)
+            .map(|i| item_node(i).map(|n| find(&mut parent, n)))
+            .collect();
         for r in roots.iter().flatten() {
             *weight.entry(*r).or_insert(0) += 1;
         }
@@ -842,24 +1115,53 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         for &(from, _, k) in &links {
             continues[from as usize] |= k == link::CONTINUE;
         }
-        let road_by_uid: HashMap<u64, usize> = raw.roads.iter().enumerate().map(|(i, r)| (r.uid, i)).collect();
-        let prefab_by_uid: HashMap<u64, usize> = raw.prefabs.iter().enumerate().map(|(i, p)| (p.uid, i)).collect();
+        let road_by_uid: HashMap<u64, usize> = raw
+            .roads
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.uid, i))
+            .collect();
+        let prefab_by_uid: HashMap<u64, usize> = raw
+            .prefabs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.uid, i))
+            .collect();
         let mut tally: HashMap<String, (usize, P3)> = HashMap::new();
         let (mut ends_total, mut ends_open) = (0usize, 0usize);
         for (i, e) in edges.iter().enumerate() {
             if continues[i] || e.end_node == NONE || e.flags & eflag::NOT_ROAD_LANE != 0 {
                 continue;
             }
-            let own = if (e.item as usize) < raw.roads.len() { raw.roads[e.item as usize].uid } else { raw.prefabs[e.item as usize - raw.roads.len()].uid };
+            let own = if (e.item as usize) < raw.roads.len() {
+                raw.roads[e.item as usize].uid
+            } else {
+                raw.prefabs[e.item as usize - raw.roads.len()].uid
+            };
             let node = &nodes[e.end_node as usize];
-            let other = if node.back == own { node.fwd } else { node.back };
-            let from = if e.kind == kind::ROAD { "road" } else { "prefab" };
+            let other = if node.back == own {
+                node.fwd
+            } else {
+                node.back
+            };
+            let from = if e.kind == kind::ROAD {
+                "road"
+            } else {
+                "prefab"
+            };
             let beyond = if other == 0 {
                 "nothing".to_string()
             } else if let Some(&r) = road_by_uid.get(&other) {
                 match defs.looks.get(&raw.roads[r].look) {
                     None => "a road without a road look".to_string(),
-                    Some(l) => format!("a road with {} lanes this way", if raw.roads[r].n0 == node.uid { l.right.len() } else { l.left.len() }),
+                    Some(l) => format!(
+                        "a road with {} lanes this way",
+                        if raw.roads[r].n0 == node.uid {
+                            l.right.len()
+                        } else {
+                            l.left.len()
+                        }
+                    ),
                 }
             } else if let Some(&p) = prefab_by_uid.get(&other) {
                 match defs.prefabs.get(&raw.prefabs[p].model) {
@@ -869,36 +1171,72 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             } else {
                 "an item that is neither road nor prefab".to_string()
             };
-            let slot = tally.entry(format!("{from} lane -> {beyond}")).or_insert((0, end_of(e, &pts).0));
+            let slot = tally
+                .entry(format!("{from} lane -> {beyond}"))
+                .or_insert((0, end_of(e, &pts).0));
             slot.0 += 1;
             ends_total += 1;
             ends_open += usize::from(other == 0);
         }
         let mut v: Vec<_> = tally.into_iter().collect();
         v.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
-        counts.unlinked = v.into_iter().take(24).map(|(k, (n, p))| format!("{n:>7}  {k}  (e.g. x,z {:.0},{:.0})", p[0], p[2])).collect();
+        counts.unlinked = v
+            .into_iter()
+            .take(24)
+            .map(|(k, (n, p))| format!("{n:>7}  {k}  (e.g. x,z {:.0},{:.0})", p[0], p[2]))
+            .collect();
         counts.unlinked.insert(0, format!("{ends_open:>7}  of {ends_total} such ends ({:.1}%) have no map item beyond the node: the map's own dead ends", 100.0 * ends_open as f64 / ends_total.max(1) as f64));
     }
-    add_ferries(vfs, &raw, &node_index, &nodes, &mut defs.names, &mut edges, &mut pts, &mut links, &mut counts);
+    add_ferries(
+        vfs,
+        &raw,
+        &node_index,
+        &nodes,
+        &mut defs.names,
+        &mut edges,
+        &mut pts,
+        &mut links,
+        &mut counts,
+    );
     let miles = map == "usa";
     let limits = load_limits(vfs, miles);
     counts.countries = limits.countries;
 
     let mut items: Vec<ItemInfo> = Vec::with_capacity(item_total + raw.ferries.len());
-    items.extend(raw.roads.iter().map(|r| ItemInfo { uid: r.uid, flags: r.rflags, aux: r.hflags }));
+    items.extend(raw.roads.iter().map(|r| ItemInfo {
+        uid: r.uid,
+        flags: r.rflags,
+        aux: r.hflags,
+    }));
     for p in &raw.prefabs {
-        let aux = if p.profile == 0 { NONE } else { defs.names.id(&wts_formats::token_text(p.profile)) };
-        items.push(ItemInfo { uid: p.uid, flags: p.hflags, aux });
+        let aux = if p.profile == 0 {
+            NONE
+        } else {
+            defs.names.id(&wts_formats::token_text(p.profile))
+        };
+        items.push(ItemInfo {
+            uid: p.uid,
+            flags: p.hflags,
+            aux,
+        });
     }
     for f in &raw.ferries {
-        items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)) });
+        items.push(ItemInfo {
+            uid: f.uid,
+            flags: f.hflags,
+            aux: defs.names.id(&wts_formats::token_text(f.port)),
+        });
     }
 
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits);
     mark_main(&mut graph);
     let landmark_start = std::time::Instant::now();
     let landmarks = crate::alt::build(&mut graph);
-    counts.landmarks = format!("{} landmark lanes, distance tables in {} ms", landmarks.len(), landmark_start.elapsed().as_millis());
+    counts.landmarks = format!(
+        "{} landmark lanes, distance tables in {} ms",
+        landmarks.len(),
+        landmark_start.elapsed().as_millis()
+    );
     graph.report = report(&graph, &counts);
     Ok(graph)
 }
@@ -913,10 +1251,25 @@ fn start_of(e: &PEdge, pts: &[P3]) -> (P3, P3) {
 }
 
 /// Joins lane ends to lane starts of the other item at every map node.
-fn link_at_nodes(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32)>, counts: &mut Counts) {
+fn link_at_nodes(
+    edges: &mut [PEdge],
+    pts: &[P3],
+    links: &mut Vec<(u32, u32, u32)>,
+    counts: &mut Counts,
+) {
     wts_trace::zone!("nav link");
-    let mut ends: Vec<(u32, u32)> = edges.iter().enumerate().filter(|(_, e)| e.end_node != NONE).map(|(i, e)| (e.end_node, i as u32)).collect();
-    let mut starts: Vec<(u32, u32)> = edges.iter().enumerate().filter(|(_, e)| e.start_node != NONE).map(|(i, e)| (e.start_node, i as u32)).collect();
+    let mut ends: Vec<(u32, u32)> = edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.end_node != NONE)
+        .map(|(i, e)| (e.end_node, i as u32))
+        .collect();
+    let mut starts: Vec<(u32, u32)> = edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.start_node != NONE)
+        .map(|(i, e)| (e.start_node, i as u32))
+        .collect();
     ends.sort_unstable();
     starts.sort_unstable();
     let mut has_pred = vec![false; edges.len()];
@@ -940,7 +1293,11 @@ fn link_at_nodes(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32
         while si < starts.len() && starts[si].0 < node {
             si += 1;
         }
-        let s_end = if si < starts.len() && starts[si].0 == node { group(&starts, si) } else { si };
+        let s_end = if si < starts.len() && starts[si].0 == node {
+            group(&starts, si)
+        } else {
+            si
+        };
         let (eg, sg) = (&ends[ei..e_end], &starts[si..s_end]);
         for &(_, e) in eg {
             let (pe, te) = end_of(&edges[e as usize], pts);
@@ -1008,12 +1365,30 @@ fn link_at_nodes(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[RawNode], names: &mut Names, edges: &mut Vec<PEdge>, pts: &mut Vec<P3>, links: &mut Vec<(u32, u32, u32)>, counts: &mut Counts) {
+fn add_ferries(
+    vfs: &Vfs,
+    raw: &Raw,
+    node_index: &HashMap<u64, u32>,
+    nodes: &[RawNode],
+    names: &mut Names,
+    edges: &mut Vec<PEdge>,
+    pts: &mut Vec<P3>,
+    links: &mut Vec<(u32, u32, u32)>,
+    counts: &mut Counts,
+) {
     wts_trace::zone!("nav ferries");
-    let mut pairs: Vec<(String, String)> = load_connections(vfs).into_iter().flat_map(|(a, b)| [(a.clone(), b.clone()), (b, a)]).collect();
+    let mut pairs: Vec<(String, String)> = load_connections(vfs)
+        .into_iter()
+        .flat_map(|(a, b)| [(a.clone(), b.clone()), (b, a)])
+        .collect();
     pairs.sort();
     pairs.dedup();
-    let ports: HashMap<String, usize> = raw.ferries.iter().enumerate().map(|(i, f)| (wts_formats::token_text(f.port), i)).collect();
+    let ports: HashMap<String, usize> = raw
+        .ferries
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (wts_formats::token_text(f.port), i))
+        .collect();
     let lane_edges = edges.len();
     let (mut has_succ, mut has_pred) = (vec![false; lane_edges], vec![false; lane_edges]);
     for &(a, b, k) in links.iter() {
@@ -1022,20 +1397,38 @@ fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[Ra
             has_pred[b as usize] = true;
         }
     }
-    let prefab_item: HashMap<u64, u32> = raw.prefabs.iter().enumerate().map(|(i, p)| (p.uid, (raw.roads.len() + i) as u32)).collect();
+    let prefab_item: HashMap<u64, u32> = raw
+        .prefabs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.uid, (raw.roads.len() + i) as u32))
+        .collect();
     let port_pos = |f: &RawFerry| node_index.get(&f.node).map(|&n| nodes[n as usize].pos);
     // Lanes that reach a port (`arriving`) or leave it.
     let port_lanes = |f: &RawFerry, arriving: bool, by_reach: &mut usize| -> Vec<u32> {
         let mut found: Vec<u32> = Vec::new();
         if let Some(&item) = prefab_item.get(&f.prefab) {
-            found = (0..lane_edges as u32).filter(|&e| edges[e as usize].item == item && !(if arriving { has_succ[e as usize] } else { has_pred[e as usize] })).collect();
+            found = (0..lane_edges as u32)
+                .filter(|&e| {
+                    edges[e as usize].item == item
+                        && !(if arriving {
+                            has_succ[e as usize]
+                        } else {
+                            has_pred[e as usize]
+                        })
+                })
+                .collect();
         }
         if found.is_empty() {
             if let Some(at) = port_pos(f) {
                 let near = (0..lane_edges as u32)
                     .filter(|&e| edges[e as usize].flags & eflag::NOT_ROAD_LANE == 0)
                     .map(|e| {
-                        let p = if arriving { end_of(&edges[e as usize], pts).0 } else { start_of(&edges[e as usize], pts).0 };
+                        let p = if arriving {
+                            end_of(&edges[e as usize], pts).0
+                        } else {
+                            start_of(&edges[e as usize], pts).0
+                        };
                         (norm(sub(p, at)), e)
                     })
                     .filter(|(d, _)| *d <= PORT_REACH_M)
@@ -1051,18 +1444,35 @@ fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[Ra
     let mut cache: HashMap<(usize, bool), Vec<u32>> = HashMap::new();
     let (mut new_edges, mut new_pts): (Vec<PEdge>, Vec<P3>) = (Vec::new(), Vec::new());
     for (a, b) in &pairs {
-        let (Some(&ia), Some(&ib)) = (ports.get(a), ports.get(b)) else { continue };
+        let (Some(&ia), Some(&ib)) = (ports.get(a), ports.get(b)) else {
+            continue;
+        };
         let (fa, fb) = (&raw.ferries[ia], &raw.ferries[ib]);
-        let (Some(pa), Some(pb)) = (port_pos(fa), port_pos(fb)) else { continue };
+        let (Some(pa), Some(pb)) = (port_pos(fa), port_pos(fb)) else {
+            continue;
+        };
         let mut by_reach = 0;
-        let from = cache.entry((ia, true)).or_insert_with(|| port_lanes(fa, true, &mut by_reach)).clone();
-        let to = cache.entry((ib, false)).or_insert_with(|| port_lanes(fb, false, &mut by_reach)).clone();
+        let from = cache
+            .entry((ia, true))
+            .or_insert_with(|| port_lanes(fa, true, &mut by_reach))
+            .clone();
+        let to = cache
+            .entry((ib, false))
+            .or_insert_with(|| port_lanes(fb, false, &mut by_reach))
+            .clone();
         counts.ports_by_reach += by_reach;
         if from.is_empty() || to.is_empty() {
             counts.ports_unlinked += 1;
         }
         let id = (lane_edges + new_edges.len()) as u32;
-        let mut e = blank(if fa.hflags & FERRY_IS_TRAIN != 0 { kind::TRAIN } else { kind::FERRY }, (raw.roads.len() + raw.prefabs.len() + ia) as u32);
+        let mut e = blank(
+            if fa.hflags & FERRY_IS_TRAIN != 0 {
+                kind::TRAIN
+            } else {
+                kind::FERRY
+            },
+            (raw.roads.len() + raw.prefabs.len() + ia) as u32,
+        );
         e.def = names.id16(b);
         e.pt0 = (pts.len() + new_pts.len()) as u32;
         e.npt = 2;
@@ -1079,7 +1489,10 @@ fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[Ra
 }
 
 fn sector_of(p: P3) -> (i32, i32) {
-    ((p[0] / SECTOR_SIZE).floor() as i32, (p[2] / SECTOR_SIZE).floor() as i32)
+    (
+        (p[0] / SECTOR_SIZE).floor() as i32,
+        (p[2] / SECTOR_SIZE).floor() as i32,
+    )
 }
 
 fn cell_key(gx: i32, gz: i32) -> u64 {
@@ -1091,10 +1504,21 @@ pub(crate) fn cell_slot(key: u64, bits: u32) -> usize {
     (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize
 }
 
-fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u32, u32)>, items: Vec<ItemInfo>, defs: Defs, limits: &Limits) -> Graph {
+fn assemble(
+    map: String,
+    edges: Vec<PEdge>,
+    pts: Vec<P3>,
+    mut links: Vec<(u32, u32, u32)>,
+    items: Vec<ItemInfo>,
+    defs: Defs,
+    limits: &Limits,
+) -> Graph {
     wts_trace::zone!("nav assemble");
     // Edges ordered by sector, then by build order.
-    let keys: Vec<(i32, i32)> = edges.iter().map(|e| sector_of(pts[e.pt0 as usize])).collect();
+    let keys: Vec<(i32, i32)> = edges
+        .iter()
+        .map(|e| sector_of(pts[e.pt0 as usize]))
+        .collect();
     let mut order: Vec<u32> = (0..edges.len() as u32).collect();
     order.sort_by_key(|&i| (keys[i as usize], i));
     let mut new_id = vec![0u32; edges.len()];
@@ -1107,7 +1531,13 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
     links.sort_unstable_by_key(|l| (l.0, l.2, l.1));
     links.dedup();
 
-    let mut g = Graph { map, items, looks: defs.look_infos, names: defs.names.list, ..Graph::default() };
+    let mut g = Graph {
+        map,
+        items,
+        looks: defs.look_infos,
+        names: defs.names.list,
+        ..Graph::default()
+    };
     g.edges.reserve(edges.len());
     g.points.reserve(pts.len());
     let mut li = 0;
@@ -1115,13 +1545,27 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
         let e = &edges[old as usize];
         let key = keys[old as usize];
         if g.sectors.last().is_none_or(|s| (s.x, s.z) != key) {
-            g.sectors.push(SectorInfo { x: key.0, z: key.1, edge_start: g.edges.len() as u32, edge_count: 0, point_start: g.points.len() as u32, point_count: 0 });
+            g.sectors.push(SectorInfo {
+                x: key.0,
+                z: key.1,
+                edge_start: g.edges.len() as u32,
+                edge_count: 0,
+                point_start: g.points.len() as u32,
+                point_count: 0,
+            });
         }
         let sector = g.sectors.len() as u32 - 1;
-        let origin = [f64::from(key.0) * SECTOR_SIZE, f64::from(key.1) * SECTOR_SIZE];
+        let origin = [
+            f64::from(key.0) * SECTOR_SIZE,
+            f64::from(key.1) * SECTOR_SIZE,
+        ];
         let first_point = g.points.len() as u32;
         for p in &pts[e.pt0 as usize..e.pt0 as usize + usize::from(e.npt)] {
-            g.points.push([(p[0] - origin[0]) as f32, p[1] as f32, (p[2] - origin[1]) as f32]);
+            g.points.push([
+                (p[0] - origin[0]) as f32,
+                p[1] as f32,
+                (p[2] - origin[1]) as f32,
+            ]);
         }
         let id = g.edges.len() as u32;
         let succ_start = g.succ.len() as u32;
@@ -1192,8 +1636,14 @@ fn for_cells(g: &Graph, mut f: impl FnMut(u64, u32, usize, f32)) {
         let mut s = 0.0f32;
         for (i, w) in p.windows(2).enumerate() {
             let cell = |v: f32, o: f64| ((o + f64::from(v)) / CELL_SIZE).floor() as i32;
-            let (x0, x1) = (cell(w[0][0].min(w[1][0]), o[0]), cell(w[0][0].max(w[1][0]), o[0]));
-            let (z0, z1) = (cell(w[0][2].min(w[1][2]), o[1]), cell(w[0][2].max(w[1][2]), o[1]));
+            let (x0, x1) = (
+                cell(w[0][0].min(w[1][0]), o[0]),
+                cell(w[0][0].max(w[1][0]), o[0]),
+            );
+            let (z0, z1) = (
+                cell(w[0][2].min(w[1][2]), o[1]),
+                cell(w[0][2].max(w[1][2]), o[1]),
+            );
             for gx in x0..=x1 {
                 for gz in z0..=z1 {
                     f(cell_key(gx, gz), id as u32, i, s);
@@ -1208,8 +1658,18 @@ fn build_grid(g: &mut Graph) {
     wts_trace::zone!("nav grid");
     let mut count: HashMap<u64, u32> = HashMap::new();
     for_cells(g, |key, _, _, _| *count.entry(key).or_insert(0) += 1);
-    let bits = (count.len().max(1) * 2).next_power_of_two().trailing_zeros().max(4);
-    let mut cells = vec![Cell { key: 0, start: 0, count: 0 }; 1 << bits];
+    let bits = (count.len().max(1) * 2)
+        .next_power_of_two()
+        .trailing_zeros()
+        .max(4);
+    let mut cells = vec![
+        Cell {
+            key: 0,
+            start: 0,
+            count: 0
+        };
+        1 << bits
+    ];
     let mut total = 0u32;
     let mut keys: Vec<(u64, u32)> = count.into_iter().collect();
     keys.sort_unstable();
@@ -1219,10 +1679,22 @@ fn build_grid(g: &mut Graph) {
             slot = (slot + 1) & ((1 << bits) - 1);
         }
         // `count` is filled back up as segments are placed.
-        cells[slot] = Cell { key, start: total, count: n };
+        cells[slot] = Cell {
+            key,
+            start: total,
+            count: n,
+        };
         total += n;
     }
-    let mut segs = vec![Seg { a: [0.0; 3], b: [0.0; 3], edge: 0, s0: 0.0 }; total as usize];
+    let mut segs = vec![
+        Seg {
+            a: [0.0; 3],
+            b: [0.0; 3],
+            edge: 0,
+            s0: 0.0
+        };
+        total as usize
+    ];
     let mut filled: HashMap<u64, u32> = HashMap::new();
     let mut placed: Vec<(usize, Seg)> = Vec::with_capacity(total as usize);
     for_cells(g, |key, edge, i, s0| {
@@ -1233,10 +1705,27 @@ fn build_grid(g: &mut Graph) {
         let n = filled.entry(key).or_insert(0);
         // Coordinates relative to the corner of the sector the cell is in.
         let (gx, gz) = ((key >> 32) as u32 as i32, key as u32 as i32);
-        let corner = [f64::from(gx.div_euclid(CELLS)) * SECTOR_SIZE, f64::from(gz.div_euclid(CELLS)) * SECTOR_SIZE];
+        let corner = [
+            f64::from(gx.div_euclid(CELLS)) * SECTOR_SIZE,
+            f64::from(gz.div_euclid(CELLS)) * SECTOR_SIZE,
+        ];
         let (a, b) = (g.point(edge, i), g.point(edge, i + 1));
-        let local = |p: P3| [(p[0] - corner[0]) as f32, p[1] as f32, (p[2] - corner[1]) as f32];
-        placed.push(((cells[slot].start + *n) as usize, Seg { a: local(a), b: local(b), edge, s0 }));
+        let local = |p: P3| {
+            [
+                (p[0] - corner[0]) as f32,
+                p[1] as f32,
+                (p[2] - corner[1]) as f32,
+            ]
+        };
+        placed.push((
+            (cells[slot].start + *n) as usize,
+            Seg {
+                a: local(a),
+                b: local(b),
+                edge,
+                s0,
+            },
+        ));
         *n += 1;
     });
     for (at, seg) in placed {
@@ -1288,7 +1777,11 @@ fn report(g: &Graph, c: &Counts) -> String {
     let n = g.edges.len();
     let count = |f: &dyn Fn(&Edge) -> bool| g.edges.iter().filter(|e| f(e)).count();
     let (comp, sizes) = components(g);
-    let largest = sizes.iter().enumerate().max_by_key(|x| *x.1).map_or(0, |x| x.0 as u32);
+    let largest = sizes
+        .iter()
+        .enumerate()
+        .max_by_key(|x| *x.1)
+        .map_or(0, |x| x.0 as u32);
     let in_largest = sizes.get(largest as usize).copied().unwrap_or(0) as usize;
     let _ = writeln!(s, "map                       {}", g.map);
     let _ = writeln!(s, "sector files read         {}", c.sectors);
@@ -1297,30 +1790,122 @@ fn report(g: &Graph, c: &Counts) -> String {
     let _ = writeln!(s, "road items                {}", c.roads);
     let _ = writeln!(s, "prefab items              {}", c.prefabs);
     let _ = writeln!(s, "lane edges, all           {n}");
-    let _ = writeln!(s, "  road lanes              {}", count(&|e| e.kind == kind::ROAD));
-    let _ = writeln!(s, "    not for road vehicles {}", count(&|e| e.flags & eflag::NOT_ROAD_LANE != 0));
-    let _ = writeln!(s, "    left-hand traffic     {}", count(&|e| e.flags & eflag::LEFT_HAND != 0));
-    let _ = writeln!(s, "    with a speed limit    {}  ({} countries have limits)", count(&|e| e.speed_kph != 0), c.countries);
-    let _ = writeln!(s, "  prefab curves           {}", count(&|e| e.kind == kind::PREFAB));
-    let _ = writeln!(s, "    with a signal slot    {}", count(&|e| e.kind == kind::PREFAB && e.semaphore >= 0));
-    let _ = writeln!(s, "    with a priority value {}", count(&|e| e.priority() != 0));
-    let _ = writeln!(s, "    with a traffic rule   {}", count(&|e| e.kind == kind::PREFAB && e.traffic_rule != u16::MAX));
-    let _ = writeln!(s, "    with a blinker hint   {}", count(&|e| e.blinker() != 0));
-    let _ = writeln!(s, "  ferry links             {}  ({} ferry items, {} links made)", count(&|e| e.kind == kind::FERRY), c.ferry_items, c.connections);
-    let _ = writeln!(s, "  train links             {}", count(&|e| e.kind == kind::TRAIN));
+    let _ = writeln!(
+        s,
+        "  road lanes              {}",
+        count(&|e| e.kind == kind::ROAD)
+    );
+    let _ = writeln!(
+        s,
+        "    not for road vehicles {}",
+        count(&|e| e.flags & eflag::NOT_ROAD_LANE != 0)
+    );
+    let _ = writeln!(
+        s,
+        "    left-hand traffic     {}",
+        count(&|e| e.flags & eflag::LEFT_HAND != 0)
+    );
+    let _ = writeln!(
+        s,
+        "    with a speed limit    {}  ({} countries have limits)",
+        count(&|e| e.speed_kph != 0),
+        c.countries
+    );
+    let _ = writeln!(
+        s,
+        "  prefab curves           {}",
+        count(&|e| e.kind == kind::PREFAB)
+    );
+    let _ = writeln!(
+        s,
+        "    with a signal slot    {}",
+        count(&|e| e.kind == kind::PREFAB && e.semaphore >= 0)
+    );
+    let _ = writeln!(
+        s,
+        "    with a priority value {}",
+        count(&|e| e.priority() != 0)
+    );
+    let _ = writeln!(
+        s,
+        "    with a traffic rule   {}",
+        count(&|e| e.kind == kind::PREFAB && e.traffic_rule != u16::MAX)
+    );
+    let _ = writeln!(
+        s,
+        "    with a blinker hint   {}",
+        count(&|e| e.blinker() != 0)
+    );
+    let _ = writeln!(
+        s,
+        "  ferry links             {}  ({} ferry items, {} links made)",
+        count(&|e| e.kind == kind::FERRY),
+        c.ferry_items,
+        c.connections
+    );
+    let _ = writeln!(
+        s,
+        "  train links             {}",
+        count(&|e| e.kind == kind::TRAIN)
+    );
     let _ = writeln!(s, "successor entries         {}", g.succ.len());
-    let _ = writeln!(s, "  lane changes            {}", g.succ.iter().filter(|&&v| link::kind(v) != link::CONTINUE).count());
-    let _ = writeln!(s, "  end-to-start links      {}  (gap median {:.3} m, 99th percentile {:.3} m)", c.strict_links, c.residual_median, c.residual_p99);
+    let _ = writeln!(
+        s,
+        "  lane changes            {}",
+        g.succ
+            .iter()
+            .filter(|&&v| link::kind(v) != link::CONTINUE)
+            .count()
+    );
+    let _ = writeln!(
+        s,
+        "  end-to-start links      {}  (gap median {:.3} m, 99th percentile {:.3} m)",
+        c.strict_links, c.residual_median, c.residual_p99
+    );
     let _ = writeln!(s, "  links by wide tolerance {}", c.loose_links);
-    let _ = writeln!(s, "  links by position only  {}  (end and start within 1 m, same heading, not on one map node)", c.position_links);
-    let _ = writeln!(s, "dead-end lanes            {}  (road {}, prefab {})", count(&|e| e.flags & eflag::DEAD_END != 0), count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::ROAD), count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::PREFAB));
-    let _ = writeln!(s, "lanes nothing leads into  {}", count(&|e| e.flags & eflag::NO_PREDECESSOR != 0));
-    let _ = writeln!(s, "items skipped             {} roads without a road look, {} prefabs without a descriptor, {} with a node missing", c.no_look, c.no_desc, c.no_node);
-    let _ = writeln!(s, "prefab origin node        {} items placed by another origin node than they state (the stated one leaves a node over 1 m off), {} that no origin fits", c.origin_refit, c.origin_misfit);
-    let _ = writeln!(s, "ferry ports               {} linked by nearest lane, {} links with a port no lane reaches", c.ports_by_reach, c.ports_unlinked);
-    let _ = writeln!(s, "prefab curve length       mean |built / stored - 1| = {:.4}", c.curve_length_error);
+    let _ = writeln!(
+        s,
+        "  links by position only  {}  (end and start within 1 m, same heading, not on one map node)",
+        c.position_links
+    );
+    let _ = writeln!(
+        s,
+        "dead-end lanes            {}  (road {}, prefab {})",
+        count(&|e| e.flags & eflag::DEAD_END != 0),
+        count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::ROAD),
+        count(&|e| e.flags & eflag::DEAD_END != 0 && e.kind == kind::PREFAB)
+    );
+    let _ = writeln!(
+        s,
+        "lanes nothing leads into  {}",
+        count(&|e| e.flags & eflag::NO_PREDECESSOR != 0)
+    );
+    let _ = writeln!(
+        s,
+        "items skipped             {} roads without a road look, {} prefabs without a descriptor, {} with a node missing",
+        c.no_look, c.no_desc, c.no_node
+    );
+    let _ = writeln!(
+        s,
+        "prefab origin node        {} items placed by another origin node than they state (the stated one leaves a node over 1 m off), {} that no origin fits",
+        c.origin_refit, c.origin_misfit
+    );
+    let _ = writeln!(
+        s,
+        "ferry ports               {} linked by nearest lane, {} links with a port no lane reaches",
+        c.ports_by_reach, c.ports_unlinked
+    );
+    let _ = writeln!(
+        s,
+        "prefab curve length       mean |built / stored - 1| = {:.4}",
+        c.curve_length_error
+    );
     let _ = writeln!(s, "components                {}", sizes.len());
-    let _ = writeln!(s, "largest component         {in_largest} edges = {:.3}% of all", 100.0 * in_largest as f64 / n.max(1) as f64);
+    let _ = writeln!(
+        s,
+        "largest component         {in_largest} edges = {:.3}% of all",
+        100.0 * in_largest as f64 / n.max(1) as f64
+    );
 
     // The rest, by cause.
     #[derive(Default, Clone)]
@@ -1356,29 +1941,85 @@ fn report(g: &Graph, c: &Counts) -> String {
         if ci as u32 == largest {
             continue;
         }
-        let cause = if x.not_road > 0 { 0 } else if x.off == x.edges { 1 } else if x.road == 0 { 2 } else if x.prefab == 0 { 3 } else { 4 };
+        let cause = if x.not_road > 0 {
+            0
+        } else if x.off == x.edges {
+            1
+        } else if x.road == 0 {
+            2
+        } else if x.prefab == 0 {
+            3
+        } else {
+            4
+        };
         by_cause[cause].0 += 1;
         by_cause[cause].1 += x.edges as usize;
         by_cause[cause].2.push((x.edges, x.sample));
     }
     let road_vehicle = n - by_cause[0].1;
-    let _ = writeln!(s, "largest, road vehicles    {:.3}% of the {road_vehicle} edges outside rail-type components", 100.0 * in_largest as f64 / road_vehicle.max(1) as f64);
+    let _ = writeln!(
+        s,
+        "largest, road vehicles    {:.3}% of the {road_vehicle} edges outside rail-type components",
+        100.0 * in_largest as f64 / road_vehicle.max(1) as f64
+    );
     let on_network = road_vehicle - by_cause[1].1;
-    let _ = writeln!(s, "largest, main network     {:.3}% of the {on_network} road-vehicle edges whose items the map joins to the main network", 100.0 * in_largest as f64 / on_network.max(1) as f64);
-    let clean = |e: &Edge| e.kind < kind::FERRY && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0;
-    let (main, of) = (count(&|e| clean(e) && e.flags & eflag::MAIN != 0), count(&clean));
-    let _ = writeln!(s, "drivable both ways        {main} of the {of} road-vehicle lanes on main-network items can all reach each other driving forward = {:.3}%", 100.0 * main as f64 / of.max(1) as f64);
+    let _ = writeln!(
+        s,
+        "largest, main network     {:.3}% of the {on_network} road-vehicle edges whose items the map joins to the main network",
+        100.0 * in_largest as f64 / on_network.max(1) as f64
+    );
+    let clean = |e: &Edge| {
+        e.kind < kind::FERRY && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0
+    };
+    let (main, of) = (
+        count(&|e| clean(e) && e.flags & eflag::MAIN != 0),
+        count(&clean),
+    );
+    let _ = writeln!(
+        s,
+        "drivable both ways        {main} of the {of} road-vehicle lanes on main-network items can all reach each other driving forward = {:.3}%",
+        100.0 * main as f64 / of.max(1) as f64
+    );
     for (name, kinds) in [("road lanes", kind::ROAD), ("prefab curves", kind::PREFAB)] {
-        let of = |f: &dyn Fn(u16) -> bool| count(&|e| e.kind == kinds && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0 && f(e.flags));
-        let _ = writeln!(s, "  {name:<14} {} drivable both ways, {} only reached from it (lead to an end), {} only lead into it (start from nothing), {} neither", of(&|f| f & eflag::MAIN != 0), of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::FROM_MAIN), of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::TO_MAIN), of(&|f| f & (eflag::FROM_MAIN | eflag::TO_MAIN) == 0));
+        let of = |f: &dyn Fn(u16) -> bool| {
+            count(&|e| {
+                e.kind == kinds
+                    && e.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0
+                    && f(e.flags)
+            })
+        };
+        let _ = writeln!(
+            s,
+            "  {name:<14} {} drivable both ways, {} only reached from it (lead to an end), {} only lead into it (start from nothing), {} neither",
+            of(&|f| f & eflag::MAIN != 0),
+            of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::FROM_MAIN),
+            of(&|f| f & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == eflag::TO_MAIN),
+            of(&|f| f & (eflag::FROM_MAIN | eflag::TO_MAIN) == 0)
+        );
     }
-    let _ = writeln!(s, "outside the largest       {} edges in {} components:", n - in_largest, sizes.len().saturating_sub(1));
+    let _ = writeln!(
+        s,
+        "outside the largest       {} edges in {} components:",
+        n - in_largest,
+        sizes.len().saturating_sub(1)
+    );
     for (i, (comps, edges, list)) in by_cause.iter_mut().enumerate() {
-        let _ = writeln!(s, "  {:>7} edges {:>6.3}%  {:>6} components  {}", edges, 100.0 * *edges as f64 / n.max(1) as f64, comps, CAUSES[i]);
+        let _ = writeln!(
+            s,
+            "  {:>7} edges {:>6.3}%  {:>6} components  {}",
+            edges,
+            100.0 * *edges as f64 / n.max(1) as f64,
+            comps,
+            CAUSES[i]
+        );
         list.sort_unstable_by(|a, b| b.cmp(a));
         for &(size, sample) in list.iter().take(3) {
             let p = g.point(sample, 0);
-            let _ = writeln!(s, "            largest: {size} edges near x {:.0} z {:.0}", p[0], p[2]);
+            let _ = writeln!(
+                s,
+                "            largest: {size} edges near x {:.0} z {:.0}",
+                p[0], p[2]
+            );
         }
     }
     // Dead ends of road-vehicle lanes: is a lane start of another item close by?
@@ -1386,10 +2027,18 @@ fn report(g: &Graph, c: &Counts) -> String {
     let lane = |e: &Edge| e.kind < kind::FERRY && e.flags & eflag::NOT_ROAD_LANE == 0;
     for (i, _) in g.edges.iter().enumerate().filter(|(_, e)| lane(e)) {
         let p = g.point(i as u32, 0);
-        starts.entry(((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32)).or_default().push(i as u32);
+        starts
+            .entry(((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32))
+            .or_default()
+            .push(i as u32);
     }
     let mut near: HashMap<String, (usize, Vec<u32>)> = HashMap::new();
-    for (i, e) in g.edges.iter().enumerate().filter(|(_, e)| lane(e) && e.flags & eflag::DEAD_END != 0) {
+    for (i, e) in g
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| lane(e) && e.flags & eflag::DEAD_END != 0)
+    {
         let last = usize::from(e.point_count) - 1;
         let (p, q) = (g.point(i as u32, last), g.point(i as u32, last - 1));
         let dir = unit(sub(p, q));
@@ -1403,15 +2052,32 @@ fn report(g: &Graph, c: &Counts) -> String {
                 }
                 let a = g.point(o, 0);
                 let d = norm(sub(a, p));
-                if d <= 15.0 && dot(unit(sub(g.point(o, 1), a)), dir) >= 0.3 && best.is_none_or(|b| d < b.0) {
+                if d <= 15.0
+                    && dot(unit(sub(g.point(o, 1), a)), dir) >= 0.3
+                    && best.is_none_or(|b| d < b.0)
+                {
                     best = Some((d, o));
                 }
             }
         }
         let name = |k: u8| if k == kind::ROAD { "road" } else { "prefab" };
         let key = match best {
-            None => format!("{} lane ends with no lane start of another item within 15 m", name(e.kind)),
-            Some((d, o)) => format!("{} lane ends {} from a {} lane start it is not linked to", name(e.kind), if d <= 2.25 { "under 2.25 m" } else if d <= 7.0 { "2.25 to 7 m" } else { "7 to 15 m" }, name(g.edges[o as usize].kind)),
+            None => format!(
+                "{} lane ends with no lane start of another item within 15 m",
+                name(e.kind)
+            ),
+            Some((d, o)) => format!(
+                "{} lane ends {} from a {} lane start it is not linked to",
+                name(e.kind),
+                if d <= 2.25 {
+                    "under 2.25 m"
+                } else if d <= 7.0 {
+                    "2.25 to 7 m"
+                } else {
+                    "7 to 15 m"
+                },
+                name(g.edges[o as usize].kind)
+            ),
         };
         let slot = near.entry(key).or_default();
         slot.0 += 1;
@@ -1421,16 +2087,36 @@ fn report(g: &Graph, c: &Counts) -> String {
     }
     let mut near: Vec<_> = near.into_iter().collect();
     near.sort_by(|a, b| b.1.0.cmp(&a.1.0));
-    let _ = writeln!(s, "lane ends at a map node with no continuation, by what is beyond the node (top 24):");
+    let _ = writeln!(
+        s,
+        "lane ends at a map node with no continuation, by what is beyond the node (top 24):"
+    );
     for line in &c.unlinked {
         let _ = writeln!(s, "  {line}");
     }
-    let _ = writeln!(s, "dead ends of road-vehicle lanes, by what is near the end:");
+    let _ = writeln!(
+        s,
+        "dead ends of road-vehicle lanes, by what is near the end:"
+    );
     for (key, (count, samples)) in near {
-        let at: Vec<String> = samples.iter().map(|&e| { let p = g.point(e, usize::from(g.edges[e as usize].point_count) - 1); format!("{:.0},{:.0}", p[0], p[2]) }).collect();
+        let at: Vec<String> = samples
+            .iter()
+            .map(|&e| {
+                let p = g.point(e, usize::from(g.edges[e as usize].point_count) - 1);
+                format!("{:.0},{:.0}", p[0], p[2])
+            })
+            .collect();
         let _ = writeln!(s, "  {count:>7}  {key}  (e.g. x,z {})", at.join("  "));
     }
-    let _ = writeln!(s, "memory                    {:.1} MiB  (edges {:.1}, points {:.1}, grid {:.1}, landmarks {:.1})", g.bytes() as f64 / 1048576.0, (g.edges.len() * 44 + g.succ.len() * 4) as f64 / 1048576.0, (g.points.len() * 12) as f64 / 1048576.0, (g.cells.len() * 16 + g.segs.len() * 32) as f64 / 1048576.0, (g.alt.len() * 4) as f64 / 1048576.0);
+    let _ = writeln!(
+        s,
+        "memory                    {:.1} MiB  (edges {:.1}, points {:.1}, grid {:.1}, landmarks {:.1})",
+        g.bytes() as f64 / 1048576.0,
+        (g.edges.len() * 44 + g.succ.len() * 4) as f64 / 1048576.0,
+        (g.points.len() * 12) as f64 / 1048576.0,
+        (g.cells.len() * 16 + g.segs.len() * 32) as f64 / 1048576.0,
+        (g.alt.len() * 4) as f64 / 1048576.0
+    );
     let _ = writeln!(s, "route landmarks           {}", c.landmarks);
     s
 }
@@ -1479,13 +2165,23 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
         facing[usize::from(d.facing < 0.0)] += 1;
     }
     for p in &raw.prefabs {
-        let Some(def) = defs.prefabs.get(&p.model) else { continue };
+        let Some(def) = defs.prefabs.get(&p.model) else {
+            continue;
+        };
         let n = def.desc.nodes.len();
-        let (Some(origin), Some(&node0)) = (def.desc.nodes.get(usize::from(p.origin)), p.nodes.first().and_then(|u| node_index.get(u))) else { continue };
+        let (Some(origin), Some(&node0)) = (
+            def.desc.nodes.get(usize::from(p.origin)),
+            p.nodes.first().and_then(|u| node_index.get(u)),
+        ) else {
+            continue;
+        };
         let node = &raw.nodes[node0 as usize];
         let dir = origin.direction.map(f64::from);
         let yaw = (-dir[0]).atan2(-dir[2]);
-        let rot = qmul(q64(node.rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
+        let rot = qmul(
+            q64(node.rot),
+            [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0],
+        );
         let at = sub(node.pos, qrot(rot, origin.position.map(f64::from)));
         let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
         {
@@ -1496,8 +2192,12 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
             let at_flat = sub(node.pos, qrot(flat, origin.position.map(f64::from)));
             for (ni, pn) in def.desc.nodes.iter().enumerate() {
                 let slot = (ni + n - usize::from(p.origin) % n) % n;
-                if slot == 0 { continue; }
-                let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else { continue };
+                if slot == 0 {
+                    continue;
+                }
+                let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else {
+                    continue;
+                };
                 let m = raw.nodes[mi as usize].pos;
                 let full = sub(world(pn.position), m);
                 let level = sub(add(at_flat, qrot(flat, pn.position.map(f64::from))), m);
@@ -1506,38 +2206,88 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
                 place[2] += (level[0] * level[0] + level[2] * level[2]).sqrt();
                 place[3] += level[1].abs();
                 place[4] += 1.0;
-                if full[1].abs() > 1.0 { place[5] += 1.0; }
-                if level[1].abs() > 1.0 { place[6] += 1.0; }
+                if full[1].abs() > 1.0 {
+                    place[5] += 1.0;
+                }
+                if level[1].abs() > 1.0 {
+                    place[6] += 1.0;
+                }
             }
         }
         for (ni, pn) in def.desc.nodes.iter().enumerate() {
             let slot = (ni + n - usize::from(p.origin) % n) % n;
-            let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else { continue };
+            let Some(&mi) = p.nodes.get(slot).and_then(|u| node_index.get(u)) else {
+                continue;
+            };
             let mn = &raw.nodes[mi as usize];
             let other = if mn.back == p.uid { mn.fwd } else { mn.back };
-            let Some(road) = roads.get(&other) else { continue };
-            let Some(look) = defs.looks.get(&road.look) else { continue };
+            let Some(road) = roads.get(&other) else {
+                continue;
+            };
+            let Some(look) = defs.looks.get(&road.look) else {
+                continue;
+            };
             let right = right_of(qrot(q64(mn.rot), FORWARD));
-            let lat = |c: u32, start: bool| def.desc.curves.get(c as usize).map(|c| dot(sub(world(if start { c.start } else { c.end }), mn.pos), right));
+            let lat = |c: u32, start: bool| {
+                def.desc.curves.get(c as usize).map(|c| {
+                    dot(
+                        sub(world(if start { c.start } else { c.end }), mn.pos),
+                        right,
+                    )
+                })
+            };
             // Curves that start here take lanes arriving at this node.
-            let arriving: Vec<f64> = pn.input_lanes.iter().filter_map(|&c| lat(c, true)).collect();
-            let leaving: Vec<f64> = pn.output_lanes.iter().filter_map(|&c| lat(c, false)).collect();
+            let arriving: Vec<f64> = pn
+                .input_lanes
+                .iter()
+                .filter_map(|&c| lat(c, true))
+                .collect();
+            let leaving: Vec<f64> = pn
+                .output_lanes
+                .iter()
+                .filter_map(|&c| lat(c, false))
+                .collect();
             let at_second = road.n1 == mn.uid;
-            let (mut fwd, mut back) = if at_second { (arriving, leaving) } else { (leaving, arriving) };
+            let (mut fwd, mut back) = if at_second {
+                (arriving, leaving)
+            } else {
+                (leaving, arriving)
+            };
             fwd.sort_by(f64::total_cmp);
             back.sort_by(f64::total_cmp);
-            let text = format!("first-to-second {:?}  second-to-first {:?}", fwd.iter().map(|v| (v * 4.0).round() / 4.0).collect::<Vec<_>>(), back.iter().map(|v| (v * 4.0).round() / 4.0).collect::<Vec<_>>());
-            *seen.entry((look.left.len(), look.right.len(), (look.offset * 100.0).round() as i64)).or_default().entry(text).or_insert(0) += 1;
+            let text = format!(
+                "first-to-second {:?}  second-to-first {:?}",
+                fwd.iter()
+                    .map(|v| (v * 4.0).round() / 4.0)
+                    .collect::<Vec<_>>(),
+                back.iter()
+                    .map(|v| (v * 4.0).round() / 4.0)
+                    .collect::<Vec<_>>()
+            );
+            *seen
+                .entry((
+                    look.left.len(),
+                    look.right.len(),
+                    (look.offset * 100.0).round() as i64,
+                ))
+                .or_default()
+                .entry(text)
+                .or_insert(0) += 1;
             let left_hand_road = road.hflags & ROAD_LEFT_HAND != 0;
             for (k, shifts) in [false, true].into_iter().enumerate() {
                 let (mut f, mut b) = look.lanes(left_hand_road, shifts);
                 f.sort_by(f64::total_cmp);
                 b.sort_by(f64::total_cmp);
-                let same = |x: &[f64], y: &[f64]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.3);
+                let same = |x: &[f64], y: &[f64]| {
+                    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.3)
+                };
                 fit[k][usize::from(same(&f, &fwd) && same(&b, &back))] += 1;
             }
             if !fwd.is_empty() && !back.is_empty() {
-                let left_hand = usize::from(fwd.iter().sum::<f64>() / fwd.len() as f64 <= back.iter().sum::<f64>() / back.len() as f64);
+                let left_hand = usize::from(
+                    fwd.iter().sum::<f64>() / fwd.len() as f64
+                        <= back.iter().sum::<f64>() / back.len() as f64,
+                );
                 for b in 0..32 {
                     bits[b][usize::from(road.hflags >> b & 1 != 0)][left_hand] += 1;
                     bits[32 + b][usize::from(road.rflags >> b & 1 != 0)][left_hand] += 1;
@@ -1545,26 +2295,71 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
             }
         }
     }
-    let _ = writeln!(s, "prefab placement, {} other nodes against their map nodes: full node rotation mean {:.3} m sideways, {:.3} m in height ({} over 1 m); heading only mean {:.3} m sideways, {:.3} m in height ({} over 1 m)", place[4], place[0] / place[4].max(1.0), place[1] / place[4].max(1.0), place[5], place[2] / place[4].max(1.0), place[3] / place[4].max(1.0), place[6]);
-    for (k, name) in ["without lane_offsets", "with lane_offsets"].into_iter().enumerate() {
-        let _ = writeln!(s, "lane model {name}: {} of {} road ends match the prefab curve ends within 0.3 m ({:.2}%)", fit[k][1], fit[k][0] + fit[k][1], 100.0 * fit[k][1] as f64 / (fit[k][0] + fit[k][1]).max(1) as f64);
+    let _ = writeln!(
+        s,
+        "prefab placement, {} other nodes against their map nodes: full node rotation mean {:.3} m sideways, {:.3} m in height ({} over 1 m); heading only mean {:.3} m sideways, {:.3} m in height ({} over 1 m)",
+        place[4],
+        place[0] / place[4].max(1.0),
+        place[1] / place[4].max(1.0),
+        place[5],
+        place[2] / place[4].max(1.0),
+        place[3] / place[4].max(1.0),
+        place[6]
+    );
+    for (k, name) in ["without lane_offsets", "with lane_offsets"]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = writeln!(
+            s,
+            "lane model {name}: {} of {} road ends match the prefab curve ends within 0.3 m ({:.2}%)",
+            fit[k][1],
+            fit[k][0] + fit[k][1],
+            100.0 * fit[k][1] as f64 / (fit[k][0] + fit[k][1]).max(1) as f64
+        );
     }
-    let _ = writeln!(s, "prefab descriptors whose curve rotations face -Z: {}, +Z: {}", facing[0], facing[1]);
-    let mut combos: Vec<_> = seen.into_iter().map(|(k, m)| (m.values().sum::<usize>(), k, m)).collect();
+    let _ = writeln!(
+        s,
+        "prefab descriptors whose curve rotations face -Z: {}, +Z: {}",
+        facing[0], facing[1]
+    );
+    let mut combos: Vec<_> = seen
+        .into_iter()
+        .map(|(k, m)| (m.values().sum::<usize>(), k, m))
+        .collect();
     combos.sort_by(|a, b| b.0.cmp(&a.0));
-    let _ = writeln!(s, "sideways positions of prefab curve ends at road ends (m, right of the first-to-second direction), most common layouts:");
+    let _ = writeln!(
+        s,
+        "sideways positions of prefab curve ends at road ends (m, right of the first-to-second direction), most common layouts:"
+    );
     for (total, (l, r, off), m) in combos.into_iter().take(14) {
-        let _ = writeln!(s, " lanes_left {l} lanes_right {r} road_offset {:.2}: {total} road ends", off as f64 / 100.0);
+        let _ = writeln!(
+            s,
+            " lanes_left {l} lanes_right {r} road_offset {:.2}: {total} road ends",
+            off as f64 / 100.0
+        );
         let mut v: Vec<_> = m.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
         for (text, n) in v.into_iter().take(3) {
             let _ = writeln!(s, "   {n:>6}  {text}");
         }
     }
-    let _ = writeln!(s, "flag bits against the side lanes are seen on (two-way road ends): bit, set+right-hand, set+left-hand, clear+right-hand, clear+left-hand");
+    let _ = writeln!(
+        s,
+        "flag bits against the side lanes are seen on (two-way road ends): bit, set+right-hand, set+left-hand, clear+right-hand, clear+left-hand"
+    );
     for (b, t) in bits.iter().enumerate() {
         if t[1][0] + t[1][1] > 0 {
-            let _ = writeln!(s, "  {} bit {:>2}: {:>7} {:>7} {:>7} {:>7}", if b < 32 { "header" } else { "road  " }, b % 32, t[1][0], t[1][1], t[0][0], t[0][1]);
+            let _ = writeln!(
+                s,
+                "  {} bit {:>2}: {:>7} {:>7} {:>7} {:>7}",
+                if b < 32 { "header" } else { "road  " },
+                b % 32,
+                t[1][0],
+                t[1][1],
+                t[0][0],
+                t[0][1]
+            );
         }
     }
     let mut ferry_flags: HashMap<u32, usize> = HashMap::new();
@@ -1572,7 +2367,11 @@ pub fn probe(vfs: &Vfs, jobs: &Jobs) -> Result<String> {
         *ferry_flags.entry(f.hflags).or_insert(0) += 1;
     }
     let _ = writeln!(s, "ferry item header flags: {ferry_flags:?}");
-    let _ = writeln!(s, "connections: {:?}", load_connections(vfs).iter().take(8).collect::<Vec<_>>());
+    let _ = writeln!(
+        s,
+        "connections: {:?}",
+        load_connections(vfs).iter().take(8).collect::<Vec<_>>()
+    );
     Ok(s)
 }
 
@@ -1585,14 +2384,21 @@ pub fn node_route(vfs: &Vfs, jobs: &Jobs, from: [f64; 2], to: [f64; 2]) -> Resul
     use std::collections::BinaryHeap;
     let map = map_name(vfs)?;
     let (files, _) = vfs.list(&format!("map/{map}"));
-    let stems: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".base")).map(str::to_string).collect();
+    let stems: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.strip_suffix(".base"))
+        .map(str::to_string)
+        .collect();
     type Part = (Vec<(u64, P3)>, Vec<(u64, u64, f32)>, Vec<Vec<u64>>);
     fn walk(items: &[Item], nodes: &[Node], out: &mut Part) {
-        out.0.extend(nodes.iter().map(|n| (n.uid, node_position(n))));
+        out.0
+            .extend(nodes.iter().map(|n| (n.uid, node_position(n))));
         for item in items {
             match &item.data {
                 ItemData::Road(r) => out.1.push((r.node0_uid, r.node1_uid, r.length)),
-                ItemData::Prefab(p) if p.head.node_uids.len() > 1 => out.2.push(p.head.node_uids.clone()),
+                ItemData::Prefab(p) if p.head.node_uids.len() > 1 => {
+                    out.2.push(p.head.node_uids.clone())
+                }
                 ItemData::Compound(c) => walk(&c.items, &c.nodes, out),
                 _ => {}
             }
@@ -1601,7 +2407,11 @@ pub fn node_route(vfs: &Vfs, jobs: &Jobs, from: [f64; 2], to: [f64; 2]) -> Resul
     let parts = jobs.map(&stems, 1, &|stem| -> Part {
         let mut out = Part::default();
         for ext in ["base", "aux"] {
-            if let Some(sec) = vfs.read(&format!("map/{map}/{stem}.{ext}")).ok().and_then(|b| Sector::parse(&b).ok()) {
+            if let Some(sec) = vfs
+                .read(&format!("map/{map}/{stem}.{ext}"))
+                .ok()
+                .and_then(|b| Sector::parse(&b).ok())
+            {
                 walk(&sec.items, &sec.nodes, &mut out);
             }
         }
@@ -1621,7 +2431,9 @@ pub fn node_route(vfs: &Vfs, jobs: &Jobs, from: [f64; 2], to: [f64; 2]) -> Resul
     let mut on_road = vec![false; pos.len()];
     for p in &parts {
         for (n0, n1, length) in &p.1 {
-            let (Some(&a), Some(&b)) = (index.get(n0), index.get(n1)) else { continue };
+            let (Some(&a), Some(&b)) = (index.get(n0), index.get(n1)) else {
+                continue;
+            };
             let w = length.max(norm(sub(pos[a as usize], pos[b as usize])) as f32);
             adj[a as usize].push((b, w));
             adj[b as usize].push((a, w));
@@ -1639,8 +2451,15 @@ pub fn node_route(vfs: &Vfs, jobs: &Jobs, from: [f64; 2], to: [f64; 2]) -> Resul
             }
         }
     }
-    let nearest = |q: [f64; 2]| (0..pos.len()).filter(|&i| on_road[i]).min_by(|&a, &b| ((pos[a][0] - q[0]).powi(2) + (pos[a][2] - q[1]).powi(2)).total_cmp(&((pos[b][0] - q[0]).powi(2) + (pos[b][2] - q[1]).powi(2))));
-    let (Some(src), Some(dst)) = (nearest(from), nearest(to)) else { bail!("the map has no road nodes") };
+    let nearest = |q: [f64; 2]| {
+        (0..pos.len()).filter(|&i| on_road[i]).min_by(|&a, &b| {
+            ((pos[a][0] - q[0]).powi(2) + (pos[a][2] - q[1]).powi(2))
+                .total_cmp(&((pos[b][0] - q[0]).powi(2) + (pos[b][2] - q[1]).powi(2)))
+        })
+    };
+    let (Some(src), Some(dst)) = (nearest(from), nearest(to)) else {
+        bail!("the map has no road nodes")
+    };
     let mut best = vec![f64::INFINITY; pos.len()];
     let mut hops = vec![0u32; pos.len()];
     let mut heap = BinaryHeap::new();
@@ -1675,7 +2494,12 @@ pub fn cities(vfs: &Vfs, jobs: &Jobs, filter: &str) -> Result<Vec<(String, [f64;
     let map = map_name(vfs)?;
     let raw = load_raw(vfs, jobs, &map)?;
     let at: HashMap<u64, P3> = raw.nodes.iter().map(|n| (n.uid, n.pos)).collect();
-    let mut out: Vec<(String, [f64; 3])> = raw.cities.iter().filter_map(|(t, n)| Some((wts_formats::token_text(*t), *at.get(n)?))).filter(|(name, _)| name.contains(filter)).collect();
+    let mut out: Vec<(String, [f64; 3])> = raw
+        .cities
+        .iter()
+        .filter_map(|(t, n)| Some((wts_formats::token_text(*t), *at.get(n)?)))
+        .filter(|(name, _)| name.contains(filter))
+        .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -1739,7 +2563,9 @@ fn mark_main(g: &mut Graph) -> usize {
             }
         }
     }
-    let Some((best, &size)) = sizes.iter().enumerate().max_by_key(|x| *x.1) else { return 0 };
+    let Some((best, &size)) = sizes.iter().enumerate().max_by_key(|x| *x.1) else {
+        return 0;
+    };
     // Forward and backward reach of the group.
     let mut reverse_start = vec![0u32; n + 1];
     for &v in &g.succ {
@@ -1751,14 +2577,17 @@ fn mark_main(g: &mut Graph) -> usize {
     let mut fill = reverse_start.clone();
     let mut reverse = vec![0u32; g.succ.len()];
     for (i, e) in g.edges.iter().enumerate() {
-        for &v in &g.succ[e.succ_start as usize..e.succ_start as usize + usize::from(e.succ_count)] {
+        for &v in &g.succ[e.succ_start as usize..e.succ_start as usize + usize::from(e.succ_count)]
+        {
             let t = link::edge(v) as usize;
             reverse[fill[t] as usize] = i as u32;
             fill[t] += 1;
         }
     }
     for (flag, forward) in [(eflag::FROM_MAIN, true), (eflag::TO_MAIN, false)] {
-        let mut queue: Vec<u32> = (0..n as u32).filter(|&e| group[e as usize] == best as u32).collect();
+        let mut queue: Vec<u32> = (0..n as u32)
+            .filter(|&e| group[e as usize] == best as u32)
+            .collect();
         let mut seen = vec![false; n];
         for &e in &queue {
             seen[e as usize] = true;
@@ -1767,7 +2596,12 @@ fn mark_main(g: &mut Graph) -> usize {
             let ei = e as usize;
             g.edges[ei].flags |= flag;
             let edge = g.edges[ei];
-            let next: &[u32] = if forward { &g.succ[edge.succ_start as usize..edge.succ_start as usize + usize::from(edge.succ_count)] } else { &reverse[reverse_start[ei] as usize..reverse_start[ei + 1] as usize] };
+            let next: &[u32] = if forward {
+                &g.succ[edge.succ_start as usize
+                    ..edge.succ_start as usize + usize::from(edge.succ_count)]
+            } else {
+                &reverse[reverse_start[ei] as usize..reverse_start[ei + 1] as usize]
+            };
             for &v in next {
                 let t = if forward { link::edge(v) } else { v };
                 if !seen[t as usize] {
@@ -1789,7 +2623,12 @@ fn mark_main(g: &mut Graph) -> usize {
 /// starts of other items that begin at the same place with the same heading.
 /// Some prefabs put a second node on top of the road's node, and some curves
 /// are in no node's lane list; their ends still meet within centimeters.
-fn link_by_position(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32)>, counts: &mut Counts) {
+fn link_by_position(
+    edges: &mut [PEdge],
+    pts: &[P3],
+    links: &mut Vec<(u32, u32, u32)>,
+    counts: &mut Counts,
+) {
     wts_trace::zone!("nav link by position");
     const CELL: f64 = 4.0;
     const REACH: f64 = 1.0;
@@ -1800,7 +2639,10 @@ fn link_by_position(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, 
     let cell = |p: P3| ((p[0] / CELL).floor() as i32, (p[2] / CELL).floor() as i32);
     let mut starts: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
     for (i, e) in edges.iter().enumerate() {
-        starts.entry(cell(start_of(e, pts).0)).or_default().push(i as u32);
+        starts
+            .entry(cell(start_of(e, pts).0))
+            .or_default()
+            .push(i as u32);
     }
     for i in 0..edges.len() {
         if continues[i] {
@@ -1813,7 +2655,9 @@ fn link_by_position(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, 
             for dz in -1..=1 {
                 for &s in starts.get(&(cx + dx, cz + dz)).map_or(&[][..], |v| v) {
                     let other = &edges[s as usize];
-                    if other.item == edges[i].item || (other.flags ^ edges[i].flags) & eflag::NOT_ROAD_LANE != 0 {
+                    if other.item == edges[i].item
+                        || (other.flags ^ edges[i].flags) & eflag::NOT_ROAD_LANE != 0
+                    {
                         continue;
                     }
                     let (q, heading) = start_of(other, pts);

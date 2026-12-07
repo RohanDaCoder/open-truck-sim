@@ -137,7 +137,10 @@ struct LocalQueue {
 
 impl LocalQueue {
     fn new() -> Self {
-        LocalQueue { len: AtomicUsize::new(0), queue: Mutex::new(VecDeque::with_capacity(4096)) }
+        LocalQueue {
+            len: AtomicUsize::new(0),
+            queue: Mutex::new(VecDeque::with_capacity(4096)),
+        }
     }
 
     fn push(&self, job: JobRef) {
@@ -213,15 +216,26 @@ pub struct Jobs {
 impl Jobs {
     /// Starts `workers` threads (0 means one per core minus one, at least 1).
     pub fn new(workers: usize) -> Self {
-        Self::with_config(JobsConfig { workers, pin_workers: false })
+        Self::with_config(JobsConfig {
+            workers,
+            pin_workers: false,
+        })
     }
 
     pub fn with_config(config: JobsConfig) -> Self {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let n = if config.workers == 0 { cores.saturating_sub(1).max(1) } else { config.workers };
+        let n = if config.workers == 0 {
+            cores.saturating_sub(1).max(1)
+        } else {
+            config.workers
+        };
         let shared = Arc::new(Shared {
-            global: std::array::from_fn(|_| Padded(Mutex::new(VecDeque::with_capacity(GLOBAL_CAPACITY)))),
-            locals: (0..n).map(|_| std::array::from_fn(|_| LocalQueue::new())).collect(),
+            global: std::array::from_fn(|_| {
+                Padded(Mutex::new(VecDeque::with_capacity(GLOBAL_CAPACITY)))
+            }),
+            locals: (0..n)
+                .map(|_| std::array::from_fn(|_| LocalQueue::new()))
+                .collect(),
             queued: std::array::from_fn(|_| Padded(AtomicUsize::new(0))),
             sleepers: Padded(AtomicUsize::new(0)),
             searching: Padded(AtomicUsize::new(0)),
@@ -275,7 +289,11 @@ impl Jobs {
     }
 
     fn on_worker(&self) -> bool {
-        LOCAL.with(|l| l.borrow().as_ref().is_some_and(|l| l.id == self.shared.id()))
+        LOCAL.with(|l| {
+            l.borrow()
+                .as_ref()
+                .is_some_and(|l| l.id == self.shared.id())
+        })
     }
 
     /// Runs `f` on a worker in class `class`. Fire and forget; `name` is the
@@ -288,8 +306,16 @@ impl Jobs {
     /// Makes a job that is not queued yet, to give it dependencies. It is
     /// queued by [`Pending::submit`] (or when the `Pending` is dropped) once
     /// its dependencies are done.
-    pub fn prepare(&self, class: Priority, name: &'static str, f: impl FnOnce() + Send + 'static) -> Pending<'_> {
-        Pending { jobs: self, node: closure_node(class, name, f) }
+    pub fn prepare(
+        &self,
+        class: Priority,
+        name: &'static str,
+        f: impl FnOnce() + Send + 'static,
+    ) -> Pending<'_> {
+        Pending {
+            jobs: self,
+            node: closure_node(class, name, f),
+        }
     }
 
     /// Runs `f` on a worker. The handle gives its result.
@@ -300,15 +326,25 @@ impl Jobs {
     /// [`Jobs::spawn`] in a given class. A thread that is not a worker (the frame thread, a loader
     /// thread) has no class of its own, so `spawn` there means frame-critical: long work started
     /// from such a thread names its class with this.
-    pub fn spawn_in<T: Send + 'static>(&self, class: Priority, f: impl FnOnce() -> T + Send + 'static) -> Handle<T> {
-        let slot = Arc::new(Slot { value: Mutex::new(None), done: Counter::new(1) });
+    pub fn spawn_in<T: Send + 'static>(
+        &self,
+        class: Priority,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Handle<T> {
+        let slot = Arc::new(Slot {
+            value: Mutex::new(None),
+            done: Counter::new(1),
+        });
         let s = slot.clone();
         self.spawn_at(class, "job", move || {
             let r = catch_unwind(AssertUnwindSafe(f));
             *s.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             s.done.decrement();
         });
-        Handle { slot, jobs: self.clone() }
+        Handle {
+            slot,
+            jobs: self.clone(),
+        }
     }
 
     /// Runs `f` on a worker and decrements `counter` when it ends.
@@ -317,7 +353,13 @@ impl Jobs {
     }
 
     /// [`Jobs::spawn_counted`] with a class and a zone name.
-    pub fn spawn_counted_at(&self, class: Priority, name: &'static str, counter: &Counter, f: impl FnOnce() + Send + 'static) {
+    pub fn spawn_counted_at(
+        &self,
+        class: Priority,
+        name: &'static str,
+        counter: &Counter,
+        f: impl FnOnce() + Send + 'static,
+    ) {
         let mut p = self.prepare(class, name, f);
         p.counted(counter);
         p.submit();
@@ -342,7 +384,11 @@ impl Jobs {
 
     /// Takes and runs one job of class `max_class` or more urgent.
     fn run_one(&self, max_class: usize) -> bool {
-        let job = LOCAL.with(|l| l.borrow().as_ref().and_then(|l| find(&self.shared, l, max_class)));
+        let job = LOCAL.with(|l| {
+            l.borrow()
+                .as_ref()
+                .and_then(|l| find(&self.shared, l, max_class))
+        });
         match job {
             Some(j) => {
                 self.shared.execute(j);
@@ -359,18 +405,37 @@ impl Jobs {
     }
 
     /// [`Jobs::par_for`] with a class and a zone name.
-    pub fn par_for_at<F: Fn(Range<usize>) + Sync>(&self, class: Priority, name: &'static str, range: Range<usize>, chunk: usize, f: F) {
+    pub fn par_for_at<F: Fn(Range<usize>) + Sync>(
+        &self,
+        class: Priority,
+        name: &'static str,
+        range: Range<usize>,
+        chunk: usize,
+        f: F,
+    ) {
         self.par_run(class, name, range, chunk, &f);
     }
 
     /// Same as [`Jobs::par_for`]; the older name.
-    pub fn parallel_for(&self, range: Range<usize>, chunk: usize, f: &(dyn Fn(Range<usize>) + Sync)) {
+    pub fn parallel_for(
+        &self,
+        range: Range<usize>,
+        chunk: usize,
+        f: &(dyn Fn(Range<usize>) + Sync),
+    ) {
         self.par_run(Self::current_priority(), "parallel_for", range, chunk, f);
     }
 
     /// One job per worker (not per chunk) pulls chunks off a shared cursor,
     /// so a loop of any length costs at most `worker_count` job nodes.
-    fn par_run(&self, class: Priority, name: &'static str, range: Range<usize>, chunk: usize, f: &(dyn Fn(Range<usize>) + Sync)) {
+    fn par_run(
+        &self,
+        class: Priority,
+        name: &'static str,
+        range: Range<usize>,
+        chunk: usize,
+        f: &(dyn Fn(Range<usize>) + Sync),
+    ) {
         if range.start >= range.end {
             return;
         }
@@ -380,7 +445,11 @@ impl Jobs {
         // The caller pulls chunks itself, so it needs one helper less. A caller that is not a worker
         // (the frame thread, a loader thread) used to sleep through its own loop; with the pool asleep
         // between frames it now starts on the work at once while the helpers wake up.
-        let helpers = (chunks - 1).min(if on_worker { self.worker_count() - 1 } else { self.worker_count() });
+        let helpers = (chunks - 1).min(if on_worker {
+            self.worker_count() - 1
+        } else {
+            self.worker_count()
+        });
         let state = ParState {
             f,
             next: AtomicUsize::new(range.start),
@@ -431,14 +500,25 @@ impl Jobs {
     }
 
     /// `items.iter().map(f)` across the workers, keeping order.
-    pub fn map<I: Sync, T: Send>(&self, items: &[I], chunk: usize, f: &(dyn Fn(&I) -> T + Sync)) -> Vec<T> {
+    pub fn map<I: Sync, T: Send>(
+        &self,
+        items: &[I],
+        chunk: usize,
+        f: &(dyn Fn(&I) -> T + Sync),
+    ) -> Vec<T> {
         let out: Vec<Mutex<Option<T>>> = (0..items.len()).map(|_| Mutex::new(None)).collect();
         self.parallel_for(0..items.len(), chunk, &|r: Range<usize>| {
             for i in r {
                 *out[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(f(&items[i]));
             }
         });
-        out.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).expect("job result")).collect()
+        out.into_iter()
+            .map(|m| {
+                m.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expect("job result")
+            })
+            .collect()
     }
 
     /// Stops the workers once the queue is empty.
@@ -448,7 +528,13 @@ impl Jobs {
             let _g = self.shared.lock.lock().unwrap_or_else(|e| e.into_inner());
             self.shared.wake.notify_all();
         }
-        let threads = std::mem::take(&mut *self.shared.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        let threads = std::mem::take(
+            &mut *self
+                .shared
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         for t in threads {
             let _ = t.join();
         }
@@ -463,7 +549,11 @@ fn class_of(c: u8) -> Priority {
     }
 }
 
-fn closure_node<F: FnOnce() + Send + 'static>(class: Priority, name: &'static str, f: F) -> *mut JobNode {
+fn closure_node<F: FnOnce() + Send + 'static>(
+    class: Priority,
+    name: &'static str,
+    f: F,
+) -> *mut JobNode {
     pool::new_node(class as u8, name, f, |node| {
         // SAFETY: `execute` calls this once, on a node made just above.
         let f = unsafe { pool::take_payload::<F>(node) };
@@ -486,9 +576,11 @@ struct ParState<'a> {
 impl ParState<'_> {
     fn pull(&self) {
         loop {
-            let take = self.next.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < self.end).then(|| n.saturating_add(self.chunk).min(self.end))
-            });
+            let take = self
+                .next
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    (n < self.end).then(|| n.saturating_add(self.chunk).min(self.end))
+                });
             let Ok(start) = take else { break };
             let end = start.saturating_add(self.chunk).min(self.end);
             if let Err(p) = catch_unwind(AssertUnwindSafe(|| (self.f)(start..end))) {
@@ -521,7 +613,10 @@ impl Pending<'_> {
     /// same [`Jobs`]. `pred` is still unsubmitted here, which is what makes
     /// the link race-free.
     pub fn after(&mut self, pred: &mut Pending<'_>) -> &mut Self {
-        assert!(Arc::ptr_eq(&self.jobs.shared, &pred.jobs.shared), "jobs from two job systems");
+        assert!(
+            Arc::ptr_eq(&self.jobs.shared, &pred.jobs.shared),
+            "jobs from two job systems"
+        );
         // SAFETY: both nodes are owned by their `Pending`, not yet shared.
         unsafe {
             (*self.node).pending.fetch_add(1, Ordering::SeqCst);
@@ -550,7 +645,10 @@ impl Pending<'_> {
     pub fn hold(&mut self) -> DepToken {
         // SAFETY: the node is owned by this `Pending`.
         unsafe { (*self.node).pending.fetch_add(1, Ordering::SeqCst) };
-        DepToken { jobs: self.jobs.clone(), node: JobRef(self.node) }
+        DepToken {
+            jobs: self.jobs.clone(),
+            node: JobRef(self.node),
+        }
     }
 
     /// Queues the job, or lets it be queued when its dependencies are done.
@@ -608,13 +706,19 @@ impl Shared {
             _ => false,
         });
         if !local {
-            self.global[class].0.lock().unwrap_or_else(|e| e.into_inner()).push_back(JobRef(node));
+            self.global[class]
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(JobRef(node));
         }
         // Wake one sleeper, unless an awake worker is already looking for work:
         // it will take this job, and wake the next worker itself if more is
         // queued. A worker leaves `searching` and checks `queued` under the
         // lock before it sleeps, so a push cannot be missed.
-        if self.sleepers.0.load(Ordering::SeqCst) > 0 && self.searching.0.load(Ordering::SeqCst) == 0 {
+        if self.sleepers.0.load(Ordering::SeqCst) > 0
+            && self.searching.0.load(Ordering::SeqCst) == 0
+        {
             self.wake_searchers(1, true);
         }
     }
@@ -629,7 +733,12 @@ impl Shared {
         }
         // `sleepers` only changes under the lock, so each token reaches a
         // worker that is waiting.
-        let n = n.min(self.sleepers.0.load(Ordering::SeqCst).saturating_sub(*tokens));
+        let n = n.min(
+            self.sleepers
+                .0
+                .load(Ordering::SeqCst)
+                .saturating_sub(*tokens),
+        );
         for _ in 0..n {
             *tokens += 1;
             self.searching.0.fetch_add(1, Ordering::SeqCst);
@@ -683,7 +792,10 @@ fn plot_depths(shared: &Shared) {
     }
     if let Some(c) = tracy_client::Client::running() {
         let d = |i: usize| shared.queued[i].0.load(Ordering::Relaxed) as f64;
-        c.plot(tracy_client::plot_name!("jobs queued: frame-critical"), d(0));
+        c.plot(
+            tracy_client::plot_name!("jobs queued: frame-critical"),
+            d(0),
+        );
         c.plot(tracy_client::plot_name!("jobs queued: streaming"), d(1));
         c.plot(tracy_client::plot_name!("jobs queued: background"), d(2));
     }
@@ -696,7 +808,11 @@ fn find(shared: &Shared, local: &Local, max_class: usize) -> Option<JobRef> {
         order = [0, 2, 1];
     }
     if local.frame_run.get() >= FRAME_BURST {
-        order = if local.turn.get() % BACKGROUND_TURN == BACKGROUND_TURN - 1 { [2, 1, 0] } else { [1, 2, 0] };
+        order = if local.turn.get() % BACKGROUND_TURN == BACKGROUND_TURN - 1 {
+            [2, 1, 0]
+        } else {
+            [1, 2, 0]
+        };
     }
     for c in order {
         if c > max_class || shared.queued[c].0.load(Ordering::Relaxed) == 0 {
@@ -734,11 +850,11 @@ fn take_class(shared: &Shared, local: &Local, c: usize) -> Option<JobRef> {
             Err(std::sync::TryLockError::WouldBlock) => None,
         };
         if let Some(mut g) = g {
-        let take = g.len().div_ceil(2).min(BATCH);
-        while n < take {
-            batch[n] = g.pop_front().expect("queued job");
-            n += 1;
-        }
+            let take = g.len().div_ceil(2).min(BATCH);
+            while n < take {
+                batch[n] = g.pop_front().expect("queued job");
+                n += 1;
+            }
         }
     }
     if n > 0 {
@@ -766,7 +882,13 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
     if let Some(core) = pin {
         pin_current_thread(core);
     }
-    let local = Local { id: shared.id(), index, turn: Cell::new(0), frame_run: Cell::new(0), ran: Cell::new(0) };
+    let local = Local {
+        id: shared.id(),
+        index,
+        turn: Cell::new(0),
+        frame_run: Cell::new(0),
+        ran: Cell::new(0),
+    };
     LOCAL.with(|l| *l.borrow_mut() = Some(local));
     let mut idle = 0u32;
     let mut searching = false;
@@ -792,7 +914,9 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
                 // The last searcher hands the search on when more is queued
                 // (`queued` still counts the job just taken).
                 // Two at a time, so a batch of jobs fans out as a tree.
-                if shared.searching.0.fetch_sub(1, Ordering::SeqCst) == 1 && shared.sleepers.0.load(Ordering::SeqCst) > 0 {
+                if shared.searching.0.fetch_sub(1, Ordering::SeqCst) == 1
+                    && shared.sleepers.0.load(Ordering::SeqCst) > 0
+                {
                     let more = shared.queued_total().saturating_sub(1);
                     if more > 0 {
                         shared.wake_searchers(more.min(2), false);
@@ -824,7 +948,10 @@ fn worker_main(shared: Arc<Shared>, index: usize, pin: Option<usize>) {
             std::hint::spin_loop();
             continue;
         }
-        if searching && shared.io_pending.0.load(Ordering::Relaxed) > 0 && io_wait.get_or_insert_with(Instant::now).elapsed() < IO_SPIN {
+        if searching
+            && shared.io_pending.0.load(Ordering::Relaxed) > 0
+            && io_wait.get_or_insert_with(Instant::now).elapsed() < IO_SPIN
+        {
             std::hint::spin_loop();
             continue;
         }
@@ -907,7 +1034,11 @@ impl Counter {
     }
 
     fn take_panic(&self) -> Option<Box<dyn Any + Send>> {
-        self.0.panic.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.0
+            .panic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 }
 
@@ -930,7 +1061,14 @@ impl<T> Handle<T> {
     /// Waits for the job and returns its result (re-raising its panic).
     pub fn join(self) -> T {
         self.jobs.wait(&self.slot.done);
-        match self.slot.value.lock().unwrap_or_else(|e| e.into_inner()).take().expect("job result") {
+        match self
+            .slot
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .expect("job result")
+        {
             Ok(v) => v,
             Err(p) => resume_unwind(p),
         }
@@ -970,7 +1108,9 @@ mod tests {
     #[test]
     fn panic_reaches_caller() {
         let j = Jobs::new(2);
-        let r = catch_unwind(AssertUnwindSafe(|| j.parallel_for(0..10, 1, &|r| assert!(r.start != 5, "boom"))));
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            j.parallel_for(0..10, 1, &|r| assert!(r.start != 5, "boom"))
+        }));
         assert!(r.is_err());
         j.shutdown();
     }
@@ -1034,7 +1174,10 @@ mod tests {
             assert_eq!(held.load(Ordering::SeqCst), 0, "held job ran early");
             token.release();
             j.wait(&done);
-            assert_eq!((log.load(Ordering::SeqCst), held.load(Ordering::SeqCst)), (21, 1));
+            assert_eq!(
+                (log.load(Ordering::SeqCst), held.load(Ordering::SeqCst)),
+                (21, 1)
+            );
         }
         assert_eq!(j.panicked_jobs(), 0);
         j.shutdown();
@@ -1094,12 +1237,23 @@ mod tests {
             waits.push(started.load(Ordering::SeqCst));
             // Nearly all of the background jobs must still be waiting when
             // the frame job runs.
-            assert!(behind.load(Ordering::SeqCst) < 2_000, "frame job ran after {} background jobs", behind.load(Ordering::SeqCst));
+            assert!(
+                behind.load(Ordering::SeqCst) < 2_000,
+                "frame job ran after {} background jobs",
+                behind.load(Ordering::SeqCst)
+            );
         }
         waits.sort_unstable();
         let (median, worst) = (waits[waits.len() / 2], waits[waits.len() - 1]);
-        println!("frame-critical start latency behind 10,000 background jobs: median {:.1} us, worst {:.1} us (15 runs)", median as f64 / 1e3, worst as f64 / 1e3);
-        assert!(median < 2_000_000, "median start latency {median} ns is over the 2 ms bound");
+        println!(
+            "frame-critical start latency behind 10,000 background jobs: median {:.1} us, worst {:.1} us (15 runs)",
+            median as f64 / 1e3,
+            worst as f64 / 1e3
+        );
+        assert!(
+            median < 2_000_000,
+            "median start latency {median} ns is over the 2 ms bound"
+        );
         j.shutdown();
     }
 
@@ -1123,7 +1277,10 @@ mod tests {
         });
         j.wait(&done);
         let left = seen.load(Ordering::SeqCst);
-        assert!(left > 3_000, "background job ran with only {left} of 4000 streaming jobs left");
+        assert!(
+            left > 3_000,
+            "background job ran with only {left} of 4000 streaming jobs left"
+        );
         j.shutdown();
     }
 }

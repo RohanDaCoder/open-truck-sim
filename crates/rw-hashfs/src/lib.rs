@@ -146,7 +146,7 @@ impl Archive {
         };
 
         let mut entries = HashMap::with_capacity(entry_count);
-        for raw in entry_table.chunks_exact(16) {
+        for raw in entry_table.as_chunks::<16>().0 {
             let hash = le_u64(raw, 0);
             let first = le_u32(raw, 8) as usize;
             let chunk_count = usize::from(le_u16(raw, 12));

@@ -3208,7 +3208,6 @@ name = "wts-formats"
 version = "0.0.1"
 dependencies = [
  "anyhow",
- "bytemuck",
  "flate2",
  "gdeflate",
  "memmap2",

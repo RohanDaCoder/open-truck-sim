@@ -36,7 +36,10 @@ pub struct ServerConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { tcp_port: Some(DEFAULT_PORT), pipe_name: Some(DEFAULT_PIPE.into()) }
+        ServerConfig {
+            tcp_port: Some(DEFAULT_PORT),
+            pipe_name: Some(DEFAULT_PIPE.into()),
+        }
     }
 }
 
@@ -60,43 +63,59 @@ impl Server {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, want))?;
             port = Some(listener.local_addr()?.port());
             let (bus, stop, sessions) = (bus.clone(), stop.clone(), sessions.clone());
-            threads.push(thread::Builder::new().name("bus-tcp".into()).spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let Ok(stream) = stream else { continue };
-                    if stream.set_nonblocking(true).is_err() {
-                        continue;
-                    }
-                    let _ = stream.set_nodelay(true);
-                    spawn_session(&bus, Box::new(TcpConn(stream)), &stop, &sessions);
-                }
-            })?);
+            threads.push(
+                thread::Builder::new()
+                    .name("bus-tcp".into())
+                    .spawn(move || {
+                        for stream in listener.incoming() {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let Ok(stream) = stream else { continue };
+                            if stream.set_nonblocking(true).is_err() {
+                                continue;
+                            }
+                            let _ = stream.set_nodelay(true);
+                            spawn_session(&bus, Box::new(TcpConn(stream)), &stop, &sessions);
+                        }
+                    })?,
+            );
         }
+        // `pipe` is only written on Windows.
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut pipe = None;
         #[cfg(windows)]
         if let Some(name) = config.pipe_name {
             let first = pipe::PipeConn::create(&name, true)?;
             pipe = Some(name.clone());
             let (bus, stop, sessions) = (bus.clone(), stop.clone(), sessions.clone());
-            threads.push(thread::Builder::new().name("bus-pipe".into()).spawn(move || {
-                let mut next = Some(first);
-                while let Some(conn) = next.take() {
-                    let connected = conn.wait_for_client();
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if connected {
-                        spawn_session(&bus, Box::new(conn), &stop, &sessions);
-                    }
-                    next = pipe::PipeConn::create(&name, false).ok();
-                }
-            })?);
+            threads.push(
+                thread::Builder::new()
+                    .name("bus-pipe".into())
+                    .spawn(move || {
+                        let mut next = Some(first);
+                        while let Some(conn) = next.take() {
+                            let connected = conn.wait_for_client();
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if connected {
+                                spawn_session(&bus, Box::new(conn), &stop, &sessions);
+                            }
+                            next = pipe::PipeConn::create(&name, false).ok();
+                        }
+                    })?,
+            );
         }
         #[cfg(not(windows))]
         let _ = config.pipe_name;
-        Ok(Server { stop, sessions, port, pipe, threads })
+        Ok(Server {
+            stop,
+            sessions,
+            port,
+            pipe,
+            threads,
+        })
     }
 
     /// The TCP port in use, if TCP is on.
@@ -132,16 +151,29 @@ impl Drop for Server {
     }
 }
 
-fn spawn_session(bus: &Bus, conn: Box<dyn Conn>, stop: &Arc<AtomicBool>, sessions: &Arc<AtomicUsize>) {
+fn spawn_session(
+    bus: &Bus,
+    conn: Box<dyn Conn>,
+    stop: &Arc<AtomicBool>,
+    sessions: &Arc<AtomicUsize>,
+) {
     let (bus, stop, sessions) = (bus.clone(), stop.clone(), sessions.clone());
     sessions.fetch_add(1, Ordering::Relaxed);
     let counter = sessions.clone();
-    let spawned = thread::Builder::new().name("bus-session".into()).spawn(move || {
-        wts_trace::init("bus-session");
-        let mut session = Session { bus, conn, subs: Vec::new(), out: String::new(), words: Vec::new() };
-        let _ = session.run(&stop);
-        sessions.fetch_sub(1, Ordering::Relaxed);
-    });
+    let spawned = thread::Builder::new()
+        .name("bus-session".into())
+        .spawn(move || {
+            wts_trace::init("bus-session");
+            let mut session = Session {
+                bus,
+                conn,
+                subs: Vec::new(),
+                out: String::new(),
+                words: Vec::new(),
+            };
+            let _ = session.run(&stop);
+            sessions.fetch_sub(1, Ordering::Relaxed);
+        });
     if spawned.is_err() {
         counter.fetch_sub(1, Ordering::Relaxed);
     }
@@ -200,8 +232,19 @@ struct Session {
     words: Vec<u64>,
 }
 
-fn write_sample(out: &mut String, channel: &ChannelRef, seq: u64, stamp: Stamp, words: &[u64], hex: bool) {
-    let _ = write!(out, "\"seq\":{seq},\"tick\":{},\"time_ns\":{},\"v\":", stamp.tick, stamp.time_ns);
+fn write_sample(
+    out: &mut String,
+    channel: &ChannelRef,
+    seq: u64,
+    stamp: Stamp,
+    words: &[u64],
+    hex: bool,
+) {
+    let _ = write!(
+        out,
+        "\"seq\":{seq},\"tick\":{},\"time_ns\":{},\"v\":",
+        stamp.tick, stamp.time_ns
+    );
     // SAFETY: u64 words viewed as bytes; the length stays inside the slice.
     let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, words.len() * 8) };
     json::write_record(out, channel.fields(), &bytes[..channel.size()], hex);
@@ -270,7 +313,11 @@ impl Session {
                         let resume = ch.head().saturating_sub(ch.history() / 2).max(sub.next + 1);
                         self.out.push_str("{\"ch\":");
                         json::write_str(&mut self.out, ch.name());
-                        let _ = writeln!(self.out, ",\"lost\":{},\"next_seq\":{resume}}}", resume - sub.next);
+                        let _ = writeln!(
+                            self.out,
+                            ",\"lost\":{},\"next_seq\":{resume}}}",
+                            resume - sub.next
+                        );
                         sub.next = resume;
                     }
                     Err(ReadMiss::NotYet) => break,
@@ -314,12 +361,20 @@ impl Session {
     }
 
     fn channel(&self, req: &Value) -> Result<ChannelRef, String> {
-        let name = req.get("channel").and_then(Value::as_str).ok_or("missing \"channel\"")?;
-        self.bus.channel(name).ok_or_else(|| format!("unknown channel '{name}'"))
+        let name = req
+            .get("channel")
+            .and_then(Value::as_str)
+            .ok_or("missing \"channel\"")?;
+        self.bus
+            .channel(name)
+            .ok_or_else(|| format!("unknown channel '{name}'"))
     }
 
     fn handle(&mut self, req: &Value) -> Result<(), String> {
-        let op = req.get("op").and_then(Value::as_str).ok_or("missing \"op\"")?;
+        let op = req
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or("missing \"op\"")?;
         let hex = req.get("hex").and_then(Value::as_bool).unwrap_or(false);
         let out = &mut self.out;
         match op {
@@ -331,7 +386,12 @@ impl Session {
                     }
                     out.push_str("{\"name\":");
                     json::write_str(out, ch.name());
-                    let _ = write!(out, ",\"version\":{},\"kind\":\"{}\",\"provider\":", ch.version(), ch.kind().name());
+                    let _ = write!(
+                        out,
+                        ",\"version\":{},\"kind\":\"{}\",\"provider\":",
+                        ch.version(),
+                        ch.kind().name()
+                    );
                     json::write_str(out, &ch.provider());
                     let _ = write!(
                         out,
@@ -375,7 +435,11 @@ impl Session {
             }
             "history" => {
                 let ch = self.channel(req)?;
-                let count = req.get("count").and_then(Value::as_u64).unwrap_or(16).min(ch.history());
+                let count = req
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(16)
+                    .min(ch.history());
                 self.words.resize(ch.words().max(1), 0);
                 let out = &mut self.out;
                 out.push_str(",\"channel\":");
@@ -408,7 +472,12 @@ impl Session {
                 out.push_str(",\"subscribed\":");
                 json::write_str(out, ch.name());
                 let _ = write!(out, ",\"every\":{every},\"next_seq\":{next}");
-                self.subs.push(Sub { channel: ch, every, hex, next });
+                self.subs.push(Sub {
+                    channel: ch,
+                    every,
+                    hex,
+                    next,
+                });
             }
             "unsubscribe" => {
                 let ch = self.channel(req)?;
@@ -416,7 +485,11 @@ impl Session {
                 self.out.push_str(",\"unsubscribed\":");
                 json::write_str(&mut self.out, ch.name());
             }
-            other => return Err(format!("unknown op '{other}' (list, get, history, subscribe, unsubscribe)")),
+            other => {
+                return Err(format!(
+                    "unknown op '{other}' (list, get, history, subscribe, unsubscribe)"
+                ));
+            }
         }
         Ok(())
     }
@@ -434,12 +507,40 @@ mod pipe {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateNamedPipeW(name: *const u16, open_mode: u32, pipe_mode: u32, max_instances: u32, out_size: u32, in_size: u32, timeout: u32, security: *mut c_void) -> Handle;
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open_mode: u32,
+            pipe_mode: u32,
+            max_instances: u32,
+            out_size: u32,
+            in_size: u32,
+            timeout: u32,
+            security: *mut c_void,
+        ) -> Handle;
         fn ConnectNamedPipe(pipe: Handle, overlapped: *mut c_void) -> i32;
         fn DisconnectNamedPipe(pipe: Handle) -> i32;
-        fn PeekNamedPipe(pipe: Handle, buf: *mut c_void, size: u32, read: *mut u32, available: *mut u32, left: *mut u32) -> i32;
-        fn ReadFile(file: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
-        fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn PeekNamedPipe(
+            pipe: Handle,
+            buf: *mut c_void,
+            size: u32,
+            read: *mut u32,
+            available: *mut u32,
+            left: *mut u32,
+        ) -> i32;
+        fn ReadFile(
+            file: Handle,
+            buf: *mut u8,
+            len: u32,
+            read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn WriteFile(
+            file: Handle,
+            buf: *const u8,
+            len: u32,
+            written: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
     }
 
@@ -458,12 +559,29 @@ mod pipe {
         /// Creates one pipe instance. `first` fails if another process
         /// already owns the name.
         pub fn create(name: &str, first: bool) -> io::Result<PipeConn> {
-            let path: Vec<u16> = format!(r"\\.\pipe\{name}").encode_utf16().chain([0]).collect();
-            let open_mode = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+            let path: Vec<u16> = format!(r"\\.\pipe\{name}")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let open_mode = PIPE_ACCESS_DUPLEX
+                | if first {
+                    FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    0
+                };
             // Byte stream, blocking, local clients only.
             // SAFETY: `path` is a NUL-terminated UTF-16 string that outlives the call.
             let handle = unsafe {
-                CreateNamedPipeW(path.as_ptr(), open_mode, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, std::ptr::null_mut())
+                CreateNamedPipeW(
+                    path.as_ptr(),
+                    open_mode,
+                    PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    1 << 16,
+                    1 << 16,
+                    0,
+                    std::ptr::null_mut(),
+                )
             };
             if handle == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
@@ -493,7 +611,16 @@ mod pipe {
         fn read_available(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
             let mut available = 0u32;
             // SAFETY: only the `available` out-pointer is used.
-            let ok = unsafe { PeekNamedPipe(self.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) };
+            let ok = unsafe {
+                PeekNamedPipe(
+                    self.0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok == 0 {
                 let e = io::Error::last_os_error();
                 return match e.raw_os_error() {
@@ -507,7 +634,16 @@ mod pipe {
             let want = (available as usize).min(buf.len()) as u32;
             let mut read = 0u32;
             // SAFETY: `buf` is valid for `want` bytes.
-            if unsafe { ReadFile(self.0, buf.as_mut_ptr(), want, &mut read, std::ptr::null_mut()) } == 0 {
+            if unsafe {
+                ReadFile(
+                    self.0,
+                    buf.as_mut_ptr(),
+                    want,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(Some(read as usize))
@@ -518,7 +654,16 @@ mod pipe {
                 let mut written = 0u32;
                 let len = data.len().min(1 << 20) as u32;
                 // SAFETY: `data` is valid for `len` bytes.
-                if unsafe { WriteFile(self.0, data.as_ptr(), len, &mut written, std::ptr::null_mut()) } == 0 {
+                if unsafe {
+                    WriteFile(
+                        self.0,
+                        data.as_ptr(),
+                        len,
+                        &mut written,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 data = &data[written as usize..];
