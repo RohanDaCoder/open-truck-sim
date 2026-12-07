@@ -80,10 +80,14 @@ pub fn is_unload(s: &Spot) -> bool {
     matches!(s.kind(), spot::UNLOAD_EASY | spot::UNLOAD_MEDIUM | spot::UNLOAD_HARD)
 }
 
-/// Where a truck bound for `site` leaves the road: of the yard's unloading
-/// places, the one with a lane nearest to it or to a point [`APPROACH_M`] along
-/// its axis, in front of it or behind it, which is where a truck turns off the road to it.
+/// Where a truck bound for `site` leaves the road: the lane at the yard's gate
+/// ([`Site::gates`]) and the unloading place nearest to it. A yard without a
+/// gate the lane graph reaches: of its unloading places, the one with a lane
+/// nearest to it or to a point [`APPROACH_M`] along its axis, in front of it or
+/// behind it, which is where a truck turns off the road to it.
 pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
+    /// A gate node lies on the joining road's end; its lane passes about 2 m to the side.
+    const GATE_LANE_M: f32 = 8.0;
     // A yard's second unloading place carries a number in bits 16 to 18 of its
     // flag word (`Spot::group`; 672 of the 2186 ATS yards have such places).
     // What the number means is not in a public source. At Barstow those places
@@ -92,6 +96,23 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     // such a yard to the wrong place. So the places with the lowest number
     // (0: none) are the ones a route leads to.
     let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
+    // The yard's gate first: the lane where a road joins the company's prefab, and of the places
+    // the one nearest to that gate. Of the nine Barstow-route yards first driven on 12-07, five
+    // have a street along their back fence that lies nearer to the places than the gate does
+    // (HMS Machinery, Bakersfield: 30 m behind the fence against 80 m to the gate).
+    let mut gate: Option<(Hit, Option<usize>, f64)> = None;
+    for g in &site.gates {
+        let Some(hit) = graph.nearest_with(*g, 1.0, eflag::FROM_MAIN).filter(|h| h.distance < GATE_LANE_M) else { continue };
+        let away = |s: &Spot| (s.position[0] - g[0]).hypot(s.position[2] - g[2]);
+        let place = site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let d = place.map_or(0.0, |(_, s)| away(s));
+        if gate.as_ref().is_none_or(|b| d < b.2) {
+            gate = Some((hit, place.map(|(i, _)| i), d));
+        }
+    }
+    if let Some((hit, place, _)) = gate {
+        return Some((hit, place));
+    }
     let mut best: Option<(Hit, Option<usize>)> = None;
     for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group) {
         // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).

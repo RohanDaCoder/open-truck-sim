@@ -43,7 +43,7 @@ use wts_formats::model::Model;
 use wts_formats::sii::Unit;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_render::gpu_types::{ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
+use wts_render::gpu_types::{ENV_FLIP, ENV_NOFRESNEL, ENV_ON, ENV_SCHLICK, ENV_SOFT, ENV_VEHICLE, ENV_WEIGHT, FX_DIF, FX_GLASS, FX_LAMP, FX_OCLU, FX_PAINT, pack_env};
 use wts_render::scene::{effect_kind, material_info};
 use wts_render::{SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture};
 
@@ -657,12 +657,20 @@ impl Materials {
                 fresnel[0] = attr(&["fresnel"]).and_then(|v| v.first().copied()).unwrap_or(0.07);
             }
             if painted {
-                // SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`: the material's own
-                // bias only when its scale is -1, else 0.025.
-                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.025 };
+                // Truck paint takes a Fresnel bias of 0.035 (behaviour spec of the stock game, measured on the
+                // Peterbilt 389 paint, whose file says 0.2, 0.9); the material's own bias when its scale is -1
+                // (SCS Blender Tools `eut2/parameters.py`, `get_fresnel_truckpaint`).
+                fresnel[0] = if fresnel[1] == -1.0 { fresnel[0] } else { 0.035 };
             }
-            let t = three(&["glass_tint_color", "tint"], [1.0; 3]);
-            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], one(&["glass_tint_opacity", "tint_opacity"], 0.0)]);
+            let mut t = three(&["glass_tint_color", "tint"], [1.0; 3]);
+            let mut t_a = one(&["glass_tint_opacity", "tint_opacity"], 0.0);
+            if painted && has("flipflake") {
+                // Flip-flake: the flip colour (times diffuse) and flip_strength (defaults from the effect's input list).
+                flags |= ENV_FLIP;
+                t = (Vec3::from_array(three(&["flip_color"], [0.0, 0.0, 1.0])) * Vec3::from_array(info.tint)).to_array();
+                t_a = one(&["flip_strength"], 0.27);
+            }
+            k = pack_env(env, flags, fresnel, [t[0], t[1], t[2], t_a]);
         }
         // Glass, paint and lamps have a highlight though their names carry no `spec` part.
         let specular = if glass || painted || lamp { three(&["specular"], [0.0; 3]) } else { info.specular };

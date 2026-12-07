@@ -11,6 +11,30 @@ Two window runs (seed 1, jobs 1 and 3) deliver too. Both fail PLAY: job 1 becaus
 centre at -96209.6, 27.5, 12119.7 (the throw on the road below), job 3 because sector (-27, 3) was still uploading
 when it came inside the 5.5 km radius (0.33 s at 40 mph, frames of 6 to 10 ms: late streaming, not a dropped frame).
 
+## Routes end at the yard's gate (2026-12-07)
+
+A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
+from the map items; `arrive_env` in `freight_yard.rs` prints them). Before this, `offers::arrive` ended a route on the
+lane nearest to the unloading place or to a point 34 m along its axis. In five of the nine new yards below, that lane
+was a street along the back or side fence, not the street that leads in. A route now ends on the lane at a gate, at
+the place nearest to that gate; yards without a gate the lane graph reaches keep the old rule.
+
+| Yard | Row then (seed:job) | Route ended on | Now |
+|---|---|---|---|
+| hms_con_svc Bakersfield | 2:27 | road behind the west fence, 80 m from the gate | delivers |
+| sb_whs Mojave | 1:48 (now 1:46) | road 70 m east; 14.7 km route | gate, 8.0 km route; stops in its back leg at -101501.0, 25.0, 10386.5 |
+| pns_con_whs Indio | 1:40 | street north of the lot | gate; stops at -94166.8, 10.0, 19650.4 (back leg, 61 m beside the place's axis) |
+| re_train Bakersfield | 3:35 | road west of the lot | gate; out of time with the trailer 5.8 m beside the axis, 2.7 m along, 36 degrees off |
+| lum_car_dlr Los Angeles | 3:40 | road south of the lot | gate; stops at -100251.0, 22.0, 16183.8 (back leg) |
+| gpw_rd_grg Indio | 2:13 | gate already | stops at the gate, -94060.1, 10.0, 20126.6 (end leg) |
+| pnp_wd_pln Oxnard | 1:36 | gate already | stops at -106398.5, 10.0, 13749.4 (back leg) |
+| aml_rail_str Bakersfield | 3:42 | gate already (on a lane 2 m apart) | stops 30.7 m out on the axis, 0.1 m beside it, at -105165.8, -0.1, 7658.3 |
+| pt_trk_dlr Bakersfield | 1:28 | gate already | stops at -104023.8, 0.1, 8665.1 (back leg), as before |
+
+The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offer order changes where two offers of a
+yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
+seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
+
 ## Rerun on main 3b1e715 (2026-12-07)
 
 The same 70 rows, same settings (55 mph, 1500 s a job; rows that ran out of 570 s were rerun with 1500 s).

@@ -51,7 +51,7 @@ const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGH
 // Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
 const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
-const uint ENV_ON = 1u << 24, ENV_NOFRESNEL = 2u << 24, ENV_SCHLICK = 4u << 24, ENV_WEIGHT = 8u << 24, ENV_VEHICLE = 16u << 24, ENV_SOFT = 32u << 24;
+const uint ENV_ON = 1u << 24, ENV_NOFRESNEL = 2u << 24, ENV_SCHLICK = 4u << 24, ENV_WEIGHT = 8u << 24, ENV_VEHICLE = 16u << 24, ENV_SOFT = 32u << 24, ENV_FLIP = 64u << 24;
 // Set on the material index a vertex stage hands on: the mesh has colour and UV sets 1 and 2.
 const uint HAS_EXTRAS = 0x80000000u;
 
@@ -117,6 +117,12 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 starmap_col;     // rgb: starmap_color
     vec4 weather;         // x wetness 0..1, y rain_intensity 0..1, z specular_strength, w env_strength
     vec4 weather2;        // x time_s, y shadow_strength, z rain_tex slot, w rain_alpha
+    // The live vehicle reflection cube (src/cube.rs): faces +X, -X, +Y, -Y, +Z, -Z (Vulkan cube layers).
+    mat4 cube_vp[6];      // relative to the main camera, to each face's clip space
+    mat4 cube_inv_vp[6];
+    vec4 cube_eye;        // xyz: the cube's centre relative to the main camera; w: its far plane (m)
+    uvec4 cube_info;      // x: the mirror view slot that culls for the cube (~0 = none), y: bit f = face f
+                          // drawn this frame, z: 1 once every face holds a picture
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -142,9 +148,15 @@ struct GlassDrop {
 
 layout(set = 0, binding = 12, std430) readonly buffer Chunks { vec4 chunk_off[]; }; // xyz: chunk origin - camera; w: 1 when visible
 layout(set = 0, binding = 13, std430) readonly buffer GlassDrops { GlassDrop glass_drops[]; };
-layout(set = 0, binding = 14) uniform texture2D textures[];
+// The live vehicle reflection cube (src/cube.rs): scene-linear radiance before exposure, HDR.
+layout(set = 0, binding = 14) uniform textureCube env_cube;
+layout(set = 0, binding = 15) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
+
+// 1 in the pipelines that draw the vehicle cube's faces: colour leaves as scene-linear radiance,
+// before exposure and tone curve (see `tonemap`).
+layout(constant_id = 1) const uint HDR_OUT = 0u;
 
 mat3 basis(Instance i) { return mat3(i.c0.xyz, i.c1.xyz, i.c2.xyz); }
 
@@ -186,10 +198,33 @@ bool shadow_visible(uint k, vec3 c, float r) {
 const uint MIRROR_BUCKET = 7u;
 const uint MIRROR_PASSES = 3u;
 uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
+// Push values 19.. draw a face of the vehicle cube (src/cube.rs): 19 + 3 x face + pass. They have no
+// commands of their own: every face drawn in a frame reads the buckets of the one mirror view slot
+// that culled for the cube (F.cube_info.x), with the face's own view.
+const uint CUBE_BUCKET = MIRROR_BUCKET + 4u * MIRROR_PASSES;
+bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
+uint cube_face_of(uint bucket) { return (bucket - CUBE_BUCKET) / MIRROR_PASSES; }
 
 // First command of a bucket. The mirror buckets are short (F.mirror_n.z commands each).
 uint cmd_base(uint bucket) {
+    if (bucket >= CUBE_BUCKET) bucket = MIRROR_BUCKET + F.cube_info.x * MIRROR_PASSES + (bucket - CUBE_BUCKET) % MIRROR_PASSES;
     return bucket < MIRROR_BUCKET ? bucket * floatBitsToUint(F.params.w) : MIRROR_BUCKET * floatBitsToUint(F.params.w) + (bucket - MIRROR_BUCKET) * F.mirror_n.z;
+}
+
+// Unit look direction and the two side axes of cube face f (+X, -X, +Y, -Y, +Z, -Z).
+vec3 cube_axis(uint f) {
+    vec3 a = vec3(0.0);
+    a[f >> 1u] = (f & 1u) == 0u ? 1.0 : -1.0;
+    return a;
+}
+
+// A sphere at `p` (relative to the cube's centre), radius r, inside the 90 degree view of face f
+// out to the far plane. Each side plane of such a view has the normal (axis -+ side axis) / sqrt 2.
+bool cube_face_visible(uint f, vec3 p, float r) {
+    uint k = f >> 1u;
+    float along = (f & 1u) == 0u ? p[k] : -p[k];
+    float s = r * 1.41422;
+    return along + s >= abs(p[(k + 1u) % 3u]) && along + s >= abs(p[(k + 2u) % 3u]) && along - r <= F.cube_eye.w;
 }
 
 bool mirror_visible(uint v, vec3 c, float r) {
@@ -201,14 +236,16 @@ bool mirror_visible(uint v, vec3 c, float r) {
 }
 
 // The eye of the view being drawn, relative to the main camera.
-vec3 view_eye() { return pc.bucket < MIRROR_BUCKET ? vec3(0.0) : F.mirror_eye[mirror_of(pc.bucket)].xyz; }
+vec3 view_eye() { return pc.bucket < MIRROR_BUCKET ? vec3(0.0) : is_cube_view() ? F.cube_eye.xyz : F.mirror_eye[mirror_of(pc.bucket)].xyz; }
 
 bool view_visible(vec3 c, float r) {
+    if (is_cube_view()) return cube_face_visible(cube_face_of(pc.bucket), c - F.cube_eye.xyz, r);
     if (pc.bucket >= MIRROR_BUCKET) return mirror_visible(mirror_of(pc.bucket), c, r);
     return pc.bucket < SHADOW_BUCKET ? sphere_visible(c, r) : shadow_visible(pc.bucket - SHADOW_BUCKET, c, r);
 }
 
 vec4 view_clip(vec3 rel) {
+    if (is_cube_view()) return F.cube_vp[cube_face_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket >= MIRROR_BUCKET) return F.mirror_vp[mirror_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
     return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
@@ -405,6 +442,8 @@ vec3 id_bytes(uvec3 b) {
 }
 
 vec3 tonemap(vec3 c) {
+    // The vehicle cube keeps scene-linear radiance, not clipped (specs: the cube is HDR float).
+    if (HDR_OUT == 1u) return max(c, vec3(0.0));
     c *= F.sun_color.w;
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     if (lum <= 1e-8) return vec3(0.0);
