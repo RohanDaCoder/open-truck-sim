@@ -1405,6 +1405,18 @@ Open questions for the spec (nothing was fitted):
    tractor wheel: |s| before and after the step, z, sigma and the wheel torque at the step where its gate closes.
 2. What is the bristle state right after a trailer gate reopens, and how long is the gate closed? Ours restarts at 0.6 times load and stays closed 7 frames.
 3. Which speed does a trailer wheel's ratio use: the trailer's own contact velocity (ours) or the truck's?
+
+Update after `tire-slip` fourth pass (same branch): the ABS speed is already per vehicle (`abs_gates` takes the trailer's own pose and
+`radius_data`). Implemented: a wheel that is fully locked (ratio under 0.02) has its longitudinal bristle zeroed in the step its gate closes.
+Result, cold: W900 60 to 0 108.9 ft (107.7 before, stock 107.9), 0 to 60 21.81 s (unchanged), Volvo 20 mph 4.74 m, 0.917 s (4.69, 0.900), Volvo 60 mph
+121.5 ft; trailer dive period still 0.6 to 0.8 s, because the climb from zero follows `kz' = (k/d)(f - kz)` (0.5 s to 1.9 at f 2.4) and
+stock's trailer wheels carry 18 to 20 kN where ours carry 23 kN (stock trailer total 107 to 121 kN, ours 138 kN: a mass and pin-load
+question, not tire). Why our tractor wheel holds `kz` 1.5 at 0.03 m/s: the entry slip of each sub-step is the exit slip of the last one
+plus the chassis' own change in that sub-step (about 0.07 m/s at 12 m/s2, against the wheel's), so entry slip is 0.6 of the exit slip every step and the
+cap `g * s_new / s_old` stays at 1.5 at any slip size, a steady state the backward Euler solve allows. Stock rows under 0.1 m/s hold 0.86 to 0.95. A hard cap
+(`|z| <= max(|s_new|, |s_old|) / sigma`, three passes) makes the W900 rears cycle at 0.18 s but leaves the Volvo tractor wheels rolling, and 0 to 60 goes to 21.9 s:
+not kept. The solve against the chassis velocity of the previous step (spec 8.3, the 0.018 s offset) is the untried candidate. Load transfer: ours
+puts the steer axle from 26 to 39 kN per wheel (+50 %) and takes 35 to 24 kN off a drive wheel; stock gains 29 % on the steer axle and loses 9 to 12 kN on drive 2.
 4. Tractor normal load in the stop: ours moves 26 to 39 kN onto the steer wheels and 35 to 24 kN off a drive wheel; the spec gives the tractor total only.
 ## Run it again
 

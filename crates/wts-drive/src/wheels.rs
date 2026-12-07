@@ -207,6 +207,10 @@ pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
             w.abs_open = rho > 0.95;
         } else if enabled {
             w.abs_open = rho >= if w.right == yaws_right { 0.8 } else { 0.4 };
+            // A wheel that has locked fully has its longitudinal bristle zeroed in the step its gate closes (`tire-slip` fourth pass 1).
+            if !w.abs_open && rho.abs() < 0.02 {
+                w.z[0] = 0.0;
+            }
         }
     }
 }
