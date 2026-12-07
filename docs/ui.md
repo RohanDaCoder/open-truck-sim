@@ -92,8 +92,8 @@ widgets and the id table; `map.rs` roads, mini-map, world map) on `wts_render::o
   truck's arrow; drag to move, wheel or PageUp / PageDown to zoom.
 - Roads are one static GPU line set from the lane graph (2,002,996 segments, 45.8 MiB), with a
   range per sector, so a frame costs no CPU per road.
-- Key help (F1), top left, four lines: every key of `ots play`, the new ones included (H, L, T / G /
-  Y, F2, F4). A notice moves under the help when the two would touch.
+- Key help (F1), top left, four lines: every key of `ots play` (the list is in `controls.rs`; off until F1
+  is pressed). A notice moves under the help when the two would touch.
 - `--no-hud` draws no overlay at all, for clean pictures (`OTS_HUD=0` does the same).
   `OTS_HUD=map:EAST,SOUTH,SCALE` opens the world map moved that many metres from the truck at SCALE
   metres per design unit; `OTS_HUD=all` also lights the parking brake lamp. Both are for pictures.

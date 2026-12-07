@@ -215,6 +215,57 @@ yard pair, a job driven by hand, a route long enough to cross sectors that are n
 - What blocks a second-yard delivery is the yard driving, not the route: the Leave and Back legs
   steer a fixed pattern and do not see obstacles, which the collision world now stops.
 
+## The list on screen (2026-12-06)
+
+`ots play` without `--job` and without `--trailer` (American map) starts with no trailer at the
+Barstow start place. Code: `crates/wts-app/src/job_menu.rs`; `play.rs` holds nine hooks marked
+`job menu hook`.
+
+- **J** opens the list of Barstow's offers: cargo, from, to, distance, pay, the numbers
+  `ots jobs` prints. The selected offer's weight, trailer, estimated time and rate stand in a
+  column on the right. Up, Down, PageUp, PageDown move; Enter takes the offer; Esc or J closes.
+  The offers are read on a thread of their own at the first J ("Reading the offers ..." until
+  they are in).
+- **Taking an offer** loads its trailer's model on a thread. The trailer is put uncoupled in the
+  pick-up place once the truck is within 400 m and the ground there is solid. The route advisor
+  and both maps show the way to the yard (it ends where `offers::arrive` puts a truck bound for
+  that yard).
+- **The prompt** at the bottom of the window names the next step: drive to the trailer (with the
+  distance), back under it and couple (H), drive to the destination, back the trailer into the
+  unloading place, uncouple (H).
+- **Delivered**: a panel with the cargo, the destination, the distance driven and the pay. It
+  takes down the "Parked: uncouple the trailer" notice. J opens the list again; the next offer's
+  trailer replaces the delivered one.
+- A frame of the menu allocates nothing: each row's numbers are formatted once when the offers
+  arrive, the prompt goes into a fixed buffer.
+
+What is shown follows the stock game's job screen (a table of offers and a detail column). It is
+drawn with the dashboard's overlay and system font, not with the game's UI files.
+
+`ots play --menu-script N [--seed S]` plays the flow without a person. It sends J, Down, Enter and
+H through the same key queue the window's events use, takes offer N, drives it with the scripted
+job driver and opens the list again. It ends with PLAY PASS only when the list is open again
+after the delivery. One step is not driven: from the start to the pick-up yard the truck is put
+6 m in front of the waiting trailer; from there it backs under and couples.
+
+Checked 2026-12-06 (`--spot barstow --menu-script 9 --seed 1 --hidden --mute`, shared GPU): list
+up with 52 offers, offer 9 taken (Bitumen to American Lines, dropdeck), coupled with the fifth
+wheel 0.12 m from the kingpin, delivered after 1.3 mi, list open again, PLAY PASS in 285 s.
+
+Not done, or wrong:
+- Cargo names are the game's tokens made readable ("Jcb Bhl4cx", "Mixtank"), not the localized
+  names the stock screen shows. Trailer names likewise ("Dropdeck, single 48 3").
+- The list is not the stock screen's layout pixel for pixel: no company logos, no map, no
+  filters, no sorting; offers stand in the order `ots jobs` prints them.
+- A delivered offer stays in the list and pays again; money is not kept.
+- Only Barstow's offers, wherever the truck is.
+- No person has driven the leg from the start to the pick-up yard or the whole job by hand.
+- The lamps of a trailer that came from the list have no flares at night (the flare set is made
+  at start-up).
+- Swapping the trailer takes the truck's chunk out of the renderer and adds it again with the
+  trailer. Its cost was not timed apart from the run (the coordinator owns timing runs).
+- The arrow keys also reach the driving input while the list is up.
+
 ## Pass 4 (2026-12-06): why the yard jobs stop
 
 Each failing Barstow job was run without a window (`sim_jobs_env` in `wts-app/src/freight_yard.rs`,

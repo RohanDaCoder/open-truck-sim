@@ -522,13 +522,41 @@ vec4 bent_bounds(uint mesh, uint e0, uint e1, vec4 sphere) {
 // draw's extras offset (DrawItem.b.w >> 3): the extras of a mesh follow its
 // vertices in the same array, 6 words each. Zero means the mesh has none; the
 // result is then colour 0.5 (times 2 = unchanged) and UV set 0 three times.
-void fetch_extra(uint i, uint offset, vec2 uv0, out vec4 col, out vec4 uv12) {
+// Bits 29..32 of b.w pick a packed form (1: colour only, 2: colour and UV set 1, 3: all):
+// the offset then counts from the draw's first vertex `base` (DrawItem.a.z) to its first
+// extra, and each vertex takes 1, 3 or 6 words. With 4 added the rows start with one word
+// per vertex, the word offset of its extra, so repeated pieces share one copy.
+void fetch_extra(uint i, uint base, uint bw, vec2 uv0, out vec4 col, out vec4 uv12) {
+    uint offset = (bw >> 3u) & 0x3FFFFFFu;
+    uint form = bw >> 29u;
+    uint kind = form & 3u;
     if (offset == 0u) {
         col = vec4(0.5);
         uv12 = vec4(uv0, uv0);
         return;
     }
-    VERT_AT(i + offset, p, o)
+    uint row = i + offset;
+    uint word = 0u;
+    if (form != 0u) {
+        uint k = (i - base) * (kind == 1u ? 1u : kind == 2u ? 3u : 6u);
+        if ((form & 4u) != 0u) {
+            uint at = base + offset + (i - base) / 6u;
+            VERT_AT(at, q, n)
+            k = floatBitsToUint(vpage[nonuniformEXT(q)].v[n + (i - base) % 6u]);
+        }
+        row = base + offset + k / 6u;
+        word = k % 6u;
+    }
+    VERT_AT(row, p, o)
+    o += word;
     col = unpackUnorm4x8(floatBitsToUint(vpage[nonuniformEXT(p)].v[o]));
+    if (kind == 1u) {
+        uv12 = vec4(uv0, uv0);
+        return;
+    }
+    if (kind == 2u) {
+        uv12 = vec4(vpage[nonuniformEXT(p)].v[o + 1u], vpage[nonuniformEXT(p)].v[o + 2u], vpage[nonuniformEXT(p)].v[o + 1u], vpage[nonuniformEXT(p)].v[o + 2u]);
+        return;
+    }
     uv12 = vec4(vpage[nonuniformEXT(p)].v[o + 1u], vpage[nonuniformEXT(p)].v[o + 2u], vpage[nonuniformEXT(p)].v[o + 3u], vpage[nonuniformEXT(p)].v[o + 4u]);
 }

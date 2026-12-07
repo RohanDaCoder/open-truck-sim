@@ -20,8 +20,9 @@ use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SectorBuilder, SectorPackage};
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
-/// Radius of the whole-area build around the crossing, metres.
-const RADIUS: f64 = 900.0;
+/// Radius of the whole-area build around the crossing, metres. It builds an item when its anchor is inside,
+/// and a flat ground sheet near the window is anchored 1,000 m out, so 900 m left one of its corners out.
+const RADIUS: f64 = 1400.0;
 /// The compared window: this far along the edge each way from the crossing, and this far across it.
 const ALONG: f64 = 450.0;
 const ACROSS: f64 = 80.0;
@@ -160,19 +161,36 @@ fn neighbors_match_the_whole_area_build_along_their_edge() {
     println!("whole-area build: {} plants, {} models", scene.stats.vegetation, scene.stats.models);
     let placed: std::collections::BTreeSet<u32> = scene.draws.iter().filter(|d| d.mesh < scene.first_generated_mesh).map(|d| d.instance).collect();
     let old_instances: Vec<DVec3> = placed.iter().map(|i| DVec3::from(scene.instances[*i as usize].position)).collect();
+
+    // The new way: each sector on its own, as background jobs would.
+    let _ = std::fs::remove_dir_all(tmp.join("sectors"));
+    let builder = SectorBuilder::new(vfs.clone(), defs.clone(), &cook, &jobs, &route.map, &tmp.join("sectors")).expect("builder");
+    let (pa, pb) = (builder.build_cold(a).expect("sector a"), builder.build_cold(b).expect("sector b"));
+
+    // Grass tufts are not part of the comparison (detail.rs): the whole-area build grows them as
+    // one generated mesh around its centre, a sector only lists its plants and the app draws the
+    // ones near the camera. The whole-area tuft mesh is the generated mesh whose draws all use
+    // tuft materials; the sectors name those materials through their own ring at the crossing.
+    let sets: Vec<(DVec3, &wts_world::detail::DetailSet)> = [&pa, &pb].iter().map(|p| (DVec3::from(p.origin), &p.detail)).collect();
+    let (_, tuft_materials, tufts) = wts_world::detail::ring(&sets, center).expect("the sectors list no small plants at the crossing");
+    let tuft_materials: std::collections::HashSet<&str> = tuft_materials.iter().map(String::as_str).collect();
+    let mut tuft_mesh: HashMap<u32, bool> = HashMap::new();
+    for d in scene.draws.iter().filter(|d| d.mesh >= scene.first_generated_mesh) {
+        *tuft_mesh.entry(d.mesh).or_insert(true) &= tuft_materials.contains(scene.materials[d.material as usize].as_str());
+    }
+    let skipped: usize = tuft_mesh.iter().filter(|(_, t)| **t).map(|(m, _)| scene.meshes[*m as usize].vertices.len()).sum();
+    println!("small plants: {tufts} in the sectors' ring at the crossing; {skipped} whole-area tuft vertices left out of the comparison");
+    assert!(skipped > 0, "the whole-area build grew no tufts here: the rule above would hide nothing and should go");
+
     let mut old_vertices = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for d in scene.draws.iter().filter(|d| d.mesh >= scene.first_generated_mesh) {
+    for d in scene.draws.iter().filter(|d| d.mesh >= scene.first_generated_mesh && !tuft_mesh[&d.mesh]) {
         if seen.insert((d.mesh, d.instance)) {
             let at = DVec3::from(scene.instances[d.instance as usize].position);
             old_vertices.extend(scene.meshes[d.mesh as usize].vertices.iter().map(|v| at + DVec3::new(f64::from(v.pos[0]), f64::from(v.pos[1]), f64::from(v.pos[2]))));
         }
     }
 
-    // The new way: each sector on its own, as background jobs would.
-    let _ = std::fs::remove_dir_all(tmp.join("sectors"));
-    let builder = SectorBuilder::new(vfs.clone(), defs.clone(), &cook, &jobs, &route.map, &tmp.join("sectors")).expect("builder");
-    let (pa, pb) = (builder.build_cold(a).expect("sector a"), builder.build_cold(b).expect("sector b"));
     let (mut new_instances, mut new_vertices, mut crossing) = package_points(&pa);
     let (i, v, c) = package_points(&pb);
     new_instances.extend(i);

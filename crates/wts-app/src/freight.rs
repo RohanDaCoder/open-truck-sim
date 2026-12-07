@@ -42,7 +42,7 @@ const OFF_ROUTE_M: f32 = 60.0;
 const OFF_ROUTE_S: f64 = 3.0;
 
 /// Metres of the real world per metre of map (SCS states 1:20 for ATS and 1:19 for ETS2), and whether distances read in kilometres.
-fn map_units(map: &str) -> (f64, bool) {
+pub(super) fn map_units(map: &str) -> (f64, bool) {
     if map == "usa" { (20.0, false) } else { (19.0, true) }
 }
 
@@ -50,14 +50,14 @@ fn city_token(name: &str) -> String {
     name.trim().to_lowercase().replace([' ', '-'], "_")
 }
 
-struct Loaded {
-    defs: Defs,
-    sites: Vec<Site>,
+pub(super) struct Loaded {
+    pub defs: Defs,
+    pub sites: Vec<Site>,
     graph: Arc<Graph>,
-    offers: Vec<Offer>,
+    pub offers: Vec<Offer>,
 }
 
-fn load(c: &Common, vfs: &Vfs, jobs: &Jobs, graph: Option<Arc<Graph>>, city: &str, seed: u64) -> Result<Loaded> {
+pub(super) fn load(c: &Common, vfs: &Vfs, jobs: &Jobs, graph: Option<Arc<Graph>>, city: &str, seed: u64) -> Result<Loaded> {
     let t = Instant::now();
     let defs = Defs::load(vfs);
     let nav_path = wts_nav::cache::path_for(&c.game)?;
@@ -88,7 +88,7 @@ fn load(c: &Common, vfs: &Vfs, jobs: &Jobs, graph: Option<Arc<Graph>>, city: &st
     Ok(Loaded { defs, sites, graph, offers })
 }
 
-fn company_name<'a>(defs: &'a Defs, site: &'a Site) -> &'a str {
+pub(super) fn company_name<'a>(defs: &'a Defs, site: &'a Site) -> &'a str {
     defs.companies.get(&site.company).map(|c| c.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(&site.company)
 }
 
@@ -222,6 +222,8 @@ pub(super) struct Job {
     pub cargo_kg: f32,
     /// Where the truck starts so the trailer stands in the pick-up place, and its direction.
     pub start: ([f64; 3], [f64; 2]),
+    /// Job menu (job_menu.rs): the origin of the trailer standing in the pick-up place (Y is the place's node), and the kingpin's height above that origin.
+    pub stand: ([f64; 3], f32),
     summary: String,
     dest_name: String,
     dest_city: String,
@@ -300,9 +302,15 @@ impl Job {
     /// Reads the definitions, makes the city's offers, takes number `n` and starts the route search.
     pub fn setup(a: Args, c: &Common, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
         let l = load(c, vfs, jobs, Some(graph.clone()), &a.city, a.seed)?;
-        let (scale, metric) = map_units(&c.map);
+        Self::from_loaded(&l, a, &c.map, vfs, jobs, graph, truck, script)
+    }
+
+    /// [`Job::setup`] from offers that are loaded already (job_menu.rs: the list on screen).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_loaded(l: &Loaded, a: Args, map: &str, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
+        let (scale, metric) = map_units(map);
         let o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
-        let summary = offer_line(&l, &o, metric);
+        let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
         let wanted = l.defs.assets[o.trailer].as_ref().filter(|_| o.drawn).map(|a| TrailerFiles { chassis: a.chassis.clone(), definition: a.definition.clone(), body: a.body.clone() });
         let own = wanted.as_ref().and_then(|f| match TrailerSpec::load(vfs, &TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None }) {
@@ -358,6 +366,7 @@ impl Job {
             offer: a.n,
             cargo_kg,
             start,
+            stand: ([pickup.position[0] + pickup.heading[0] * f64::from(center_z), pickup.position[1], pickup.position[2] + pickup.heading[1] * f64::from(center_z)], trailer.kingpin[1]),
             summary,
             dest_name: company_name(&l.defs, dest).to_string(),
             dest_city: dest.city.clone(),
@@ -420,6 +429,11 @@ impl Job {
     /// The files of the trailer the job's cargo is on, when the engine can draw it (else the dry van is used).
     pub fn trailer_choice(&self) -> Option<TrailerChoice<'_>> {
         self.files.as_ref().map(|f| TrailerChoice { chassis: &f.chassis, definition: &f.definition, body: &f.body, tire: None })
+    }
+
+    /// Job menu (job_menu.rs): the stage, the metres driven and the pay.
+    pub fn progress(&self) -> (Stage, f64, f64) {
+        (self.stage, self.driven_m, self.pay)
     }
 
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
@@ -709,7 +723,8 @@ impl Job {
                         fit.yaw_deg,
                         self.pay
                     );
-                    crate::hud::notice_now(format_args!("Delivery complete: pay {:.0}", self.pay));
+                    crate::hud::clear_notices(); // "Parked: uncouple the trailer" is stale now
+                    crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     shown::set(None, [0.0; 2]);
                     self.line = None;
                     self.delivered_s = Some(time_s);

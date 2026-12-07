@@ -16,7 +16,7 @@ void main() {
     vec3 pos, nrm;
     vec2 uv;
     fetch_vertex(uint(gl_VertexIndex), pos, nrm, uv);
-    fetch_extra(uint(gl_VertexIndex), d.b.w >> 3u, uv, o_col, o_uv12);
+    fetch_extra(uint(gl_VertexIndex), d.a.z, d.b.w, uv, o_col, o_uv12);
     if (bent_copies(d) != 0u) {
         // A model bent along a curve: the instance number picks the copy.
         vec3 bp, bn;
@@ -30,6 +30,6 @@ void main() {
         o_nrm = B * nrm;
     }
     o_uv = uv;
-    o_mat = d.a.y | ((d.b.w >> 3u) != 0u ? HAS_EXTRAS : 0u);
+    o_mat = d.a.y | ((d.b.w & 0x1FFFFFF8u) != 0u ? HAS_EXTRAS : 0u);
     gl_Position = view_clip_mat(o_rel, d.a.y);
 }

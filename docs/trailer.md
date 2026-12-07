@@ -47,7 +47,7 @@ the trailer's own pose.
 ## Coupling
 
 - `--trailer`: the trailer is attached before the first step, kingpin on the fifth wheel.
-- Key `H` uncouples, or couples when all of these hold: speed under 1.5 m/s, fifth wheel within
+- Key `T` uncouples, or couples when all of these hold: speed under 1.5 m/s, fifth wheel within
   0.6 m of the kingpin, truck and trailer facing the same way (within 90 degrees).
 - Uncoupled, the trailer keeps the pose it had and takes no part in the physics. It does not roll,
   cannot be hit and has no collision.
