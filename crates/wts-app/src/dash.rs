@@ -205,8 +205,8 @@ impl Dash {
             g if g < 0 => k.write_str("R"),
             g => write!(k, "A{g}"),
         };
-        // Without a running clock the world stands at 1 pm, as the route advisor shows it.
-        let m = (v.hours.unwrap_or(13.0).rem_euclid(24.0) * 60.0).round() as u32 % 1440;
+        // The hour the route advisor shows (its own clock while the world clock is off), else the world clock, else 1 pm.
+        let m = clock_minutes(crate::hud::shown_hours().or(v.hours));
         let (hh, mm) = (m / 60, m % 60);
         let _ = write!(k, "\n{miles}|mi\n0|hrs\n{compass}\n{}:{mm:02}", if hh % 12 == 0 { 12 } else { hh % 12 });
     }
@@ -276,5 +276,26 @@ pub(crate) fn flip_rows(rgba: &mut [u8], w: usize) {
     for y in 0..rows / 2 {
         let (a, b) = rgba.split_at_mut((rows - 1 - y) * row);
         a[y * row..(y + 1) * row].swap_with_slice(&mut b[..row]);
+    }
+}
+
+/// Minutes into the day for the dash clock: the given hour, or 1 pm without one.
+fn clock_minutes(hours: Option<f32>) -> u32 {
+    (hours.unwrap_or(13.0).rem_euclid(24.0) * 60.0).round() as u32 % 1440
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::clock_minutes;
+
+    #[test]
+    fn dash_clock_follows_the_advisor_clock() {
+        assert_eq!(clock_minutes(None), 780);
+        assert_eq!(clock_minutes(Some(13.0 + 55.0 / 60.0)), 835);
+        assert_eq!(clock_minutes(Some(24.0)), 0);
+        // The advisor publishes its hour; the dash reads it back, and it wins over the world clock.
+        crate::hud::clock_shown(14.5);
+        assert_eq!(crate::hud::shown_hours(), Some(14.5));
+        assert_eq!(clock_minutes(crate::hud::shown_hours().or(Some(9.0))), 870);
     }
 }
