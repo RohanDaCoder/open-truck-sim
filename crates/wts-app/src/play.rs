@@ -1717,6 +1717,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
                 engine_brake: crate::brakes::sound(cur.throttle),
                 engine_on: crate::brakes::engine_running(),
+                cranking: crate::brakes::cranking(),
                 speed: cur.speed,
                 gear: cur.gear,
                 shifting: cur.flags & 1 != 0,
