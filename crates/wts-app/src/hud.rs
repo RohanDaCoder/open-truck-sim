@@ -165,7 +165,7 @@ pub fn key(code: KeyCode) {
 }
 
 /// The key list (F1), kept with the bindings in controls.rs.
-const HELP: [&str; 4] = crate::controls::HELP;
+const HELP: [&str; 5] = crate::controls::HELP;
 
 const TEXT: [u8; 4] = [240, 242, 245, 255];
 const DIM: [u8; 4] = [176, 182, 192, 255];

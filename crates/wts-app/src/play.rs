@@ -422,6 +422,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                 (c.gear_up, c.gear_down) = (false, false);
             }
             let t = Instant::now();
+            crate::brakes::apply(truck); // engine brake and retarder keys (brakes.rs)
             let state = collide_view::tick(truck, c, &view); // collision hook
             let us = t.elapsed().as_micros() as u64;
             let rs = truck.resume_state();
@@ -538,7 +539,7 @@ impl App {
             Act::Day(k) => self.day_keys.push(k),
             Act::CollideView => collide_view::toggle(), // collision hook
             Act::Hitch => self.hitch = true,
-            Act::Lights => self.lights = !self.lights,
+            Act::Lights => self.lights = crate::truck_lights::switch(self.lights),
             Act::Wipers => self.wipers_toggle = true,
             Act::View(n) => self.view_key = Some(n),
             Act::ViewNext => self.view_key = Some(0),
@@ -547,6 +548,8 @@ impl App {
             Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
             Act::Signal(k) => crate::truck_lights::key(k),
             Act::Cruise => crate::cruise::key(),
+            Act::CruiseStep(up) => crate::cruise::step(up),
+            Act::Retarder(up) => crate::brakes::retarder(up),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -1690,6 +1693,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 rpm: cur.rpm,
                 throttle: cur.throttle,
                 engine_load: cur.throttle.max(cur.clutch_torque / peak_torque).clamp(0.0, 1.0),
+                engine_brake: crate::brakes::sound(cur.throttle),
                 speed: cur.speed,
                 gear: cur.gear,
                 shifting: cur.flags & 1 != 0,
@@ -1720,7 +1724,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: day, map lights");
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
-        f.renderer.set_lamps(lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
+        f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
         day.headlights = app.lights;
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
@@ -1797,11 +1802,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
         };
-        let cam = crate::cameras::pose(pos, rot, eye, 8.0 + trailer_view as f32, wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
+        let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
-        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, lights, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
+        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
         if let Some(w) = &mut wipers {
             w.emit_drops(&mut f.renderer, pos, rot, DVec3::from(cam.position), seated, weather.is_rain());
         }
