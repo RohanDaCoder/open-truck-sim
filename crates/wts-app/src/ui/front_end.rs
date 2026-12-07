@@ -165,6 +165,10 @@ impl FrontEnd {
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
         let screen = if self.in_wizard { self.wizard.screen() } else { &self.main.screen };
         screen.draw(o, &self.assets, fit, self.selected, self.pressed);
+        if !self.in_wizard {
+            // Our own small mark, in our own text: this is Open Truck Sim, not the stock game.
+            o.text(0, fit.ox + 14.0 * fit.u, fit.oy + 872.0 * fit.u, [150, 150, 150, 255], "Open Truck Sim");
+        }
     }
 }
 
