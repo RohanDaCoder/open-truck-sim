@@ -347,7 +347,7 @@ triangle passes, not everywhere under its box, so a slanted fence stays thin). W
 from the truck's nose or the trailer's tail to the lane is not clear by 2 m, the truck first goes to
 a point on the lane's axis before its start (8, 12, 16, 20, 25 or 30 m before; the nearest with a
 clear line from the truck and on to the lane; then the same with 1.5 m), and turns up the axis 6 m
-from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text.
+from it. Ours, not the game's. `OTS_JOB_DEBUG=1` prints the grid as text; `OTS_YARD_TRACE=1` adds, each time the rig starts backing, the grid in the place's own frame (a row a metre out from the node, a column a metre to the axis's right) with where the truck (T) and the tail (t) went.
 
 | job | before | now |
 | --- | --- | --- |
