@@ -681,6 +681,9 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                     // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
                     // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
                     // Barstow's supermarket (34:1).
+                    // PROVISIONAL, waiting on RE (coordinator 2026-12-07): our own rule, not a stock one. Whether
+                    // stock wheel contact uses the coll parts' floors (raised docks, ramps) is asked of reverse
+                    // engineering; replace this filter with the stock rule once it is known.
                     ct.retain(|t| {
                         let [a, b, c] = t.map(|i| Vec3::from(cp[i as usize]));
                         let n = (b - a).cross(c - a);

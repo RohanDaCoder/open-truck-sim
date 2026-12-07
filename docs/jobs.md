@@ -744,3 +744,12 @@ the truck, with the lane's start 49 m behind it.
 
 A rig that stands 3 s with the throttle open on its way out backs 4 m straight and plans its way out again from
 there, at most 3 times; the 15 s give-up stays.
+
+At a delivery place the same search runs when the yard driver goes round its Recover twice or stands 3 s with
+the throttle open (at most 3 times). Its goal is the rig in line on the place's axis heading out, the tail 8 to
+60 m out, with the trailer's straight reverse to 2 m out clear. The rig goes into drive at a standstill (two range
+presses), follows the way, and a new yard driver backs from where it ends. The search lets the rig move off what
+its truck stands against and open out a hitch folded past 55 degrees, but not fold it further. Oxnard's Page &
+Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the rig folded 116 degrees off the
+axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
+search.
