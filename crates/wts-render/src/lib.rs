@@ -2159,6 +2159,66 @@ impl Renderer {
                     vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
                 ),
             );
+            let clear_depth = vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } };
+            // Screen-space occlusion first (ssao.rs): it needs nothing the shadows, mirrors or cube make, so their
+            // rasterization can overlap its compute passes, and the camera pass waits for it (`finish`). The pre-pass writes depth and the shading normal for opaque and
+            // cut-out draws, the compute passes turn them into the occlusion, and the camera pass below loads that depth.
+            let ao_on = self.ssao.active();
+            if let (true, Some((gimg, gview))) = (ao_on, self.ssao.gbuf()) {
+                wts_trace::zone!("ssao prepass");
+                image_barrier(
+                    d,
+                    cb,
+                    gimg,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::NONE),
+                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
+                );
+                let g_att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(gview)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+                let g_depth = vk::RenderingAttachmentInfo::default()
+                    .image_view(self.depth.view)
+                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(clear_depth);
+                let g_area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
+                d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(g_area).layer_count(1).color_attachments(&g_att).depth_attachment(&g_depth));
+                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_scissor(cb, 0, &[g_area]);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.ao_pre);
+                for bucket in 0..2u32 {
+                    d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
+                    let offset = u64::from(bucket) * maxd * stride;
+                    if let Some(m) = &self.ctx.mesh {
+                        m.cmd_draw_mesh_tasks_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
+                    } else {
+                        d.cmd_draw_indexed_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
+                    }
+                }
+                binds.pipelines += 1;
+                binds.push_constants += 2;
+                binds.indirect_draws += 2;
+                d.cmd_end_rendering(cb);
+                image_barrier(
+                    d,
+                    cb,
+                    gimg,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
+                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
+                );
+                self.ssao.record(d, cb);
+            }
             // Sun shadows: the cascades share one 2x2 depth atlas. Only the
             // cascades in `cascade_mask` are redrawn; the others keep last frame's depth.
             let shadow_write = (
@@ -2167,7 +2227,6 @@ impl Renderer {
             );
             let old = if self.shadow_ready { vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL } else { vk::ImageLayout::UNDEFINED };
             image_barrier(d, cb, self.shadow.image, vk::ImageAspectFlags::DEPTH, old, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, none, shadow_write);
-            let clear_depth = vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } };
             let shadow_att = vk::RenderingAttachmentInfo::default()
                 .image_view(self.shadow.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
@@ -2233,63 +2292,9 @@ impl Renderer {
             binds.indirect_draws += cb_binds.indirect_draws;
             binds.direct_draws += cb_binds.direct_draws;
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, self.queries, 5);
-            // Screen-space occlusion (ssao.rs): the pre-pass writes depth and the shading normal for opaque and
-            // cut-out draws, the compute passes turn them into the occlusion, and the camera pass below loads that depth.
-            let ao_on = self.ssao.active();
-            if let (true, Some((gimg, gview))) = (ao_on, self.ssao.gbuf()) {
-                wts_trace::zone!("ssao prepass");
-                image_barrier(
-                    d,
-                    cb,
-                    gimg,
-                    vk::ImageAspectFlags::COLOR,
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::NONE),
-                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
-                );
-                let g_att = [vk::RenderingAttachmentInfo::default()
-                    .image_view(gview)
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
-                let g_depth = vk::RenderingAttachmentInfo::default()
-                    .image_view(self.depth.view)
-                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(clear_depth);
-                let g_area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
-                d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(g_area).layer_count(1).color_attachments(&g_att).depth_attachment(&g_depth));
-                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: w as f32, height: h as f32, min_depth: 0.0, max_depth: 1.0 }]);
-                d.cmd_set_scissor(cb, 0, &[g_area]);
-                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
-                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.ao_pre);
-                for bucket in 0..2u32 {
-                    d.cmd_push_constants(cb, self.pipes.layout, vk::ShaderStageFlags::ALL, 0, &bucket.to_le_bytes());
-                    let offset = u64::from(bucket) * maxd * stride;
-                    if let Some(m) = &self.ctx.mesh {
-                        m.cmd_draw_mesh_tasks_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
-                    } else {
-                        d.cmd_draw_indexed_indirect_count(cb, cmds, offset, counts, u64::from(bucket) * 4, draw_cap, stride as u32);
-                    }
-                }
-                binds.pipelines += 1;
-                binds.push_constants += 2;
-                binds.indirect_draws += 2;
-                d.cmd_end_rendering(cb);
-                image_barrier(
-                    d,
-                    cb,
-                    gimg,
-                    vk::ImageAspectFlags::COLOR,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
-                    (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
-                );
-                self.ssao.record(d, cb);
+            // The AO result is read by the camera pass (ssao.rs).
+            if ao_on {
+                self.ssao.finish(d, cb);
                 // The camera pass loads this depth.
                 barrier(
                     d,
@@ -2815,6 +2820,12 @@ impl Renderer {
         }
         let adapt = self.grade().adapt;
         self.meter.read(self.exposure_used, adapt);
+        if let Some(path) = std::env::var_os("WTS_SSAO_DUMP") {
+            let at = std::env::var("WTS_SSAO_DUMP_FRAME").ok().and_then(|v| v.parse::<u32>().ok());
+            if at.is_none_or(|n| n == self.ssao.frames()) {
+                self.ssao.dump(&mut self.ctx, &path.to_string_lossy())?;
+            }
+        }
         self.frame_no += 1;
         let mut stamps = [0u64; STAMPS as usize];
         unsafe { self.ctx.device.get_query_pool_results(self.queries, 0, &mut stamps, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
