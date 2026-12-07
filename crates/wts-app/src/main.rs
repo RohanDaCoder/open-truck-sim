@@ -19,6 +19,7 @@
 //! ots parity --ids ...                       also rank the meshes behind the worst-differing tiles (see parity_ids.rs)
 //! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
+//! ots telemetry [fly opts]                dev-only Rerun view of a scripted fly run (feature `telemetry`)
 //! ots census [--game ats|ets2] [--radius M] [--top N] [--csv PATH]   CPU-only count of triangles, instances and textures around every city and over the map (docs/census.md)
 //! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
 //!
