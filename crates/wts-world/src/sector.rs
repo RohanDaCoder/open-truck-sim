@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 86;
+pub const BUILDER_VERSION: u32 = 87;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -152,6 +152,8 @@ pub struct SectorPackage {
     /// [`crate::terrain::split_tint`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
+    /// Instances that are free rigid bodies (`ModelWant::free`), ascending: drawn, but given no fixed collision shape.
+    pub free: Vec<u32>,
     pub draws: Vec<SectorDraw>,
     /// The small plants that grow on the sector's ground (see `detail.rs`).
     pub detail: crate::detail::DetailSet,
@@ -334,6 +336,7 @@ impl SectorPackage {
         put(&mut b, &self.detail.sprites);
         put(&mut b, &self.detail.plants);
         b.extend_from_slice(&self.detail.reach.to_le_bytes());
+        put(&mut b, &self.free);
         b
     }
 
@@ -402,6 +405,10 @@ impl SectorPackage {
         if detail.ranges.len() != detail.materials.len() || detail.ranges.iter().any(|x| (x[0] as usize + x[1] as usize) > detail.sprites.len()) || detail.plants.iter().any(|p| p.model as usize >= detail.ranges.len()) {
             return None;
         }
+        let free: Vec<u32> = r.pods()?;
+        if free.iter().any(|&i| i as usize >= instances.len()) {
+            return None;
+        }
         let mut p = SectorPackage {
             id,
             origin: [origin[0], origin[1], origin[2]],
@@ -411,6 +418,7 @@ impl SectorPackage {
             mesh_classes,
             materials,
             instances,
+            free,
             draws,
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
@@ -822,6 +830,9 @@ impl SectorBuilder {
             });
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(DVec3::from(w.instance.position)), basis: w.instance.basis });
+            if w.free {
+                pkg.free.push(instance);
+            }
             let look = m.looks.iter().position(|&l| l == w.look).unwrap_or(0);
             let variant = m.variants.iter().position(|&v| v == w.variant).unwrap_or(0);
             for (si, &(slot, part)) in m.submeshes.iter().enumerate() {
@@ -931,6 +942,7 @@ mod tests {
             mesh_classes: vec![MeshClass::Terrain, MeshClass::Road],
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
+            free: vec![0],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0 }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
@@ -941,6 +953,7 @@ mod tests {
         let bytes = p.to_bytes(42);
         let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
         assert_eq!(q.detail, p.detail);
+        assert_eq!(q.free, p.free);
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
         assert_eq!((q.mesh_count(), q.bytes(), &q.mesh_classes), (2, p.bytes(), &p.mesh_classes));
         assert_eq!((q.generated_index(0), q.generated_index(1), q.generated_index(2), q.generated_index(3)), (None, Some(0), Some(1), None));

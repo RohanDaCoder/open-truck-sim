@@ -772,7 +772,7 @@ fn kind_map_env() -> anyhow::Result<()> {
                         let gx = (f64::from(p.x) + sec.origin[0] - (center[0] - half)).floor();
                         let gz = (f64::from(p.z) + sec.origin[2] - (center[2] - half)).floor();
                         if gx >= 0.0 && gz >= 0.0 && (gx as usize) < n && (gz as usize) < n {
-                            let ch = ['R', 'V', 'B'][kind as usize];
+                            let ch = ['R', 'V', 'B', 'C', 'I'][kind as usize];
                             let cell = &mut grid[gz as usize][gx as usize];
                             if *cell == '.' || ch == 'R' {
                                 *cell = ch;
