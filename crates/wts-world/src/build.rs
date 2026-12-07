@@ -473,6 +473,27 @@ impl<'a> StandIn<'a> {
 
 /// True when the material at `mat` samples the ground stand-in texture. Read
 /// once per material path and remembered for the run.
+/// Whether the material's effect draws a second layer from vertex colour or
+/// UV sets 1 and 2, so a mesh built at load keeps those streams for it. The
+/// same names as the renderer's `scene::effect_kind` (docs/materials.md section 4;
+/// SCS Blender Tools `eut2/*/__init__.py`, SCS modding wiki "Supported shaders").
+/// A one-layer effect also scales its colour by the vertex colour; that is left
+/// out here: it costs 24 bytes a vertex on every fence and rail.
+pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+        return *v;
+    }
+    let path = mat.split('#').next().unwrap_or(mat);
+    let v = wts_formats::material::Material::load(vfs, path).is_ok_and(|m| {
+        let e = m.effect.as_str();
+        !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k))
+    });
+    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    v
+}
+
 pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
@@ -582,7 +603,9 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         if stand_in.ground_for(mat).is_some() {
             continue;
         }
-        let piece = memo.get(template, i);
+        // Without colour or more UV sets: a road template's second layer is its base texture again
+        // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
+        let piece = memo.get_plain(template, i);
         for k in 0..copies {
             out.bent.add(mat, params, &piece, k as u32);
         }
@@ -1090,13 +1113,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
-    let road_builds: Vec<Option<(Built, Built, f32)>> = {
+    let road_builds: Vec<Option<((Built, Built, f32), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
             let look = defs.road_looks.get(&r.road_look.to_string())?;
             let mut out = Built::new(MeshClass::Road, dpos(a));
             // The side terrain is its own mesh: it is stored another way than the road.
             let mut side_terrain = Built::new(MeshClass::Terrain, dpos(a));
+            // Railings with vertex colour or more UV sets (walls, barriers) are their own mesh: the renderer
+            // takes those streams for every vertex of a mesh or for none, and the road pieces have none.
+            let mut rails = Built::new(MeshClass::Road, dpos(a));
             let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
             let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
             let right = look.get("template_right").and_then(|p| templates.get(p)).and_then(Option::as_ref);
@@ -1133,7 +1159,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
                             eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
                         }
-                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, &mut out);
+                        let layered = model.desc.materials.get(model.look_index(*look)).is_some_and(|ms| ms.iter().any(|m| is_layered(vfs, m))) && model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
+                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, if layered { &mut rails } else { &mut out });
                     }
                 }
             }
@@ -1145,9 +1172,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef }, &rs.terrain, &mats, &mut side_terrain);
                 }
             }
-            Some((out, side_terrain, half[0].max(half[1])))
+            Some(((out, side_terrain, half[0].max(half[1])), rails))
         })
     };
+    let (road_builds, rail_builds): (Vec<Option<(Built, Built, f32)>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
     for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
@@ -1232,6 +1260,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .into_iter()
         .flatten()
         .flat_map(|(r, t, _)| [(r, "road"), (t, "roadside")])
+        .chain(rail_builds.into_iter().flatten().map(|b| (b, "road")))
         .chain(terrain_builds.into_iter().map(|b| (b, "terrain")))
         .chain(item_builds.into_iter().map(|b| (b, "items")))
         .chain(sidewalk_builds.into_iter().map(|b| (b, "sidewalk")))
@@ -1239,6 +1268,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .filter(|(b, name)| !b.is_empty() && keep(name))
         .map(|(b, _)| b)
         .collect();
+    let mut builds = builds;
+    // Vertex colour and UV sets 1 and 2 stay only with materials that draw a second layer from them.
+    let mut plain: Vec<Built> = Vec::new();
+    for b in &mut builds {
+        if let Some(bent) = b.bent.split_plain(&|m| is_layered(vfs, m), memo) {
+            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
+        }
+    }
+    builds.extend(plain);
     Gathered { wants, builds, stats, missing, detail }
 }
 
