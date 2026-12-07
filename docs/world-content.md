@@ -272,3 +272,6 @@ Step 3, cargo consists and real coupler pitch (answers in `train-spawning.md`, "
 
 ### Trains: natural cargo spawn (step 4)
 Without `WTS_FORCE_TRAIN`, each sector holding at least 300 m of cargo rail rolls once (hash of its first rail lane) for a standing `s_train_crg` consist. Chance = L/(L+T)/3 with T = P/0.015 s (spec frequency), L = 42.5 s lifetime near the player, 3 = rail sectors in view. `T = lerp(0.5, 1.5, u)/0.015` (P_lo, P_hi measured live: `runtime-measured.md`; u rolled per sector). About 13% of sectors show a train, so a given pose (b37 included) often has none: stock rolls per load and the train drives, a static snapshot cannot match that. `WTS_TRAIN_SEED=<n>` re-rolls (sector cache is not keyed on it: bump or clear the cache). Real fix: the moving-train spawner (task 3).
+
+### Mover hookups (people on model locators)
+`mover_hookup.<suffix>` units place one standing or sitting person at the locator: group `<suffix>` (the same group table the standing Mover items use), body and variant drawn from the group's tags (`world-content-2.md` 2). The world is dressed for 1 pm, so `active_during_night: false` ones stand. Missing: groups with no matching body (`electrician`, `m_angry01`), walking Movers.
