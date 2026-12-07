@@ -481,3 +481,28 @@ New top of the list (dE, dL, stops, edges extra): `b12` 21.3 +18.2 +1.18 11%; `b
 - b05: stock has a row of trees on the far left horizon that ours lacks (row 14 area, positions are the placeholder lattice).
 
 Row 16 (hedges) closed: the stock reading is `medium`, `hedge_buxus1`, about 1.7 m (1.66 to 1.96 m); ours places `medium` parts, 1.56 to 1.71 m high, so the part choice matches and the hedge height is within the measurement.
+
+## b05: far-left tree row and the pale wedge on the right (traced 2026-12-07, main `ae274dc`, no code changed)
+
+Pose `b05` (camera -95934.9, 29.6, 12849.6, spec rest pose). Calibration from three picks: the picture is about 24.8 px per degree (focal about 1420 px), picture centre looks along bearing 178.4 deg (atan2(dz, dx)), horizon near y 150 px.
+
+### 1. Stock's tall tree row behind the sound wall (picture x 0 to 300, y 10 to 95)
+
+Stock shows a continuous canopy of tall (25 m or more) trees directly behind the wall, from the left edge to about x 300. Ours has crowns only from y 65 to 95, mostly small and sparse, and a hillside showing through at x 0 to 50.
+- What is there in the map, bearing 154 to 178 deg from the camera, 100 to 300 m out (`ots probe near`): 5 explicit Model-item trees (eucalypt5_small_ibe, boxelder_maple04, boxelder_maple02 x2, norway_maple_royal_red; two Compounds) and 5 cypress, all drawn in ours (picks hit `model mesh 97` at 165 to 178 m). The wall at 100 m is `generated mesh 1817`, brick material.
+- The rest has to come from vegetation sets. Items whose bands reach there: terrain `54df9b6621360000` (right side, width 94.6 m, 0 to 200 m: `id_03` cottonwood mix, density 700, and `nm_37` ponderosa mix, density 900), terrain `5371f0330d9a0f4c` (`id_04` mormon tea, `61` boxelder shrubs, density 400 and 500, width 50 m), road `5371f031cc1a0e45` (left `31`, density 200, with a distribution map).
+- Ours places only 11 cottonwoods and 7 pines for `54df9b66` over a region of about 400 m of its length, none between the wall (z 12880) and z 12956, so none of them reach the picture's left area. Cell sizes at density 700 and 900 are 700 m and 900 m (section 7.3: `cell = density.to_f64()` metres), which gives one tree per about 800 m2 and 1300 m2.
+- Cause not proven. The qualitative evidence says stock's stand is much denser than one tree per 800 m2 (a closed canopy), so either the lattice cell for these sets is not the decimal density in metres (density x 0.1 would give 70 m and 90 m, one tree per 8 m2, which reads as a closed stand), or the stand is something else (a Model-item belt we do not draw, a different draw rule for cottonwood/pine sets). The Barstow item `sb_whs` (set 76, density 500) was fitted with the 500 m reading and its stock count "pines are rare and tiny" fits it, so the two readings cannot both hold for one rule.
+- Exact question for the RE agent: for terrain item `54df9b6621360000` (`id_03`, density raw 7000, `nm_37`, density raw 9000, width 94.6 m, scale types 1 and 0), how many plants does stock generate along 100 m of its length, and what is the lattice cell side (700 m, 70 m, or other)? If a second quantity (a per-quad cap, a count tied to `density_tweak_coef`, or a quality factor) scales density, which one?
+- Not changed: no existing spec covers it.
+
+### 2. Pale wedge on the right of the lane (picture x 790 to 950, y 290 to 540)
+
+A sand-coloured triangle tapering into the lane beside the white edge line, not in stock.
+- Picks along it (`ots pick --id b05 --px 840,350` and `800,300`): two coincident surfaces at the same height, 29.6 m at about 15 to 19 m from the camera (-95940.9, 29.6, 12844.7): the road model `model mesh 1002 submesh 8` (`/automat/6d/6d9206802711bc75.mat`, `asphalt_granulated_drk.tobj`, `eut2.dif.spec.weight.tsnmapcalc`) and the ground `generated mesh 2345 submesh 2` (`/umatlib/legacy/terrain/ca_sand_height.mat`, `ca_sand.tobj`, heightmap effect). At 900,470 only the road shows (mesh 517 submesh 5, same material).
+- So it is the ground's sand triangle lying exactly in the road's plane and z-fighting through the asphalt where the diagonal of a quad crosses the road. The ground comes from the terrain item `5371f0330d9a0f4c` (curve at -95932.2, 29.6, 12836.0, length 118.5, right side 50 m with a 5x10 grid, left 0 m, flags 0x2a54422), whose strip starts at its curve, which lies on the road here.
+- Owner: ground (the shoulder and terrain-under-road rules; the quad words of that grid include 0x10000055 and 0x20000022 among its distinct values, bit 28 and bit 29 patterns). A render-order fix would be a depth bias on the road over the ground or a cut of the ground under the road; neither is done here. Not changed.
+
+### 3. Dark stair-shaped slabs in the sky above the far tree line (new, picture x 20 to 450, y 55 to 70)
+
+Dark flat sloped slabs with stepped edges float above the horizon at 195 to 205 m. Picks hit `generated mesh 1817 submesh 1`, `/automat/5c/5c850752fd72d150.mat`, effect `eut2.billboard.tsnmapcalc.shadow.asafew.rfx`, base `/model/props/planes/us_lamps.tobj` (`us_lamps_n.tobj`), at 41.5 m (11.5 m above the road) near -96108, 12927 to -96118, 12925. They also appear in the old census pictures (before the plant change), so they are not from the section 8 work. They look like the street-lamp glow billboards drawn opaque and dark in daylight. Owner: renderer (billboard effect / alpha test) or the world mesh builder; not traced further.
