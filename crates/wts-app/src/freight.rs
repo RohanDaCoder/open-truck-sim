@@ -896,7 +896,13 @@ impl Job {
                 // the lane's axis well before its start, the furthest one the obstacles leave a straight way
                 // to, and comes up the axis from there with the trailer behind it.
                 if self.leave_grid.is_none() {
-                    self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(s.position, LEAVE_GRID_M, LEAVE_CELL_M));
+                    // The grid holds the truck and the lane's start with the staging points before it: Barstow's
+                    // co_general warehouse (45:34) has its lane start 80 m from the truck past a pole, which a grid
+                    // round the truck alone left out, so the plan took the way there for open.
+                    let d = (a[0] - s.position[0]).hypot(a[1] - s.position[2]);
+                    let mid = [(a[0] + s.position[0]) * 0.5, s.position[1], (a[1] + s.position[2]) * 0.5];
+                    let (center, half) = if d * 0.5 + LEAVE_STAGES_M[LEAVE_STAGES_M.len() - 1] + 10.0 > LEAVE_GRID_M { (mid, d * 0.5 + LEAVE_STAGES_M[LEAVE_STAGES_M.len() - 1] + 10.0) } else { (s.position, LEAVE_GRID_M) };
+                    self.leave_grid = Some(crate::fly::play::collide_view::yard_grid_fine(center, half, LEAVE_CELL_M));
                 }
                 // The drive ground's steps join the grid before the truck moves (`give_ground`).
                 let lockstep = self.lockstep;
@@ -1102,9 +1108,13 @@ impl Job {
                             (false, Some(p)) => format!("not open; first to {:.1}, {:.1} on the lane's axis, {:.0} m before its start", p[0], p[1], (p[0] - a[0]).hypot(p[1] - a[1])),
                             (false, None) => "not open, and no point on the lane's axis before it is either".to_string(),
                         });
+                        println!("job: the lane starts at {:.1}, {:.1} along {:.2}, {:.2}; the truck is at {:.1}, {:.1} facing {:.2}, {:.2}, its trailer's tail at {:.1}, {:.1}", a[0], a[1], dx, dz, me[0], me[1], f[0], f[1], self.tail[0], self.tail[1]);
                         self.leave_stage = Some(stage);
                         if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                             println!("{}", g.text([a[0], a[1]], 36.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0]), ("Stage", stage.unwrap_or(me))]));
+                            if std::env::var_os("OTS_JOB_DEBUG_WIDE").is_some() {
+                                println!("{}", g.text([(a[0] + me[0]) * 0.5, (a[1] + me[1]) * 0.5], 48.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0])]));
+                            }
                         }
                     }
                     if let Some(Some(p)) = self.leave_stage {

@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 9;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -673,9 +673,18 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
                 let shape = *by_variant.entry(drawn).or_insert_with(|| {
                     let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
-                    let (cp, ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
+                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
                         eprintln!("collide: {pmg}: {e:#}");
                         Default::default()
+                    });
+                    // A `coll` part holds the drive surface as well as the walls (spec section 9.2). Our wheels
+                    // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
+                    // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
+                    // Barstow's supermarket (34:1).
+                    ct.retain(|t| {
+                        let [a, b, c] = t.map(|i| Vec3::from(cp[i as usize]));
+                        let n = (b - a).cross(c - a);
+                        n.y.abs() <= 0.7 * n.length()
                     });
                     (!ct.is_empty()).then(|| {
                         steps.push(Step::Shape(Made::of(cp.into_iter().map(Vec3::from).collect(), ct)));
