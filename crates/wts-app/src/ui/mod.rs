@@ -27,6 +27,10 @@ pub mod menu_mods;
 pub mod front_end;
 pub mod menu_pause;
 pub mod menu_profile;
+pub mod menu_career;
+pub mod menu_load;
+pub mod menu_options;
+pub mod settings_store;
 pub mod status;
 
 use std::collections::HashMap;
@@ -196,6 +200,11 @@ impl Assets {
             Some(name) => self.colors.get(name).copied(),
             None => hex_color(s),
         }
+    }
+
+    /// Replaces a text template (front end: multi-line templates, `screen::fix_text_templates`).
+    pub fn set_template(&mut self, name: &str, text: String) {
+        self.templates.insert(name.to_string(), text);
     }
 
     pub fn template(&self, name: &str) -> Option<&str> {
