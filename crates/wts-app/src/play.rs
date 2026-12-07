@@ -148,7 +148,7 @@ Keyboard                         Gamepad
   C             camera             A / cross       parking brake
   P             parking brake
   R             reset: back on the nearest lane
-  H             couple / uncouple the trailer (--trailer; stopped, fifth wheel over the kingpin)
+  T             couple / uncouple the trailer (--trailer; stopped, fifth wheel over the kingpin)
   F2            go to the next city of the list
   F12           save a picture to the shots folder
   T / G         clock forward / back 30 minutes     Y  clock runs / stops
@@ -170,7 +170,7 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
 --trailer  starts with the install's stock dry van coupled (53 ft on ATS, the 3-axle box semi-trailer on ETS2); --cargo-kg N loads it (default 0, empty).
 --job N    takes offer N of `ots jobs --city NAME [--seed S]` (default city barstow): starts at the source
            company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
-           the destination's unloading place and uncoupled (H). With --script it drives itself. docs/jobs.md
+           the destination's unloading place and uncoupled (T). With --script it drives itself. docs/jobs.md
 ";
 
 // ---- the truck's shape ----------------------------------------------------
