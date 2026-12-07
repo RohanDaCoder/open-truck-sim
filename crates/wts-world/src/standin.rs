@@ -193,3 +193,32 @@ pub(crate) fn model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, parts:
     }
     (!hide.is_empty()).then_some((built, hide))
 }
+
+/// The stand-in pieces of a prefab's kerb corner model as a ground mesh of `material`, and the
+/// model's material numbers (in its look) that the mesh replaces. A corner model is placed by
+/// sidewalk.rs, apart from the prefab's own model, so [`prefab_ground`] does not see it.
+///
+/// Source: the stock picture `green390` of the sign parity set (Barstow, a freeway entrance
+/// corner), where the corner's piece shows the ground of the prefab node beside it.
+pub(crate) fn corner_model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, material: &str, at: DVec3, rot: DQuat) -> Option<(Built, Vec<u32>)> {
+    let m = model(vfs, pmd)?;
+    let mats = m.desc.materials.get(m.look_index(look))?;
+    let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
+    let v = m.variant_index(variant);
+    let mut built = Built::new(MeshClass::Sidewalk, at);
+    for piece in &m.pieces {
+        if !m.shows(v, piece.part) || !stand.contains(&(piece.material as u32)) || piece.positions.is_empty() {
+            continue;
+        }
+        let batch = built.batches.entry(material.to_string()).or_default();
+        let base = batch.pos.len() as u32;
+        for (p, n) in piece.positions.iter().zip(&piece.normals) {
+            let w = at + rot * Vec3::from(*p).as_dvec3();
+            batch.pos.push((w - built.anchor).as_vec3().to_array());
+            batch.nrm.push((rot * Vec3::from(*n).as_dvec3()).as_vec3().to_array());
+            batch.uv.push(ground_uv(built.anchor, w));
+        }
+        batch.idx.extend(piece.indices.iter().map(|i| base + i));
+    }
+    (!built.is_empty()).then_some((built, stand))
+}
