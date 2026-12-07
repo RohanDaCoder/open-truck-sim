@@ -167,6 +167,9 @@ impl DetailDefs {
 pub struct Sprite {
     centre: [f32; 3],
     corners: [[f32; 4]; 4],
+    /// The model's vertex colour red of each corner, 0 to 1 (0.5 where the piece stores none):
+    /// the `V.r` of spec yard-rows-14-17 11.1.
+    shade: [f32; 4],
 }
 
 /// A detail model as sprites, with its material.
@@ -208,6 +211,7 @@ fn sprites_inner(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
     let material = wts_cook::blob::resolve_material(pmd, m.desc.materials.first()?.get(piece.material)?);
     let mut sprites = Vec::new();
     for p in &m.pieces {
+        let red = |i: usize| p.colors.get(i).map_or(0.5, |c| f32::from(c[0]) / 255.0);
         if p.material != piece.material || p.uv1.len() != p.positions.len() || p.uvs.len() != p.positions.len() {
             return None;
         }
@@ -223,7 +227,7 @@ fn sprites_inner(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
                 let k = [t[0] as usize, t[1] as usize, t[2] as usize, t[2] as usize];
                 let at = |i: usize| p.positions[k[i]];
                 let centre = [0, 1, 2].map(|a| if a == 1 { 0.0 } else { (0..3).map(|i| at(i)[a]).sum::<f32>() / 3.0 });
-                sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|i| [p.uv1[k[i]][0], at(i)[1] + p.uv1[k[i]][1], p.uvs[k[i]][0], p.uvs[k[i]][1]]) });
+                sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|i| [p.uv1[k[i]][0], at(i)[1] + p.uv1[k[i]][1], p.uvs[k[i]][0], p.uvs[k[i]][1]]), shade: [0, 1, 2, 3].map(|i| red(k[i])) });
             }
             continue;
         }
@@ -231,7 +235,7 @@ fn sprites_inner(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
             let at = |k: usize| p.positions[q * 4 + k];
             // Level centre of the quad; each corner keeps its own stored height.
             let centre = [0, 1, 2].map(|a| if a == 1 { 0.0 } else { (0..4).map(|k| at(k)[a]).sum::<f32>() / 4.0 });
-            sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|k| [p.uv1[q * 4 + k][0], at(k)[1] + p.uv1[q * 4 + k][1], p.uvs[q * 4 + k][0], p.uvs[q * 4 + k][1]]) });
+            sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|k| [p.uv1[q * 4 + k][0], at(k)[1] + p.uv1[q * 4 + k][1], p.uvs[q * 4 + k][0], p.uvs[q * 4 + k][1]]), shade: [0, 1, 2, 3].map(|k| red(q * 4 + k)) });
         }
     }
     Some(Sprites { material, sprites })
@@ -275,6 +279,8 @@ struct Paint {
     qx: usize,
     qy: usize,
     words: Vec<u32>,
+    /// The side's palette: `QuadInfo::colors`, 0xRRGGBB per entry (0xffffff = no tint).
+    colors: Vec<u32>,
     /// Distance of each cross-section vertex from the strip's inner edge, metres (the first is 0).
     cross: Vec<f32>,
     /// Distance of that inner edge from the centre line.
@@ -297,7 +303,7 @@ impl Paint {
         }
         let mats = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
         let tokens = quads.materials.iter().map(|m| m.material.to_string()).collect();
-        Some(Paint { mats, tokens, qx, qy, words: quads.quads.clone(), cross, edge })
+        Some(Paint { mats, tokens, qx, qy, words: quads.quads.clone(), colors: quads.colors.clone(), cross, edge })
     }
 
     /// The share of each material (by its number in `mats`) in the cell at `t` along the item
@@ -331,6 +337,68 @@ impl Paint {
             }
         }
         Some(out)
+    }
+}
+
+/// Waiting on RE: the terrain mesh vertex colour byte that spec yard-rows-14-17 11.5 multiplies into a
+/// tuft's tint. The builders derive it from stored per-vertex colour data whose lookup was not traced;
+/// 128 is the neutral value the spec names (a stored byte of 0.5).
+const MESH_VERTEX_COLOUR_BYTE: u32 = 128;
+
+/// sRGB byte to a linear byte (spec 11.2 step 2: below 0.04045 divide by 12.92, else the 2.4 power).
+fn srgb_to_linear_byte(b: u32) -> u32 {
+    let x = b as f64 / 255.0;
+    let l = if x < 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+    (l * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u32
+}
+
+/// The `far_color` and `far_color_secondary` of a ground material, 0 to 1 (spec 11.5). A missing
+/// attribute reads as white: what a material without them contributes is not in the specs.
+type FarColors = [[f32; 3]; 2];
+
+impl Paint {
+    /// The tint a detail plant carries (spec 11.2 and 11.5): per cell corner the palette colour
+    /// (sRGB to linear) when its entry is not 0xffffff, else the material's `far_color` (the
+    /// secondary one when the corner's second-material flag is set), rounded to a byte and
+    /// multiplied with the mesh vertex colour byte; interpolated over the cell. `t` and `d` as in
+    /// [`Paint::shares`]; `far` is the far colours of each of the side's materials.
+    fn tint(&self, t: f64, d: f64, far: &[FarColors]) -> Option<[f32; 3]> {
+        let dd = (d - self.edge) as f32;
+        if dd < -0.25 || dd > self.cross[self.cross.len() - 1] + 0.25 {
+            return None;
+        }
+        let across = self.cross.len() - 1;
+        let c = self.cross[1..].iter().position(|&f| dd <= f).unwrap_or(across - 1);
+        let along = t * self.qy as f64;
+        let (row, col) = ((along as usize).min(self.qy - 1), (c * self.qx / across).min(self.qx - 1));
+        let (c0, c1) = (col * across / self.qx, ((col + 1) * across / self.qx).min(across));
+        let (x0, x1) = (self.cross[c0], self.cross[c1.max(c0 + 1).min(across)]);
+        let fu = if x1 > x0 { ((dd - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { 0.0 };
+        let fv = (along - row as f64).clamp(0.0, 1.0) as f32;
+        let per_vertex = self.words.len() >= (self.qx + 1) * (self.qy + 1);
+        let at = row * (self.qx + usize::from(per_vertex)) + col;
+        let word = |i: usize| self.words.get(i).copied().unwrap_or(0);
+        // V0 (r, c), V1 (r + 1, c), V2 (r, c + 1), V3 (r + 1, c + 1): palette nibble shifts 12, 20, 16, 24, second-material flag bits 9, 11, 8, 10.
+        let cell = word(at);
+        let corner = |w: u32, shift: u32, flag: u32| -> [f32; 3] {
+            let entry = self.colors.get(((w >> shift) & 0xf) as usize).copied().unwrap_or(0xff_ffff) & 0xff_ffff;
+            let a = (w & 0xf) as usize;
+            let bytes = if entry != 0xff_ffff {
+                [entry >> 16, entry >> 8, entry].map(|v| srgb_to_linear_byte(v & 0xff))
+            } else {
+                let f = far.get(a).map_or([[1.0; 3]; 2], |f| *f)[usize::from(w & flag != 0)];
+                f.map(|v| (v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u32)
+            };
+            bytes.map(|b| (b * MESH_VERTEX_COLOUR_BYTE / 255) as f32 / 255.0)
+        };
+        let v = if per_vertex {
+            let s = self.qx + 1;
+            [corner(word(at), 12, 0x200), corner(word(at + s), 12, 0x200), corner(word(at + 1), 12, 0x200), corner(word(at + s + 1), 12, 0x200)]
+        } else {
+            [corner(cell, 12, 0x200), corner(cell, 20, 0x800), corner(cell, 16, 0x100), corner(cell, 24, 0x400)]
+        };
+        let fu = fu as f32;
+        Some([0, 1, 2].map(|k| (1.0 - fv) * ((1.0 - fu) * v[0][k] + fu * v[2][k]) + fv * ((1.0 - fu) * v[1][k] + fu * v[3][k])))
     }
 }
 
@@ -461,8 +529,16 @@ fn place<'a>(
     roads: &RoadIndex,
     tri: &dyn Fn([DVec3; 3], f64) -> bool,
     keep: &dyn Fn(DVec3) -> bool,
-    emit: &mut dyn FnMut(DVec3, &str, f64, f64) -> bool,
+    emit: &mut dyn FnMut(DVec3, &str, f64, f64, [u8; 3]) -> bool,
 ) {
+    let mut far_cache: HashMap<String, FarColors> = HashMap::new();
+    let mut far_of = |mat: &str| -> FarColors {
+        *far_cache.entry(mat.to_string()).or_insert_with(|| {
+            let m = wts_formats::material::Material::load(vfs, mat).ok();
+            let get = |k: &str| m.as_ref().and_then(|m| m.attribute(k)).filter(|v| v.len() >= 3).map_or([1.0; 3], |v| [v[0], v[1], v[2]]);
+            [get("far_color"), get("far_color_secondary")]
+        })
+    };
     let mut texture_of: HashMap<String, Option<String>> = HashMap::new();
     let mut def_of = |mat: &str| -> Option<&Def> {
         if !texture_of.contains_key(mat) {
@@ -500,8 +576,13 @@ fn place<'a>(
             })
         });
         let painted = side_defs.iter().any(|d| d.iter().any(Option::is_some));
+        let side_far: [Vec<FarColors>; 2] = [0, 1].map(|s| strip.and_then(|st| st.paint[s].as_ref()).map_or(Vec::new(), |p| p.mats.iter().map(|m| far_of(m)).collect()));
         for (key, b) in &mesh.batches {
             let mat = key.split('#').next().unwrap_or(key);
+            let own_far = far_of(mat);
+            if std::env::var_os("WTS_PROBE_TINT").is_some() {
+                eprintln!("tint probe: {mat} far {:?} secondary {:?}", own_far[0], own_far[1]);
+            }
             let def = def_of(mat);
             if def.is_none() && !painted {
                 continue;
@@ -594,7 +675,16 @@ fn place<'a>(
                         };
                         let Some(model) = model else { continue };
                         let scale = (1.0 - model.2) + 2.0 * model.2 * jitter;
-                        if !emit(w, &model.0, yaw, scale) {
+                        // Spec 11.2 and 11.5: the tint of the painted cell under the plant, else the ground material's own far colour.
+                        let tint = beside.filter(|_| painted).and_then(|(s, i)| {
+                            let (p, right) = s.line[i];
+                            let d = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
+                            let side = usize::from(d < 0.0);
+                            let t = i as f64 / (s.line.len() - 1).max(1) as f64;
+                            s.paint[side].as_ref()?.tint(t, d.abs(), &side_far[side])
+                        });
+                        let tint = tint.unwrap_or_else(|| own_far[0].map(|v| ((v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u32 * MESH_VERTEX_COLOUR_BYTE / 255) as f32 / 255.0));
+                        if !emit(w, &model.0, yaw, scale, tint.map(|v| (v * 255.0 + 0.5) as u8)) {
                             break 'all;
                         }
                     }
@@ -607,10 +697,26 @@ fn place<'a>(
     }
 }
 
+/// Material name suffix that marks a detail plant's material (`MAT_DETAIL` in the renderer).
+const DETAIL_SUFFIX: &str = "#detail";
+
+/// Whether tufts carry the palette tint (`WTS_TUFT_TINT=1`). Off by default: with `far_color` read as
+/// plain floats the tufts draw about five times darker than the stock stills (census 8.5 to 9.8, b29 11.1
+/// to 15.3, `docs/slice-defects.md`), so the reading is an open question for RE, not a landed look.
+pub fn tint_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WTS_TUFT_TINT").is_some_and(|v| v != "0"))
+}
+
+/// The batch name of a plant's material: tinted tufts carry the `#detail` marker.
+fn batch_key(material: &str) -> String {
+    if tint_on() { format!("{material}{DETAIL_SUFFIX}") } else { material.to_string() }
+}
+
 /// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
 /// (level, square to the line from the viewer to the plant). Positions are
 /// stored from `anchor`.
-fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, viewer: DVec3, anchor: DVec3) {
+fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, color: [u8; 3], viewer: DVec3, anchor: DVec3) {
     let away = DVec3::new(w.x - viewer.x, 0.0, w.z - viewer.z).normalize_or(DVec3::X);
     let across = DVec3::new(-away.z, 0.0, away.x);
     let (sin, cos) = yaw.sin_cos();
@@ -622,11 +728,15 @@ fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, v
         let c = DVec3::new(f64::from(s.centre[0]), f64::from(s.centre[1]), f64::from(s.centre[2])) * scale;
         let c = w + DVec3::new(c.x * cos + c.z * sin, c.y, c.z * cos - c.x * sin);
         let base = batch.pos.len() as u32;
-        for k in s.corners {
+        for (n, k) in s.corners.into_iter().enumerate() {
             let p = c + across * (f64::from(k[0]) * scale) + DVec3::Y * (f64::from(k[1]) * scale) - anchor;
             batch.pos.push([p.x as f32, p.y as f32, p.z as f32]);
             batch.nrm.push(nrm);
             batch.uv.push([k[2], k[3]]);
+            // Instance tint in rgb, the model's vertex red in alpha: the shader multiplies 4 x I x V.r (MAT_DETAIL).
+            if tint_on() {
+                batch.col.push([color[0], color[1], color[2], (s.shade[n] * 255.0 + 0.5) as u8]);
+            }
         }
         batch.idx.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
     }
@@ -643,9 +753,9 @@ pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<It
     let mut model_of: HashMap<String, Option<Sprites>> = HashMap::new();
     let reach = defs.max_distance.min(area.radius);
     let near = |p: DVec3| (p.x - centre.x).hypot(p.z - centre.z);
-    place(vfs, defs, meshes, roads, &|p, side| near(p[0]).min(near(p[1])).min(near(p[2])) <= reach + side, &|w| near(w) <= reach, &mut |w, model, yaw, scale| {
+    place(vfs, defs, meshes, roads, &|p, side| near(p[0]).min(near(p[1])).min(near(p[2])) <= reach + side, &|w| near(w) <= reach, &mut |w, model, yaw, scale, color| {
         let Some(model) = model_of.entry(model.to_string()).or_insert_with(|| sprites(vfs, model)) else { return true };
-        face(out.batches.entry(model.material.clone()).or_default(), &model.sprites, w, yaw, scale, centre, centre);
+        face(out.batches.entry(batch_key(&model.material)).or_default(), &model.sprites, w, yaw, scale, color, centre, centre);
         plants += 1;
         plants < MAX_DETAIL
     });
@@ -664,6 +774,8 @@ pub struct Plant {
     pub yaw: f32,
     pub scale: f32,
     pub model: u32,
+    /// The instance tint, linear bytes (spec yard-rows-14-17 11.2); the fourth byte is unused.
+    pub color: [u8; 4],
 }
 
 /// The detail plants of one streamed sector: where each grows and what its
@@ -694,7 +806,7 @@ pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Itera
     let mut set = DetailSet { reach: defs.max_distance as f32, ..Default::default() };
     let mut model_of: HashMap<String, Option<u32>> = HashMap::new();
     let (mut materials, mut ranges, mut all, mut plants) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    place(vfs, defs, meshes, roads, &|_, _| true, holds, &mut |w, model, yaw, scale| {
+    place(vfs, defs, meshes, roads, &|_, _| true, holds, &mut |w, model, yaw, scale, color| {
         let id = model_of.entry(model.to_string()).or_insert_with(|| {
             let s = sprites(vfs, model)?;
             materials.push(s.material);
@@ -704,7 +816,7 @@ pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Itera
         });
         let Some(model) = *id else { return true };
         let p = w - origin;
-        plants.push(Plant { local: [p.x as f32, p.y as f32, p.z as f32], yaw: yaw as f32, scale: scale as f32, model });
+        plants.push(Plant { local: [p.x as f32, p.y as f32, p.z as f32], yaw: yaw as f32, scale: scale as f32, model, color: [color[0], color[1], color[2], 0] });
         plants.len() < MAX_SECTOR_DETAIL
     });
     (set.materials, set.ranges, set.sprites, set.plants) = (materials, ranges, all, plants);
@@ -729,11 +841,12 @@ pub fn ring(sets: &[(DVec3, &DetailSet)], centre: DVec3) -> Option<(CookedMesh, 
             }
             let Some(&[first, count]) = set.ranges.get(p.model as usize) else { continue };
             let w = *origin + DVec3::new(f64::from(p.local[0]), f64::from(p.local[1]), f64::from(p.local[2]));
-            let batch = match out.batches.get_mut(&set.materials[p.model as usize]) {
+            let key = batch_key(&set.materials[p.model as usize]);
+            let batch = match out.batches.get_mut(&key) {
                 Some(b) => b,
-                None => out.batches.entry(set.materials[p.model as usize].clone()).or_default(),
+                None => out.batches.entry(key).or_default(),
             };
-            face(batch, &set.sprites[first as usize..][..count as usize], w, f64::from(p.yaw), f64::from(p.scale), centre, centre);
+            face(batch, &set.sprites[first as usize..][..count as usize], w, f64::from(p.yaw), f64::from(p.scale), [p.color[0], p.color[1], p.color[2]], centre, centre);
             plants += 1;
         }
     }
@@ -749,7 +862,7 @@ mod tests {
 
     fn paint(words: Vec<u32>) -> Paint {
         // Two columns (0 to 4 m, 4 to 10 m) by two rows, inner edge 8 m from the centre line.
-        Paint { mats: vec!["a".into(), "b".into(), "c".into()], tokens: Vec::new(), qx: 2, qy: 2, words, cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
+        Paint { mats: vec!["a".into(), "b".into(), "c".into()], tokens: Vec::new(), qx: 2, qy: 2, words, colors: Vec::new(), cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
     }
 
     #[test]
