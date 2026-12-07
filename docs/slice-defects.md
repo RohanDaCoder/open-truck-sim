@@ -139,6 +139,12 @@ in all ten pairs. What still differs, the same way in all ten:
 
 1. Row 3: it is on the lane. Trace which template parts the bands are.
 2. Row 1: the cloud mask and horizon haze, in view for three quarters of the drive. Renderer note 12-06: `skycloud_mask_texture` of every clear entry is `/asset/skybox/shared/m_cl_sky.tobj` (1024x256, sky panorama layout) and holds no cloud shapes: rgb black above with a white band at the horizon, alpha white below a quarter of the height. It can only fade something toward the horizon (the haze, likely); the thin cloud has to come from the sky texture or its shading.
+
+Sky, renderer trace 2026-12-06 (pictures `A:/dev/wts-parity/cabexp/sky0`, `sky5`; `OTS_SKY_VARIANT=n` picks the entry):
+- The daytime clear entries 0 to 2 of `def/climate/default/nice.sii` are `s_nice00..02_10_80_g.tobj`: smooth blue gradients with no cloud at all (decoded). Their `skycloud_mask_texture` is `m_cl_sky.tobj`, a horizon band only. No clear entry can show wisps.
+- Entry 5 (`s_nice05_10_80_g.tobj`) is a blue sky with thin cirrus streaks and small cumulus near the horizon; entries 6 to 12 carry large cumulus, 3 and 4 are overcast.
+- The stock pictures do not share one weather. `a07` (and the `a` series) shows a clear gradient sky, which entry 0 matches. The `b` series shows pale sky with thin white streaks and, in its mirror, cumulus: entry 5 matches that look (`b12`, `b27`, `b35`). With entry 5 those three score worse (b27 11.6 -> 13.9) because the streaks fall in other places than stock's and the brighter sky lowers our exposure, but they read as the same kind of sky; entry 0 is the flat saturated blue of this row.
+- So this row is a capture fault more than a renderer fault: the stock `b` pictures ran a cloudy entry while ours run a clear one. Fix: recapture the `b` series with a pinned clear weather, or give each spot the sky entry of its capture. The public SCS Blender Tools sky graph (`eut2/sky/__init__.py`) mixes the base and over textures only and does not use the masks, so how the game applies `skycloud_mask_texture` stays unknown; nothing was built for it.
 3. Row 2: plants, one file family.
 4. Row 4: railcars and yard vehicles along the last 1.6 km of job 11.
 
