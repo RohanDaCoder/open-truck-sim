@@ -19,6 +19,8 @@ pub enum Error {
     Bsii(PathBuf, crate::bsii::Error),
     #[error("{0}: not a binary save (text game.sii is read-only for now)")]
     NotBinary(PathBuf),
+    #[error("{0}: {1}")]
+    Game(PathBuf, crate::game::Error),
     #[error("{0}: no `{1}` in the file")]
     Missing(PathBuf, &'static str),
 }
@@ -38,8 +40,10 @@ pub fn unquote(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
             if b[i + 1] == b'x' && i + 3 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 2..i + 4], 16) {
-                    out.push(v);
+                // Bytes, not a str slice: the window may end inside a multi-byte character.
+                let hex = |c: u8| (c as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hex(b[i + 2]), hex(b[i + 3])) {
+                    out.push((h * 16 + l) as u8);
                     i += 4;
                     continue;
                 }
@@ -149,7 +153,8 @@ impl Profile {
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
         let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
-        let game_time = game.summary().map(|s| s.game_time_min).unwrap_or(0);
+        // Only the clock: a summary fails on any missing unit or field and would write 0.
+        let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
