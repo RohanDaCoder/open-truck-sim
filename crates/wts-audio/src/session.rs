@@ -42,11 +42,13 @@ pub struct Options {
     pub pause_unfocused: bool,
     /// Use the game's authored FMOD events (`--sound events`) instead of the calibrated synth (`--sound synth`).
     pub events: bool,
+    /// Read the sound's own keys (M mute, H horn, [ and ] turn signals). `ots play` turns it off: its controls own those keys.
+    pub keys: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: false }
+        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: false, keys: true }
     }
 }
 
@@ -213,7 +215,7 @@ impl Session {
     pub fn frame(&mut self, state: &TruckSoundState, focused: bool, dt: f32) {
         let _zone = tracy_client::Client::running().map(|c| c.span(zone(), 0));
         let mut state = *state;
-        if focused {
+        if focused && self.options.keys {
             let pressed = self.keys.poll();
             if pressed.mute {
                 self.muted = !self.muted;
