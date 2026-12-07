@@ -211,6 +211,8 @@ void main() {
     float add_amb = is_cube_view() ? 0.0 : M.tint.a;
     float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
+    // Card vertices bend their normal to the camera (effects/leaves.md 3), as the G-buffer pass above already does.
+    if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
     if (M.k.x == FX_LEAVES) leaves_shading(M, L, dist, n, spec_c, add_amb, graze);
     float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
