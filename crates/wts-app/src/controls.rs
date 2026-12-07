@@ -54,7 +54,7 @@ keyboard.pedal_rate = 3.0
 pub const HELP: [&str; 4] = [
     "W/S throttle, brake    A/D steer    Shift/Ctrl range up, down    Space parking brake    T couple trailer",
     "L lights    P wipers    1 cab    2 behind    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
-    "Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
+    "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
     "F1 this help    F3 frame time    F6 save    F10 picture    Esc quit",
 ];
 

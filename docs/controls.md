@@ -25,7 +25,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Engine start, stop | E | install file | none | none | Missing: the engine always runs. |
 | Lights (off, parking, low beam) | L | install file | L (off, on) | L | Key matches; one step, not two. |
 | High beam | K | install file | none | none | Missing |
-| Light horn | J | install file | none | none | Missing |
+| Light horn | J | install file | none (J opens the job list) | none | Missing; J is taken by the job list, which stock opens from its menus. |
 | Beacon | O | install file | none | none | Missing |
 | Wipers | P | install file | P | V | Match |
 | Left, right indicator | [ , ] | install file | none | none | Missing: no indicator lamps or stalk state. |

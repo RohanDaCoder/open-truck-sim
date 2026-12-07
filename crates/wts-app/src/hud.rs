@@ -89,6 +89,20 @@ pub fn notice_fmt(args: std::fmt::Arguments<'_>) {
     q.len += 1;
 }
 
+/// Set by [`clear_notices`]: the line on screen goes at the next frame.
+static CLEAR: AtomicBool = AtomicBool::new(false);
+
+/// Takes down the notice on screen and drops the waiting ones (job_menu.rs: the delivered panel
+/// replaces "Parked: uncouple the trailer"). Any thread; does not allocate.
+pub fn clear_notices() {
+    if let Ok(mut guard) = NOTICES.lock()
+        && let Some(q) = guard.as_mut()
+    {
+        q.len = 0;
+    }
+    CLEAR.store(true, Ordering::Relaxed);
+}
+
 /// Takes the oldest waiting notice into `out`; false when none waits.
 fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
     let Ok(mut guard) = NOTICES.lock() else { return (false, 0) };
@@ -408,6 +422,9 @@ impl Inner {
         }
 
         // ---- the notice line, top centre: the next one is taken here, drawn below
+        if CLEAR.swap(false, Ordering::Relaxed) {
+            self.notice_left = 0.0;
+        }
         self.notice_left -= dt;
         if self.notice_left <= 0.0 {
             if self.test {
