@@ -112,3 +112,155 @@ above it. The finish line these runs are judged against is `docs/slice.md`.
 | **mean census** | **16.49** | 0.0 |
 | **mean slice** | **19.86** | 0.0 |
 | **mean all** | **18.17** | 0.0 |
+
+## 2026-12-06 22:22, main add79df, branch claude/ots-testloop-lap at 8239a76 (BEHIND that main): slice now all 54 poses: 40 stock pictures added, a10 (dozing screen) and b36 (cab camera) retaken; changes on those rows are the stock picture, not ours
+
+| Spot | dE | Change |
+|---|---|---|
+| `census/barstow` | 18.7 | -0.1 |
+| `census/desert_i15` | 13.0 | 0.0 |
+| `census/forest` | 17.8 | 0.0 |
+| `census/grade` | 11.2 | 0.0 |
+| `census/bridge` | 17.0 | +0.1 |
+| `census/tunnel` | 20.1 | 0.0 |
+| `census/interchange` | 13.3 | 0.0 |
+| `census/rest` | 11.3 | 0.0 |
+| `census/yard` | 15.2 | 0.0 |
+| `census/farmland` | 17.3 | 0.0 |
+| `census/main_street` | 16.5 | +0.1 |
+| `census/long_view` | 12.4 | 0.0 |
+| `census/los_angeles` | 27.1 | 0.0 |
+| `census/oakland` | 20.1 | 0.0 |
+| `slice/a00` | 22.9 | 0.0 |
+| `slice/a01` | 20.5 | +0.1 |
+| `slice/a02` | 14.7 | new |
+| `slice/a03` | 10.4 | new |
+| `slice/a04` | 16.2 | new |
+| `slice/a05` | 17.9 | 0.0 |
+| `slice/a06` | 19.7 | new |
+| `slice/a07` | 14.2 | new |
+| `slice/a08` | 17.8 | new |
+| `slice/a09` | 20.8 | new |
+| `slice/a10` | 21.4 | -26.5 |
+| `slice/a11` | 17.9 | 0.0 |
+| `slice/a12` | 19.0 | new |
+| `slice/a13` | 17.3 | 0.0 |
+| `slice/b04` | 12.4 | 0.0 |
+| `slice/b05` | 16.4 | new |
+| `slice/b06` | 15.5 | new |
+| `slice/b07` | 16.8 | new |
+| `slice/b08` | 16.2 | new |
+| `slice/b09` | 17.0 | new |
+| `slice/b10` | 17.9 | new |
+| `slice/b11` | 13.9 | new |
+| `slice/b12` | 12.3 | 0.0 |
+| `slice/b13` | 10.5 | new |
+| `slice/b14` | 10.7 | new |
+| `slice/b15` | 16.5 | new |
+| `slice/b16` | 10.7 | new |
+| `slice/b17` | 10.3 | new |
+| `slice/b18` | 10.9 | new |
+| `slice/b19` | 10.9 | new |
+| `slice/b20` | 13.4 | 0.0 |
+| `slice/b21` | 13.5 | new |
+| `slice/b22` | 12.5 | new |
+| `slice/b23` | 11.1 | new |
+| `slice/b24` | 9.4 | new |
+| `slice/b25` | 11.9 | new |
+| `slice/b26` | 10.6 | new |
+| `slice/b27` | 12.5 | 0.0 |
+| `slice/b28` | 11.1 | new |
+| `slice/b29` | 11.5 | new |
+| `slice/b30` | 11.6 | new |
+| `slice/b31` | 12.4 | new |
+| `slice/b32` | 10.5 | 0.0 |
+| `slice/b33` | 14.9 | 0.0 |
+| `slice/b34` | 12.5 | new |
+| `slice/b35` | 11.8 | new |
+| `slice/b36` | 11.4 | -35.0 |
+| `slice/b37` | 12.1 | new |
+| `slice/b38` | 12.2 | new |
+| `slice/b39` | 21.6 | new |
+| `slice/b40` | 11.1 | new |
+| `slice/b41` | 12.6 | new |
+| `slice/b42` | 12.0 | new |
+| `slice/b43` | 11.4 | +0.1 |
+| **mean census** | **16.50** | 0.0 |
+| **mean slice** | **14.17** | -5.7 |
+| **mean all** | **14.65** | -3.5 |
+
+## 2026-12-06 22:27, main cd839cc, branch claude/ots-testloop-lap at 8239a76 (BEHIND that main): rerun: the run above scored retaken poses against a stale copy of their pose file (scoreboard fault, fixed)
+
+| Spot | dE | Change |
+|---|---|---|
+| `census/barstow` | 18.7 | 0.0 |
+| `census/desert_i15` | 13.0 | 0.0 |
+| `census/forest` | 17.8 | 0.0 |
+| `census/grade` | 11.2 | 0.0 |
+| `census/bridge` | 17.0 | 0.0 |
+| `census/tunnel` | 20.1 | 0.0 |
+| `census/interchange` | 13.3 | 0.0 |
+| `census/rest` | 11.3 | 0.0 |
+| `census/yard` | 15.2 | 0.0 |
+| `census/farmland` | 17.3 | 0.0 |
+| `census/main_street` | 16.5 | 0.0 |
+| `census/long_view` | 12.4 | 0.0 |
+| `census/los_angeles` | 27.1 | 0.0 |
+| `census/oakland` | 20.1 | 0.0 |
+| `slice/a00` | 22.9 | 0.0 |
+| `slice/a01` | 20.5 | 0.0 |
+| `slice/a02` | 14.7 | 0.0 |
+| `slice/a03` | 10.4 | 0.0 |
+| `slice/a04` | 16.2 | 0.0 |
+| `slice/a05` | 17.9 | 0.0 |
+| `slice/a06` | 19.7 | 0.0 |
+| `slice/a07` | 14.2 | 0.0 |
+| `slice/a08` | 17.8 | 0.0 |
+| `slice/a09` | 20.8 | 0.0 |
+| `slice/a10` | 21.4 | 0.0 |
+| `slice/a11` | 17.9 | 0.0 |
+| `slice/a12` | 19.0 | 0.0 |
+| `slice/a13` | 17.3 | 0.0 |
+| `slice/b04` | 12.4 | 0.0 |
+| `slice/b05` | 16.4 | 0.0 |
+| `slice/b06` | 15.5 | 0.0 |
+| `slice/b07` | 16.8 | 0.0 |
+| `slice/b08` | 16.2 | 0.0 |
+| `slice/b09` | 17.0 | 0.0 |
+| `slice/b10` | 17.9 | 0.0 |
+| `slice/b11` | 13.9 | 0.0 |
+| `slice/b12` | 12.3 | 0.0 |
+| `slice/b13` | 10.5 | 0.0 |
+| `slice/b14` | 10.7 | 0.0 |
+| `slice/b15` | 16.5 | 0.0 |
+| `slice/b16` | 10.7 | 0.0 |
+| `slice/b17` | 10.3 | 0.0 |
+| `slice/b18` | 10.9 | 0.0 |
+| `slice/b19` | 10.9 | 0.0 |
+| `slice/b20` | 13.4 | 0.0 |
+| `slice/b21` | 13.5 | 0.0 |
+| `slice/b22` | 12.5 | 0.0 |
+| `slice/b23` | 11.1 | 0.0 |
+| `slice/b24` | 9.4 | 0.0 |
+| `slice/b25` | 11.9 | 0.0 |
+| `slice/b26` | 10.6 | 0.0 |
+| `slice/b27` | 12.5 | 0.0 |
+| `slice/b28` | 11.1 | 0.0 |
+| `slice/b29` | 11.5 | 0.0 |
+| `slice/b30` | 11.6 | 0.0 |
+| `slice/b31` | 12.4 | 0.0 |
+| `slice/b32` | 10.5 | 0.0 |
+| `slice/b33` | 14.9 | 0.0 |
+| `slice/b34` | 12.5 | 0.0 |
+| `slice/b35` | 11.8 | 0.0 |
+| `slice/b36` | 11.4 | 0.0 |
+| `slice/b37` | 12.1 | 0.0 |
+| `slice/b38` | 12.2 | 0.0 |
+| `slice/b39` | 21.6 | 0.0 |
+| `slice/b40` | 11.1 | 0.0 |
+| `slice/b41` | 12.6 | 0.0 |
+| `slice/b42` | 12.0 | 0.0 |
+| `slice/b43` | 11.4 | 0.0 |
+| **mean census** | **16.50** | 0.0 |
+| **mean slice** | **14.17** | 0.0 |
+| **mean all** | **14.65** | 0.0 |

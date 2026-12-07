@@ -116,7 +116,7 @@ fn main() -> Result<()> {
         for id in &ids {
             for ext in ["game.png", "game.json"] {
                 let (a, b) = (from.join(format!("{id}.{ext}")), to.join(format!("{id}.{ext}")));
-                if !b.exists() || std::fs::metadata(&a)?.len() != std::fs::metadata(&b)?.len() {
+                if !b.exists() || std::fs::read(&a)? != std::fs::read(&b)? {
                     std::fs::copy(&a, &b).with_context(|| format!("copy {}", a.display()))?;
                 }
             }
