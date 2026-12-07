@@ -83,6 +83,7 @@ mod truck_model;
 mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors show the world behind
 #[path = "truck_paint.rs"]
 mod truck_paint; // dealer paint hook (truck_paint.rs, docs/truck-model.md)
+mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_job.rs)
 #[path = "traffic.rs"]
 mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
 #[path = "collide_view.rs"]

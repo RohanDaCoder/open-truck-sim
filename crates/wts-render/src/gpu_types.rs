@@ -124,6 +124,18 @@ pub const MAT_LAMP: u32 = 64;
 pub const MAT_DECAL: u32 = 1024;
 /// The `mult` blend flavor: the layer multiplies what is behind it (docs/materials.md section 5).
 pub const MAT_MULT: u32 = 2048;
+/// Truck paint with a mask sheet (second layer); colours in `n[2]`, `n[3]`, `k[3]` ([`pack_paint`]).
+pub const MAT_PAINTMASK: u32 = 8192;
+/// With `MAT_PAINTMASK`: airbrush flavor.
+pub const MAT_AIRBRUSH: u32 = 16384;
+/// With `MAT_PAINTMASK`: the mask sheet is on UV set 2.
+pub const MAT_ALTUV: u32 = 32768;
+
+/// A paint mask colour in 10 bits a channel, square root coded so dark paints keep their steps (`unpack_paint` in common.glsl).
+pub fn pack_paint(c: [f32; 3]) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 1023.0).round() as u32;
+    q(c[0]) | q(c[1]) << 10 | q(c[2]) << 20
+}
 /// Chunk slots (matches MAX_CHUNKS in common.glsl).
 pub const MAX_CHUNKS: u32 = 1024;
 pub const NO_TEXTURE: u32 = u32::MAX;

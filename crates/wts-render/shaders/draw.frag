@@ -36,6 +36,14 @@ layout(location = 0) out vec4 o_color;
 // eut2/dif_spec_over_dif_opac/__init__.py, eut2/dif_spec_oclu/__init__.py and
 // eut2/std_node_groups/vcolor_input_ng.py; `amod` has no public graph and follows
 // our behaviour spec of the stock frame (layer by mask times vertex alpha).
+// Truck paint mask alpha: scales the highlight and the reflection (docs/materials.md, spec paint-and-lift-axle 1.2).
+float g_paint_a = 1.0;
+// A paint mask colour packed by `pack_paint` (gpu_types.rs): 10 bits a channel, square root coded.
+vec3 unpack_paint(uint w) {
+    vec3 q = vec3(w & 1023u, (w >> 10u) & 1023u, (w >> 20u) & 1023u) * (1.0 / 1023.0);
+    return q * q;
+}
+
 vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float env_strength) {
     vec4 base = tex_or_white(M.m.x, i_uv);
     vc2 = extras ? 2.0 * i_col.rgb : vec3(1.0);
@@ -87,6 +95,21 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         if (dot(nn, i_rel) > 0.0) nn = -nn;
         float cf = clamp(dot(nn, -normalize(i_rel)), 0.0, 1.0), g = 1.0 - cf, s = flip.a;
         c.rgb = base.rgb * ((cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb);
+    } else if (kind == FX_PAINT && (M.m.y & MAT_PAINTMASK) != 0u && M.m.z != 0xFFFFFFFFu) {
+        // Paint mask sheet (spec paint-and-lift-axle 1.2, 1.3), on UV set 1 (i_uv12.xy), or 2 (i_uv12.zw) with MAT_ALTUV. Colormask: blue, then
+        // green, then red blend from the base (tint, the colours are premultiplied by the diffuse). Airbrush: the
+        // mask rgb is the colour, its alpha the weight.
+        vec4 pm = tex(M.m.z, extras ? ((M.m.y & MAT_ALTUV) != 0u ? i_uv12.zw : i_uv12.xy) : i_uv);
+        vec3 p = M.tint.rgb;
+        if ((M.m.y & MAT_AIRBRUSH) != 0u) {
+            p += pm.a * (pm.rgb - p);
+        } else {
+            p += pm.b * (unpack_paint(M.k.w) - p);
+            p += pm.g * (unpack_paint(M.n.w) - p);
+            p += pm.r * (unpack_paint(M.n.z) - p);
+            g_paint_a = pm.a;
+        }
+        c.rgb = base.rgb * p;
     }
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
@@ -198,7 +221,7 @@ void main() {
     vec3 specular = F.sun_spec.rgb * pow(clamp(dot(n, H), 0.0, 1.0), spec_exp) * min(10.0 * max(d, 0.0), 1.0) * sh;
     // Truck paint: the highlight is also scaled by the vertex colour (docs/materials.md
     // section 4.19, from SCS Blender Tools eut2/truckpaint/__init__.py).
-    if (M.k.x == FX_PAINT) spec_c *= vc2;
+    if (M.k.x == FX_PAINT) spec_c *= vc2 * g_paint_a;
     vec3 body = c.rgb * (diffuse + add_amb * (F.sky_amb.rgb + F.lamp_fill.rgb));
     vec3 shine = spec_c * specular;
     if (wet > 0.001) shine += wet_sheen(n, V, wet, wet_puddle);
@@ -241,7 +264,7 @@ void main() {
         if ((ek & ENV_VEHICLE) != 0u && !cube) env +=vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
         // Truck paint (behaviour spec of the stock game): cube x 2 x vertex colour x Schlick Fresnel x base
         // alpha; no env_factor and no specular colour.
-        if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a;
+        if (M.k.x == FX_PAINT) shine += env * vc2 * fk * base_a * g_paint_a;
         else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
         dbg_n = n * 0.5 + 0.5;
