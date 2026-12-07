@@ -387,6 +387,23 @@ marked where a neighbour is more than 0.4 m lower, or the cell 2 m away is more 
 grade per cell marked Bitumen's kerbs and broke 10:2. That puts Eddy's posts, its bay wall and the bank
 north of it into the grid (about 1,600 cells).
 
+At a load point the way from the turn round on to the lane is the path the driver steers, not a straight
+line (`pursuit_clear`: the pursuit circle stepped every half metre, the truck's body and the trailer rod
+checked against the grid). Bitumen's 10:2 showed why: after the turn the truck swung wide towards its old
+heading and ran its cab into two 0.7 m bollards near -95868.6, 13116, about 4 m beside the straight line
+the old check drew. The touch log at the stop (`OTS_SIM_TOUCH`) put them 4.8 to 6.7 m ahead of the truck,
+0.2 to 1.2 m to its left. The grid had them. The trailer keeps 1.5 m from anything on that path
+(`TRAILER_CLEAR_M`, half its 2.6 m width and a little): with 1 m it ground its side along a bollard. The
+turn-round plan now also ends where the driver ends it (the truck facing the lane's start within 37
+degrees) and only counts when the way on from that pose is clear (`leave_way`, shared with the driver).
+That made 34:3 find a forward turn in Eddy's bay (25 m ahead, then right), which the old end test (8 m on
+along the first heading) ran into the bank. With the switch off the old checks stay.
+
+Rows with the switch on (2026-12-07, third round): 12 of 14 deliver, 34:1, 34:3 and 10:2 among them. 38:2
+still waits on the question below. 35:3 stopped on the road at -102413.9, 15656.2 in this run and
+delivered in others (see below). With the switch off all 14 deliver (the Coastline rows since the road
+roll landed on main).
+
 Rows with the switch on (2026-12-07, second round, after `fa7839e`; job numbers change with the switch,
 because the pick-up changes each route's length and offers are sorted by it): 10 of 14 deliver: 45:34,
 1:1, 2:1, 3:1, 10:1, 2:2, 12:2, 26:2, 25:3 and 35:3. Not delivered:
