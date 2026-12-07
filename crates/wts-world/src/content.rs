@@ -213,10 +213,8 @@ struct Registry {
     hooks: HashMap<String, Hook>,
     conds: HashMap<String, Cond>,
     movers: HashMap<String, String>,
-    /// `mover_model_group` units: the tags a body (`mover_desc`) must all carry.
-    groups: HashMap<String, Vec<String>>,
-    /// `mover_desc` units: group tags, model, variants.
-    descs: Vec<(Vec<String>, String, Vec<String>)>,
+    /// Standing people: groups, bodies and clips (`wts_cook::posed`).
+    people: wts_cook::posed::People,
     types: Mutex<HashMap<String, Arc<Vec<Vehicle>>>>,
     /// Front and rear end (least and greatest z) of a vehicle body, by model.
     ends: Mutex<HashMap<String, Option<(f32, f32)>>>,
@@ -291,28 +289,15 @@ impl Registry {
             conds.insert(short(&u.name).to_string(), c);
         }
         let mut movers = HashMap::new();
-        let mut groups = HashMap::new();
-        let mut descs = Vec::new();
         let (files, _) = vfs.list("def/world");
-        for f in files.iter().filter(|f| (f.starts_with("mover.") || f.starts_with("mover_desc.")) && f.ends_with(".sii")) {
+        for f in files.iter().filter(|f| f.starts_with("mover.") && f.ends_with(".sii")) {
             for u in units(vfs, &format!("def/world/{f}")) {
                 if let (true, Some(m)) = (u.kind == "mover_model", u.get("model_desc").map(clean)) {
                     movers.insert(u.short_name().to_string(), m);
                 }
-                match u.kind.as_str() {
-                    "mover_model_group" => {
-                        groups.insert(u.short_name().to_string(), u.all("desc_tags").map(|t| t.trim().to_string()).collect());
-                    }
-                    "mover_desc" => {
-                        if let Some(m) = u.get("model_desc").map(clean) {
-                            descs.push((u.all("group_tags").map(|t| t.trim().to_string()).collect(), m, u.all("variants").map(|t| t.trim().to_string()).collect()));
-                        }
-                    }
-                    _ => {}
-                }
             }
         }
-        Self { hooks, conds, movers, groups, descs, types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+        Self { hooks, conds, movers, people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
     }
 
     /// Every vehicle of one type (`car`, `truck_light`): all `def/vehicle/traffic_storage_<type>*.sii`.
@@ -648,19 +633,16 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
                     pl.count("standing mover left out (WTS_NO_STANDING_MOVERS)");
                     continue;
                 }
-                // A group (`mover.work_idle`) names tags; any body carrying all of them fits, and the
-                // place picks one body and one of its variants.
+                // A group (`mover.work_idle`) names tags for a body and for a clip; the place picks one
+                // body and one of its variants, and the cook stores that body in the first frame of
+                // the clip (`wts_cook::posed`), since world models draw rigid.
                 let name = m.model.to_string();
                 let mut variant = m.variant.0;
-                let group = reg.groups.get(&name).and_then(|tags| {
-                    let fit: Vec<_> = reg.descs.iter().filter(|d| tags.iter().all(|t| d.0.contains(t))).collect();
-                    let d = fit.get((chance(p, 5) * fit.len() as f32) as usize)?;
-                    if let Some(v) = d.2.get((chance(p, 6) * d.2.len() as f32) as usize) {
-                        variant = wts_formats::token(v);
-                    }
-                    Some(&d.1)
-                });
-                let Some(pmd) = reg.movers.get(&name).or(group) else {
+                let picked = reg.people.pick(&name, chance(p, 5), chance(p, 6));
+                if let Some((_, Some(v))) = &picked {
+                    variant = wts_formats::token(v);
+                }
+                let Some(pmd) = reg.movers.get(&name).cloned().or(picked.map(|x| x.0)) else {
                     if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
                         eprintln!("standing mover: no unit {} at {:.1} {:.1} {:.1}", m.model, p[0], p[1], p[2]);
                     }
