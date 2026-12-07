@@ -181,6 +181,8 @@ struct MatRec {
     texture: Option<String>,
     kind: u32,
     layers: [Option<String>; 2],
+    nmap: Option<String>,
+    nmap_uv: u32,
     add_ambient: f32,
     specular: [f32; 3],
     shininess: f32,
@@ -189,7 +191,7 @@ struct MatRec {
 
 impl MatRec {
     fn of(i: MaterialInfo) -> Self {
-        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k }
+        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, nmap: i.nmap, nmap_uv: i.nmap_uv, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k }
     }
 }
 
@@ -565,6 +567,7 @@ impl Assets {
         for l in 0..2 {
             tobjs.extend(recs.iter().map(|r| r.layers[l].as_deref().filter(|_| !r.hidden)));
         }
+        tobjs.extend(recs.iter().map(|r| r.nmap.as_deref().filter(|_| !r.hidden)));
         let textures = self.textures(&tobjs, jobs);
         let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
         recs.iter()
@@ -572,9 +575,9 @@ impl Assets {
             .enumerate()
             .map(|(i, (rec, key))| {
                 // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
-                let layers = [shared(n + i), shared(2 * n + i), None];
+                let layers = [shared(n + i), shared(2 * n + i), shared(3 * n + i)];
                 let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
-                let shading = SharedShading { kind, layers, nmap_uv: 0, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
+                let shading = SharedShading { kind, layers, nmap_uv: rec.nmap_uv, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
                 SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
             })
             .collect()
