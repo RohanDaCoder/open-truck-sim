@@ -35,6 +35,11 @@ The 12 rows that delivered on 3b1e715 and job 45 seed 34 still deliver. The offe
 yard now have different road lengths, so some rows got new numbers: seed 1 jobs 46 to 48, seed 2 jobs 46 to 49 and
 seed 3 jobs 3/4 and 13/14 trade places (job 3:3 is now pns_con_sit1, 3:4 is aport_lax).
 
+The bridge-pillar rows that now pass the bridge (main 00a9da4 with the gate rule) stop in Los Angeles yards, all in
+their back leg: dw_air_pln 1:12 at -104280.0, 12.0, 17420.1; aport_lax 3:4 at -104248.8, 12.0, 17244.3; re_train
+1:39 at -102045.0, 7.6, 17630.0; 42p_pck_pln 2:35 at -102999.4, 8.2, 17209.2; pns_con_sit1 3:3 and 3:28 at
+-104510.1 and -104514.2, 23.3, 15840. Row 3:47 (sg_whs to ent_whs) stops at the sg_whs kerb, a ground row.
+
 Stock pictures 25 m south of each new stop (`ots parity`, chase camera on the game's own pose; pictures in the
 worktree's `run/yards/stock/shots-gate`):
 - pt_trk_dlr: the parked cars our truck backs into stand in the same customer row in stock. Not a content defect.
