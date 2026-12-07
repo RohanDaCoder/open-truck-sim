@@ -140,8 +140,9 @@ impl InputLog {
         ensure!(b.len() >= 20 && b[0..4] == LOG_MAGIC, "not an input log");
         let u32_at = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
         ensure!(u32_at(4) == LOG_VERSION, "input log version {}", u32_at(4));
-        let n = u64::from_le_bytes(b[12..20].try_into()?) as usize;
-        ensure!(b.len() == 20 + n * 5, "input log cut short");
+        let n = u64::from_le_bytes(b[12..20].try_into()?);
+        let body = u64::try_from(b.len() - 20)?;
+        ensure!(n.checked_mul(5) == Some(body), "input log cut short");
         let frames = b[20..].chunks_exact(5).map(|r| Frame { steer: i16::from_le_bytes([r[0], r[1]]), throttle: r[2], brake: r[3], buttons: r[4] }).collect();
         Ok(InputLog { tick_hz: u32_at(8), frames })
     }
@@ -593,6 +594,15 @@ mod tests {
         assert_eq!(back, log);
         assert_eq!(InputPlayer::new(&back).count(), 100);
         assert!(InputLog::from_bytes(&log.to_bytes()[..50]).is_err());
+    }
+
+    #[test]
+    fn log_with_an_overflowing_frame_count_is_rejected() {
+        // 2 stray bytes and a count whose `n * 5` wraps to 2: once read as a valid log.
+        let mut b = InputLog::new(60).to_bytes();
+        b[12..20].copy_from_slice(&0x9999_9999_9999_999Au64.to_le_bytes());
+        b.extend_from_slice(&[0, 0]);
+        assert!(InputLog::from_bytes(&b).is_err());
     }
 
     #[test]
