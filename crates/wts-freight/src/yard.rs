@@ -42,6 +42,59 @@ impl YardGrid {
         [self.origin_xz[0] + (gx as f64 + 0.5) * self.step, self.origin_xz[1] + (gz as f64 + 0.5) * self.step]
     }
 
+    /// Cells that cover `m` metres.
+    fn cells(&self, m: f64) -> isize {
+        (m / self.step).ceil() as isize
+    }
+
+    /// True when nothing stands within `r` metres of `c` (ground outside the grid counts as open).
+    fn clear_disc(&self, c: [f64; 2], r: f64) -> bool {
+        let k = self.cells(r);
+        for dz in -k..=k {
+            for dx in -k..=k {
+                let (x, z) = (dx as f64 * self.step, dz as f64 * self.step);
+                if x * x + z * z <= r * r && self.is_blocked([c[0] + x, c[1] + z], 0) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// True when a truck that comes to `p` heading `h` can turn at radius `r` (`turn` 1.0 to the
+    /// right, -1.0 to the left) until it points along `axis`, and go on 8 m, with nothing within
+    /// 1.5 m of its middle line from 6 m behind `p` to 7 m ahead of it, and nothing in the inner
+    /// part of the circle, where the trailer cuts the corner.
+    fn turn_clear(&self, p: [f64; 2], h: [f64; 2], turn: f64, r: f64, axis: [f64; 2]) -> bool {
+        let centre = [p[0] - h[1] * r * turn, p[1] + h[0] * r * turn];
+        if !self.clear_disc(centre, r - 1.0) {
+            return false;
+        }
+        let (mut pos, mut hd) = (p, h);
+        let (sin, cos) = (turn / r).sin_cos();
+        let mut straight = 0;
+        for _ in 0..(std::f64::consts::TAU * r) as usize + 8 {
+            if hd[0] * axis[0] + hd[1] * axis[1] > 0.95 {
+                straight += 1;
+                if straight > 8 {
+                    break;
+                }
+            } else {
+                // Towards the right of a direction (x, z) is (-z, x).
+                hd = [hd[0] * cos - hd[1] * sin, hd[1] * cos + hd[0] * sin];
+            }
+            pos = [pos[0] + hd[0], pos[1] + hd[1]];
+            let mut s = -6.0;
+            while s <= 7.0 {
+                if self.is_blocked([pos[0] + hd[0] * s, pos[1] + hd[1] * s], self.cells(1.5)) {
+                    return false;
+                }
+                s += 1.5;
+            }
+        }
+        true
+    }
+
     /// True when `(x, z)` is inside the grid and within `radius_cells` of a blocked cell.
     fn is_blocked(&self, p: [f64; 2], radius_cells: isize) -> bool {
         let Some((cx, cz)) = self.cell_of(p) else { return false };
@@ -99,7 +152,7 @@ impl YardGrid {
                     center[0] - side[0] * r * a.cos() + heading[0] * r * a.sin(),
                     center[1] - side[1] * r * a.cos() + heading[1] * r * a.sin(),
                 ];
-                if !self.is_blocked(p, 2) {
+                if !self.is_blocked(p, self.cells(3.0).max(2)) {
                     clear += if k <= 5 { 2 } else { 1 };
                 }
             }
@@ -114,12 +167,14 @@ impl YardGrid {
             return vec![goal];
         };
         let n = self.n;
+        // The truck's middle keeps this far from anything: 2.5 m, or one cell of a coarse grid.
+        let grow = self.cells(2.5).max(1);
         let mut dilated = vec![false; n * n];
         for gz in 0..n {
             for gx in 0..n {
                 if self.blocked[gz * n + gx] {
-                    for dz in -1isize..=1 {
-                        for dx in -1isize..=1 {
+                    for dz in -grow..=grow {
+                        for dx in -grow..=grow {
                             let (nx, nz) = (gx as isize + dx, gz as isize + dz);
                             if nx >= 0 && nz >= 0 && (nx as usize) < n && (nz as usize) < n {
                                 dilated[nz as usize * n + nx as usize] = true;
@@ -226,12 +281,36 @@ impl YardDriver {
     pub fn new(origin: [f64; 2], axis: [f64; 2], truck_pos: [f64; 2], params: Params, grid: Option<YardGrid>) -> Self {
         let backing = Backing::new(origin, axis, params);
         let (u, v) = backing.uv(truck_pos);
-        let need_approach = v.abs() > 14.0;
-        let stage_pt = Self::pick_stage_point(origin, axis, &backing, grid.as_ref(), u);
+        let need_approach = v.abs() > 14.0 || u > 45.0;
+        // The circle the truck turns at nearly full lock, with a metre to spare.
+        let r = params.wheelbase / (params.max_steer * 0.95).tan().max(0.2) + 1.0;
+        let (stage_pt, lead) = Self::pick_stage_point(origin, axis, &backing, grid.as_ref(), u, truck_pos, r);
+        let mut backing = backing;
+        if let Some(g) = &grid {
+            // After its turn the rig needs about 40 m to pull straight. Where the axis is not free
+            // that far out, it straightens on a line beside the axis, on the side it turned on,
+            // and the backing takes out the rest.
+            let right = [-axis[1], axis[0]];
+            let at = |u: f64, v: f64| [origin[0] + axis[0] * u + right[0] * v, origin[1] + axis[1] * u + right[1] * v];
+            let (su, sv) = backing.uv(stage_pt);
+            let side = if sv < 0.0 { -1.0 } else { 1.0 };
+            let lane = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0].into_iter().map(|d| d * side).find(|&lv| g.clear_line(at(su.max(16.0), lv), at(su + 40.0, lv), if lv == 0.0 { 1.5 } else { 3.5 }));
+            if let Some(lv) = lane.filter(|lv| *lv != 0.0) {
+                backing.set_lane(lv);
+                if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                    println!("yard: the axis is not free for 40 m past the turn; the rig straightens {lv:+.0} m beside it");
+                }
+            }
+        }
         let waypoints = if need_approach {
-            match &grid {
-                Some(g) => g.plan_path(truck_pos, stage_pt),
-                None => vec![stage_pt],
+            match (&grid, lead) {
+                (Some(g), Some(lead)) => {
+                    let mut way = g.plan_path(truck_pos, lead);
+                    way.push(stage_pt);
+                    way
+                }
+                (Some(g), None) => g.plan_path(truck_pos, stage_pt),
+                (None, _) => vec![stage_pt],
             }
         } else {
             Vec::new()
@@ -256,61 +335,69 @@ impl YardDriver {
         }
     }
 
-    fn pick_stage_point(origin: [f64; 2], axis: [f64; 2], backing: &Backing, grid: Option<&YardGrid>, u_start: f64) -> [f64; 2] {
+    fn pick_stage_point(origin: [f64; 2], axis: [f64; 2], backing: &Backing, grid: Option<&YardGrid>, u_start: f64, truck: [f64; 2], r: f64) -> ([f64; 2], Option<[f64; 2]>) {
         let right = [-axis[1], axis[0]];
         let default_u = if u_start < 20.0 { 36.0 } else { 26.0 };
         let Some(g) = grid else {
-            return [origin[0] + axis[0] * default_u, origin[1] + axis[1] * default_u];
+            return ([origin[0] + axis[0] * default_u, origin[1] + axis[1] * default_u], None);
         };
-        let _ = backing;
-        for &u in &[26.0, 28.0, 32.0, 24.0] {
-            let p = [origin[0] + axis[0] * u, origin[1] + axis[1] * u];
-            if !g.is_blocked(p, 1) {
-                return p;
-            }
-        }
-        // Pick a clear point in front of the spot with runway clearance along +axis and turning room.
-        let mut best: Option<(i32, [f64; 2])> = None;
-        for &radius in &[2isize, 1isize] {
-            for &u in &[28.0, 32.0, 24.0, 20.0] {
-                for &v in &[0.0, -6.0, 6.0, -12.0, 12.0, -18.0, 18.0, -24.0, 24.0, -28.0, 28.0] {
-                    let p = [origin[0] + axis[0] * u + right[0] * v, origin[1] + axis[1] * u + right[1] * v];
-                    if g.is_blocked(p, radius) {
-                        continue;
-                    }
-                    let mut runway = 0i32;
-                    for &d in &[4.0, 8.0, 12.0, 16.0] {
-                        let q = [p[0] + axis[0] * d, p[1] + axis[1] * d];
-                        if !g.is_blocked(q, 1) {
-                            runway += 1;
-                        }
-                    }
-                    let mut open = 0i32;
-                    for dy in -7..=7 {
-                        for dx in -7..=7 {
-                            if dx * dx + dy * dy <= 49 {
-                                let q = [p[0] + f64::from(dx) * g.step, p[1] + f64::from(dy) * g.step];
-                                if !g.is_blocked(q, 0) {
-                                    open += 1;
-                                }
-                            }
-                        }
-                    }
-                    let score = open * 50 + runway * 1000 - (v.abs() as i32) * 500;
-                    if best.is_none_or(|b| score > b.0) {
-                        best = Some((score, p));
-                    }
+        let at =|u: f64, v: f64| [origin[0] + axis[0] * u + right[0] * v, origin[1] + axis[1] * u + right[1] * v];
+        // The truck's side of the axis; standing on it, the side with more room.
+        let v0 = backing.uv(truck).1;
+        let sides: &[f64] = if v0 > 3.0 {
+            &[1.0]
+        } else if v0 < -3.0 {
+            &[-1.0]
+        } else {
+            &[1.0, -1.0]
+        };
+        // The turn onto the axis ends where the staging point says: the truck comes to a point
+        // beside the axis, turns at `r` until it points out of the place and is then on the axis.
+        // Coming at a right angle the point is `r` beside the axis, coming straight at the place
+        // `2 r`, already pointing out 0. The nearest such point wins whose turning circle is clear
+        // and from which the axis is clear back to the place and on for the rig to straighten.
+        // Where the lot is too narrow for that, the turn may end up to 4 m short of the axis: lining
+        // up and backing take that out. The truck is led to the point through one 10 m before it,
+        // so that it comes the way the turn was laid out for.
+        let mut second: Option<([f64; 2], Option<[f64; 2]>)> = None;
+        for &(u, short) in &[(18.0, 0.0), (24.0, 0.0), (24.0, 2.0), (24.0, 4.0), (30.0, 0.0), (30.0, 2.0), (30.0, 4.0), (36.0, 0.0), (36.0, 2.0), (36.0, 4.0), (44.0, 0.0), (52.0, 0.0), (60.0, 0.0), (70.0, 0.0), (80.0, 0.0)] {
+            for &side in sides {
+                let mut p = at(u, 0.0);
+                let (mut h, mut turn) = (axis, 1.0);
+                for _ in 0..3 {
+                    let d = [p[0] - truck[0], p[1] - truck[1]];
+                    let len = d[0].hypot(d[1]).max(1.0);
+                    h = [d[0] / len, d[1] / len];
+                    let cos = h[0] * axis[0] + h[1] * axis[1];
+                    p = at(u, side * (r * (1.0 - cos) - short).max(0.0));
+                    // The circle's middle lies at right angles to the way the truck comes, on the side
+                    // the axis points to; for a truck coming straight at the place, on the axis's side.
+                    let hr = [-h[1], h[0]];
+                    let out = hr[0] * axis[0] + hr[1] * axis[1];
+                    turn = if out.abs() > 0.2 {
+                        out.signum()
+                    } else if (hr[0] * right[0] + hr[1] * right[1]) * side < 0.0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                 }
-            }
-            if best.is_some() {
-                break;
+                let (near, turns) = (g.is_blocked(p, g.cells(2.5)), g.turn_clear(p, h, turn, r, axis));
+                if std::env::var_os("OTS_JOB_DEBUG").is_some() {
+                    println!("yard: staging {u:.0} m out, {:.1} m beside (turn radius {r:.1} m, {}): {}{}", backing.uv(p).1, if turn > 0.0 { "right" } else { "left" }, if near { "something within 2.5 m; " } else { "" }, if turns { "the turn is clear" } else { "the turn is not clear" });
+                }
+                if near || !turns {
+                    continue;
+                }
+                let lead = [p[0] - h[0] * 10.0, p[1] - h[1] * 10.0];
+                let lead = (!g.is_blocked(lead, g.cells(2.5)) && g.clear_line(lead, p, 2.0)).then_some(lead);
+                if g.clear_line(at(16.0, 0.0), at(u + r + 16.0, 0.0), 1.5) {
+                    return (p, lead);
+                }
+                second.get_or_insert((p, lead));
             }
         }
-        if let Some((_, p)) = best {
-            let _ = u_start;
-            return p;
-        }
-        [origin[0] + axis[0] * default_u, origin[1] + axis[1] * default_u]
+        second.unwrap_or((at(default_u, 0.0), None))
     }
 
     pub fn done(&self) -> bool {
@@ -372,7 +459,7 @@ impl YardDriver {
         let steps = (dist_m / 2.0).ceil() as usize;
         for k in 1..=steps {
             let d = k as f64 * 2.0;
-            if g.is_blocked([i.truck[0] + i.heading[0] * d, i.truck[1] + i.heading[1] * d], 1) {
+            if g.is_blocked([i.truck[0] + i.heading[0] * d, i.truck[1] + i.heading[1] * d], g.cells(1.5).max(1)) {
                 return true;
             }
         }
@@ -403,11 +490,6 @@ impl YardDriver {
                     if let Some(g) = &self.grid {
                         let cr = g.arc_clearance(i.truck, i.heading, true);
                         let cl = g.arc_clearance(i.truck, i.heading, false);
-                        if cr > cl + 25 {
-                            self.backing.set_turn(true);
-                        } else if cl > cr + 25 {
-                            self.backing.set_turn(false);
-                        }
                         self.log = Some(format!("yard: staged ({dist:.1} m from target, {} wps, cr={cr} cl={cl}), starting backing", self.waypoints.len()));
                     } else {
                         self.log = Some(format!("yard: staged ({dist:.1} m from target, {} waypoints), starting backing", self.waypoints.len()));
@@ -429,7 +511,10 @@ impl YardDriver {
                 self.gear_gate(i, false, Cmd { steer, throttle, brake, reverse: false, ..Cmd::default() })
             }
             Mode::Back => {
-                if self.backing.phase == Phase::Align && self.obstacle_ahead(i, 10.0) {
+                if matches!(self.backing.phase, Phase::Align | Phase::Recover) && self.obstacle_ahead(i, 7.0) {
+                    // No more room ahead: back from here, however the rig stands.
+                    let _ = self.backing.reverse_out_of_room(i);
+                } else if self.backing.phase == Phase::Align && self.obstacle_ahead(i, 10.0) {
                     let _ = self.backing.try_reverse_early(i);
                 }
                 let cmd = self.backing.step(i);

@@ -563,7 +563,7 @@ impl Job {
                 if self.tracker.remaining(line) < 1.5 || self.tracker.off > 20.0 {
                     self.leg = match self.aim {
                         Some(spot) => {
-                            let grid = crate::fly::play::collide_view::yard_grid(spot.position, 60.0, 2.0);
+                            let grid = crate::fly::play::collide_view::yard_grid_fine(spot.position, 100.0, 0.5);
                             if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                                 if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
