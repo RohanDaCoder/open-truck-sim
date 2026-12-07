@@ -60,13 +60,18 @@ use wts_formats::map::kdop::node_position;
 
 use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile};
 
+/// `max_distance` of the stock `.grass` block (spec 10.4).
+const GRASS_MAX_DISTANCE: f64 = 105.0;
 /// Cap on plants from one [`scatter`] call.
 pub const MAX_DETAIL: usize = 60_000;
 
 /// One `detail_vegetation_def`.
+#[derive(Clone)]
 struct Def {
     /// Model path (with its `|N|..` suffix), occurrence weight, scale jitter (N percent as a fraction).
     models: Vec<(String, f64, f64)>,
+    /// The def's distribution map, when it has one (spec 10.8).
+    map: Option<std::sync::Arc<crate::vegetation::DistMap>>,
     total: f64,
     density: f64,
 }
@@ -74,23 +79,32 @@ struct Def {
 /// Detail vegetation definitions by ground texture path.
 pub struct DetailDefs {
     by_texture: HashMap<String, Def>,
+    /// By the unit name after `grassdef.` (spec 10.2: the terrain material token, `share_N` read as `shr_N`).
+    by_name: HashMap<String, Def>,
     max_distance: f64,
 }
 
 impl DetailDefs {
     pub fn load(vfs: &Vfs) -> Self {
         let mut by_texture = HashMap::new();
+        let mut by_name = HashMap::new();
         for u in definitions(vfs, "def/world", "detail_vegetation_def").values() {
             let Some(texture) = u.get("texture") else { continue };
             let occ: Vec<f64> = u.all("occurrence").filter_map(|v| v.trim().parse().ok()).collect();
             let models: Vec<(String, f64, f64)> = u.all("model").enumerate().map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0), model_jitter(m))).collect();
             let total: f64 = models.iter().map(|m| m.1).sum();
+            let map = u.get("distribution_map_path").and_then(|p| {
+                let tg: Vec<f64> = u.get("distribution_tex_gen").map(|t| t.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
+                let bytes = vfs.read(p.trim().trim_start_matches('/')).ok()?;
+                crate::vegetation::DistMap::parse(&bytes, [tg.first().copied().unwrap_or(1.0), tg.get(1).or(tg.first()).copied().unwrap_or(1.0)]).map(std::sync::Arc::new)
+            });
             let density = u.get("density").and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
             if std::env::var_os("WTS_DUMP_DEFS").is_some() {
                 eprintln!("def {texture} density {density}: {}", models.iter().map(|m| format!("{}x{}", m.0, m.1)).collect::<Vec<_>>().join(" "));
             }
             if total > 0.0 {
-                by_texture.insert(texture.to_ascii_lowercase(), Def { models, total, density });
+                by_name.insert(u.short_name().to_ascii_lowercase(), Def { models: models.clone(), map: map.clone(), total, density });
+                by_texture.insert(texture.to_ascii_lowercase(), Def { models, map, total, density });
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
@@ -102,10 +116,10 @@ impl DetailDefs {
         let num = |key: &str, default: f64| global.values().find_map(|u| u.get(key)).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
         let density = num("density", 60.0);
         // Spec yard-rows-14-17 10.2: a def without a density takes the global one.
-        for d in by_texture.values_mut().filter(|d| d.density <= 0.0) {
+        for d in by_texture.values_mut().chain(by_name.values_mut()).filter(|d| d.density <= 0.0) {
             d.density = density;
         }
-        DetailDefs { by_texture, max_distance: num("max_distance", 105.0) }
+        DetailDefs { by_texture, by_name, max_distance: num("max_distance", 105.0) }
     }
 }
 
@@ -253,6 +267,8 @@ pub(crate) struct Strip {
 struct Paint {
     /// Material file of each of the side's materials.
     mats: Vec<String>,
+    /// Terrain material token of each of the side's materials.
+    tokens: Vec<String>,
     /// Cells across and along, and the stored values, row-major: one per vertex
     /// (`(qx + 1) * (qy + 1)`, a cell then takes the mean of its corners) or one per cell
     /// (`qx * qy`), as `terrain::grid_cells` reads them.
@@ -280,7 +296,8 @@ impl Paint {
             return None;
         }
         let mats = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-        Some(Paint { mats, qx, qy, words: quads.quads.clone(), cross, edge })
+        let tokens = quads.materials.iter().map(|m| m.material.to_string()).collect();
+        Some(Paint { mats, tokens, qx, qy, words: quads.quads.clone(), cross, edge })
     }
 
     /// The share of each material (by its number in `mats`) in the cell at `t` along the item
@@ -302,9 +319,16 @@ impl Paint {
         }
         for i in if per_vertex { [at, at + 1, at + self.qx + 1, at + self.qx + 2] } else { [at; 4] } {
             let q = self.words[i];
-            let second = ((q >> 8) & 0xf) as f32 / 16.0;
-            out[(q & 0xf) as usize] += (1.0 - second) / 4.0;
-            out[((q >> 4) & 0xf) as usize] += second / 4.0;
+            // Spec 10.6 (per-corner mode): bits 8 to 11 zero the weight of a corner (V0 bit 9, V1 bit 11, V2 bit 8,
+            // V3 bit 10); a point of weight above 0.6 is material A, below 0.4 material B, between them either.
+            // Taken as the mean corner weight: that share is A, the rest B. A cell without a second material
+            // (B is A, or B has no definition) keeps only its A points, so those plants are dropped by the caller.
+            let corners = [0x200u32, 0x800, 0x100, 0x400];
+            let a = corners.iter().filter(|&&f| q & f == 0).count() as f32 / 4.0;
+            out[(q & 0xf) as usize] += a / 4.0;
+            if (q >> 4) & 0xf != q & 0xf {
+                out[((q >> 4) & 0xf) as usize] += (1.0 - a) / 4.0;
+            }
         }
         Some(out)
     }
@@ -320,8 +344,10 @@ impl Strip {
                 (p, DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X))
             })
             .collect();
-        let m = |v: u16, side: usize| edge[side] + f64::from(v) / 10.0;
-        Strip { line, range: [[m(tenths[0], 0), m(tenths[1], 0)], [m(tenths[2], 1), m(tenths[3], 1)]], paint }
+        // Spec 10.4: start = raw * 0.01 m, end = raw / 1000 * the `.grass` max distance (105 m), from the side edge.
+        let start = |v: u16, side: usize| edge[side] + f64::from(v) * 0.01;
+        let end = |v: u16, side: usize| edge[side] + f64::from(v) / 1000.0 * GRASS_MAX_DISTANCE;
+        Strip { line, range: [[start(tenths[0], 0), end(tenths[1], 0)], [start(tenths[2], 1), end(tenths[3], 1)]], paint }
     }
 
     /// The strip of a prefab node's ground (sidewalk.rs): `line` is the inner edge of that
@@ -453,9 +479,26 @@ fn place<'a>(
     // What one triangle grows: definition, share of its full rate, and a number that tells the
     // random streams of two definitions on one triangle apart (0 for the triangle's own material).
     let mut plans: Vec<(&Def, f64, u64)> = Vec::with_capacity(16);
+    let by_token = |t: &str| {
+        let k = t.to_ascii_lowercase();
+        let k = k.strip_prefix("share_").map_or_else(|| k.clone(), |r| format!("shr_{r}"));
+        defs.by_name.get(&k)
+    };
+    let texture_lookup = std::env::var("WTS_DETAIL_LOOKUP").is_ok_and(|v| v == "texture");
+    let lookup_probe = std::env::var_os("WTS_PROBE_LOOKUP").is_some();
     'all: for (mesh, strip) in meshes {
-        // The definitions of the materials each side of the strip mixes.
-        let side_defs: [Vec<Option<&Def>>; 2] = [0, 1].map(|s| strip.and_then(|st| st.paint[s].as_ref()).map_or(Vec::new(), |p| p.mats.iter().map(|m| def_of(m)).collect()));
+        // The definitions of the materials each side of the strip mixes: by terrain material token (spec 10.2),
+        // or by ground texture with `WTS_DETAIL_LOOKUP=texture` (the earlier rule, kept to measure the change).
+        let side_defs: [Vec<Option<&Def>>; 2] = [0, 1].map(|s| {
+            strip.and_then(|st| st.paint[s].as_ref()).map_or(Vec::new(), |p| {
+                let old: Vec<Option<&Def>> = if texture_lookup || lookup_probe { p.mats.iter().map(|m| def_of(m)).collect() } else { Vec::new() };
+                let new: Vec<Option<&Def>> = p.tokens.iter().map(|t| by_token(t)).collect();
+                if lookup_probe {
+                    eprintln!("detail lookup side {s}: {} materials, texture rule {} with a def, token rule {} ({:?})", p.tokens.len(), old.iter().flatten().count(), new.iter().flatten().count(), p.tokens);
+                }
+                if texture_lookup { old } else { new }
+            })
+        });
         let painted = side_defs.iter().any(|d| d.iter().any(Option::is_some));
         for (key, b) in &mesh.batches {
             let mat = key.split('#').next().unwrap_or(key);
@@ -535,11 +578,21 @@ fn place<'a>(
                         if refused != 0 {
                             continue;
                         }
-                        let model = def.models.iter().find(|m| {
-                            pick -= m.1;
-                            pick < 0.0
-                        });
-                        let Some(model) = model.or(def.models.last()) else { continue };
+                        // Spec 10.8: with a distribution map the byte under the plant picks the model (0 drops it).
+                        let model = match &def.map {
+                            Some(map) => {
+                                let byte = usize::from(map.at(w.x, w.z));
+                                if byte == 0 {
+                                    continue;
+                                }
+                                def.models.get(((byte + 1) >> 5).min(def.models.len().saturating_sub(1)))
+                            }
+                            None => def.models.iter().find(|m| {
+                                pick -= m.1;
+                                pick < 0.0
+                            }).or(def.models.last()),
+                        };
+                        let Some(model) = model else { continue };
                         let scale = (1.0 - model.2) + 2.0 * model.2 * jitter;
                         if !emit(w, &model.0, yaw, scale) {
                             break 'all;
@@ -696,20 +749,20 @@ mod tests {
 
     fn paint(words: Vec<u32>) -> Paint {
         // Two columns (0 to 4 m, 4 to 10 m) by two rows, inner edge 8 m from the centre line.
-        Paint { mats: vec!["a".into(), "b".into(), "c".into()], qx: 2, qy: 2, words, cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
+        Paint { mats: vec!["a".into(), "b".into(), "c".into()], tokens: Vec::new(), qx: 2, qy: 2, words, cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
     }
 
     #[test]
-    fn a_cell_shares_its_two_materials_by_weight() {
-        // One value per cell: first row plain material 1, then material 1 with 4/16 of material 2;
-        // second row material 0 with 12/16 of material 1, then plain material 2.
-        let p = paint(vec![0x011, 0x421, 0xc10, 0x022]);
+    fn a_cell_shares_its_two_materials_by_corner_weight() {
+        // One value per cell: plain material 1 (B is A), material 1 with B = 2 and two corners flagged (bits 9 and 11),
+        // material 0 with B = 1 and all four corners flagged, then plain material 2.
+        let p = paint(vec![0x011, 0xa21, 0xf10, 0x022]);
         let s = p.shares(0.25, 9.0).unwrap();
         assert_eq!((s[0], s[1], s[2]), (0.0, 1.0, 0.0));
         let s = p.shares(0.25, 13.0).unwrap();
-        assert_eq!((s[1], s[2]), (0.75, 0.25));
+        assert_eq!((s[1], s[2]), (0.5, 0.5));
         let s = p.shares(0.75, 9.0).unwrap();
-        assert_eq!((s[0], s[1]), (0.25, 0.75));
+        assert_eq!((s[0], s[1]), (0.0, 1.0));
         // Off the strip: on the road, and past the far edge.
         assert!(p.shares(0.5, 7.0).is_none());
         assert!(p.shares(0.5, 19.0).is_none());
