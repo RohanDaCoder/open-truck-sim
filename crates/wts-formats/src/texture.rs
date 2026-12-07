@@ -331,3 +331,38 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
     ensure!(!levels.is_empty(), "DDS has no pixel data");
     Ok(Texture { width, height, format, srgb, mips: levels, repeat: [true, true], rg16 })
 }
+
+/// A cube texture: six faces (+X, -X, +Y, -Y, +Z, -Z), each with its tight mip levels, top first.
+pub struct CubeTexture {
+    pub size: u32,
+    pub format: Format,
+    pub srgb: bool,
+    pub faces: Vec<Vec<Vec<u8>>>,
+}
+
+/// Cube pixels of a packed blob: face after face, each level aligned to the image alignment.
+pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<CubeTexture> {
+    let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
+    ensure!(widen.is_none(), "cube texture format {} is not a plain pixel format", meta.dxgi);
+    let mut at = 0usize;
+    let mut faces = Vec::new();
+    for _ in 0..6 {
+        let mut mips = Vec::new();
+        for m in first_mip..meta.mips {
+            let (w, h) = ((meta.width >> m).max(1), (meta.height >> m).max(1));
+            let (row, rows) = source_level_size(format, None, w, h);
+            let pitch = row.next_multiple_of(meta.pitch_align);
+            at = at.next_multiple_of(meta.image_align);
+            let size = (rows - 1) * pitch + row;
+            ensure!(at + size <= blob.len(), "cube blob too short ({} bytes)", blob.len());
+            let mut tight = Vec::with_capacity(row * rows);
+            for r in 0..rows {
+                tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
+            }
+            mips.push(tight);
+            at += size;
+        }
+        faces.push(mips);
+    }
+    Ok(CubeTexture { size: (meta.width >> first_mip).max(1), format, srgb, faces })
+}
