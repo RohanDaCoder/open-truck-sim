@@ -138,6 +138,9 @@ pub struct Tuning {
     /// Share of the gap the throttle the engine sees closes each step toward the pedal.
     /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
     pub throttle_follow: f32,
+    /// Throttle added to the rev-matching target of an automatic shift (`brakes-shifts-coupling` 2.1):
+    /// stock holds 0.057 to 0.067 `[measured]`; its origin is not known.
+    pub shift_hold_throttle: f32,
     /// Engine speed the automatic clutch holds while pulling away from rest, rev/min. Fitted to
     /// `accel`: stock lets the engine rev free to about 1200 and keeps it near 1150 until the
     /// gearbox side catches up; the anti-stall rule of 4.8 around idle alone bogs ours to 480.
@@ -210,6 +213,7 @@ impl Default for Tuning {
             clutch_range: 1.0,
             start_reach_s: 0.5,
             throttle_follow: 0.5,
+            shift_hold_throttle: 0.06,
             launch_rpm: 900.0,
             rolling_radius: 0.988,
             brake_torque: 1.0,
@@ -1239,7 +1243,16 @@ impl Truck {
         if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
             self.shifting = false;
         }
-        let asked = if self.shifting || (self.gear == 0 && self.target_gear != 0) { 0.0 } else { input.throttle.clamp(0.0, 1.0) };
+        let asked = if self.shifting && self.phase != Phase::Opening {
+            // Spec 2.1: waiting for the gear and closing the clutch, the target is a small throttle that rev-matches
+            // the engine to the driveshaft in the new gear, 0.2 at most, 0 when negative.
+            let shaft_rpm = self.c.final_drive * self.driven_omega() * RPM;
+            (0.01 * (shaft_rpm * self.ratio(self.target_gear) - self.engine_omega * RPM) + self.tuning.shift_hold_throttle).clamp(0.0, 0.2)
+        } else if self.shifting || (self.gear == 0 && self.target_gear != 0) {
+            0.0
+        } else {
+            input.throttle.clamp(0.0, 1.0)
+        };
         self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
 
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
