@@ -426,6 +426,121 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
     out
 }
 
+
+/// One `vegetation[]` line of a vegetation-only curve model: `name : vegetmodel.<id> | a : b | c : d | e : f | g : h`
+/// (spacing along the curve, sideways offset, scale, rotation in degrees; the meaning is read from the spec's
+/// source 2 in `roadside-vegetation.md`, marked inferred there).
+struct CurvePlant {
+    name: String,
+    model: String,
+    spacing: (f64, f64),
+    lateral: (f64, f64),
+    scale: (f64, f64),
+    rot: (f64, f64),
+}
+
+fn parse_range(s: &str) -> Option<(f64, f64)> {
+    let (a, b) = s.split_once(':')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+fn parse_curve_plant(line: &str) -> Option<CurvePlant> {
+    let mut it = line.split('|').map(str::trim);
+    let (name, model) = it.next()?.split_once(':')?;
+    let model = model.trim();
+    let model = model.split_once('.').map_or(model, |x| x.1).to_string();
+    Some(CurvePlant { name: name.trim().to_string(), model, spacing: parse_range(it.next()?)?, lateral: parse_range(it.next()?)?, scale: parse_range(it.next()?)?, rot: parse_range(it.next()?)? })
+}
+
+/// The `variation[]` entry a subcurve's centre token names (else the first): the plant names with weights.
+fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f64)> {
+    let all: Vec<Vec<(String, f64)>> = unit
+        .all("variation")
+        .filter(|s| !s.trim().bytes().all(|b| b.is_ascii_digit()))
+        .map(|s| {
+            let mut it = s.split('|').map(str::trim);
+            let name = it.next().unwrap_or("").to_string();
+            let mut v = vec![(name, 0.0)];
+            v.extend(it.map(|g| {
+                let (n, w) = g.rsplit_once(':').unwrap_or((g, "1"));
+                (n.trim().to_string(), w.trim().parse().unwrap_or(1.0))
+            }));
+            v
+        })
+        .collect();
+    let pick = all.iter().find(|v| wts_formats::token(&v[0].0) == token).or(all.first());
+    pick.map(|v| v[1..].to_vec()).unwrap_or_default()
+}
+
+/// Plants of vegetation-only curve items (a curve model with `vegetation[]` lines and no model file): walked along the
+/// curve from its start, each step drawing the plant by weight, then the spacing, offset, scale and rotation from one
+/// MT19937 stream seeded with the subcurve's `random_seed`. Our own stream, so counts and spacing match but positions
+/// do not match stock. Plants stay hi-poly (no distance rule is known for curves).
+fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Placement>, cap: usize) {
+    wts_trace::zone!("world curve vegetation");
+    for item in &map.items {
+        if out.len() >= cap {
+            return;
+        }
+        let ItemData::Curve(c) = &item.data else { continue };
+        let wts_formats::map::items::Curve::Multi(m) = &**c else { continue };
+        let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1])) else { continue };
+        let curve = Curve::from_nodes(a, d);
+        let length = curve.length();
+        let near = match area.circle() {
+            Some(c) => curve.pts.iter().any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + 20.0),
+            None => area.holds(node_position(a)),
+        };
+        if length < 1.0 || !near {
+            continue;
+        }
+        for sub in &m.subcurves {
+            let Some(unit) = defs.curve_models.get(&sub.model.to_string()) else { continue };
+            if unit.get("model_desc").is_some() {
+                continue;
+            }
+            let lines: Vec<CurvePlant> = unit.all("vegetation").filter_map(parse_curve_plant).collect();
+            let names = curve_variation(unit, sub.center_part_variation.0);
+            let choices: Vec<(&CurvePlant, f64)> = names.iter().filter_map(|(n, w)| lines.iter().find(|l| &l.name == n).map(|l| (l, *w))).collect();
+            let total: f64 = choices.iter().map(|c| c.1).sum();
+            if choices.is_empty() || total <= 0.0 {
+                continue;
+            }
+            let mut mt = Mt19937::new(sub.random_seed);
+            let mut at = 0.0;
+            let mut made = 0usize;
+            loop {
+                let mut r = mt.unit() * total;
+                let mut e = choices[choices.len() - 1].0;
+                for (l, w) in &choices {
+                    if r < *w {
+                        e = l;
+                        break;
+                    }
+                    r -= w;
+                }
+                let range = |mt: &mut Mt19937, v: (f64, f64)| v.0 + mt.unit() * (v.1 - v.0);
+                at += range(&mut mt, e.spacing).max(0.1);
+                let side = range(&mut mt, e.lateral);
+                let scale = range(&mut mt, e.scale);
+                let rot = range(&mut mt, e.rot);
+                if at > length || made >= 4000 || out.len() >= cap {
+                    break;
+                }
+                made += 1;
+                let (p, t) = curve.at(at);
+                let pos = p + DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X) * side;
+                if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
+                    continue;
+                }
+                let Some(vm) = defs.vegetation_models.get(&e.model) else { continue };
+                let Some(hi) = vm.get("hi_poly_model") else { continue };
+                out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: false, position: pos.to_array(), yaw: rot.to_radians() as f32, scale: scale as f32 });
+            }
+        }
+    }
+}
+
 fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64, u32)>) {
     for s in list {
         out.push(([f64::from(s.center.x), f64::from(s.center.y), f64::from(s.center.z)], f64::from(s.radius), s.kind));
@@ -575,6 +690,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             }
         }
     }
+    curve_plants(defs, map, &area, &mut out, cap);
     out
 }
 
@@ -747,6 +863,14 @@ mod tests {
         assert!(!a.is_empty() && a.len() < free.len());
         // Item x runs 0 to 10 m: texels 5..64 are empty, so only x < 5 m keeps plants; byte 40 maps to model 1.
         assert!(a.iter().all(|p| p.position[0] >= 0.0 && p.position[0] < 5.0 && p.model_pmd == "/b.pmd"));
+    }
+
+    #[test]
+    fn a_curve_vegetation_line_parses() {
+        let p = parse_curve_plant("tree_3 : vegetmodel.boxelder.tree.dense03 | 4.5 : 8.5 | -3.0 : 3.0 | 0.7 : 1.1 | 0.0 : 360.0").unwrap();
+        assert_eq!((p.name.as_str(), p.model.as_str()), ("tree_3", "boxelder.tree.dense03"));
+        assert_eq!((p.spacing, p.lateral, p.scale, p.rot), ((4.5, 8.5), (-3.0, 3.0), (0.7, 1.1), (0.0, 360.0)));
+        assert!(parse_curve_plant("tree_3 : vegetmodel.x | 1 : 2").is_none());
     }
 
     #[test]
