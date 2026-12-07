@@ -1861,6 +1861,7 @@ mod tests {
             cog_height: 1.0,
             cog_cargo_mass: (0.0, 20_000.0),
             cog_cargo_offset: ([0.0; 3], [0.0, 0.6, 0.0]),
+            weight_distribution: 1,
             joint_limits: [None; 3],
             suspension_class: SuspensionClass::Heavy,
             body_min: [-1.3, 0.0, -7.0],
