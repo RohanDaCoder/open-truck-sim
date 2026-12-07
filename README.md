@@ -174,6 +174,7 @@ Keys in `ots play`:
 | L | Light switch: parking, low beam, off |
 | K, [ ], F, H | High beam, turn signals, hazards, horn |
 | C, 0, - | Cruise control, set speed up, down |
+| E | Engine off, start |
 | B, ; and ' | Engine brake (held), retarder up, down |
 | 3 to 8 | Top, roof, window, bumper, wheel and roadside cameras |
 | . / , and / | Clock forward and back 30 minutes, run or stop the clock |
@@ -181,7 +182,7 @@ Keys in `ots play`:
 | F1 | Key list |
 | F7, F9 | Back on the road, next city |
 | F3, F8 | Frame time, collision view |
-| F10 | Save a picture |
+| F10, F11 | Save a picture, sound on or off |
 
 The keys follow the stock game's defaults; `docs/controls.md` has the full table and the gamepad layout.
 

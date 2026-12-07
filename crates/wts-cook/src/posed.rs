@@ -25,7 +25,7 @@ use xxhash_rust::xxh3::xxh3_64;
 pub const SEP: char = '@';
 
 /// Part of the stamp of a posed model: raise it when the way a pose is baked changes.
-pub const REV: u32 = 4;
+pub const REV: u32 = 5;
 
 /// The body of a model name, and the clip when the name is a posed one.
 pub fn split(name: &str) -> (&str, Option<&str>) {
@@ -89,6 +89,10 @@ impl People {
     /// the body's name so each body is cooked in one pose per tag set.
     fn clip(&self, body: &Body, clip_tags: &[String]) -> Option<&str> {
         let fit: Vec<&str> = self.clips.iter().filter(|c| clip_tags.iter().all(|t| c.0.contains(t))).map(|c| c.1.as_str()).collect();
+        // The clips under `characters/animations/man` are for the old rig: on a new-generation body they
+        // bend it into a heap. Use only same-rig clips when there are some.
+        let same: Vec<&str> = fit.iter().copied().filter(|c| c.contains("new_generation") == body.pmd.contains("new_generation")).collect();
+        let fit = if same.is_empty() { fit } else { same };
         fit.get((xxh3_64(body.pmd.as_bytes()) % fit.len().max(1) as u64) as usize).copied()
     }
 
