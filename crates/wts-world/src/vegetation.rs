@@ -1,6 +1,5 @@
 //! Roadside and terrain vegetation placement.
 //!
-//!
 //! Every Road and Terrain item carries three vegetation settings per side (name of a
 //! `vegetation_data` set, density, high-poly distance, scale type, start and end). The
 //! placement follows what stock does with them, from the behavior spec `yard-rows-14-17.md`
@@ -26,8 +25,8 @@
 //!   match stock but plant positions do not. One function swaps it;
 //! - which engine side index is left and which right is unconfirmed: `WTS_VEG_SIDES=swap`
 //!   flips it; the default has left as 0 and right as 1;
-//! - the high-poly distance is not used (every plant takes its set's hi-poly model);
-//! - sphere kinds 2 and 3 (forced low or hi detail) are ignored;
+//! - the high-poly distance is carried on each plant ([`Placement::hi_distance`], [`Placement::low_at`]) but the world build does not apply it: stock measures it from a reference point that is not recovered, and the build has no camera. We read it as the camera (open question); every plant not forced low by a sphere takes the set's hi-poly model;
+//! - sphere kind 2 draws the set model's sprite card, kind 3 the hi-poly model;
 //! - the distribution map some sets carry is not read;
 //! - the start and end distances are measured from the road edge on a road item (where the
 //!   road look's template models end on that side, [`road_half`]; a look without templates
@@ -64,12 +63,44 @@ const STEP: f64 = 2.0;
 
 
 /// One plant: model file, world position, rotation about +Y, uniform scale.
+///
+/// `model_pmd` is the hi-poly model. `sprite_pmd` is the set model's sprite card, when it has
+/// one. `low` is set when a kind-2 vegetation sphere forces the low-detail model there
+/// ([`Placement::drawn_pmd`] then gives the sprite). `hi_distance` is the entry's hi-poly
+/// distance in metres: past it, and when no sphere decides, stock draws the sprite. Which point
+/// that distance is measured from is not known (see the module doc), so the world build keeps
+/// every unforced plant hi-poly and a renderer that switches by distance can read it here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
     pub model_pmd: String,
+    pub sprite_pmd: Option<String>,
+    pub hi_distance: f32,
+    pub low: bool,
     pub position: [f64; 3],
     pub yaw: f32,
     pub scale: f32,
+}
+
+impl Placement {
+    /// The model the world build draws: the sprite where a sphere forces low detail, else the hi-poly model.
+    pub fn drawn_pmd(&self) -> &str {
+        match (&self.sprite_pmd, self.low) {
+            (Some(s), true) => s,
+            _ => &self.model_pmd,
+        }
+    }
+
+    /// Stock's distance rule with the camera as the reference point (an open choice): low detail past `hi_distance`.
+    pub fn low_at(&self, distance: f64) -> bool {
+        self.low || distance >= f64::from(self.hi_distance)
+    }
+}
+
+/// One model of a vegetation set: its hi-poly file and its sprite card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plant {
+    pub hi: String,
+    pub sprite: Option<String>,
 }
 
 /// Small deterministic generator (SplitMix64).
@@ -132,7 +163,7 @@ impl Curve {
 /// Everything one band needs besides the curve.
 struct Band<'a> {
     veg: &'a Vegetation,
-    models: &'a [String],
+    models: &'a [Plant],
     /// +1 right, -1 left.
     side: f64,
     /// Where the strip starts: the road's half width for roads, 0 for terrain items.
@@ -258,7 +289,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         };
                         let pos = DVec3::new(p.0, y, p.1);
-                        // The first sphere that holds the point decides; kind 1 removes it.
+                        // The first sphere that holds the point decides: kind 1 removes it, kind 2 forces the sprite, kind 3 forces hi-poly.
                         let held = spheres.iter().find(|(c, rad, _)| {
                             let (ex, ey, ez) = (pos.x - c[0], pos.y - c[1], pos.z - c[2]);
                             ex * ex + ey * ey + ez * ez <= rad * rad
@@ -268,7 +299,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         }
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
                         let n = band.models.len();
-                        let model = &band.models[((mt.unit() * n as f64) as usize).min(n - 1)];
+                        let plant = &band.models[((mt.unit() * n as f64) as usize).min(n - 1)];
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
                         let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
@@ -282,7 +313,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                             continue;
                         }
-                        out.push(Placement { model_pmd: model.clone(), position: pos.to_array(), yaw, scale });
+                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), hi_distance: band.veg.high_poly_distance.to_f64() as f32, low: held.is_some_and(|s| s.2 == 2), position: pos.to_array(), yaw, scale });
                     }
                 }
             }
@@ -290,7 +321,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     }
 }
 
-fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<String>>, name: &str) -> Vec<String> {
+fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<Plant>>, name: &str) -> Vec<Plant> {
     if let Some(v) = cache.get(name) {
         return v.clone();
     }
@@ -300,8 +331,10 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Vec<String>>, name: &st
         // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
         let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
         for (i, m) in u.all("model").enumerate() {
-            if let Some(hi) = defs.vegetation_models.get(&short(m)).and_then(|v| v.get("hi_poly_model")) {
-                pmds.extend(std::iter::repeat_n(hi.to_string(), weights.get(i).copied().unwrap_or(1)));
+            let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
+            if let Some(hi) = vm.get("hi_poly_model") {
+                let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
+                pmds.extend(std::iter::repeat_n(plant, weights.get(i).copied().unwrap_or(1)));
             }
         }
     }
@@ -488,7 +521,7 @@ mod tests {
     /// A 100 m item with a side grid of `qx` columns of 10 m by 25 rows; `words` per cell.
     fn run(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
-        let models = vec!["/a.pmd".to_string(), "/b.pmd".to_string()];
+        let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
@@ -544,6 +577,27 @@ mod tests {
         let gone = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 1)], 1).len();
         let kept = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1).len();
         assert_eq!((gone, kept), (0, all));
+    }
+
+    #[test]
+    fn kind_2_forces_the_sprite_and_kind_3_the_hi_poly_model() {
+        let c = [5.0, 0.0, -50.0];
+        let low = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1);
+        assert!(low.iter().all(|p| p.low));
+        assert!(low.iter().any(|p| p.drawn_pmd() == "/a_sprite.pmd"));
+        // A plant whose model has no sprite keeps its hi-poly model.
+        assert!(low.iter().filter(|p| p.model_pmd == "/b.pmd").all(|p| p.drawn_pmd() == "/b.pmd"));
+        let hi = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3)], 1);
+        assert!(hi.iter().all(|p| !p.low && p.drawn_pmd() == p.model_pmd));
+        // The first sphere in list order decides.
+        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        assert_eq!(first.len(), hi.len());
+    }
+
+    #[test]
+    fn the_distance_rule_is_available_to_a_renderer() {
+        let p = Placement { model_pmd: "/h.pmd".into(), sprite_pmd: Some("/s.pmd".into()), hi_distance: 50.0, low: false, position: [0.0; 3], yaw: 0.0, scale: 1.0 };
+        assert!(!p.low_at(49.9) && p.low_at(50.0));
     }
 
     #[test]
