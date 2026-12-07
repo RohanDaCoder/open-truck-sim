@@ -114,7 +114,13 @@ pub(crate) struct Pass<'a> {
 fn frustum_planes(vp: Mat4) -> [Vec4; 5] {
     let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
     let plane = |p: Vec4| p / p.truncate().length();
-    [plane(r3 + r0), plane(r3 - r0), plane(r3 + r1), plane(r3 - r1), plane(r3 - r2)]
+    [
+        plane(r3 + r0),
+        plane(r3 - r0),
+        plane(r3 + r1),
+        plane(r3 - r1),
+        plane(r3 - r2),
+    ]
 }
 
 impl Mirrors {
@@ -123,22 +129,52 @@ impl Mirrors {
         let r = self.views[v].rect;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let (x0, y0) = ((r[0] * w).round() as i32, (r[1] * h).round() as i32);
-        let (x1, y1) = (((r[0] + r[2]) * w).round() as i32, ((r[1] + r[3]) * h).round() as i32);
-        vk::Rect2D { offset: vk::Offset2D { x: x0, y: y0 }, extent: vk::Extent2D { width: (x1 - x0).max(1) as u32, height: (y1 - y0).max(1) as u32 } }
+        let (x1, y1) = (
+            ((r[0] + r[2]) * w).round() as i32,
+            ((r[1] + r[3]) * h).round() as i32,
+        );
+        vk::Rect2D {
+            offset: vk::Offset2D { x: x0, y: y0 },
+            extent: vk::Extent2D {
+                width: (x1 - x0).max(1) as u32,
+                height: (y1 - y0).max(1) as u32,
+            },
+        }
     }
 
     /// Records the views drawn this frame. The cascades' atlas is readable and the
     /// descriptor set (and, on the classic path, the index buffer) is bound.
     pub(crate) unsafe fn record(&self, p: &Pass<'_>) -> BindCounts {
         let mut binds = BindCounts::default();
-        let (Some(color), Some(depth), true) = (&self.color, &self.depth, self.drawn != 0) else { return binds };
+        let (Some(color), Some(depth), true) = (&self.color, &self.depth, self.drawn != 0) else {
+            return binds;
+        };
         let (d, cb) = (p.d, p.cb);
         let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
-        let color_write = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ);
-        let sampled = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ);
+        let color_write = (
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        );
+        let sampled = (
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+        );
         unsafe {
-            let old = if self.ready { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL } else { vk::ImageLayout::UNDEFINED };
-            image_barrier(d, cb, color.image, vk::ImageAspectFlags::COLOR, old, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, if self.ready { sampled } else { none }, color_write);
+            let old = if self.ready {
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            };
+            image_barrier(
+                d,
+                cb,
+                color.image,
+                vk::ImageAspectFlags::COLOR,
+                old,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                if self.ready { sampled } else { none },
+                color_write,
+            );
             image_barrier(
                 d,
                 cb,
@@ -148,35 +184,76 @@ impl Mirrors {
                 vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
                 none,
                 (
-                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
                 ),
             );
             // A view that is not drawn this frame keeps its last picture.
             let color_att = [vk::RenderingAttachmentInfo::default()
                 .image_view(color.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(if self.ready { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR })
+                .load_op(if self.ready {
+                    vk::AttachmentLoadOp::LOAD
+                } else {
+                    vk::AttachmentLoadOp::CLEAR
+                })
                 .store_op(vk::AttachmentStoreOp::STORE)];
             let depth_att = vk::RenderingAttachmentInfo::default()
                 .image_view(depth.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
                 .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
-            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: self.size.0, height: self.size.1 } };
-            d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_att).depth_attachment(&depth_att));
+                .clear_value(vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 0.0,
+                        stencil: 0,
+                    },
+                });
+            let area = vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: vk::Extent2D {
+                    width: self.size.0,
+                    height: self.size.1,
+                },
+            };
+            d.cmd_begin_rendering(
+                cb,
+                &vk::RenderingInfo::default()
+                    .render_area(area)
+                    .layer_count(1)
+                    .color_attachments(&color_att)
+                    .depth_attachment(&depth_att),
+            );
             let first = u64::from(BUCKETS as u32) * u64::from(p.draw_cap);
             for v in 0..self.n {
                 if self.drawn >> v & 1 == 0 {
                     continue;
                 }
                 let rect = self.pixels(v);
-                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: rect.offset.x as f32, y: rect.offset.y as f32, width: rect.extent.width as f32, height: rect.extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                d.cmd_set_viewport(
+                    cb,
+                    0,
+                    &[vk::Viewport {
+                        x: rect.offset.x as f32,
+                        y: rect.offset.y as f32,
+                        width: rect.extent.width as f32,
+                        height: rect.extent.height as f32,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    }],
+                );
                 d.cmd_set_scissor(cb, 0, &[rect]);
                 for pass in 0..MIRROR_PASSES {
                     let local = v as u32 * MIRROR_PASSES + pass;
-                    d.cmd_push_constants(cb, p.layout, vk::ShaderStageFlags::ALL, 0, &(MIRROR_BUCKET + local).to_le_bytes());
+                    d.cmd_push_constants(
+                        cb,
+                        p.layout,
+                        vk::ShaderStageFlags::ALL,
+                        0,
+                        &(MIRROR_BUCKET + local).to_le_bytes(),
+                    );
                     if pass == 2 {
                         // The sky after everything that writes depth, as in the camera view.
                         d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.sky);
@@ -188,9 +265,25 @@ impl Mirrors {
                     let offset = (first + u64::from(local) * u64::from(MIRROR_CMDS)) * p.stride;
                     let count_at = (2 * BUCKETS + u64::from(local)) * 4;
                     if let Some(m) = p.mesh {
-                        m.cmd_draw_mesh_tasks_indirect_count(cb, p.cmds, offset, p.counts, count_at, MIRROR_CMDS, p.stride as u32);
+                        m.cmd_draw_mesh_tasks_indirect_count(
+                            cb,
+                            p.cmds,
+                            offset,
+                            p.counts,
+                            count_at,
+                            MIRROR_CMDS,
+                            p.stride as u32,
+                        );
                     } else {
-                        d.cmd_draw_indexed_indirect_count(cb, p.cmds, offset, p.counts, count_at, MIRROR_CMDS, p.stride as u32);
+                        d.cmd_draw_indexed_indirect_count(
+                            cb,
+                            p.cmds,
+                            offset,
+                            p.counts,
+                            count_at,
+                            MIRROR_CMDS,
+                            p.stride as u32,
+                        );
                     }
                     binds.pipelines += 1;
                     binds.push_constants += 1;
@@ -198,7 +291,16 @@ impl Mirrors {
                 }
             }
             d.cmd_end_rendering(cb);
-            image_barrier(d, cb, color.image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, color_write, sampled);
+            image_barrier(
+                d,
+                cb,
+                color.image,
+                vk::ImageAspectFlags::COLOR,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                color_write,
+                sampled,
+            );
         }
         binds
     }
@@ -221,20 +323,55 @@ impl Renderer {
 
     /// What the mirror views drew, summed since they were first set.
     pub fn mirror_stats(&self) -> MirrorStats {
-        MirrorStats { capacity: MIRROR_CMDS, sheet: self.mirrors.size, ..self.mirrors.stats }
+        MirrorStats {
+            capacity: MIRROR_CMDS,
+            sheet: self.mirrors.size,
+            ..self.mirrors.stats
+        }
     }
 
     fn create_mirror_sheet(&mut self) -> Result<()> {
-        let scale = std::env::var("WTS_MIRROR_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.25, 4.0);
-        let size = ((SHEET.0 as f32 * scale).round() as u32, (SHEET.1 as f32 * scale).round() as u32);
+        let scale = std::env::var("WTS_MIRROR_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.25, 4.0);
+        let size = (
+            (SHEET.0 as f32 * scale).round() as u32,
+            (SHEET.1 as f32 * scale).round() as u32,
+        );
         // The sheet takes the last texture slot, which the streamed textures then leave alone.
         if self.tex.len() as u32 >= self.tex_slots {
             bail!("no texture slot left for the mirror picture");
         }
-        let extent = vk::Extent3D { width: size.0, height: size.1, depth: 1 };
-        let info = |format, usage| vk::ImageCreateInfo::default().image_type(vk::ImageType::TYPE_2D).format(format).extent(extent).mip_levels(1).array_layers(1).samples(vk::SampleCountFlags::TYPE_1).usage(usage);
-        let color = self.ctx.image(&info(COLOR, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED), vk::ImageAspectFlags::COLOR, "mirror color")?;
-        let depth = self.ctx.image(&info(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT), vk::ImageAspectFlags::DEPTH, "mirror depth")?;
+        let extent = vk::Extent3D {
+            width: size.0,
+            height: size.1,
+            depth: 1,
+        };
+        let info = |format, usage| {
+            vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(extent)
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .usage(usage)
+        };
+        let color = self.ctx.image(
+            &info(
+                COLOR,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+            ),
+            vk::ImageAspectFlags::COLOR,
+            "mirror color",
+        )?;
+        let depth = self.ctx.image(
+            &info(DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+            vk::ImageAspectFlags::DEPTH,
+            "mirror depth",
+        )?;
         self.tex_slots -= 1;
         self.mirrors.slot = self.tex_slots;
         self.tex_write_descriptor(self.mirrors.slot, color.view);
@@ -246,7 +383,10 @@ impl Renderer {
     }
 
     pub(crate) fn free_mirror_sheet(&mut self) {
-        for img in [self.mirrors.color.take(), self.mirrors.depth.take()].into_iter().flatten() {
+        for img in [self.mirrors.color.take(), self.mirrors.depth.take()]
+            .into_iter()
+            .flatten()
+        {
             self.ctx.free_image(img);
         }
     }
@@ -259,14 +399,23 @@ impl Renderer {
             return;
         }
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
-        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, cam.forward().as_vec3(), Vec3::Y);
-        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), w / h, cam.near);
+        let view =
+            glam::camera::rh::view::look_to_mat4(Vec3::ZERO, cam.forward().as_vec3(), Vec3::Y);
+        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(
+            cam.fov_y.to_radians(),
+            w / h,
+            cam.near,
+        );
         let planes = frustum_planes(proj * view);
         let eye = DVec3::from_array(cam.position);
         for v in 0..m.n {
             let c = (DVec3::from_array(m.views[v].face) - eye).as_vec3();
             // The first time every view is drawn, so the whole sheet holds a picture.
-            if !m.ready || planes.iter().all(|p| p.truncate().dot(c) + p.w >= -m.views[v].face_radius) {
+            if !m.ready
+                || planes
+                    .iter()
+                    .all(|p| p.truncate().dot(c) + p.w >= -m.views[v].face_radius)
+            {
                 m.drawn |= 1 << v;
             }
         }
@@ -282,11 +431,21 @@ impl Renderer {
             let mv = &m.views[v];
             let e = (DVec3::from_array(mv.position) - eye).as_vec3();
             let (r, u, fw) = (mv.right, mv.up, mv.forward);
-            let view = Mat4::from_cols(Vec4::new(r.x, u.x, -fw.x, 0.0), Vec4::new(r.y, u.y, -fw.y, 0.0), Vec4::new(r.z, u.z, -fw.z, 0.0), Vec4::new(-r.dot(e), -u.dot(e), fw.dot(e), 1.0));
+            let view = Mat4::from_cols(
+                Vec4::new(r.x, u.x, -fw.x, 0.0),
+                Vec4::new(r.y, u.y, -fw.y, 0.0),
+                Vec4::new(r.z, u.z, -fw.z, 0.0),
+                Vec4::new(-r.dot(e), -u.dot(e), fw.dot(e), 1.0),
+            );
             // Off-axis, reverse-Z with the far plane at infinity, Y down (Vulkan).
             let [l, rt, b, t] = mv.tan;
             let (sx, sy) = (2.0 / (rt - l), 2.0 / (t - b));
-            let proj = Mat4::from_cols(Vec4::new(sx, 0.0, 0.0, 0.0), Vec4::new(0.0, -sy, 0.0, 0.0), Vec4::new((l + rt) / (rt - l), -(b + t) / (t - b), 0.0, -1.0), Vec4::new(0.0, 0.0, mv.near, 0.0));
+            let proj = Mat4::from_cols(
+                Vec4::new(sx, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, -sy, 0.0, 0.0),
+                Vec4::new((l + rt) / (rt - l), -(b + t) / (t - b), 0.0, -1.0),
+                Vec4::new(0.0, 0.0, mv.near, 0.0),
+            );
             let vp = proj * view;
             f.mirror_vp[v] = vp.to_cols_array_2d();
             f.mirror_inv_vp[v] = vp.inverse().to_cols_array_2d();
@@ -298,9 +457,24 @@ impl Renderer {
             let c = (DVec3::from_array(mv.face) - eye).as_vec3();
             f.mirror_face[v] = [c.x, c.y, c.z, f32::from(u8::from(mv.driver_side))];
             let (w, h) = (m.size.0 as f32, m.size.1 as f32);
-            let (x0, y0, pw, ph) = (px.offset.x as f32 / w, px.offset.y as f32 / h, px.extent.width as f32 / w, px.extent.height as f32 / h);
-            f.mirror_uv[v] = [mv.uv[0] * pw, mv.uv[1] * ph, mv.uv[2] * pw + x0, mv.uv[3] * ph + y0];
-            f.mirror_rect[v] = [x0 + 0.5 / w, y0 + 0.5 / h, x0 + pw - 0.5 / w, y0 + ph - 0.5 / h];
+            let (x0, y0, pw, ph) = (
+                px.offset.x as f32 / w,
+                px.offset.y as f32 / h,
+                px.extent.width as f32 / w,
+                px.extent.height as f32 / h,
+            );
+            f.mirror_uv[v] = [
+                mv.uv[0] * pw,
+                mv.uv[1] * ph,
+                mv.uv[2] * pw + x0,
+                mv.uv[3] * ph + y0,
+            ];
+            f.mirror_rect[v] = [
+                x0 + 0.5 / w,
+                y0 + 0.5 / h,
+                x0 + pw - 0.5 / w,
+                y0 + ph - 0.5 / h,
+            ];
         }
     }
 
@@ -318,6 +492,9 @@ impl Renderer {
             m.stats.draws += u64::from(c.min(MIRROR_CMDS));
             m.stats.worst_bucket = m.stats.worst_bucket.max(c);
         }
-        m.stats.triangles += counts[first + buckets..first + buckets + MAX_MIRRORS].iter().map(|&t| u64::from(t)).sum::<u64>();
+        m.stats.triangles += counts[first + buckets..first + buckets + MAX_MIRRORS]
+            .iter()
+            .map(|&t| u64::from(t))
+            .sum::<u64>();
     }
 }

@@ -80,7 +80,10 @@ impl Shared {
                 None
             }
         };
-        self.done.lock().unwrap_or_else(|e| e.into_inner()).push((id, pkg));
+        self.done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, pkg));
     }
 
     fn load(self: &Arc<Self>, id: SectorId, class: Priority) {
@@ -91,25 +94,43 @@ impl Shared {
         };
         let key = self.builder.key(id);
         let file = io.open(&self.builder.cache_path(id)).ok();
-        let len = file.as_ref().and_then(|f| f.file().metadata().ok()).map_or(0, |m| m.len() as usize);
+        let len = file
+            .as_ref()
+            .and_then(|f| f.file().metadata().ok())
+            .map_or(0, |m| m.len() as usize);
         let Some(file) = file.filter(|_| len > 0) else {
             return self.finish(id, self.builder.build_and_store(id, key, started));
         };
         let me = self.clone();
         let submitted = wts_trace::load::now();
-        io.read_then(&file, 0, len, IoBuf::new(len), class, "sector cached", move |done| {
-            wts_trace::load::span_since("sector read", submitted, [len as u64, 0, 0], || format!("{},{}", id.x, id.z));
-            let run = || {
-                let read = matches!(done.result, Ok(n) if n == len);
-                let cached = if read { me.builder.decode(&done.buf.as_slice()[..len], key, started) } else { None };
-                match cached {
-                    Some(p) => Ok(p),
-                    None => me.builder.build_and_store(id, key, started),
-                }
-            };
-            let pkg = catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err(anyhow::anyhow!("the build panicked")));
-            me.finish(id, pkg);
-        });
+        io.read_then(
+            &file,
+            0,
+            len,
+            IoBuf::new(len),
+            class,
+            "sector cached",
+            move |done| {
+                wts_trace::load::span_since("sector read", submitted, [len as u64, 0, 0], || {
+                    format!("{},{}", id.x, id.z)
+                });
+                let run = || {
+                    let read = matches!(done.result, Ok(n) if n == len);
+                    let cached = if read {
+                        me.builder.decode(&done.buf.as_slice()[..len], key, started)
+                    } else {
+                        None
+                    };
+                    match cached {
+                        Some(p) => Ok(p),
+                        None => me.builder.build_and_store(id, key, started),
+                    }
+                };
+                let pkg = catch_unwind(AssertUnwindSafe(run))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("the build panicked")));
+                me.finish(id, pkg);
+            },
+        );
     }
 }
 
@@ -152,7 +173,10 @@ pub struct WorldLoader {
 fn dispatch(shared: Arc<Shared>, jobs: Jobs, class: Arc<Mutex<Priority>>) {
     let mut mine: Vec<Cmd> = Vec::with_capacity(QUEUE);
     while !shared.stop.load(Ordering::Acquire) {
-        std::mem::swap(&mut mine, &mut *shared.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        std::mem::swap(
+            &mut mine,
+            &mut *shared.inbox.lock().unwrap_or_else(|e| e.into_inner()),
+        );
         if mine.is_empty() {
             std::thread::park();
             continue;
@@ -182,17 +206,33 @@ impl WorldLoader {
         if let Ok(dir) = std::fs::read_dir(builder.cache_dir()) {
             for e in dir.flatten() {
                 let name = e.file_name();
-                let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".wsec")).and_then(SectorId::parse) else { continue };
+                let Some(id) = name
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".wsec"))
+                    .and_then(SectorId::parse)
+                else {
+                    continue;
+                };
                 if let Ok(m) = e.metadata() {
                     sizes.insert(id, m.len());
                 }
             }
         }
-        let shared = Arc::new(Shared { builder, io, done: Mutex::new(Vec::with_capacity(QUEUE)), inbox: Mutex::new(Vec::with_capacity(QUEUE)), stop: AtomicBool::new(false), on_ready: std::sync::OnceLock::new() });
+        let shared = Arc::new(Shared {
+            builder,
+            io,
+            done: Mutex::new(Vec::with_capacity(QUEUE)),
+            inbox: Mutex::new(Vec::with_capacity(QUEUE)),
+            stop: AtomicBool::new(false),
+            on_ready: std::sync::OnceLock::new(),
+        });
         let class = Arc::new(Mutex::new(Priority::Background));
         let thread = {
             let (shared, jobs, class) = (shared.clone(), jobs.clone(), class.clone());
-            std::thread::Builder::new().name("sector dispatch".into()).spawn(move || dispatch(shared, jobs, class)).expect("the dispatch thread starts")
+            std::thread::Builder::new()
+                .name("sector dispatch".into())
+                .spawn(move || dispatch(shared, jobs, class))
+                .expect("the dispatch thread starts")
         };
         WorldLoader {
             shared,
@@ -235,7 +275,8 @@ impl WorldLoader {
     /// window are still being made). When the streamer asks, the package is
     /// reported at the next poll, or when its load ends.
     pub fn prefetch(&mut self, id: SectorId) {
-        if self.ready.contains_key(&id) || self.prefetched.contains_key(&id) || self.prefetch_closed {
+        if self.ready.contains_key(&id) || self.prefetched.contains_key(&id) || self.prefetch_closed
+        {
             return;
         }
         self.prefetched.insert(id, None);
@@ -246,7 +287,12 @@ impl WorldLoader {
     /// Frees the prefetched packages the streamer never asked for, now and as they arrive.
     pub fn drop_prefetched(&mut self) {
         self.prefetch_closed = true;
-        let held: Vec<SectorId> = self.prefetched.iter().filter(|(_, p)| p.is_some()).map(|(id, _)| *id).collect();
+        let held: Vec<SectorId> = self
+            .prefetched
+            .iter()
+            .filter(|(_, p)| p.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         for id in held {
             if let Some(Some(p)) = self.prefetched.remove(&id) {
                 self.outbox.push(Cmd::Drop(p));
@@ -301,7 +347,9 @@ impl SectorLoader for WorldLoader {
     fn size_hint(&self, id: SectorId) -> u64 {
         // A package in memory is the size of its cache file give or take
         // the string bookkeeping; an eighth and a megabyte cover that.
-        self.sizes.get(&id).map_or(self.hint, |s| s + s / 8 + (1 << 20))
+        self.sizes
+            .get(&id)
+            .map_or(self.hint, |s| s + s / 8 + (1 << 20))
     }
 
     fn begin_load(&mut self, id: SectorId) {
@@ -360,7 +408,13 @@ impl SectorLoader for WorldLoader {
         for (id, p) in self.early.drain(..) {
             let bytes = p.bytes();
             if self.log.len() < self.log.capacity() {
-                self.log.push(LoadRecord { id, cached: p.info.cached, ms: p.info.ms, bytes, items: p.info.items });
+                self.log.push(LoadRecord {
+                    id,
+                    cached: p.info.cached,
+                    ms: p.info.ms,
+                    bytes,
+                    items: p.info.items,
+                });
             }
             self.ready.insert(id, p);
             self.fresh.push(id);

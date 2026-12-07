@@ -237,7 +237,10 @@ pub fn set_field(name: &'static str) {
 
 /// Runs `body` with every token written on this thread passed through
 /// `map(field, token)` first. Without a map tokens are written unchanged.
-pub fn with_token_map<R>(map: impl FnMut(&'static str, u64) -> u64 + 'static, body: impl FnOnce() -> R) -> R {
+pub fn with_token_map<R>(
+    map: impl FnMut(&'static str, u64) -> u64 + 'static,
+    body: impl FnOnce() -> R,
+) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {

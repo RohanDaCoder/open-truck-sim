@@ -42,7 +42,10 @@ const TILE_R: f32 = 0.22;
 fn tangents() -> [[f32; 2]; 2] {
     let d = TIP[1] - HEAD[1];
     let (c, s) = (HEAD_R / d, (1.0 - (HEAD_R / d).powi(2)).sqrt());
-    [[HEAD[0] - HEAD_R * s, HEAD[1] + HEAD_R * c], [HEAD[0] + HEAD_R * s, HEAD[1] + HEAD_R * c]]
+    [
+        [HEAD[0] - HEAD_R * s, HEAD[1] + HEAD_R * c],
+        [HEAD[0] + HEAD_R * s, HEAD[1] + HEAD_R * c],
+    ]
 }
 
 fn road_half(y: f32) -> f32 {
@@ -64,9 +67,26 @@ struct Shape {
     dashes: &'static [[f32; 2]],
 }
 
-const BIG: Shape = Shape { head: HEAD, head_r: HEAD_R, tip_y: TIP[1], hole_r: HOLE_R, road_y: ROAD_Y, road_half: ROAD_HALF, dash_w: 0.15, dashes: &DASHES };
-const SMALL: Shape =
-    Shape { head: [0.5, 0.405], head_r: 0.335, tip_y: 0.965, hole_r: 0.235, road_y: [0.405 + 0.235, 0.405 - 0.08], road_half: [0.2, 0.05], dash_w: 0.2, dashes: &[[0.0, 0.34], [0.6, 1.0]] };
+const BIG: Shape = Shape {
+    head: HEAD,
+    head_r: HEAD_R,
+    tip_y: TIP[1],
+    hole_r: HOLE_R,
+    road_y: ROAD_Y,
+    road_half: ROAD_HALF,
+    dash_w: 0.15,
+    dashes: &DASHES,
+};
+const SMALL: Shape = Shape {
+    head: [0.5, 0.405],
+    head_r: 0.335,
+    tip_y: 0.965,
+    hole_r: 0.235,
+    road_y: [0.405 + 0.235, 0.405 - 0.08],
+    road_half: [0.2, 0.05],
+    dash_w: 0.2,
+    dashes: &[[0.0, 0.34], [0.6, 1.0]],
+};
 
 /// The color of a drawing at a point of the unit square, if any. `tile` puts
 /// the pin on a rounded dark square (the icon).
@@ -77,13 +97,15 @@ fn at(s: &Shape, x: f32, y: f32, tile: bool) -> Option<[u8; 3]> {
     let d = s.tip_y - s.head[1];
     let (c, sn) = (s.head_r / d, (1.0 - (s.head_r / d).powi(2)).sqrt());
     let (side_x, side_y) = (s.head_r * sn, s.head[1] + s.head_r * c);
-    let in_cone = y >= side_y && y <= s.tip_y && dx.abs() <= side_x * (s.tip_y - y) / (s.tip_y - side_y);
+    let in_cone =
+        y >= side_y && y <= s.tip_y && dx.abs() <= side_x * (s.tip_y - y) / (s.tip_y - side_y);
     if r <= s.hole_r {
         if y <= s.road_y[0] && y >= s.road_y[1] {
             let t = (s.road_y[0] - y) / (s.road_y[0] - s.road_y[1]);
             let half = s.road_half[0] + (s.road_half[1] - s.road_half[0]) * t;
             if dx.abs() <= half {
-                let dash = s.dashes.iter().any(|d| t >= d[0] && t <= d[1]) && dx.abs() <= half * s.dash_w;
+                let dash =
+                    s.dashes.iter().any(|d| t >= d[0] && t <= d[1]) && dx.abs() <= half * s.dash_w;
                 return Some(if dash { NIGHT } else { CHALK });
             }
         }
@@ -94,7 +116,10 @@ fn at(s: &Shape, x: f32, y: f32, tile: bool) -> Option<[u8; 3]> {
     }
     if tile {
         // Rounded square over the whole unit.
-        let (qx, qy) = ((x - 0.5).abs() - (0.5 - TILE_R), (y - 0.5).abs() - (0.5 - TILE_R));
+        let (qx, qy) = (
+            (x - 0.5).abs() - (0.5 - TILE_R),
+            (y - 0.5).abs() - (0.5 - TILE_R),
+        );
         let outside = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - TILE_R;
         if outside <= 0.0 {
             return Some(NIGHT);
@@ -148,7 +173,10 @@ pub fn draw_mark(rgb: &mut [u8], w: usize, h: usize, x0: f32, y0: f32, size: usi
             }
             let i = (y as usize * w + x as usize) * 3;
             for k in 0..3 {
-                let (old, new) = (u32::from(rgb[i + k]), u32::from(m[(py * size + px) * 4 + k]));
+                let (old, new) = (
+                    u32::from(rgb[i + k]),
+                    u32::from(m[(py * size + px) * 4 + k]),
+                );
                 rgb[i + k] = ((old * (255 - a) + new * a + 127) / 255) as u8;
             }
         }
@@ -163,9 +191,14 @@ fn hex(c: [u8; 3]) -> String {
 pub fn svg(tile: bool) -> String {
     let u = |v: f32| v * 1000.0;
     let [left, right] = tangents();
-    let mut s = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\">\n");
+    let mut s =
+        String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\">\n");
     if tile {
-        s.push_str(&format!("  <rect width=\"1000\" height=\"1000\" rx=\"{}\" fill=\"{}\"/>\n", u(TILE_R), hex(NIGHT)));
+        s.push_str(&format!(
+            "  <rect width=\"1000\" height=\"1000\" rx=\"{}\" fill=\"{}\"/>\n",
+            u(TILE_R),
+            hex(NIGHT)
+        ));
     }
     s.push_str(&format!(
         "  <path d=\"M{:.1} {:.1} L{:.1} {:.1} A{r:.1} {r:.1} 0 1 0 {:.1} {:.1} Z\" fill=\"{}\"/>\n",
@@ -178,8 +211,19 @@ pub fn svg(tile: bool) -> String {
         hex(AMBER),
         r = u(HEAD_R)
     ));
-    s.push_str(&format!("  <clipPath id=\"hole\"><circle cx=\"{}\" cy=\"{}\" r=\"{}\"/></clipPath>\n", u(HEAD[0]), u(HEAD[1]), u(HOLE_R)));
-    s.push_str(&format!("  <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"/>\n", u(HEAD[0]), u(HEAD[1]), u(HOLE_R), hex(NIGHT)));
+    s.push_str(&format!(
+        "  <clipPath id=\"hole\"><circle cx=\"{}\" cy=\"{}\" r=\"{}\"/></clipPath>\n",
+        u(HEAD[0]),
+        u(HEAD[1]),
+        u(HOLE_R)
+    ));
+    s.push_str(&format!(
+        "  <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"/>\n",
+        u(HEAD[0]),
+        u(HEAD[1]),
+        u(HOLE_R),
+        hex(NIGHT)
+    ));
     let quad = |y0: f32, y1: f32, k: f32| {
         format!(
             "{:.1},{:.1} {:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
@@ -193,10 +237,18 @@ pub fn svg(tile: bool) -> String {
             u(y1)
         )
     };
-    s.push_str(&format!("  <g clip-path=\"url(#hole)\">\n    <polygon points=\"{}\" fill=\"{}\"/>\n", quad(ROAD_Y[0], ROAD_Y[1], 1.0), hex(CHALK)));
+    s.push_str(&format!(
+        "  <g clip-path=\"url(#hole)\">\n    <polygon points=\"{}\" fill=\"{}\"/>\n",
+        quad(ROAD_Y[0], ROAD_Y[1], 1.0),
+        hex(CHALK)
+    ));
     for d in DASHES {
         let y = |t: f32| ROAD_Y[0] - t * (ROAD_Y[0] - ROAD_Y[1]);
-        s.push_str(&format!("    <polygon points=\"{}\" fill=\"{}\"/>\n", quad(y(d[0]), y(d[1]), 0.15), hex(NIGHT)));
+        s.push_str(&format!(
+            "    <polygon points=\"{}\" fill=\"{}\"/>\n",
+            quad(y(d[0]), y(d[1]), 0.15),
+            hex(NIGHT)
+        ));
     }
     s.push_str("  </g>\n</svg>\n");
     s
@@ -218,7 +270,10 @@ impl Face {
         Face::new(TEXT)
     }
     fn new(bytes: &'static [u8]) -> Face {
-        Face(fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).expect("the built-in font parses"))
+        Face(
+            fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+                .expect("the built-in font parses"),
+        )
     }
     /// Whether every letter of `s` is in this face.
     pub fn has(&self, s: &str) -> bool {
@@ -238,7 +293,19 @@ impl Face {
         x
     }
     /// Draws a line with its left end at `x` and its baseline at `y`.
-    pub fn draw(&self, rgb: &mut [u8], w: usize, h: usize, x: f32, y: f32, px: f32, track: f32, color: [u8; 3], alpha: f32, s: &str) {
+    pub fn draw(
+        &self,
+        rgb: &mut [u8],
+        w: usize,
+        h: usize,
+        x: f32,
+        y: f32,
+        px: f32,
+        track: f32,
+        color: [u8; 3],
+        alpha: f32,
+        s: &str,
+    ) {
         let mut pen = x;
         let mut prev = None;
         for c in s.chars() {
@@ -246,7 +313,10 @@ impl Face {
                 pen += self.0.horizontal_kern(p, c, px).unwrap_or(0.0) + track;
             }
             let (m, cov) = self.0.rasterize(c, px);
-            let (gx, gy) = (pen.round() as i64 + i64::from(m.xmin), y.round() as i64 - i64::from(m.ymin) - m.height as i64);
+            let (gx, gy) = (
+                pen.round() as i64 + i64::from(m.xmin),
+                y.round() as i64 - i64::from(m.ymin) - m.height as i64,
+            );
             for row in 0..m.height {
                 for col in 0..m.width {
                     let (qx, qy) = (gx + col as i64, gy + row as i64);
@@ -267,22 +337,61 @@ impl Face {
         }
     }
     /// A line with a rim of another color around the letters, so it reads over a busy map.
-    pub fn label(&self, rgb: &mut [u8], w: usize, h: usize, x: f32, y: f32, px: f32, track: f32, color: [u8; 3], rim: [u8; 3], s: &str) {
+    pub fn label(
+        &self,
+        rgb: &mut [u8],
+        w: usize,
+        h: usize,
+        x: f32,
+        y: f32,
+        px: f32,
+        track: f32,
+        color: [u8; 3],
+        rim: [u8; 3],
+        s: &str,
+    ) {
         let r = (px * 0.07).max(1.5);
         for k in 0..16 {
             let a = k as f32 / 16.0 * std::f32::consts::TAU;
-            self.draw(rgb, w, h, x + r * a.cos(), y + r * a.sin(), px, track, rim, 0.55, s);
+            self.draw(
+                rgb,
+                w,
+                h,
+                x + r * a.cos(),
+                y + r * a.sin(),
+                px,
+                track,
+                rim,
+                0.55,
+                s,
+            );
         }
         self.draw(rgb, w, h, x, y, px, track, color, 1.0, s);
     }
 }
 
 /// A filled box with round corners.
-pub fn round_box(rgb: &mut [u8], w: usize, h: usize, b: [f32; 4], r: f32, color: [u8; 3], alpha: f32) {
-    let (cx, cy, hx, hy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
+pub fn round_box(
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    b: [f32; 4],
+    r: f32,
+    color: [u8; 3],
+    alpha: f32,
+) {
+    let (cx, cy, hx, hy) = (
+        (b[0] + b[2]) / 2.0,
+        (b[1] + b[3]) / 2.0,
+        (b[2] - b[0]) / 2.0,
+        (b[3] - b[1]) / 2.0,
+    );
     for y in (b[1].floor().max(0.0) as usize)..(b[3].ceil().max(0.0) as usize).min(h) {
         for x in (b[0].floor().max(0.0) as usize)..(b[2].ceil().max(0.0) as usize).min(w) {
-            let (qx, qy) = ((x as f32 + 0.5 - cx).abs() - (hx - r), (y as f32 + 0.5 - cy).abs() - (hy - r));
+            let (qx, qy) = (
+                (x as f32 + 0.5 - cx).abs() - (hx - r),
+                (y as f32 + 0.5 - cy).abs() - (hy - r),
+            );
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
             let a = (0.5 - d).clamp(0.0, 1.0) * alpha;
             if a > 0.0 {
@@ -299,7 +408,9 @@ pub fn round_box(rgb: &mut [u8], w: usize, h: usize, b: [f32; 4], r: f32, color:
 // ---- the files -------------------------------------------------------------------
 
 fn write_png(path: &Path, w: usize, h: usize, color: png::ColorType, data: &[u8]) -> Result<()> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| path.display().to_string())?);
+    let file = std::io::BufWriter::new(
+        std::fs::File::create(path).with_context(|| path.display().to_string())?,
+    );
     let mut enc = png::Encoder::new(file, w as u32, h as u32);
     enc.set_color(color);
     enc.set_depth(png::BitDepth::Eight);
@@ -311,10 +422,24 @@ fn write_png(path: &Path, w: usize, h: usize, color: png::ColorType, data: &[u8]
 fn lockup(path: &Path, back: [u8; 3], ink: [u8; 3]) -> Result<()> {
     let bold = Face::bold();
     let (px, track) = (330.0, 10.0);
-    let (w, h) = (640 + bold.width(px, track, "OPEN TRUCK SIM") as usize + 90, 640usize);
+    let (w, h) = (
+        640 + bold.width(px, track, "OPEN TRUCK SIM") as usize + 90,
+        640usize,
+    );
     let mut rgb: Vec<u8> = std::iter::repeat_n(back, w * h).flatten().collect();
     draw_mark(&mut rgb, w, h, 60.0, 40.0, 560, false);
-    bold.draw(&mut rgb, w, h, 640.0, 440.0, 330.0, 10.0, ink, 1.0, "OPEN TRUCK SIM");
+    bold.draw(
+        &mut rgb,
+        w,
+        h,
+        640.0,
+        440.0,
+        330.0,
+        10.0,
+        ink,
+        1.0,
+        "OPEN TRUCK SIM",
+    );
     write_png(path, w, h, png::ColorType::Rgb, &rgb)
 }
 
@@ -353,39 +478,106 @@ fn social(path: &Path) -> Result<()> {
     draw_mark(&mut rgb, w, h, 40.0, 165.0, 310, false);
     // The name fills the width left of the margin.
     let px = 190.0 * (w as f32 - 350.0 - 60.0) / bold.width(190.0, 5.0, "OPEN TRUCK SIM");
-    bold.draw(&mut rgb, w, h, 350.0, 300.0, px, 5.0 * px / 190.0, CHALK, 1.0, "OPEN TRUCK SIM");
-    semi.draw(&mut rgb, w, h, 353.0, 382.0, 61.0, 1.0, AMBER, 1.0, "ETS2 and ATS together in one world,");
-    semi.draw(&mut rgb, w, h, 353.0, 448.0, 61.0, 1.0, AMBER, 1.0, "on a new engine");
-    text.draw(&mut rgb, w, h, 354.0, 512.0, 34.0, 0.5, CHALK, 0.8, "Open-source. Bring your own copy of the games.");
+    bold.draw(
+        &mut rgb,
+        w,
+        h,
+        350.0,
+        300.0,
+        px,
+        5.0 * px / 190.0,
+        CHALK,
+        1.0,
+        "OPEN TRUCK SIM",
+    );
+    semi.draw(
+        &mut rgb,
+        w,
+        h,
+        353.0,
+        382.0,
+        61.0,
+        1.0,
+        AMBER,
+        1.0,
+        "ETS2 and ATS together in one world,",
+    );
+    semi.draw(
+        &mut rgb,
+        w,
+        h,
+        353.0,
+        448.0,
+        61.0,
+        1.0,
+        AMBER,
+        1.0,
+        "on a new engine",
+    );
+    text.draw(
+        &mut rgb,
+        w,
+        h,
+        354.0,
+        512.0,
+        34.0,
+        0.5,
+        CHALK,
+        0.8,
+        "Open-source. Bring your own copy of the games.",
+    );
     write_png(path, w, h, png::ColorType::Rgb, &rgb)
 }
 
 /// Gives a window the icon (title bar and taskbar).
 pub fn with_icon(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
-    let icon = |size: usize| winit::window::Icon::from_rgba(mark(size, true), size as u32, size as u32).ok();
+    let icon = |size: usize| {
+        winit::window::Icon::from_rgba(mark(size, true), size as u32, size as u32).ok()
+    };
     let attributes = attributes.with_window_icon(icon(32));
     #[cfg(windows)]
-    let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(64));
+    let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(
+        attributes,
+        icon(64),
+    );
     attributes
 }
 
 pub fn logo(mut args: Vec<String>) -> Result<()> {
-    let i = args.iter().position(|a| a == "--out").context("logo --out DIR")?;
+    let i = args
+        .iter()
+        .position(|a| a == "--out")
+        .context("logo --out DIR")?;
     args.remove(i);
     ensure!(i < args.len(), "logo --out DIR");
     let dir = PathBuf::from(args.remove(i));
     ensure!(args.is_empty(), "logo: unknown arguments {args:?}");
     std::fs::create_dir_all(&dir)?;
     for size in [1024usize, 256, 64, 48, 32, 16] {
-        write_png(&dir.join(format!("ots_icon_{size}.png")), size, size, png::ColorType::Rgba, &mark(size, true))?;
+        write_png(
+            &dir.join(format!("ots_icon_{size}.png")),
+            size,
+            size,
+            png::ColorType::Rgba,
+            &mark(size, true),
+        )?;
     }
-    write_png(&dir.join("ots_mark_1024.png"), 1024, 1024, png::ColorType::Rgba, &mark(1024, false))?;
+    write_png(
+        &dir.join("ots_mark_1024.png"),
+        1024,
+        1024,
+        png::ColorType::Rgba,
+        &mark(1024, false),
+    )?;
     std::fs::write(dir.join("ots_icon.svg"), svg(true))?;
     std::fs::write(dir.join("ots_mark.svg"), svg(false))?;
     lockup(&dir.join("ots_logo_dark.png"), NIGHT, CHALK)?;
     lockup(&dir.join("ots_logo_light.png"), CHALK, NIGHT)?;
     std::fs::write(dir.join("ots.ico"), ico()?)?;
     social(&dir.join("ots_social_1280x640.png"))?;
-    println!("logo: icon PNGs and ots.ico, mark, two SVGs, two lockups and the link-preview picture in {}", dir.display());
+    println!(
+        "logo: icon PNGs and ots.ico, mark, two SVGs, two lockups and the link-preview picture in {}",
+        dir.display()
+    );
     Ok(())
 }

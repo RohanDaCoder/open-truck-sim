@@ -84,8 +84,15 @@ impl Teaser {
     pub(super) fn take(args: &mut Vec<String>) -> Result<Teaser> {
         let truck_game = take(args, "--truck-from").map(PathBuf::from);
         let preset = take(args, "--truck-preset");
-        let paint = take(args, "--paint").map(|s| floats(&s, 3, "--paint")).transpose()?.map(|v| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32));
-        let truck = Extra { foreign: truck_game.is_some(), first: Vec::new(), paint };
+        let paint = take(args, "--paint")
+            .map(|s| floats(&s, 3, "--paint"))
+            .transpose()?
+            .map(|v| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32));
+        let truck = Extra {
+            foreign: truck_game.is_some(),
+            first: Vec::new(),
+            paint,
+        };
         let mut on_lane = None;
         let stand = match take(args, "--stand") {
             Some(mut s) => {
@@ -95,7 +102,11 @@ impl Teaser {
                         on_lane = Some(against);
                     }
                 }
-                let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("--stand {s}"))?;
+                let v: Vec<f64> = s
+                    .split(',')
+                    .map(|x| x.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .with_context(|| format!("--stand {s}"))?;
                 Some(match v[..] {
                     [x, z, h] => (x, None, z, h),
                     [x, y, z, h] => (x, Some(y), z, h),
@@ -116,26 +127,78 @@ impl Teaser {
                         cams.push(Cam::Seat);
                         continue;
                     }
-                    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("--cam {s}"))?;
+                    let v: Vec<f64> = s
+                        .split(',')
+                        .map(|x| x.trim().parse::<f64>())
+                        .collect::<Result<_, _>>()
+                        .with_context(|| format!("--cam {s}"))?;
                     if v.len() < 4 || v.len() > 6 {
                         bail!("--cam takes dist,azimuth,height,fov[,aim_up[,aim_ahead]]");
                     }
-                    cams.push(Cam::Around([v[0], v[1], v[2], v[3], v.get(4).copied().unwrap_or(1.7), v.get(5).copied().unwrap_or(-2.0)]));
+                    cams.push(Cam::Around([
+                        v[0],
+                        v[1],
+                        v[2],
+                        v[3],
+                        v.get(4).copied().unwrap_or(1.7),
+                        v.get(5).copied().unwrap_or(-2.0),
+                    ]));
                 }
                 (_, Some(_)) => {
-                    let v = floats(&take(args, "--cam-abs").context("--cam-abs")?, 6, "--cam-abs")?;
+                    let v = floats(
+                        &take(args, "--cam-abs").context("--cam-abs")?,
+                        6,
+                        "--cam-abs",
+                    )?;
                     cams.push(Cam::Fixed([v[0], v[1], v[2], v[3], v[4], v[5]]));
                 }
                 _ => break,
             }
         }
-        let frame = take(args, "--frame").map(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--frame WxH")).transpose()?;
-        let ss = take(args, "--ss").map(|s| s.parse()).transpose().context("--ss")?.unwrap_or(1);
-        let settle = take(args, "--settle").map(|s| s.parse()).transpose().context("--settle")?.unwrap_or(4.0);
-        let steer: f32 = take(args, "--steer").map(|s| s.parse()).transpose().context("--steer")?.unwrap_or(0.0);
+        let frame = take(args, "--frame")
+            .map(|s| {
+                s.split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .context("--frame WxH")
+            })
+            .transpose()?;
+        let ss = take(args, "--ss")
+            .map(|s| s.parse())
+            .transpose()
+            .context("--ss")?
+            .unwrap_or(1);
+        let settle = take(args, "--settle")
+            .map(|s| s.parse())
+            .transpose()
+            .context("--settle")?
+            .unwrap_or(4.0);
+        let steer: f32 = take(args, "--steer")
+            .map(|s| s.parse())
+            .transpose()
+            .context("--steer")?
+            .unwrap_or(0.0);
         let out = PathBuf::from(take(args, "--still").unwrap_or_else(|| "run/teaser".into()));
         let name = take(args, "--still-name").unwrap_or_else(|| "still".into());
-        Ok(Teaser { truck_game, preset, truck, parts: Vec::new(), stand, on_lane, cams, frame, ss, settle, steer, out, name, held: None, told: false, cam: 0, quiet_since: None, cam_since: 0.0 })
+        Ok(Teaser {
+            truck_game,
+            preset,
+            truck,
+            parts: Vec::new(),
+            stand,
+            on_lane,
+            cams,
+            frame,
+            ss,
+            settle,
+            steer,
+            out,
+            name,
+            held: None,
+            told: false,
+            cam: 0,
+            quiet_since: None,
+            cam_since: 0.0,
+        })
     }
 
     /// The file system the truck is read from: the other game's when `--truck-from` was given.
@@ -151,7 +214,14 @@ impl Teaser {
         if let Some(file) = &self.preset {
             // Every accessory of the preset, in its order; the paint unit may carry its own colour.
             for u in units(&vfs, file.trim_start_matches('/')) {
-                let Some(path) = u.get("data_path").map(|p| p.trim().trim_matches('"').trim_start_matches('/').to_string()) else { continue };
+                let Some(path) = u.get("data_path").map(|p| {
+                    p.trim()
+                        .trim_matches('"')
+                        .trim_start_matches('/')
+                        .to_string()
+                }) else {
+                    continue;
+                };
                 if path.ends_with("/data.sii") {
                     continue;
                 }
@@ -159,7 +229,10 @@ impl Teaser {
                     self.truck.paint = u.get("base_color").and_then(super::truck_model::triple);
                 }
                 for slot in ["chassis", "engine", "transmission"] {
-                    if let Some(stem) = path.rsplit_once(&format!("/{slot}/")).map(|(_, f)| f.trim_end_matches(".sii")) {
+                    if let Some(stem) = path
+                        .rsplit_once(&format!("/{slot}/"))
+                        .map(|(_, f)| f.trim_end_matches(".sii"))
+                    {
                         self.parts.push((slot.to_string(), stem.to_string()));
                     }
                 }
@@ -168,14 +241,21 @@ impl Teaser {
             if self.truck.first.is_empty() {
                 bail!("--truck-preset {file}: no accessory with a data_path");
             }
-            println!("teaser: preset {file}: {} accessories, paint {:?}", self.truck.first.len(), self.truck.paint);
+            println!(
+                "teaser: preset {file}: {} accessories, paint {:?}",
+                self.truck.first.len(),
+                self.truck.paint
+            );
         }
         Ok(vfs)
     }
 
     /// The preset's chassis, engine or transmission file stem.
     pub(super) fn part(&self, slot: &str) -> Option<&str> {
-        self.parts.iter().find(|(s, _)| s == slot).map(|(_, stem)| stem.as_str())
+        self.parts
+            .iter()
+            .find(|(s, _)| s == slot)
+            .map(|(_, stem)| stem.as_str())
     }
 
     /// Frame width, height and supersampling, when asked for.
@@ -190,28 +270,64 @@ impl Teaser {
     }
 
     /// The start pose: the stand's own place and heading, at the lane's height unless one was given.
-    pub(super) fn start_pose(&mut self, lane: [f64; 3], along: [f64; 2]) -> Option<([f64; 3], [f64; 2])> {
+    pub(super) fn start_pose(
+        &mut self,
+        lane: [f64; 3],
+        along: [f64; 2],
+    ) -> Option<([f64; 3], [f64; 2])> {
         if let (Some(against), Some(s)) = (self.on_lane, self.stand.as_mut()) {
-            let d = if against { [-along[0], -along[1]] } else { along };
-            *s = (lane[0], Some(lane[1]), lane[2], d[0].atan2(-d[1]).to_degrees());
-            println!("teaser: nearest lane: --stand {:.1},{:.1},{:.1},{:.1}", s.0, lane[1], s.2, s.3);
+            let d = if against {
+                [-along[0], -along[1]]
+            } else {
+                along
+            };
+            *s = (
+                lane[0],
+                Some(lane[1]),
+                lane[2],
+                d[0].atan2(-d[1]).to_degrees(),
+            );
+            println!(
+                "teaser: nearest lane: --stand {:.1},{:.1},{:.1},{:.1}",
+                s.0, lane[1], s.2, s.3
+            );
         }
-        self.stand.map(|(x, y, z, h)| ([x, y.unwrap_or(lane[1]), z], [h.to_radians().sin(), -h.to_radians().cos()]))
+        self.stand.map(|(x, y, z, h)| {
+            (
+                [x, y.unwrap_or(lane[1]), z],
+                [h.to_radians().sin(), -h.to_radians().cos()],
+            )
+        })
     }
 
     /// The truck standing at `--stand`, on the ground under its wheels. None without `--stand`.
     /// `guess` is the height to look for ground near; `rest` the suspension travel the wheel
     /// models are drawn at.
-    pub(super) fn hold(&mut self, view: Option<&CollisionView>, spec: &TruckSpec, rest: &[f32], guess: f64) -> Option<TruckState> {
+    pub(super) fn hold(
+        &mut self,
+        view: Option<&CollisionView>,
+        spec: &TruckSpec,
+        rest: &[f32],
+        guess: f64,
+    ) -> Option<TruckState> {
         let (x, y, z, heading) = self.stand?;
         if let Some(h) = self.held {
             return Some(h);
         }
         let a = heading.to_radians();
-        let (fwd, right) = (DVec3::new(a.sin(), 0.0, -a.cos()), DVec3::new(a.cos(), 0.0, a.sin()));
+        let (fwd, right) = (
+            DVec3::new(a.sin(), 0.0, -a.cos()),
+            DVec3::new(a.cos(), 0.0, a.sin()),
+        );
         let yaw = Quat::from_rotation_y((-a.sin() as f32).atan2(a.cos() as f32));
         let y0 = y.unwrap_or(guess);
-        let mut state = TruckState { position: [x, y0, z], orientation: yaw.to_array(), wheel_count: (spec.axles.len() * 2) as u32, steer_angle: self.steer.to_radians(), ..TruckState::default() };
+        let mut state = TruckState {
+            position: [x, y0, z],
+            orientation: yaw.to_array(),
+            wheel_count: (spec.axles.len() * 2) as u32,
+            steer_angle: self.steer.to_radians(),
+            ..TruckState::default()
+        };
         for (i, r) in rest.iter().enumerate().take(state.suspension.len()) {
             state.suspension[i] = *r;
         }
@@ -226,7 +342,10 @@ impl Teaser {
             for side in [-1.0f64, 1.0] {
                 let (lx, lz) = (side * f64::from(axle.half_track), f64::from(axle.z));
                 let p = DVec3::new(x, y0, z) + right * lx - fwd * lz;
-                match [2.5f64, 30.0].into_iter().find_map(|up| view.cast([p.x, y0 + up, p.z], [0.0, -1.0, 0.0], up as f32 + 50.0).map(|hit| up - f64::from(hit.distance))) {
+                match [2.5f64, 30.0].into_iter().find_map(|up| {
+                    view.cast([p.x, y0 + up, p.z], [0.0, -1.0, 0.0], up as f32 + 50.0)
+                        .map(|hit| up - f64::from(hit.distance))
+                }) {
                     Some(h) => hits.push([lx, lz, h]),
                     None => missed += 1,
                 }
@@ -237,7 +356,9 @@ impl Teaser {
         }
         // Least squares plane h = c + a*lx + b*lz through the contacts (flat when they do not span one).
         let n = hits.len() as f64;
-        let mean = hits.iter().fold([0.0; 3], |m, h| [m[0] + h[0] / n, m[1] + h[1] / n, m[2] + h[2] / n]);
+        let mean = hits.iter().fold([0.0; 3], |m, h| {
+            [m[0] + h[0] / n, m[1] + h[1] / n, m[2] + h[2] / n]
+        });
         let (mut sxx, mut sxz, mut szz, mut sxh, mut szh) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for h in &hits {
             let (dx, dz, dh) = (h[0] - mean[0], h[1] - mean[1], h[2] - mean[2]);
@@ -248,14 +369,23 @@ impl Teaser {
             szh += dz * dh;
         }
         let det = sxx * szz - sxz * sxz;
-        let (ka, kb) = if hits.len() >= 3 && det.abs() > 1e-6 { ((sxh * szz - szh * sxz) / det, (szh * sxx - sxh * sxz) / det) } else { (0.0, 0.0) };
+        let (ka, kb) = if hits.len() >= 3 && det.abs() > 1e-6 {
+            ((sxh * szz - szh * sxz) / det, (szh * sxx - sxh * sxz) / det)
+        } else {
+            (0.0, 0.0)
+        };
         let c = mean[2] - ka * mean[0] - kb * mean[1];
         let normal = Vec3::new(-ka as f32, 1.0, -kb as f32).normalize();
         state.position[1] = y0 + c;
-        state.orientation = (yaw * Quat::from_rotation_arc(Vec3::Y, normal)).normalize().to_array();
+        state.orientation = (yaw * Quat::from_rotation_arc(Vec3::Y, normal))
+            .normalize()
+            .to_array();
         if !self.told {
             self.told = true;
-            let worst = hits.iter().map(|h| (h[2] - (c + ka * h[0] + kb * h[1])).abs()).fold(0.0, f64::max);
+            let worst = hits
+                .iter()
+                .map(|h| (h[2] - (c + ka * h[0] + kb * h[1])).abs())
+                .fold(0.0, f64::max);
             println!(
                 "teaser: truck standing at {x:.1}, {:.2}, {z:.1}, heading {heading:.1}; ground under {} of {} wheels, slope {:.1} deg, farthest wheel {:.3} m off the plane{}",
                 state.position[1],
@@ -263,7 +393,11 @@ impl Teaser {
                 hits.len() + missed,
                 f64::from(normal.y).acos().to_degrees(),
                 worst,
-                if missed > 0 { " (NO GROUND under some wheels)" } else { "" }
+                if missed > 0 {
+                    " (NO GROUND under some wheels)"
+                } else {
+                    ""
+                }
             );
         }
         self.held = Some(state);
@@ -282,18 +416,32 @@ impl Teaser {
             Cam::Fixed(v) => Some(camera([v[0], v[1], v[2]], v[3], v[4], v[5] as f32)),
             Cam::Around([dist, azimuth, height, fov, aim_up, aim_ahead]) => {
                 let fwd = (rot * Vec3::NEG_Z).as_dvec3();
-                let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+                let flat = DVec3::new(fwd.x, 0.0, fwd.z)
+                    .try_normalize()
+                    .unwrap_or(DVec3::NEG_Z);
                 let a = (flat.x.atan2(-flat.z).to_degrees() + azimuth).to_radians();
                 let eye = pos + DVec3::new(-a.sin(), 0.0, a.cos()) * *dist + DVec3::Y * *height;
-                let d = (pos + flat * *aim_ahead + DVec3::Y * *aim_up - eye).try_normalize().unwrap_or(DVec3::NEG_Z);
-                Some(camera(eye.to_array(), d.x.atan2(-d.z).to_degrees(), (-d.y).clamp(-1.0, 1.0).asin().to_degrees(), *fov as f32))
+                let d = (pos + flat * *aim_ahead + DVec3::Y * *aim_up - eye)
+                    .try_normalize()
+                    .unwrap_or(DVec3::NEG_Z);
+                Some(camera(
+                    eye.to_array(),
+                    d.x.atan2(-d.z).to_degrees(),
+                    (-d.y).clamp(-1.0, 1.0).asin().to_degrees(),
+                    *fov as f32,
+                ))
             }
         }
     }
 
     /// After a frame was drawn from `cam`: saves the picture once the world around it has
     /// been complete and quiet for the settle time. True when the last picture is saved.
-    pub(super) fn after_frame(&mut self, f: &mut Flight, cam: WorldPos, time_s: f64) -> Result<bool> {
+    pub(super) fn after_frame(
+        &mut self,
+        f: &mut Flight,
+        cam: WorldPos,
+        time_s: f64,
+    ) -> Result<bool> {
         if self.cams.is_empty() {
             return Ok(false);
         }
@@ -309,12 +457,23 @@ impl Teaser {
             return Ok(false);
         }
         if late {
-            println!("teaser: picture {} taken after 90 s though the world around the camera was not complete", self.cam);
+            println!(
+                "teaser: picture {} taken after 90 s though the world around the camera was not complete",
+                self.cam
+            );
         }
         let (w, h, _) = self.frame((super::WIDTH, super::HEIGHT));
-        let path = self.out.join(if self.cams.len() == 1 { format!("{}.png", self.name) } else { format!("{}-{:02}.png", self.name, self.cam) });
+        let path = self.out.join(if self.cams.len() == 1 {
+            format!("{}.png", self.name)
+        } else {
+            format!("{}-{:02}.png", self.name, self.cam)
+        });
         write_png(&path, w, h, &f.renderer.read_rgba()?)?;
-        println!("teaser: saved {} ({w}x{h}, supersample {})", path.display(), self.ss.max(1));
+        println!(
+            "teaser: saved {} ({w}x{h}, supersample {})",
+            path.display(),
+            self.ss.max(1)
+        );
         self.cam += 1;
         self.quiet_since = None;
         self.cam_since = time_s;

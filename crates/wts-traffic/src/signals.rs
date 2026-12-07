@@ -143,7 +143,13 @@ pub struct SignalSet {
 }
 
 fn dquat(q: [f32; 4]) -> DQuat {
-    DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0])).normalize()
+    DQuat::from_xyzw(
+        f64::from(q[1]),
+        f64::from(q[2]),
+        f64::from(q[3]),
+        f64::from(q[0]),
+    )
+    .normalize()
 }
 
 /// The values of a profile list, without the count line some files put first
@@ -166,13 +172,21 @@ fn inherited_list<'a>(defs: &'a WorldDefs, profile: &str, key: &'a str) -> Vec<&
         if !values.is_empty() {
             return values;
         }
-        unit = u.get("inherited").and_then(|p| defs.semaphore_profiles.get(p.split_once('.').map_or(p, |(_, s)| s)));
+        unit = u.get("inherited").and_then(|p| {
+            defs.semaphore_profiles
+                .get(p.split_once('.').map_or(p, |(_, s)| s))
+        });
     }
     Vec::new()
 }
 
 fn floats(text: &str) -> Vec<f32> {
-    text.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|v| v.trim().parse().ok()).collect()
+    text.trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect()
 }
 
 /// A profile's timing for slot `id`. One `interval[]` entry serves every id
@@ -180,27 +194,48 @@ fn floats(text: &str) -> Vec<f32> {
 fn profile_program(defs: &WorldDefs, profile: &str, id: u32) -> Option<Program> {
     let intervals = inherited_list(defs, profile, "interval");
     let cycles = inherited_list(defs, profile, "cycle");
-    let i = intervals.get(id as usize).or(if intervals.len() == 1 { intervals.first() } else { None })?;
+    let i = intervals.get(id as usize).or(if intervals.len() == 1 {
+        intervals.first()
+    } else {
+        None
+    })?;
     let v = floats(i);
-    let offset = cycles.get(id as usize).and_then(|c| c.trim().parse().ok()).unwrap_or(0.0);
-    (v.len() == 4).then(|| Program { intervals: [v[0], v[1], v[2], v[3]], offset })
+    let offset = cycles
+        .get(id as usize)
+        .and_then(|c| c.trim().parse().ok())
+        .unwrap_or(0.0);
+    (v.len() == 4).then(|| Program {
+        intervals: [v[0], v[1], v[2], v[3]],
+        offset,
+    })
 }
 
 /// Whether slot `id` of a profile is a road traffic light (with or without a
 /// head). Barriers, railroad crossings and the rest are not run here.
 fn is_traffic_light(defs: &WorldDefs, profile: &str, id: u32) -> bool {
     let types = inherited_list(defs, profile, "type");
-    types.get(id as usize).is_none_or(|t| t.trim().starts_with("traffic_light"))
+    types
+        .get(id as usize)
+        .is_none_or(|t| t.trim().starts_with("traffic_light"))
 }
 
 /// Timing stored in the descriptor's own signal records: 84 bytes each, the
 /// four intervals at byte 36 and the cycle delay at byte 52 (SCS modding wiki,
 /// prefab descriptor page). Used when the profile gives none.
 fn descriptor_programs(ppd: &[u8]) -> Vec<Program> {
-    let u = |o: usize| ppd.get(o..o + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u = |o: usize| {
+        ppd.get(o..o + 4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     let f = |o: usize| f32::from_bits(u(o));
     let (count, at) = (u(0x10) as usize, u(0x3c) as usize);
-    (0..count.min(256)).map(|i| at + i * 84).map(|o| Program { intervals: [f(o + 36), f(o + 40), f(o + 44), f(o + 48)], offset: f(o + 52) }).collect()
+    (0..count.min(256))
+        .map(|i| at + i * 84)
+        .map(|o| Program {
+            intervals: [f(o + 36), f(o + 40), f(o + 44), f(o + 48)],
+            offset: f(o + 52),
+        })
+        .collect()
 }
 
 /// The lenses of a head model: the connected pieces of its `lamp` material,
@@ -209,9 +244,25 @@ fn head_lenses(vfs: &Vfs, pmd: &str) -> Result<(Vec<LocalLens>, usize)> {
     let stem = pmd.trim_end_matches(".pmd");
     let model = Model::parse(pmd, &vfs.read(pmd)?, &vfs.read(&format!("{stem}.pmg"))?)?;
     let abs = format!("/{}", pmd.trim_start_matches('/'));
-    let lamp: Vec<bool> = model.desc.materials.first().map(|row| row.iter().map(|m| Material::load(vfs, &wts_cook::blob::resolve_material(&abs, m)).is_ok_and(|m| m.effect.contains("lamp"))).collect()).unwrap_or_default();
+    let lamp: Vec<bool> = model
+        .desc
+        .materials
+        .first()
+        .map(|row| {
+            row.iter()
+                .map(|m| {
+                    Material::load(vfs, &wts_cook::blob::resolve_material(&abs, m))
+                        .is_ok_and(|m| m.effect.contains("lamp"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut discs: Vec<(Vec3, Vec3, f32)> = Vec::new();
-    for piece in model.pieces.iter().filter(|p| lamp.get(p.material).copied().unwrap_or(false)) {
+    for piece in model
+        .pieces
+        .iter()
+        .filter(|p| lamp.get(p.material).copied().unwrap_or(false))
+    {
         // Connected components by shared vertices and by position (a lens may be split along a UV seam).
         let n = piece.positions.len();
         let mut parent: Vec<usize> = (0..n).collect();
@@ -247,11 +298,25 @@ fn head_lenses(vfs: &Vfs, pmd: &str) -> Result<(Vec<LocalLens>, usize)> {
         let mut roots: Vec<&Vec<usize>> = groups.values().collect();
         roots.sort_by_key(|g| g[0]);
         for g in roots {
-            let center = g.iter().map(|&i| Vec3::from(piece.positions[i])).sum::<Vec3>() / g.len() as f32;
-            let normal = g.iter().map(|&i| piece.normals.get(i).copied().map_or(Vec3::ZERO, Vec3::from)).sum::<Vec3>().normalize_or(Vec3::Z);
-            let radius = g.iter().map(|&i| (Vec3::from(piece.positions[i]) - center).length()).fold(0.0, f32::max);
+            let center = g
+                .iter()
+                .map(|&i| Vec3::from(piece.positions[i]))
+                .sum::<Vec3>()
+                / g.len() as f32;
+            let normal = g
+                .iter()
+                .map(|&i| piece.normals.get(i).copied().map_or(Vec3::ZERO, Vec3::from))
+                .sum::<Vec3>()
+                .normalize_or(Vec3::Z);
+            let radius = g
+                .iter()
+                .map(|&i| (Vec3::from(piece.positions[i]) - center).length())
+                .fold(0.0, f32::max);
             // The lens bulges: the lit disc goes at its foremost point, so no part of the lens pokes through it.
-            let bulge = g.iter().map(|&i| (Vec3::from(piece.positions[i]) - center).dot(normal)).fold(0.0, f32::max);
+            let bulge = g
+                .iter()
+                .map(|&i| (Vec3::from(piece.positions[i]) - center).dot(normal))
+                .fold(0.0, f32::max);
             if radius > 0.02 && radius < 0.4 {
                 discs.push((center + normal * bulge, normal, radius));
             }
@@ -265,7 +330,13 @@ fn head_lenses(vfs: &Vfs, pmd: &str) -> Result<(Vec<LocalLens>, usize)> {
         if used[i] {
             continue;
         }
-        let mut column: Vec<usize> = (i..discs.len()).filter(|&j| !used[j] && (discs[j].0.x - discs[i].0.x).abs() < 0.12 && (discs[j].0.z - discs[i].0.z).abs() < 0.12).collect();
+        let mut column: Vec<usize> = (i..discs.len())
+            .filter(|&j| {
+                !used[j]
+                    && (discs[j].0.x - discs[i].0.x).abs() < 0.12
+                    && (discs[j].0.z - discs[i].0.z).abs() < 0.12
+            })
+            .collect();
         for &j in &column {
             used[j] = true;
         }
@@ -274,9 +345,17 @@ fn head_lenses(vfs: &Vfs, pmd: &str) -> Result<(Vec<LocalLens>, usize)> {
             odd += 1;
             continue;
         }
-        for (k, lamp) in [Lamp::Red, Lamp::Yellow, Lamp::Green].into_iter().enumerate() {
+        for (k, lamp) in [Lamp::Red, Lamp::Yellow, Lamp::Green]
+            .into_iter()
+            .enumerate()
+        {
             let (center, normal, radius) = discs[column[k]];
-            out.push(LocalLens { center, normal, radius, lamp });
+            out.push(LocalLens {
+                center,
+                normal,
+                radius,
+                lamp,
+            });
         }
     }
     Ok((out, odd))
@@ -286,32 +365,66 @@ impl SignalSet {
     /// Reads the map around `center` and builds every traffic light of the
     /// prefabs that show their signals. Allocates and reads files: run it at
     /// start-up or in a job, never in a frame.
-    pub fn build(vfs: &Vfs, defs: &WorldDefs, jobs: &Jobs, map_name: &str, center: [f64; 2], radius: f64) -> Result<SignalSet> {
+    pub fn build(
+        vfs: &Vfs,
+        defs: &WorldDefs,
+        jobs: &Jobs,
+        map_name: &str,
+        center: [f64; 2],
+        radius: f64,
+    ) -> Result<SignalSet> {
         wts_trace::zone!("traffic signals build");
         let index = MapIndex::open(vfs, map_name);
-        let sectors = index.sectors_in([center[0] - radius, center[1] - radius, center[0] + radius, center[1] + radius]);
+        let sectors = index.sectors_in([
+            center[0] - radius,
+            center[1] - radius,
+            center[0] + radius,
+            center[1] + radius,
+        ]);
         let loaded = map::load(vfs, jobs, map_name, &sectors)?;
-        let mut set = SignalSet { center, radius, ..Default::default() };
+        let mut set = SignalSet {
+            center,
+            radius,
+            ..Default::default()
+        };
         let mut heads: HashMap<String, Vec<LocalLens>> = HashMap::new();
-        let mut descs: HashMap<String, Option<(wts_formats::ppd::Descriptor, Vec<Program>)>> = HashMap::new();
+        let mut descs: HashMap<String, Option<(wts_formats::ppd::Descriptor, Vec<Program>)>> =
+            HashMap::new();
         for item in &loaded.items {
-            let ItemData::Prefab(p) = &item.data else { continue };
+            let ItemData::Prefab(p) = &item.data else {
+                continue;
+            };
             // Item flag bit 19 shows the signals (SCS modding wiki, prefab item).
             if item.header.flags & (1 << 19) == 0 {
                 continue;
             }
-            let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else { continue };
+            let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else {
+                continue;
+            };
             let np = node_position(node);
             if (np[0] - center[0]).hypot(np[2] - center[1]) > radius {
                 continue;
             }
-            let Some(ppd) = defs.prefabs.get(&p.head.model.to_string()).and_then(|u| u.get("prefab_desc")) else { continue };
+            let Some(ppd) = defs
+                .prefabs
+                .get(&p.head.model.to_string())
+                .and_then(|u| u.get("prefab_desc"))
+            else {
+                continue;
+            };
             let desc = descs.entry(ppd.to_string()).or_insert_with(|| {
                 let bytes = vfs.read(ppd).ok()?;
-                Some((wts_formats::ppd::parse(&bytes).ok()?, descriptor_programs(&bytes)))
+                Some((
+                    wts_formats::ppd::parse(&bytes).ok()?,
+                    descriptor_programs(&bytes),
+                ))
             });
-            let Some((desc, own_programs)) = desc else { continue };
-            let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else { continue };
+            let Some((desc, own_programs)) = desc else {
+                continue;
+            };
+            let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else {
+                continue;
+            };
             // The prefab's frame, as `wts-world` places its model.
             let dir = Vec3::from(origin.direction);
             let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
@@ -319,22 +432,32 @@ impl SignalSet {
             let at = DVec3::from(np) - rot * Vec3::from(origin.position).as_dvec3();
             let own = p.semaphore_profile.to_string();
             for (slot, s) in desc.semaphores.iter().enumerate().take(127) {
-                let profile = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                let profile = if own.is_empty() {
+                    s.profile.as_str()
+                } else {
+                    own.as_str()
+                };
                 if !is_traffic_light(defs, profile, s.id) {
                     continue;
                 }
-                let Some(program) = profile_program(defs, profile, s.id).or_else(|| own_programs.get(slot).copied()) else { continue };
+                let Some(program) = profile_program(defs, profile, s.id)
+                    .or_else(|| own_programs.get(slot).copied())
+                else {
+                    continue;
+                };
                 let position = at + rot * Vec3::from(s.position).as_dvec3();
                 let head_rot = rot * dquat(s.rotation);
                 let model = defs.semaphore_pmd(profile, s.id).unwrap_or("").to_string();
                 let first_lens = set.lenses.len() as u32;
                 if !model.is_empty() {
-                    let local = heads.entry(model.clone()).or_insert_with(|| match head_lenses(vfs, &model) {
-                        Ok((l, odd)) => {
-                            set.odd_groups += odd;
-                            l
+                    let local = heads.entry(model.clone()).or_insert_with(|| {
+                        match head_lenses(vfs, &model) {
+                            Ok((l, odd)) => {
+                                set.odd_groups += odd;
+                                l
+                            }
+                            Err(_) => Vec::new(),
                         }
-                        Err(_) => Vec::new(),
                     });
                     let signal = set.signals.len() as u32;
                     set.lenses.extend(local.iter().map(|l| Lens {
@@ -345,8 +468,21 @@ impl SignalSet {
                         signal,
                     }));
                 }
-                set.lookup.insert((item.header.uid, s.id.min(255) as u8), set.signals.len() as u32);
-                set.signals.push(Signal { item: item.header.uid, slot: slot as u8, id: s.id, profile: profile.to_string(), model, program, position: position.to_array(), first_lens, lens_count: set.lenses.len() as u32 - first_lens });
+                set.lookup.insert(
+                    (item.header.uid, s.id.min(255) as u8),
+                    set.signals.len() as u32,
+                );
+                set.signals.push(Signal {
+                    item: item.header.uid,
+                    slot: slot as u8,
+                    id: s.id,
+                    profile: profile.to_string(),
+                    model,
+                    program,
+                    position: position.to_array(),
+                    first_lens,
+                    lens_count: set.lenses.len() as u32 - first_lens,
+                });
             }
         }
         Ok(set)
@@ -374,7 +510,10 @@ mod tests {
 
     #[test]
     fn phases_follow_the_intervals() {
-        let p = Program { intervals: [20.0, 4.0, 44.0, 0.0], offset: 0.0 };
+        let p = Program {
+            intervals: [20.0, 4.0, 44.0, 0.0],
+            offset: 0.0,
+        };
         assert_eq!(p.lamp(0.0), Lamp::Green);
         assert_eq!(p.lamp(19.9), Lamp::Green);
         assert_eq!(p.lamp(21.0), Lamp::Yellow);
@@ -386,8 +525,14 @@ mod tests {
     /// the other through 20 s delayed 52 s. Crossing greens must not overlap.
     #[test]
     fn t_junction_greens_do_not_cross() {
-        let through = Program { intervals: [36.0, 4.0, 28.0, 0.0], offset: 0.0 };
-        let side = Program { intervals: [20.0, 4.0, 44.0, 0.0], offset: 26.0 };
+        let through = Program {
+            intervals: [36.0, 4.0, 28.0, 0.0],
+            offset: 0.0,
+        };
+        let side = Program {
+            intervals: [20.0, 4.0, 44.0, 0.0],
+            offset: 26.0,
+        };
         let mut side_green = 0;
         for tenth in 0..680 {
             let t = f64::from(tenth) * 0.1;
@@ -400,7 +545,11 @@ mod tests {
 
     #[test]
     fn red_yellow_lights_two_lenses() {
-        assert!(Lamp::RedYellow.lights(Lamp::Red) && Lamp::RedYellow.lights(Lamp::Yellow) && !Lamp::RedYellow.lights(Lamp::Green));
+        assert!(
+            Lamp::RedYellow.lights(Lamp::Red)
+                && Lamp::RedYellow.lights(Lamp::Yellow)
+                && !Lamp::RedYellow.lights(Lamp::Green)
+        );
         assert!(Lamp::Green.lights(Lamp::Green) && !Lamp::Green.lights(Lamp::Red));
     }
 }

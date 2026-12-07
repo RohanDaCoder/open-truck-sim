@@ -52,11 +52,21 @@ fn main() -> Result<()> {
         std::process::exit(3);
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let ids: Vec<SectorId> = args.iter().filter_map(|a| a.split_once(',')).filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?))).collect();
+    let ids: Vec<SectorId> = args
+        .iter()
+        .filter_map(|a| a.split_once(','))
+        .filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?)))
+        .collect();
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let defs = Arc::new(WorldDefs::load(&vfs));
@@ -81,8 +91,17 @@ fn main() -> Result<()> {
         let whole_ms = t.elapsed().as_secs_f64() * 1e3;
         // Rays at the old single tree and at the tiles.
         let (lo, hi) = many.bounds();
-        let (nx, nz) = ((((hi[0] - lo[0]) / STEP) as usize).max(1), (((hi[2] - lo[2]) / STEP) as usize).max(1));
-        let (rays, hits, other_bits, bad, creases) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        let (nx, nz) = (
+            (((hi[0] - lo[0]) / STEP) as usize).max(1),
+            (((hi[2] - lo[2]) / STEP) as usize).max(1),
+        );
+        let (rays, hits, other_bits, bad, creases) = (
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+        );
         // Largest difference of distance (bits of a non-negative f32 order as the number does) and of a normal component.
         let (worst_d, worst_n) = (AtomicU32::new(0), AtomicU32::new(0));
         let origin = p.origin;
@@ -91,18 +110,28 @@ fn main() -> Result<()> {
             let (mut dd, mut dn) = (0.0f32, 0.0f32);
             for iz in r {
                 for ix in 0..nx {
-                    let (x, z) = (f64::from(lo[0] + (ix as f32 + 0.37) * STEP), f64::from(lo[2] + (iz as f32 + 0.61) * STEP));
-                    for (from_y, dir, max) in [(hi[1] + 5.0, [0.0, -1.0, 0.0], hi[1] - lo[1] + 10.0), (hi[1] + 5.0, SLANT, 2.0 * (hi[1] - lo[1]) + 40.0), (lo[1] - 5.0, [0.0, 1.0, 0.0], 60.0)] {
+                    let (x, z) = (
+                        f64::from(lo[0] + (ix as f32 + 0.37) * STEP),
+                        f64::from(lo[2] + (iz as f32 + 0.61) * STEP),
+                    );
+                    for (from_y, dir, max) in [
+                        (hi[1] + 5.0, [0.0, -1.0, 0.0], hi[1] - lo[1] + 10.0),
+                        (hi[1] + 5.0, SLANT, 2.0 * (hi[1] - lo[1]) + 40.0),
+                        (lo[1] - 5.0, [0.0, 1.0, 0.0], 60.0),
+                    ] {
                         let from = [origin[0] + x, origin[1] + f64::from(from_y), origin[2] + z];
                         n += 1;
                         match (whole.cast(from, dir, max), many.cast(from, dir, max)) {
                             (None, None) => {}
                             (Some(a), Some(t)) => {
                                 h += 1;
-                                let same = a.distance.to_bits() == t.distance.to_bits() && a.normal.map(f32::to_bits) == t.normal.map(f32::to_bits);
+                                let same = a.distance.to_bits() == t.distance.to_bits()
+                                    && a.normal.map(f32::to_bits) == t.normal.map(f32::to_bits);
                                 w += u64::from(!same);
                                 let d = (a.distance - t.distance).abs();
-                                let nd = (0..3).map(|k| (a.normal[k] - t.normal[k]).abs()).fold(0.0f32, f32::max);
+                                let nd = (0..3)
+                                    .map(|k| (a.normal[k] - t.normal[k]).abs())
+                                    .fold(0.0f32, f32::max);
                                 dd = dd.max(d);
                                 dn = dn.max(nd);
                                 b += u64::from(d > MAX_DISTANCE);

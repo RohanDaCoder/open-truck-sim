@@ -66,8 +66,12 @@ struct Frame {
 
 impl Frame {
     fn idx(&self, x: f64, z: f64) -> Option<usize> {
-        let (cx, cz) = (((x - self.x0) / CELL).floor(), ((z - self.z0) / CELL).floor());
-        (cx >= 0.0 && cz >= 0.0 && (cx as usize) < self.w && (cz as usize) < self.h).then(|| cz as usize * self.w + cx as usize)
+        let (cx, cz) = (
+            ((x - self.x0) / CELL).floor(),
+            ((z - self.z0) / CELL).floor(),
+        );
+        (cx >= 0.0 && cz >= 0.0 && (cx as usize) < self.w && (cz as usize) < self.h)
+            .then(|| cz as usize * self.w + cx as usize)
     }
 }
 
@@ -78,8 +82,16 @@ fn rho_of(verts: &[Vertex], idx: &[u32], base: u32) -> Rho {
     let mut tris: Vec<(f64, [f32; NK])> = Vec::with_capacity(idx.len() / 3);
     for t in idx.chunks_exact(3) {
         let v = |i: u32| verts.get((base + i) as usize).copied();
-        let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
-        let e = |p: &Vertex, q: &Vertex| [f64::from(q.pos[0] - p.pos[0]), f64::from(q.pos[1] - p.pos[1]), f64::from(q.pos[2] - p.pos[2])];
+        let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else {
+            continue;
+        };
+        let e = |p: &Vertex, q: &Vertex| {
+            [
+                f64::from(q.pos[0] - p.pos[0]),
+                f64::from(q.pos[1] - p.pos[1]),
+                f64::from(q.pos[2] - p.pos[2]),
+            ]
+        };
         let (e1, e2) = (e(&a, &b), e(&a, &c));
         let dot = |p: &[f64; 3], q: &[f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
         let (g11, g12, g22) = (dot(&e1, &e1), dot(&e1, &e2), dot(&e2, &e2));
@@ -98,7 +110,11 @@ fn rho_of(verts: &[Vertex], idx: &[u32], base: u32) -> Rho {
             let r = 2f64.powi(k as i32 - 4);
             let (tr, dt) = (r * r * qa + qc, r * r * (qa * qc - qb * qb));
             let lam = 0.5 * (tr - (tr * tr - 4.0 * dt).max(0.0).sqrt());
-            *out = if lam.is_finite() && lam > 0.0 { lam.sqrt() as f32 } else { 0.0 };
+            *out = if lam.is_finite() && lam > 0.0 {
+                lam.sqrt() as f32
+            } else {
+                0.0
+            };
         }
         tris.push((det.sqrt() * 0.5, s));
     }
@@ -128,8 +144,13 @@ fn rho_of(verts: &[Vertex], idx: &[u32], base: u32) -> Rho {
 
 fn sub_rho(verts: &[Vertex], indices: &[u32], s: &Submesh) -> Rho {
     let l = &s.lods[0];
-    let (a, b) = (l.first_index as usize, (l.first_index + l.index_count) as usize);
-    indices.get(a..b).map_or([0.0; 2 * NK], |idx| rho_of(verts, idx, s.vertex_base))
+    let (a, b) = (
+        l.first_index as usize,
+        (l.first_index + l.index_count) as usize,
+    );
+    indices
+        .get(a..b)
+        .map_or([0.0; 2 * NK], |idx| rho_of(verts, idx, s.vertex_base))
 }
 
 struct ModelInfo {
@@ -177,11 +198,19 @@ fn xf(o: &[f64; 3], inst: &SectorInstance, v: [f32; 3]) -> [f64; 3] {
 }
 
 fn scale_of(inst: &SectorInstance) -> f32 {
-    inst.basis.iter().map(|a| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()).fold(0.0, f32::max)
+    inst.basis
+        .iter()
+        .map(|a| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt())
+        .fold(0.0, f32::max)
 }
 
 fn model_info(store: &Store, dec: &mut Decoder, path: &str, rho: &mut Vec<Rho>) -> ModelInfo {
-    let mut info = ModelInfo { min: [0.0; 3], max: [0.0; 3], subs: Vec::new(), prefab: path.contains("prefab") };
+    let mut info = ModelInfo {
+        min: [0.0; 3],
+        max: [0.0; 3],
+        subs: Vec::new(),
+        prefab: path.contains("prefab"),
+    };
     if let Some(view) = store.mesh(path, dec).and_then(MeshView::new) {
         info.min = view.header.min;
         info.max = view.header.max;
@@ -196,18 +225,29 @@ fn model_info(store: &Store, dec: &mut Decoder, path: &str, rho: &mut Vec<Rho>) 
 /// Marks the cells a world-space triangle covers.
 fn mark_tri(df: &Frame, a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<u32>) {
     let len = |p: &[f64; 3], q: &[f64; 3]| ((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
-    let steps = ((len(&a, &b).max(len(&a, &c)).max(len(&b, &c)) / (CELL * 0.5)).ceil() as usize).clamp(1, 2000);
+    let steps = ((len(&a, &b).max(len(&a, &c)).max(len(&b, &c)) / (CELL * 0.5)).ceil() as usize)
+        .clamp(1, 2000);
     for i in 0..=steps {
         for j in 0..=steps - i {
             let (u, v) = (i as f64 / steps as f64, j as f64 / steps as f64);
-            if let Some(cell) = df.idx(a[0] + (b[0] - a[0]) * u + (c[0] - a[0]) * v, a[2] + (b[2] - a[2]) * u + (c[2] - a[2]) * v) {
+            if let Some(cell) = df.idx(
+                a[0] + (b[0] - a[0]) * u + (c[0] - a[0]) * v,
+                a[2] + (b[2] - a[2]) * u + (c[2] - a[2]) * v,
+            ) {
                 out.push(cell as u32);
             }
         }
     }
 }
 
-fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<Intern>, df: Frame, prefab_road: bool) -> SecOut {
+fn digest(
+    p: &SectorPackage,
+    store: &Store,
+    dec: &mut Decoder,
+    intern: &Mutex<Intern>,
+    df: Frame,
+    prefab_road: bool,
+) -> SecOut {
     let mut out = SecOut::default();
     let nm = p.models.len();
     let (models, mats): (Vec<Arc<ModelInfo>>, Vec<u32>) = {
@@ -259,14 +299,27 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
         }
         p.decode_mesh(g, &mut m);
         if class == MeshClass::Item {
-            gen_subs[g] = m.submeshes.iter().map(|s| (s.center, s.radius, sub_rho(&m.vertices, &m.indices, s))).collect();
+            gen_subs[g] = m
+                .submeshes
+                .iter()
+                .map(|s| (s.center, s.radius, sub_rho(&m.vertices, &m.indices, s)))
+                .collect();
         } else {
             let inst = &p.instances[gen_inst[g] as usize];
             for s in &m.submeshes {
                 let l = &s.lods[0];
-                let Some(idx) = m.indices.get(l.first_index as usize..(l.first_index + l.index_count) as usize) else { continue };
+                let Some(idx) = m
+                    .indices
+                    .get(l.first_index as usize..(l.first_index + l.index_count) as usize)
+                else {
+                    continue;
+                };
                 for t in idx.chunks_exact(3) {
-                    let v = |i: u32| m.vertices.get((s.vertex_base + i) as usize).map(|v| xf(&p.origin, inst, v.pos));
+                    let v = |i: u32| {
+                        m.vertices
+                            .get((s.vertex_base + i) as usize)
+                            .map(|v| xf(&p.origin, inst, v.pos))
+                    };
                     if let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) {
                         mark_tri(&df, a, b, c, &mut out.road);
                     }
@@ -276,12 +329,24 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
     }
     let mut gen_rows: Vec<(u32, u32, Rho)> = Vec::new();
     for (di, d) in p.draws.iter().enumerate() {
-        let Some(inst) = p.instances.get(d.instance as usize) else { continue };
-        let Some(&mat) = mats.get(d.material as usize) else { continue };
+        let Some(inst) = p.instances.get(d.instance as usize) else {
+            continue;
+        };
+        let Some(&mat) = mats.get(d.material as usize) else {
+            continue;
+        };
         let inv_scale = 1.0 / scale_of(inst).max(1e-6);
         let mut push = |center: [f32; 3], radius: f32, rho: u32, kind: u8| {
             let w = xf(&p.origin, inst, center);
-            out.draws.push(Draw { x: (w[0] - df.x0) as f32, z: (w[2] - df.z0) as f32, radius: radius / inv_scale, inv_scale, rho, mat, kind });
+            out.draws.push(Draw {
+                x: (w[0] - df.x0) as f32,
+                z: (w[2] - df.z0) as f32,
+                radius: radius / inv_scale,
+                inv_scale,
+                rho,
+                mat,
+                kind,
+            });
             out.draws.len() as u32 - 1
         };
         if (d.mesh as usize) < nm {
@@ -294,10 +359,17 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
                 // A prefab's whole footprint counts as drivable: its lanes are inside it.
                 prefab_done[d.instance as usize] = true;
                 let step = (CELL * 0.5) as f32;
-                let (sx, sz) = (((info.max[0] - info.min[0]) / step).ceil().max(1.0) as usize, ((info.max[2] - info.min[2]) / step).ceil().max(1.0) as usize);
+                let (sx, sz) = (
+                    ((info.max[0] - info.min[0]) / step).ceil().max(1.0) as usize,
+                    ((info.max[2] - info.min[2]) / step).ceil().max(1.0) as usize,
+                );
                 for a in 0..=sx {
                     for b in 0..=sz {
-                        let v = [info.min[0] + (info.max[0] - info.min[0]) * a as f32 / sx as f32, 0.0, info.min[2] + (info.max[2] - info.min[2]) * b as f32 / sz as f32];
+                        let v = [
+                            info.min[0] + (info.max[0] - info.min[0]) * a as f32 / sx as f32,
+                            0.0,
+                            info.min[2] + (info.max[2] - info.min[2]) * b as f32 / sz as f32,
+                        ];
                         let w = xf(&p.origin, inst, v);
                         if let Some(c) = df.idx(w[0], w[2]) {
                             out.road.push(c as u32);
@@ -312,7 +384,16 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
                     gen_rows.push((at, di as u32, rho));
                 }
                 None => {
-                    push([0.0; 3], 0.0, PINNED, if p.mesh_classes.get(g).copied().unwrap_or_default() == MeshClass::Item { 2 } else { 3 });
+                    push(
+                        [0.0; 3],
+                        0.0,
+                        PINNED,
+                        if p.mesh_classes.get(g).copied().unwrap_or_default() == MeshClass::Item {
+                            2
+                        } else {
+                            3
+                        },
+                    );
                 }
             }
         }
@@ -334,7 +415,12 @@ fn edt(set: &[bool], w: usize, h: usize) -> Vec<f32> {
     const INF: f32 = 1e12;
     let mut g: Vec<f32> = set.iter().map(|&s| if s { 0.0 } else { INF }).collect();
     let n = w.max(h);
-    let (mut f, mut d, mut v, mut z) = (vec![0.0f64; n], vec![0.0f64; n], vec![0usize; n], vec![0.0f64; n + 1]);
+    let (mut f, mut d, mut v, mut z) = (
+        vec![0.0f64; n],
+        vec![0.0f64; n],
+        vec![0usize; n],
+        vec![0.0f64; n + 1],
+    );
     let mut pass = |f: &[f64], d: &mut [f64]| {
         let n = f.len();
         let mut k = 0usize;
@@ -344,7 +430,8 @@ fn edt(set: &[bool], w: usize, h: usize) -> Vec<f32> {
         for q in 1..n {
             loop {
                 let p = v[k];
-                let s = ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+                let s = ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64))
+                    / (2.0 * (q as f64 - p as f64));
                 if s <= z[k] && k > 0 {
                     k -= 1;
                 } else {
@@ -417,7 +504,12 @@ impl Tex {
         self.mips[..levels].iter().sum()
     }
     fn aspect(&self) -> usize {
-        ((f64::from(self.w.max(1)) / f64::from(self.h.max(1))).log2().round() as i32).clamp(-4, 4) as usize + 4 - 0
+        ((f64::from(self.w.max(1)) / f64::from(self.h.max(1)))
+            .log2()
+            .round() as i32)
+            .clamp(-4, 4) as usize
+            + 4
+            - 0
     }
 }
 
@@ -429,15 +521,28 @@ fn main() -> Result<()> {
     });
     let t0 = Instant::now();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
     let cache = PathBuf::from(take(&mut args, "--cache").context("--cache DIR is required")?);
-    let ro: Vec<PathBuf> = take(&mut args, "--ro").map(|s| s.split(',').map(PathBuf::from).collect()).unwrap_or_default();
-    let route_path = take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into());
+    let ro: Vec<PathBuf> = take(&mut args, "--ro")
+        .map(|s| s.split(',').map(PathBuf::from).collect())
+        .unwrap_or_default();
+    let route_path =
+        take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into());
     let prefab_road = !args.iter().any(|a| a == "--no-prefab");
-    let route: serde_json::Value = serde_json::from_slice(&std::fs::read(&route_path).with_context(|| route_path.clone())?)?;
+    let route: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&route_path).with_context(|| route_path.clone())?)?;
     let map = route["map"].as_str().unwrap_or("usa").to_string();
-    let pts: Vec<[f64; 3]> = route["points"].as_array().context("points")?.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?])).collect();
+    let pts: Vec<[f64; 3]> = route["points"]
+        .as_array()
+        .context("points")?
+        .iter()
+        .filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?]))
+        .collect();
 
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
@@ -446,13 +551,35 @@ fn main() -> Result<()> {
     let builder = SectorBuilder::new(vfs, defs, &cook.join("index.wtsi"), &jobs, &map, &cache)?;
     let store = Arc::new(wts_cook::open(&cook.join("index.wtsi"))?);
 
-    let mut ids: Vec<SectorId> = builder.sectors().filter(|&id| pts.iter().any(|p| sector_distance(id, p[0], p[2]) <= LOAD_RADIUS)).collect();
+    let mut ids: Vec<SectorId> = builder
+        .sectors()
+        .filter(|&id| {
+            pts.iter()
+                .any(|p| sector_distance(id, p[0], p[2]) <= LOAD_RADIUS)
+        })
+        .collect();
     ids.sort_by_key(|i| (i.x, i.z));
-    let (minx, maxx) = (ids.iter().map(|i| i.x).min().unwrap_or(0) - 1, ids.iter().map(|i| i.x).max().unwrap_or(0) + 2);
-    let (minz, maxz) = (ids.iter().map(|i| i.z).min().unwrap_or(0) - 1, ids.iter().map(|i| i.z).max().unwrap_or(0) + 2);
+    let (minx, maxx) = (
+        ids.iter().map(|i| i.x).min().unwrap_or(0) - 1,
+        ids.iter().map(|i| i.x).max().unwrap_or(0) + 2,
+    );
+    let (minz, maxz) = (
+        ids.iter().map(|i| i.z).min().unwrap_or(0) - 1,
+        ids.iter().map(|i| i.z).max().unwrap_or(0) + 2,
+    );
     let per = (SECTOR / CELL) as usize;
-    let df = Frame { x0: f64::from(minx) * SECTOR, z0: f64::from(minz) * SECTOR, w: (maxx - minx) as usize * per, h: (maxz - minz) as usize * per };
-    println!("{} sectors within {LOAD_RADIUS:.0} m of the route; distance grid {}x{} at {CELL} m", ids.len(), df.w, df.h);
+    let df = Frame {
+        x0: f64::from(minx) * SECTOR,
+        z0: f64::from(minz) * SECTOR,
+        w: (maxx - minx) as usize * per,
+        h: (maxz - minz) as usize * per,
+    };
+    println!(
+        "{} sectors within {LOAD_RADIUS:.0} m of the route; distance grid {}x{} at {CELL} m",
+        ids.len(),
+        df.w,
+        df.h
+    );
 
     let intern = Mutex::new(Intern::default());
     let next = AtomicUsize::new(0);
@@ -465,8 +592,14 @@ fn main() -> Result<()> {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&id) = ids.get(i) else { break };
                     let key = builder.key(id);
-                    let name = builder.cache_path(id).file_name().map(PathBuf::from).unwrap_or_default();
-                    let from_ro = ro.iter().find_map(|d| builder.decode(&std::fs::read(d.join(&name)).ok()?, key, Instant::now()));
+                    let name = builder
+                        .cache_path(id)
+                        .file_name()
+                        .map(PathBuf::from)
+                        .unwrap_or_default();
+                    let from_ro = ro.iter().find_map(|d| {
+                        builder.decode(&std::fs::read(d.join(&name)).ok()?, key, Instant::now())
+                    });
                     let pkg = match from_ro.map(Ok).unwrap_or_else(|| builder.build(id)) {
                         Ok(p) => p,
                         Err(e) => {
@@ -483,12 +616,21 @@ fn main() -> Result<()> {
     let mut outs = outs.into_inner().unwrap();
     outs.sort_by_key(|o| o.0);
     let intern = intern.into_inner().unwrap();
-    println!("sectors read in {:.0} s: {} of {}; {} models, {} materials, {} draws", t0.elapsed().as_secs_f32(), outs.len(), ids.len(), intern.models.len(), intern.mat_names.len(), outs.iter().map(|o| o.1.draws.len()).sum::<usize>());
+    println!(
+        "sectors read in {:.0} s: {} of {}; {} models, {} materials, {} draws",
+        t0.elapsed().as_secs_f32(),
+        outs.len(),
+        ids.len(),
+        intern.models.len(),
+        intern.mat_names.len(),
+        outs.iter().map(|o| o.1.draws.len()).sum::<usize>()
+    );
 
     // Drivable cells: road meshes, prefab footprints, the route, and every
     // sector that was not read (its roads are unknown, so it counts as road).
     let mut road = vec![false; df.w * df.h];
-    let loaded: std::collections::HashSet<(i32, i32)> = outs.iter().map(|o| (ids[o.0].x, ids[o.0].z)).collect();
+    let loaded: std::collections::HashSet<(i32, i32)> =
+        outs.iter().map(|o| (ids[o.0].x, ids[o.0].z)).collect();
     for sz in minz..maxz {
         for sx in minx..maxx {
             if !loaded.contains(&(sx, sz)) {
@@ -508,17 +650,27 @@ fn main() -> Result<()> {
         o.road = Vec::new();
     }
     for w in pts.windows(2) {
-        let steps = (((w[1][0] - w[0][0]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt() / (CELL * 0.5)).ceil().max(1.0) as usize;
+        let steps = (((w[1][0] - w[0][0]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt()
+            / (CELL * 0.5))
+            .ceil()
+            .max(1.0) as usize;
         for s in 0..=steps {
             let t = s as f64 / steps as f64;
-            if let Some(c) = df.idx(w[0][0] + (w[1][0] - w[0][0]) * t, w[0][2] + (w[1][2] - w[0][2]) * t) {
+            if let Some(c) = df.idx(
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][2] + (w[1][2] - w[0][2]) * t,
+            ) {
                 road[c] = true;
             }
         }
     }
     let road_d = edt(&road, df.w, df.h);
     drop(road);
-    println!("road and prefab cells: {road_cells} ({:.1} km2); distance grid done at {:.0} s", road_cells as f64 * CELL * CELL / 1e6, t0.elapsed().as_secs_f32());
+    println!(
+        "road and prefab cells: {road_cells} ({:.1} km2); distance grid done at {:.0} s",
+        road_cells as f64 * CELL * CELL / 1e6,
+        t0.elapsed().as_secs_f32()
+    );
 
     // Materials to textures.
     let mut dec = Decoder::new()?;
@@ -528,11 +680,20 @@ fn main() -> Result<()> {
     let mut mat_missing = 0;
     for name in &intern.mat_names {
         let mut list = Vec::new();
-        match store.material(wts_world::terrain::split_tint(name).0, &mut dec).and_then(MaterialView::new) {
+        match store
+            .material(wts_world::terrain::split_tint(name).0, &mut dec)
+            .and_then(MaterialView::new)
+        {
             Some(view) => {
                 for (slot, _, path) in view.textures() {
                     let id = *tex_ids.entry(path.to_string()).or_insert_with(|| {
-                        texs.push(Tex { name: path.to_string(), w: 0, h: 0, mips: Vec::new(), slot: slot.to_string() });
+                        texs.push(Tex {
+                            name: path.to_string(),
+                            w: 0,
+                            h: 0,
+                            mips: Vec::new(),
+                            slot: slot.to_string(),
+                        });
                         texs.len() as u32 - 1
                     });
                     list.push(id);
@@ -554,8 +715,11 @@ fn main() -> Result<()> {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(t) = texs.get(i) else { break };
-                        if let Some(v) = store.texture(&t.name, &mut dec).and_then(TextureView::new) {
-                            let mips = (0..v.header.mip_count as usize).map(|l| v.mip(l).len() as u64).collect();
+                        if let Some(v) = store.texture(&t.name, &mut dec).and_then(TextureView::new)
+                        {
+                            let mips = (0..v.header.mip_count as usize)
+                                .map(|l| v.mip(l).len() as u64)
+                                .collect();
                             local.push((i, v.header.width, v.header.height, mips));
                         }
                     }
@@ -578,7 +742,10 @@ fn main() -> Result<()> {
         "textures named by the materials: {} ({:.0} MiB as stored on the GPU, all levels; level 0 is {:.1} %); not in the store: {}; materials not in the store: {mat_missing}; textures read at {:.0} s",
         texs.len(),
         mib(tex_total),
-        pct(texs.iter().filter_map(|t| t.mips.first()).sum::<u64>() as f64, tex_total as f64),
+        pct(
+            texs.iter().filter_map(|t| t.mips.first()).sum::<u64>() as f64,
+            tex_total as f64
+        ),
         texs.iter().filter(|t| t.mips.is_empty()).count(),
         t0.elapsed().as_secs_f32()
     );
@@ -603,10 +770,14 @@ fn main() -> Result<()> {
     for (_, o) in &outs {
         let mut per_mat: HashMap<u32, (Rho, bool, u8, f32)> = HashMap::new();
         for d in &o.draws {
-            let Some(c) = df.idx(df.x0 + f64::from(d.x), df.z0 + f64::from(d.z)) else { continue };
+            let Some(c) = df.idx(df.x0 + f64::from(d.x), df.z0 + f64::from(d.z)) else {
+                continue;
+            };
             let dist = (road_d[c] - d.radius - margin_m).max(0.0);
             dist_hist[d.kind as usize][edges.iter().rposition(|&e| dist >= e).unwrap_or(0)] += 1;
-            let e = per_mat.entry(d.mat).or_insert(([f32::MAX; 2 * NK], false, 0, f32::MAX));
+            let e = per_mat
+                .entry(d.mat)
+                .or_insert(([f32::MAX; 2 * NK], false, 0, f32::MAX));
             e.2 |= 1 << d.kind;
             e.3 = e.3.min(dist);
             if d.kind == 3 || d.rho == PINNED {
@@ -623,7 +794,12 @@ fn main() -> Result<()> {
         for (mat, (q, ground, kinds, near)) in per_mat {
             for &t in &mat_tex[mat as usize] {
                 let a = texs[t as usize].aspect();
-                let u = m.entry(t).or_insert(Use { q: [f32::MAX; 2], ground: false, kinds: 0, near: f32::MAX });
+                let u = m.entry(t).or_insert(Use {
+                    q: [f32::MAX; 2],
+                    ground: false,
+                    kinds: 0,
+                    near: f32::MAX,
+                });
                 u.q = [u.q[0].min(q[a]), u.q[1].min(q[NK + a])];
                 u.ground |= ground;
                 u.kinds |= kinds;
@@ -632,9 +808,17 @@ fn main() -> Result<()> {
         }
         uses.push(m);
     }
-    println!("\ndraws by distance from the nearest drivable cell (bounding sphere edge, less {margin_m:.1} m for the grid):");
-    println!("{:<12} {:>10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}", "kind", "draws", "0-25 m", "25-50", "50-100", "100-200", "200-400", "400-800", "800+");
-    for (k, name) in ["model", "plant model", "curve item", "ground"].iter().enumerate() {
+    println!(
+        "\ndraws by distance from the nearest drivable cell (bounding sphere edge, less {margin_m:.1} m for the grid):"
+    );
+    println!(
+        "{:<12} {:>10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "kind", "draws", "0-25 m", "25-50", "50-100", "100-200", "200-400", "400-800", "800+"
+    );
+    for (k, name) in ["model", "plant model", "curve item", "ground"]
+        .iter()
+        .enumerate()
+    {
         let n: u64 = dist_hist[k].iter().sum();
         print!("{name:<12} {n:>10}");
         for b in dist_hist[k] {
@@ -647,7 +831,12 @@ fn main() -> Result<()> {
     let mut global: HashMap<u32, Use> = HashMap::new();
     for m in &uses {
         for (&t, u) in m {
-            let g = global.entry(t).or_insert(Use { q: [f32::MAX; 2], ground: false, kinds: 0, near: f32::MAX });
+            let g = global.entry(t).or_insert(Use {
+                q: [f32::MAX; 2],
+                ground: false,
+                kinds: 0,
+                near: f32::MAX,
+            });
             g.q = [g.q[0].min(u.q[0]), g.q[1].min(u.q[1])];
             g.ground |= u.ground;
             g.kinds |= u.kinds;
@@ -669,8 +858,13 @@ fn main() -> Result<()> {
         for (&t, u) in &global {
             one[bin(u.near)] += texs[t as usize].bytes();
         }
-        println!("\ntexture bytes by the distance of the texture's closest placement (prefab footprints count as drivable: {prefab_road}):");
-        println!("{:<12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}", "", "0-25 m", "25-50", "50-100", "100-200", "200-400", "400-800", "800+");
+        println!(
+            "\ntexture bytes by the distance of the texture's closest placement (prefab footprints count as drivable: {prefab_road}):"
+        );
+        println!(
+            "{:<12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
+            "", "0-25 m", "25-50", "50-100", "100-200", "200-400", "400-800", "800+"
+        );
         for (name, row) in [("per sector", pair), ("one copy", one)] {
             let n: u64 = row.iter().sum();
             print!("{name:<12}");
@@ -684,11 +878,23 @@ fn main() -> Result<()> {
         dens.sort_by(f32::total_cmp);
         let zero = dens.iter().filter(|&&d| d <= 0.0).count();
         let at = |p: f64| dens[((dens.len() - 1) as f64 * p) as usize];
-        println!("smallest stretch per submesh, as texels per meter of a 1024 texture: {} submeshes, {:.1} % zero; 10 % {:.0}, median {:.0}, 90 % {:.0}", dens.len(), pct(zero as f64, dens.len() as f64), at(0.1), at(0.5), at(0.9));
+        println!(
+            "smallest stretch per submesh, as texels per meter of a 1024 texture: {} submeshes, {:.1} % zero; 10 % {:.0}, median {:.0}, 90 % {:.0}",
+            dens.len(),
+            pct(zero as f64, dens.len() as f64),
+            at(0.1),
+            at(0.5),
+            at(0.9)
+        );
         let mut dens: Vec<f32> = intern.rho.iter().map(|r| r[NK + 4] * 1024.0).collect();
         dens.sort_by(f32::total_cmp);
         let at = |p: f64| dens[((dens.len() - 1) as f64 * p) as usize];
-        println!("5 % stretch per submesh, same unit: 10 % {:.0}, median {:.0}, 90 % {:.0}", at(0.1), at(0.5), at(0.9));
+        println!(
+            "5 % stretch per submesh, same unit: 10 % {:.0}, median {:.0}, 90 % {:.0}",
+            at(0.1),
+            at(0.5),
+            at(0.9)
+        );
     }
 
     let theta = (std::f64::consts::PI / 3.0) / 2160.0;
@@ -697,18 +903,33 @@ fn main() -> Result<()> {
     let half = (std::f64::consts::PI / 6.0).tan();
     let corner2 = half * half * (1.0 + (16.0f64 / 9.0).powi(2));
     let theta_corner = (2.0 * half / 2160.0) / (1.0 + corner2);
-    println!("\ntheta_px = {theta:.3e} rad (report); smallest pixel angle at the screen corner = {theta_corner:.3e} rad");
+    println!(
+        "\ntheta_px = {theta:.3e} rad (report); smallest pixel angle at the screen corner = {theta_corner:.3e} rad"
+    );
 
     let variants: [(&str, f64, i32, usize); 6] = [
-        ("report formula: 4K, 1 level margin, smallest stretch", theta, 1, 0),
+        (
+            "report formula: 4K, 1 level margin, smallest stretch",
+            theta,
+            1,
+            0,
+        ),
         ("no margin", theta, 0, 0),
         ("2 levels margin", theta, 2, 0),
         ("corner pixel angle, 1 level margin", theta_corner, 1, 0),
-        ("5 % stretch in place of smallest, 1 level margin", theta, 1, 1),
+        (
+            "5 % stretch in place of smallest, 1 level margin",
+            theta,
+            1,
+            1,
+        ),
         ("1080p, 1 level margin", theta * 2.0, 1, 0),
     ];
     println!("\n== G. Texture bytes above the mip ceiling ==");
-    println!("{:<54} {:>14} {:>10} {:>8} {:>14} {:>10} {:>8}", "variant", "per-sector MiB", "saved MiB", "%", "one-copy MiB", "saved MiB", "%");
+    println!(
+        "{:<54} {:>14} {:>10} {:>8} {:>14} {:>10} {:>8}",
+        "variant", "per-sector MiB", "saved MiB", "%", "one-copy MiB", "saved MiB", "%"
+    );
     for (name, th, margin, v) in variants {
         let (mut tot, mut sav) = (0u64, 0u64);
         for m in &uses {
@@ -724,14 +945,27 @@ fn main() -> Result<()> {
             gt += tx.bytes();
             gs += tx.saved(tx.levels(u.q[v], th, margin));
         }
-        println!("{name:<54} {:>14.0} {:>10.0} {:>8.2} {:>14.0} {:>10.0} {:>8.2}", mib(tot), mib(sav), pct(sav as f64, tot as f64), mib(gt), mib(gs), pct(gs as f64, gt as f64));
+        println!(
+            "{name:<54} {:>14.0} {:>10.0} {:>8.2} {:>14.0} {:>10.0} {:>8.2}",
+            mib(tot),
+            mib(sav),
+            pct(sav as f64, tot as f64),
+            mib(gt),
+            mib(gs),
+            pct(gs as f64, gt as f64)
+        );
     }
-    println!("per-sector: every sector keeps its own copy of each texture it uses, cut to that sector's ceiling. one-copy: one shared copy, cut to the lowest ceiling of any sector.");
+    println!(
+        "per-sector: every sector keeps its own copy of each texture it uses, cut to that sector's ceiling. one-copy: one shared copy, cut to the lowest ceiling of any sector."
+    );
 
     // Everything below uses the report formula.
     let lv = |t: u32, u: &Use| texs[t as usize].levels(u.q[0], theta, 1);
     println!("\nper sector (report formula):");
-    println!("{:>10} {:>9} {:>10} {:>10} {:>7} {:>22}", "sector", "textures", "MiB", "saved MiB", "%", "textures losing 1+");
+    println!(
+        "{:>10} {:>9} {:>10} {:>10} {:>7} {:>22}",
+        "sector", "textures", "MiB", "saved MiB", "%", "textures losing 1+"
+    );
     let mut tex_saved: HashMap<u32, (u64, u32, usize, usize)> = HashMap::new();
     let mut pair_hist = [0u64; 4];
     let mut pair_bytes = [0u64; 4];
@@ -765,13 +999,37 @@ fn main() -> Result<()> {
             *k = (k.0 + 1, k.1 + tx.bytes(), k.2 + s);
         }
         sector_pct.push(pct(sav as f64, tot as f64));
-        println!("{:>5},{:<4} {:>9} {:>10.0} {:>10.1} {:>7.2} {:>22}", id.x, id.z, m.len(), mib(tot), mib(sav), pct(sav as f64, tot as f64), n);
+        println!(
+            "{:>5},{:<4} {:>9} {:>10.0} {:>10.1} {:>7.2} {:>22}",
+            id.x,
+            id.z,
+            m.len(),
+            mib(tot),
+            mib(sav),
+            pct(sav as f64, tot as f64),
+            n
+        );
     }
     sector_pct.sort_by(f64::total_cmp);
     if !sector_pct.is_empty() {
-        println!("sector share saved: min {:.2} %, median {:.2} %, max {:.2} %", sector_pct[0], sector_pct[sector_pct.len() / 2], sector_pct[sector_pct.len() - 1]);
+        println!(
+            "sector share saved: min {:.2} %, median {:.2} %, max {:.2} %",
+            sector_pct[0],
+            sector_pct[sector_pct.len() / 2],
+            sector_pct[sector_pct.len() - 1]
+        );
     }
-    println!("\nlevels lost, per (sector, texture) pair:  0: {} ({:.0} MiB)  1: {} ({:.0} MiB)  2: {} ({:.0} MiB)  3+: {} ({:.0} MiB)", pair_hist[0], mib(pair_bytes[0]), pair_hist[1], mib(pair_bytes[1]), pair_hist[2], mib(pair_bytes[2]), pair_hist[3], mib(pair_bytes[3]));
+    println!(
+        "\nlevels lost, per (sector, texture) pair:  0: {} ({:.0} MiB)  1: {} ({:.0} MiB)  2: {} ({:.0} MiB)  3+: {} ({:.0} MiB)",
+        pair_hist[0],
+        mib(pair_bytes[0]),
+        pair_hist[1],
+        mib(pair_bytes[1]),
+        pair_hist[2],
+        mib(pair_bytes[2]),
+        pair_hist[3],
+        mib(pair_bytes[3])
+    );
     let mut gh = [0u64; 4];
     let mut gb = [0u64; 4];
     for (&t, u) in &global {
@@ -779,29 +1037,70 @@ fn main() -> Result<()> {
         gh[l] += 1;
         gb[l] += texs[t as usize].bytes();
     }
-    println!("levels lost, per texture (one shared copy): 0: {} ({:.0} MiB)  1: {} ({:.0} MiB)  2: {} ({:.0} MiB)  3+: {} ({:.0} MiB)", gh[0], mib(gb[0]), gh[1], mib(gb[1]), gh[2], mib(gb[2]), gh[3], mib(gb[3]));
+    println!(
+        "levels lost, per texture (one shared copy): 0: {} ({:.0} MiB)  1: {} ({:.0} MiB)  2: {} ({:.0} MiB)  3+: {} ({:.0} MiB)",
+        gh[0],
+        mib(gb[0]),
+        gh[1],
+        mib(gb[1]),
+        gh[2],
+        mib(gb[2]),
+        gh[3],
+        mib(gb[3])
+    );
     println!(
         "pairs whose texture a ground mesh (road, terrain, sidewalk) uses in that sector, held at level 0: {:.0} MiB = {:.1} % of per-sector bytes; saved share of the rest: {:.2} %",
         mib(ground_bytes),
         pct(ground_bytes as f64, all_bytes as f64),
         pct(noground_saved as f64, (all_bytes - ground_bytes) as f64)
     );
-    println!("\nper-sector pairs by who uses the texture in the sector (m = model, p = plant model, c = curve item, g = ground):");
+    println!(
+        "\nper-sector pairs by who uses the texture in the sector (m = model, p = plant model, c = curve item, g = ground):"
+    );
     for (k, (n, b, s)) in &by_kind {
-        let name: String = ["m", "p", "c", "g"].iter().enumerate().filter(|(i, _)| k & (1 << i) != 0).map(|(_, s)| *s).collect::<Vec<_>>().join("+");
-        println!("{name:<10} {n:>7} pairs {:>9.0} MiB  saved {:>8.1} MiB ({:.2} %)", mib(*b), mib(*s), pct(*s as f64, *b as f64));
+        let name: String = ["m", "p", "c", "g"]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| k & (1 << i) != 0)
+            .map(|(_, s)| *s)
+            .collect::<Vec<_>>()
+            .join("+");
+        println!(
+            "{name:<10} {n:>7} pairs {:>9.0} MiB  saved {:>8.1} MiB ({:.2} %)",
+            mib(*b),
+            mib(*s),
+            pct(*s as f64, *b as f64)
+        );
     }
     println!("\nper-sector pairs by the material slot the texture was first seen in:");
     for (k, (n, b, s)) in &by_slot {
-        println!("{k:<24} {n:>7} pairs {:>9.0} MiB  saved {:>8.1} MiB ({:.2} %)", mib(*b), mib(*s), pct(*s as f64, *b as f64));
+        println!(
+            "{k:<24} {n:>7} pairs {:>9.0} MiB  saved {:>8.1} MiB ({:.2} %)",
+            mib(*b),
+            mib(*s),
+            pct(*s as f64, *b as f64)
+        );
     }
     println!("\ntop ten textures by bytes saved (summed over the sectors that use them):");
-    println!("{:>10} {:>9} {:>8} {:>12} {:>10}  texture", "saved MiB", "size", "sectors", "levels lost", "one copy");
+    println!(
+        "{:>10} {:>9} {:>8} {:>12} {:>10}  texture",
+        "saved MiB", "size", "sectors", "levels lost", "one copy"
+    );
     let mut top: Vec<(u32, (u64, u32, usize, usize))> = tex_saved.into_iter().collect();
     top.sort_by_key(|t| std::cmp::Reverse(t.1.0));
     for (t, (s, n, lo, hi)) in top.iter().take(10) {
         let tx = &texs[*t as usize];
-        println!("{:>10.1} {:>4}x{:<4} {:>8} {:>9}..{:<2} {:>10}  {}", mib(*s), tx.w, tx.h, n, lo, hi, lv(*t, &global[t]), tx.name);
+        println!(
+            "{:>10.1} {:>4}x{:<4} {:>8} {:>9}..{:<2} {:>10}  {}",
+            mib(*s),
+            tx.w,
+            tx.h,
+            n,
+            lo,
+            hi,
+            lv(*t, &global[t]),
+            tx.name
+        );
     }
     println!("\ndone in {:.0} s", t0.elapsed().as_secs_f32());
     Ok(())

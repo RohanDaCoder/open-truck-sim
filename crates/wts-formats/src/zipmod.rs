@@ -58,15 +58,27 @@ impl ZipMod {
         let count = le16(&map, eocd + 10) as usize;
         let cd_at = le32(&map, eocd + 16) as usize;
         let cd_len = le32(&map, eocd + 12) as usize;
-        ensure!(cd_at.checked_add(cd_len).is_some_and(|end| end <= eocd), "{}: central directory out of range", path.display());
+        ensure!(
+            cd_at.checked_add(cd_len).is_some_and(|end| end <= eocd),
+            "{}: central directory out of range",
+            path.display()
+        );
 
         let mut entries = HashMap::with_capacity(count);
         let mut dirs: HashMap<u64, (BTreeSet<String>, BTreeSet<String>)> = HashMap::new();
         let mut skipped = Vec::new();
         let mut at = cd_at;
         for _ in 0..count {
-            ensure!(at + 46 <= cd_at + cd_len, "{}: central directory truncated", path.display());
-            ensure!(&map[at..at + 4] == b"PK\x01\x02", "{}: central directory signature lost", path.display());
+            ensure!(
+                at + 46 <= cd_at + cd_len,
+                "{}: central directory truncated",
+                path.display()
+            );
+            ensure!(
+                &map[at..at + 4] == b"PK\x01\x02",
+                "{}: central directory signature lost",
+                path.display()
+            );
             let flags = le16(&map, at + 8);
             let method = le16(&map, at + 10);
             let stored = le32(&map, at + 20);
@@ -76,7 +88,11 @@ impl ZipMod {
             let comment_len = le16(&map, at + 32) as usize;
             let local = u64::from(le32(&map, at + 42));
             let name_end = at + 46 + name_len;
-            ensure!(name_end + extra_len + comment_len <= cd_at + cd_len, "{}: central directory name out of range", path.display());
+            ensure!(
+                name_end + extra_len + comment_len <= cd_at + cd_len,
+                "{}: central directory name out of range",
+                path.display()
+            );
             let name = String::from_utf8_lossy(&map[at + 46..name_end]).replace('\\', "/");
             at = name_end + extra_len + comment_len;
             if name.is_empty() {
@@ -100,10 +116,21 @@ impl ZipMod {
                 continue;
             }
             register_file(&mut dirs, &name);
-            entries.insert(rw_hashfs::city_hash64(name.as_bytes()), Stored { method, stored, size, local });
+            entries.insert(
+                rw_hashfs::city_hash64(name.as_bytes()),
+                Stored {
+                    method,
+                    stored,
+                    size,
+                    local,
+                },
+            );
         }
         Ok(ZipMod {
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             map,
             entries,
             dirs,
@@ -115,9 +142,17 @@ impl ZipMod {
     /// being downloaded has payloads past its end.
     pub fn complete(&self) -> Result<()> {
         for (&hash, s) in &self.entries {
-            let start = self.local_header(*s).map_err(|e| e.context(format!("entry {hash:016x}")))?;
-            let end = start.checked_add(u64::from(s.stored)).ok_or_else(|| anyhow!("payload offset overflow"))?;
-            ensure!(end <= self.map.len() as u64, "incomplete archive: a payload ends at {end:#x}, the file is {:#x} bytes", self.map.len());
+            let start = self
+                .local_header(*s)
+                .map_err(|e| e.context(format!("entry {hash:016x}")))?;
+            let end = start
+                .checked_add(u64::from(s.stored))
+                .ok_or_else(|| anyhow!("payload offset overflow"))?;
+            ensure!(
+                end <= self.map.len() as u64,
+                "incomplete archive: a payload ends at {end:#x}, the file is {:#x} bytes",
+                self.map.len()
+            );
         }
         Ok(())
     }
@@ -125,8 +160,14 @@ impl ZipMod {
     /// Where the entry's data starts: after the local header, its name and
     /// its extra field.
     fn local_header(&self, s: Stored) -> Result<u64> {
-        ensure!(s.local + 30 <= self.map.len() as u64, "local header out of range");
-        ensure!(&self.map[s.local as usize..s.local as usize + 4] == b"PK\x03\x04", "local header signature lost");
+        ensure!(
+            s.local + 30 <= self.map.len() as u64,
+            "local header out of range"
+        );
+        ensure!(
+            &self.map[s.local as usize..s.local as usize + 4] == b"PK\x03\x04",
+            "local header signature lost"
+        );
         let name_len = le16(&self.map, s.local as usize + 26);
         let extra_len = le16(&self.map, s.local as usize + 28);
         Ok(s.local + 30 + u64::from(name_len) + u64::from(extra_len))
@@ -144,7 +185,9 @@ impl ZipMod {
             .copied()
             .ok_or_else(|| anyhow!("{path}: not found"))?;
         let start = self.local_header(s)? as usize;
-        let end = start.checked_add(s.stored as usize).ok_or_else(|| anyhow!("payload offset overflow"))?;
+        let end = start
+            .checked_add(s.stored as usize)
+            .ok_or_else(|| anyhow!("payload offset overflow"))?;
         ensure!(end <= self.map.len(), "{path}: payload ends past the file");
         let raw = &self.map[start..end];
         if s.method == METHOD_STORE {
@@ -152,8 +195,15 @@ impl ZipMod {
             Ok(raw.to_vec())
         } else {
             let mut out = Vec::with_capacity(s.size as usize);
-            flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).with_context(|| path.to_string())?;
-            ensure!(out.len() == s.size as usize, "{path}: inflated {} bytes, expected {}", out.len(), s.size);
+            flate2::read::DeflateDecoder::new(raw)
+                .read_to_end(&mut out)
+                .with_context(|| path.to_string())?;
+            ensure!(
+                out.len() == s.size as usize,
+                "{path}: inflated {} bytes, expected {}",
+                out.len(),
+                s.size
+            );
             Ok(out)
         }
     }
@@ -161,12 +211,20 @@ impl ZipMod {
     /// Names directly under `dir`: (files, subdirectories).
     pub fn listing(&self, dir: &str) -> Option<(Vec<String>, Vec<String>)> {
         let (files, dirs) = self.dirs.get(&dir_hash(dir.trim_matches('/')))?;
-        Some((files.iter().cloned().collect(), dirs.iter().cloned().collect()))
+        Some((
+            files.iter().cloned().collect(),
+            dirs.iter().cloned().collect(),
+        ))
     }
 
     pub fn stamp(&self, path: &str) -> Option<Stamp> {
-        let s = self.entries.get(&rw_hashfs::city_hash64(path.trim_matches('/').as_bytes()))?;
-        Some(Stamp(format!("{}:zip@{:#x}+{:#x}/{:#x}", self.name, s.local, s.stored, s.size)))
+        let s = self
+            .entries
+            .get(&rw_hashfs::city_hash64(path.trim_matches('/').as_bytes()))?;
+        Some(Stamp(format!(
+            "{}:zip@{:#x}+{:#x}/{:#x}",
+            self.name, s.local, s.stored, s.size
+        )))
     }
 }
 
@@ -175,7 +233,10 @@ fn register_dir(dirs: &mut HashMap<u64, (BTreeSet<String>, BTreeSet<String>)>, d
     let parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
     for i in 0..parts.len() {
         let parent = parts[..i].join("/");
-        dirs.entry(dir_hash(&parent)).or_default().1.insert(parts[i].to_string());
+        dirs.entry(dir_hash(&parent))
+            .or_default()
+            .1
+            .insert(parts[i].to_string());
     }
     if !parts.is_empty() {
         dirs.entry(dir_hash(dir)).or_default();
@@ -187,9 +248,15 @@ fn register_dir(dirs: &mut HashMap<u64, (BTreeSet<String>, BTreeSet<String>)>, d
 fn register_file(dirs: &mut HashMap<u64, (BTreeSet<String>, BTreeSet<String>)>, name: &str) {
     let parts: Vec<&str> = name.split('/').collect();
     let (file, parent) = parts.split_last().expect("non-empty");
-    dirs.entry(dir_hash(&parent.join("/"))).or_default().0.insert(file.to_string());
+    dirs.entry(dir_hash(&parent.join("/")))
+        .or_default()
+        .0
+        .insert(file.to_string());
     for i in 0..parts.len() - 1 {
-        dirs.entry(dir_hash(&parts[..i].join("/"))).or_default().1.insert(parts[i].to_string());
+        dirs.entry(dir_hash(&parts[..i].join("/")))
+            .or_default()
+            .1
+            .insert(parts[i].to_string());
     }
 }
 
@@ -222,7 +289,8 @@ mod tests {
     /// file, an explicit directory entry and one unsupported-method entry.
     fn write_zip(dir: &std::path::Path) -> PathBuf {
         let deflate = |data: &[u8]| {
-            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            let mut e =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
             e.write_all(data).unwrap();
             e.finish().unwrap()
         };
@@ -256,8 +324,24 @@ mod tests {
             locals.push((name.to_string(), method, stored, size, local));
         }
         let dsii = deflate(&sii);
-        add(&mut out, &mut locals, "hello.txt", METHOD_STORE, &hello, hello.len() as u32, hello.len() as u32);
-        add(&mut out, &mut locals, "def/city.sii", METHOD_DEFLATE, &dsii, dsii.len() as u32, sii.len() as u32);
+        add(
+            &mut out,
+            &mut locals,
+            "hello.txt",
+            METHOD_STORE,
+            &hello,
+            hello.len() as u32,
+            hello.len() as u32,
+        );
+        add(
+            &mut out,
+            &mut locals,
+            "def/city.sii",
+            METHOD_DEFLATE,
+            &dsii,
+            dsii.len() as u32,
+            sii.len() as u32,
+        );
         // an explicit directory entry
         let local = out.len() as u32;
         out.extend_from_slice(b"PK\x03\x04");
@@ -328,7 +412,13 @@ mod tests {
         let (files, dirs) = z.listing("def").unwrap();
         assert_eq!(files, ["city.sii"]);
         assert!(dirs.is_empty());
-        assert_eq!(z.skipped, vec![("broken.bzs".to_string(), "compression method 12".to_string())]);
+        assert_eq!(
+            z.skipped,
+            vec![(
+                "broken.bzs".to_string(),
+                "compression method 12".to_string()
+            )]
+        );
         assert!(z.stamp("hello.txt").is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -349,7 +439,13 @@ mod tests {
         let mut explicit: HashMap<u64, (BTreeSet<String>, BTreeSet<String>)> = HashMap::new();
         register_dir(&mut explicit, "x/y"); // open() strips the trailing '/'
         assert!(explicit.contains_key(&dir_hash("x/y")));
-        assert_eq!(explicit.get(&dir_hash("x")).unwrap().1, BTreeSet::from(["y".to_string()]));
-        assert_eq!(explicit.get(&dir_hash("")).unwrap().1, BTreeSet::from(["x".to_string()]));
+        assert_eq!(
+            explicit.get(&dir_hash("x")).unwrap().1,
+            BTreeSet::from(["y".to_string()])
+        );
+        assert_eq!(
+            explicit.get(&dir_hash("")).unwrap().1,
+            BTreeSet::from(["x".to_string()])
+        );
     }
 }

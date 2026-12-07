@@ -50,16 +50,39 @@ impl Meter {
         let regions = (0..GRID.0 * GRID.1)
             .map(|i| {
                 let (gx, gy) = (i % GRID.0, i / GRID.0);
-                let (x, y) = (((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1), ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1));
+                let (x, y) = (
+                    ((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1),
+                    ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1),
+                );
                 vk::BufferImageCopy::default()
                     .buffer_offset(u64::from(i) * 4)
-                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
-                    .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
-                    .image_extent(vk::Extent3D { width: 1, height: 1, depth: 1 })
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_offset(vk::Offset3D {
+                        x: x as i32,
+                        y: y as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: 1,
+                        height: 1,
+                        depth: 1,
+                    })
             })
             .collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false }
+        Meter {
+            buf,
+            regions,
+            to_lin,
+            ln_level: None,
+            ln_seen: 0.0,
+            last: std::time::Instant::now(),
+            snap: false,
+        }
     }
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
@@ -93,7 +116,8 @@ impl Meter {
 
     /// The exposure for the next frame inside `lo`..`hi`; `None` before the first reading.
     pub fn exposure(&self, lo: f32, hi: f32) -> Option<f32> {
-        self.ln_level.map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
+        self.ln_level
+            .map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
     }
 }
 

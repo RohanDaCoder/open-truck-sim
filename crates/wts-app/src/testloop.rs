@@ -7,7 +7,12 @@ use anyhow::{Context, Result, bail};
 use wts_nav::Graph;
 
 /// The lane route through every pose and back to the first, `laps` times, and a note for the log.
-pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Result<(Vec<u32>, String)> {
+pub fn plan(
+    graph: &Graph,
+    file: &str,
+    laps: usize,
+    part: Option<&str>,
+) -> Result<(Vec<u32>, String)> {
     let text = std::fs::read_to_string(file).with_context(|| file.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&text).with_context(|| file.to_string())?;
     let poses: Vec<[f64; 3]> = v["poses"]
@@ -20,7 +25,11 @@ pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Resul
             // A few metres ahead of the node and half a lane to the right of the centre line, so the
             // point lies on the lane of the piece's own road that runs the loop's way.
             let (fx, fz) = (f[0].as_f64()?, f[1].as_f64()?);
-            Some([a[0].as_f64()? + fx * 4.0 - fz * 2.25, a[1].as_f64()?, a[2].as_f64()? + fz * 4.0 + fx * 2.25])
+            Some([
+                a[0].as_f64()? + fx * 4.0 - fz * 2.25,
+                a[1].as_f64()?,
+                a[2].as_f64()? + fz * 4.0 + fx * 2.25,
+            ])
         })
         .collect();
     if poses.len() < 2 {
@@ -29,7 +38,11 @@ pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Resul
     let hits: Vec<wts_nav::query::Hit> = poses
         .iter()
         // Any lane: the loop is its own small network beside the city piece's street grid.
-        .map(|p| graph.nearest(*p, 1.0).with_context(|| format!("no lane at loop pose {p:?}")))
+        .map(|p| {
+            graph
+                .nearest(*p, 1.0)
+                .with_context(|| format!("no lane at loop pose {p:?}"))
+        })
         .collect::<Result<_>>()?;
     let mut scratch = wts_nav::query::RouteScratch::default();
     let mut path = Vec::new();
@@ -38,7 +51,10 @@ pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Resul
     let (first, legs) = match part {
         Some(p) => {
             let (a, b) = p.split_once(':').context("--loop-part FROM:LEGS")?;
-            let (a, b): (usize, usize) = (a.parse().context("--loop-part FROM")?, b.parse().context("--loop-part LEGS")?);
+            let (a, b): (usize, usize) = (
+                a.parse().context("--loop-part FROM")?,
+                b.parse().context("--loop-part LEGS")?,
+            );
             if a == 0 || a > hits.len() || b == 0 || b > hits.len() {
                 bail!("--loop-part {p}: the loop has {} poses", hits.len());
             }
@@ -48,7 +64,9 @@ pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Resul
     };
     for i in (first..first + legs).map(|i| i % hits.len()) {
         let (from, to) = (hits[i], hits[(i + 1) % hits.len()]);
-        let info = graph.route(from, to, &mut scratch, &mut path).with_context(|| format!("no lane route from loop pose {} to the next", i + 1))?;
+        let info = graph
+            .route(from, to, &mut scratch, &mut path)
+            .with_context(|| format!("no lane route from loop pose {} to the next", i + 1))?;
         length += info.length;
         for &e in &path {
             if lap.last() != Some(&e) {
@@ -65,8 +83,17 @@ pub fn plan(graph: &Graph, file: &str, laps: usize, part: Option<&str>) -> Resul
         }
     }
     let note = match part {
-        Some(p) => format!("part {p} of the loop: {:.2} km over {} lanes", length / 1000.0, lap.len()),
-        None => format!("loop of {:.2} km over {} lanes, {} laps", length / 1000.0, lap.len(), laps.max(1)),
+        Some(p) => format!(
+            "part {p} of the loop: {:.2} km over {} lanes",
+            length / 1000.0,
+            lap.len()
+        ),
+        None => format!(
+            "loop of {:.2} km over {} lanes, {} laps",
+            length / 1000.0,
+            lap.len(),
+            laps.max(1)
+        ),
     };
     Ok((route, note))
 }

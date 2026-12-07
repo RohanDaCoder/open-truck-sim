@@ -136,7 +136,9 @@ impl SaveHook {
     /// Takes `--save FILE` and `--load FILE` out of `args`, reading `--load` immediately.
     pub fn take(args: &mut Vec<String>) -> Result<Self> {
         let save_path = take(args, "--save").map(PathBuf::from);
-        let loaded = take(args, "--load").map(|p| load_file(Path::new(&p))).transpose()?;
+        let loaded = take(args, "--load")
+            .map(|p| load_file(Path::new(&p)))
+            .transpose()?;
         Ok(Self { save_path, loaded })
     }
 
@@ -151,11 +153,16 @@ impl SaveHook {
 
     /// Spawns a background thread for `F6` quick-save so the frame loop never blocks.
     pub fn spawn_quick_save(&self, state: SaveState) {
-        let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
-        let _ = std::thread::Builder::new().name("play-save".into()).spawn(move || match write_atomic(&path, &state) {
-            Ok(()) => println!("save: quick-saved {}", path.display()),
-            Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
-        });
+        let path = self
+            .save_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
+        let _ = std::thread::Builder::new()
+            .name("play-save".into())
+            .spawn(move || match write_atomic(&path, &state) {
+                Ok(()) => println!("save: quick-saved {}", path.display()),
+                Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
+            });
     }
 }
 
@@ -231,9 +238,16 @@ pub fn snapshot(
             position: ts.position,
             orientation: ts.orientation,
         }),
-        clock: ClockSave { hours, rate: clock_rate },
+        clock: ClockSave {
+            hours,
+            rate: clock_rate,
+        },
         headlights,
-        view: if interior { "interior".into() } else { "chase".into() },
+        view: if interior {
+            "interior".into()
+        } else {
+            "chase".into()
+        },
         weather: Some(weather.to_string()),
         job,
         destination,
@@ -243,9 +257,15 @@ pub fn snapshot(
 /// Reads and validates a saved state file (supports v1 and v2).
 pub fn load_file(path: &Path) -> Result<SaveState> {
     let bytes = std::fs::read(path).with_context(|| format!("read save {}", path.display()))?;
-    let s: SaveState = serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
+    let s: SaveState =
+        serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
     if s.version != 1 && s.version != SAVE_VERSION {
-        bail!("save {}: unsupported version {} (want 1 or {})", path.display(), s.version, SAVE_VERSION);
+        bail!(
+            "save {}: unsupported version {} (want 1 or {})",
+            path.display(),
+            s.version,
+            SAVE_VERSION
+        );
     }
     if !s.truck.position.iter().all(|v| v.is_finite()) {
         bail!("save {}: invalid truck position", path.display());
@@ -264,7 +284,8 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())
 }
 
@@ -308,10 +329,34 @@ mod tests {
             ..TrailerState::default()
         };
         let job = (
-            JobSave { city: "barstow".into(), seed: 0, offer: 9, stage: "driving".into(), driven_m: 312.0 },
-            DestinationSave { name: "American Lines".into(), city: Some("barstow".into()), company: Some("aml_rail_wrk".into()), position: [-95200.0, 23.0, 12100.0] },
+            JobSave {
+                city: "barstow".into(),
+                seed: 0,
+                offer: 9,
+                stage: "driving".into(),
+                driven_m: 312.0,
+            },
+            DestinationSave {
+                name: "American Lines".into(),
+                city: Some("barstow".into()),
+                company: Some("aml_rail_wrk".into()),
+                position: [-95200.0, 23.0, 12100.0],
+            },
         );
-        let s1 = snapshot("usa", "kenworth.w900", &cur, &resume, 421.5, Some((12_000.0, &ts, false)), Some(18.5), 0.1, true, true, "rain", Some(job));
+        let s1 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &resume,
+            421.5,
+            Some((12_000.0, &ts, false)),
+            Some(18.5),
+            0.1,
+            true,
+            true,
+            "rain",
+            Some(job),
+        );
         write_atomic(&p, &s1).unwrap();
         let s2 = load_file(&p).unwrap();
         assert_eq!(s1, s2);
@@ -325,8 +370,25 @@ mod tests {
         assert!((r2.steer + 0.18).abs() < 1e-4);
 
         // Overwrite atomically with coupled trailer, no job, stalled engine, and no clock.
-        let stalled = ResumeState { range: Range::Reverse, stalled: true, ..resume };
-        let s3 = snapshot("usa", "kenworth.w900", &cur, &stalled, 500.0, Some((0.0, &ts, true)), None, 0.1, false, false, "clear", None);
+        let stalled = ResumeState {
+            range: Range::Reverse,
+            stalled: true,
+            ..resume
+        };
+        let s3 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &stalled,
+            500.0,
+            Some((0.0, &ts, true)),
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         write_atomic(&p, &s3).unwrap();
         let s4 = load_file(&p).unwrap();
         assert_eq!(s3, s4);
@@ -373,7 +435,20 @@ mod tests {
 
         let bad_ver = temp_path("badver");
         let cur = TruckState::default();
-        let mut s = snapshot("usa", "kenworth.w900", &cur, &ResumeState::default(), 0.0, None, None, 0.1, false, false, "clear", None);
+        let mut s = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &ResumeState::default(),
+            0.0,
+            None,
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         s.version = 99;
         write_atomic(&bad_ver, &s).unwrap();
         assert!(load_file(&bad_ver).is_err());

@@ -30,7 +30,10 @@ use wts_formats::vfs::Vfs;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::blob::{self, normalize, path_hash};
-use crate::store::{self, CACHE_VERSION, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH, KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK};
+use crate::store::{
+    self, CACHE_VERSION, CODEC_MESH, CODEC_RAW, CODEC_ZSTD, IndexEntry, KIND_MATERIAL, KIND_MESH,
+    KIND_TEXTURE, PackWriter, STATUS_FAILED, STATUS_OK,
+};
 use crate::texture::cook_texture;
 
 /// Bumped when a reader learns a format. A failure recorded by an older
@@ -62,7 +65,6 @@ pub struct Options {
     /// Block-compressed textures go through the block-field shuffle
     /// ([`crate::codec::tex_shuffle`]) before zstd: 7.5% off the ATS cache
     /// for no cook time (docs/bench-cook.md).
-
     pub tex_shuffle: bool,
     /// Sources that are not block-compressed are stored as they are (RGBA8 or
     /// BGRA8, every level). Off: they are encoded to BC7, which is lossy.
@@ -108,7 +110,10 @@ pub enum Outcome {
     Hit,
     /// Bytes read, but the same content was already in the cache.
     Reused,
-    Cooked { raw: u64, stored: u64 },
+    Cooked {
+        raw: u64,
+        stored: u64,
+    },
     /// The path is named but no archive holds it.
     Missing,
     Failed(String),
@@ -188,12 +193,19 @@ pub struct Named {
 /// commented-out lines, so skipping them matters.
 fn quoted(text: &str, mut each: impl FnMut(&str)) {
     let b = text.as_bytes();
-    let line_end = |from: usize| b[from..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| from + n);
+    let line_end = |from: usize| {
+        b[from..]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(b.len(), |n| from + n)
+    };
     let mut i = 0;
     while i < b.len() {
         match b[i] {
             b'"' => {
-                let Some(len) = b[i + 1..].iter().position(|&c| c == b'"' || c == b'\n') else { break };
+                let Some(len) = b[i + 1..].iter().position(|&c| c == b'"' || c == b'\n') else {
+                    break;
+                };
                 let end = i + 1 + len;
                 if b[end] == b'"' {
                     // Both ends are ASCII quotes, so the slice is on char boundaries.
@@ -234,7 +246,15 @@ pub const MAP_ROOTS: [&str; 10] = [
 /// header of the game's own font files lays out.
 fn font_pages(text: &str) -> Vec<String> {
     text.lines()
-        .filter_map(|l| l.split('#').next()?.trim().strip_prefix("image:")?.split(',').next().map(|p| p.trim().to_ascii_lowercase()))
+        .filter_map(|l| {
+            l.split('#')
+                .next()?
+                .trim()
+                .strip_prefix("image:")?
+                .split(',')
+                .next()
+                .map(|p| p.trim().to_ascii_lowercase())
+        })
         .filter(|p| p.starts_with('/') && p.ends_with(".mat"))
         .map(|p| normalize(&p))
         .collect()
@@ -263,8 +283,16 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
                     let low = s.to_ascii_lowercase();
                     // A sign text names its font in quotes (`"/font/lcd_italic.font"`), and
                     // that file can lie outside the folders walked: its pages are read below.
-                    if low.ends_with(".pmd") || low.ends_with(".mat") || low.ends_with(".tobj") || low.ends_with(".font") {
-                        if low.starts_with('/') { paths.push(normalize(&low)) } else { relative += 1 }
+                    if low.ends_with(".pmd")
+                        || low.ends_with(".mat")
+                        || low.ends_with(".tobj")
+                        || low.ends_with(".font")
+                    {
+                        if low.starts_with('/') {
+                            paths.push(normalize(&low))
+                        } else {
+                            relative += 1
+                        }
                     }
                 });
             }
@@ -275,7 +303,11 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
     let mut found = found;
     let mut fonts_read = std::collections::HashSet::new();
     for (paths, _) in &mut found {
-        let fonts: Vec<String> = paths.iter().filter(|p| p.ends_with(".font")).cloned().collect();
+        let fonts: Vec<String> = paths
+            .iter()
+            .filter(|p| p.ends_with(".font"))
+            .cloned()
+            .collect();
         paths.retain(|p| !p.ends_with(".font"));
         for font in fonts {
             if fonts_read.insert(font.clone())
@@ -291,7 +323,11 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
             named_in.entry(p.clone()).or_insert_with(|| f.clone());
         }
     }
-    let mut named = Named { files_read: files.len(), named_in, ..Default::default() };
+    let mut named = Named {
+        files_read: files.len(),
+        named_in,
+        ..Default::default()
+    };
     for (paths, relative) in found {
         named.relative += relative;
         for p in paths {
@@ -350,7 +386,11 @@ fn key_of(kind: u8, params: u32, parts: &[&[u8]]) -> [u64; 2] {
 /// Runs a cook step, turning a panic in a parser (malformed input) into an error.
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|p| {
-        let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        let msg = p
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
         Err(anyhow!("panic: {msg}"))
     })
 }
@@ -373,13 +413,32 @@ impl<'a> Cooker<'a> {
                 let _ = std::fs::remove_dir_all(opts.cache.join("packs"));
             }
         }
-        let ends = |small: bool| entries.values().filter(move |e| e.status == STATUS_OK && (e.pack == store::SMALL_PACK) == small).map(|e| (e.pack, e.offset + u64::from(e.stored_len))).max();
+        let ends = |small: bool| {
+            entries
+                .values()
+                .filter(move |e| e.status == STATUS_OK && (e.pack == store::SMALL_PACK) == small)
+                .map(|e| (e.pack, e.offset + u64::from(e.stored_len)))
+                .max()
+        };
         let used = ends(false);
         let small = PackWriter::open_small(&opts.cache, ends(true).map_or(0, |(_, end)| end))?;
-        let by_key = entries.values().filter(|e| e.status == STATUS_OK).map(|e| (e.key, *e)).collect();
+        let by_key = entries
+            .values()
+            .filter(|e| e.status == STATUS_OK)
+            .map(|e| (e.key, *e))
+            .collect();
         let packs = PackWriter::open(&opts.cache, used)?;
         let deadline = Instant::now() + opts.budget;
-        Ok(Cooker { vfs, opts, state: Mutex::new(State { entries, by_key, packs, small, saved: Instant::now() }),
+        Ok(Cooker {
+            vfs,
+            opts,
+            state: Mutex::new(State {
+                entries,
+                by_key,
+                packs,
+                small,
+                saved: Instant::now(),
+            }),
             deadline,
             flight: Mutex::new(vec![None; rayon::current_num_threads() + 1]),
             done: AtomicUsize::new(0),
@@ -405,19 +464,38 @@ impl<'a> Cooker<'a> {
 
     /// Records a source that failed, so the same bytes are not retried.
     fn fail(&self, path: &str, kind: u8, stamp: u64, reason: String) -> Outcome {
-        let e = IndexEntry { path_hash: path_hash(path), stamp, kind, status: STATUS_FAILED, key: [READER_REVISION, 0], ..Default::default() };
+        let e = IndexEntry {
+            path_hash: path_hash(path),
+            stamp,
+            kind,
+            status: STATUS_FAILED,
+            key: [READER_REVISION, 0],
+            ..Default::default()
+        };
         self.lock().entries.insert(path.to_string(), e);
         Outcome::Failed(reason)
     }
 
     /// Stores a blob under `key` unless the cache already holds that content,
     /// and points `path` at it.
-    fn put(&self, path: &str, kind: u8, stamp: u64, key: [u64; 2], aux: [u8; 2], make: impl FnOnce() -> Result<Vec<u8>>) -> Outcome {
+    fn put(
+        &self,
+        path: &str,
+        kind: u8,
+        stamp: u64,
+        key: [u64; 2],
+        aux: [u8; 2],
+        make: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Outcome {
         // The guard must be gone before the next lock: held in the `if let`
         // scrutinee it lives through the block and the second lock never returns.
         let have = self.lock().by_key.get(&key).copied();
         if let Some(have) = have {
-            let e = IndexEntry { path_hash: path_hash(path), stamp, ..have };
+            let e = IndexEntry {
+                path_hash: path_hash(path),
+                stamp,
+                ..have
+            };
             self.lock().entries.insert(path.to_string(), e);
             return Outcome::Reused;
         }
@@ -431,19 +509,39 @@ impl<'a> Cooker<'a> {
                 // The filter stores triangle corners in its own order, so
                 // the blob takes that order first; a cache without the
                 // filter keeps the cooker's order and skips the work.
-                let raw = if self.opts.mesh_filter { crate::codec::canonical_mesh(raw) } else { raw };
-                if let Some(packed) = self.opts.mesh_filter.then(|| self.pack_mesh(&raw)).flatten() {
-
+                let raw = if self.opts.mesh_filter {
+                    crate::codec::canonical_mesh(raw)
+                } else {
+                    raw
+                };
+                if let Some(packed) = self
+                    .opts
+                    .mesh_filter
+                    .then(|| self.pack_mesh(&raw))
+                    .flatten()
+                {
                     return Ok((raw.len(), CODEC_MESH, packed));
                 }
-                return Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.mesh_level)?));
+                return Ok((
+                    raw.len(),
+                    CODEC_ZSTD,
+                    zstd::bulk::compress(&raw, self.opts.mesh_level)?,
+                ));
             }
             if kind == KIND_TEXTURE && self.opts.tex_shuffle {
                 if let Some(stream) = crate::codec::tex_shuffle(&raw) {
-                    return Ok((raw.len(), store::CODEC_TEX, zstd::bulk::compress(&stream, self.opts.level)?));
+                    return Ok((
+                        raw.len(),
+                        store::CODEC_TEX,
+                        zstd::bulk::compress(&stream, self.opts.level)?,
+                    ));
                 }
             }
-            Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.level)?))
+            Ok((
+                raw.len(),
+                CODEC_ZSTD,
+                zstd::bulk::compress(&raw, self.opts.level)?,
+            ))
         });
         let (raw_len, codec, bytes) = match packed {
             Ok(x) => x,
@@ -451,7 +549,11 @@ impl<'a> Cooker<'a> {
         };
         let mut s = self.lock();
         let tiny = kind == KIND_MATERIAL || bytes.len() <= store::SMALL_MAX;
-        let (pack, offset) = match if tiny { s.small.append(&bytes) } else { s.packs.append(&bytes) } {
+        let (pack, offset) = match if tiny {
+            s.small.append(&bytes)
+        } else {
+            s.packs.append(&bytes)
+        } {
             Ok(x) => x,
             Err(e) => return Outcome::Failed(format!("cache write: {e:#}")),
         };
@@ -475,7 +577,10 @@ impl<'a> Cooker<'a> {
             // A killed run loses at most the last few seconds of work.
             let _ = self.save(&mut s, false);
         }
-        Outcome::Cooked { raw: raw_len as u64, stored: bytes.len() as u64 }
+        Outcome::Cooked {
+            raw: raw_len as u64,
+            stored: bytes.len() as u64,
+        }
     }
 
     /// A mesh blob as a [`CODEC_MESH`] entry, checked: None unless decoding
@@ -497,7 +602,12 @@ impl<'a> Cooker<'a> {
     fn track<T>(&self, path: &str, f: impl FnOnce() -> T) -> T {
         let slot = rayon::current_thread_index().map_or(0, |i| i + 1);
         let set = |v: Option<(String, Instant)>| {
-            if let Some(s) = self.flight.lock().unwrap_or_else(|e| e.into_inner()).get_mut(slot) {
+            if let Some(s) = self
+                .flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(slot)
+            {
                 *s = v;
             }
         };
@@ -515,7 +625,14 @@ impl<'a> Cooker<'a> {
 
     /// Items in flight, slowest first.
     fn in_flight(&self) -> Vec<(String, f64)> {
-        let mut v: Vec<(String, f64)> = self.flight.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().map(|(p, t)| (p.clone(), t.elapsed().as_secs_f64())).collect();
+        let mut v: Vec<(String, f64)> = self
+            .flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flatten()
+            .map(|(p, t)| (p.clone(), t.elapsed().as_secs_f64()))
+            .collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
         v
     }
@@ -531,7 +648,10 @@ impl<'a> Cooker<'a> {
             std::thread::sleep(Duration::from_millis(250));
             if Instant::now() >= hard {
                 let stage = *self.stage.lock().unwrap_or_else(|e| e.into_inner());
-                eprintln!("wts-cook: HARD DEADLINE in stage {stage} after {} items; stuck items:", self.done.load(Ordering::Relaxed));
+                eprintln!(
+                    "wts-cook: HARD DEADLINE in stage {stage} after {} items; stuck items:",
+                    self.done.load(Ordering::Relaxed)
+                );
                 for (p, s) in self.in_flight() {
                     eprintln!("  {s:>7.1} s  {p}");
                 }
@@ -545,8 +665,18 @@ impl<'a> Cooker<'a> {
             if progress && last.elapsed() >= Duration::from_secs(10) {
                 last = Instant::now();
                 let stage = *self.stage.lock().unwrap_or_else(|e| e.into_inner());
-                let slow: Vec<String> = self.in_flight().into_iter().filter(|(_, s)| *s > 60.0).map(|(p, s)| format!("{p} ({s:.0} s)")).collect();
-                eprintln!("progress: {stage} {} done{}{}", self.done.load(Ordering::Relaxed), if slow.is_empty() { "" } else { "; over 60 s: " }, slow.join(", "));
+                let slow: Vec<String> = self
+                    .in_flight()
+                    .into_iter()
+                    .filter(|(_, s)| *s > 60.0)
+                    .map(|(p, s)| format!("{p} ({s:.0} s)"))
+                    .collect();
+                eprintln!(
+                    "progress: {stage} {} done{}{}",
+                    self.done.load(Ordering::Relaxed),
+                    if slow.is_empty() { "" } else { "; over 60 s: " },
+                    slow.join(", ")
+                );
             }
         }
     }
@@ -564,24 +694,50 @@ impl<'a> Cooker<'a> {
         let pmg_path = format!("{}.pmg", pmd_path.trim_end_matches(".pmd"));
         let Some(stamp) = stamp_hash(&[self.vfs.stamp(pmd_path), self.vfs.stamp(&pmg_path)])
             .and_then(|s| match clip_path {
-                Some(c) => stamp_hash(&[self.vfs.stamp(c)]).map(|c| s ^ c.rotate_left(17) ^ u64::from(crate::posed::REV)),
+                Some(c) => stamp_hash(&[self.vfs.stamp(c)])
+                    .map(|c| s ^ c.rotate_left(17) ^ u64::from(crate::posed::REV)),
                 None => Some(s),
-            }).map(|s| s ^ (u64::from(crate::billboard::REV) << 40)) else {
+            })
+            .map(|s| s ^ (u64::from(crate::billboard::REV) << 40))
+        else {
             return (Outcome::Missing, Vec::new());
         };
         let pmd = match self.vfs.read(pmd_path) {
             Ok(b) => b,
-            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), Vec::new()),
+            Err(e) => {
+                return (
+                    self.fail(name, KIND_MESH, stamp, format!("{e:#}")),
+                    Vec::new(),
+                );
+            }
         };
         let materials: Vec<String> = match guarded(|| Descriptor::parse(&pmd)) {
             Ok(d) => {
-                let set: BTreeSet<String> = d.materials.iter().flatten().filter(|m| !m.is_empty()).map(|m| normalize(&blob::resolve_material(pmd_path, m))).collect();
+                let set: BTreeSet<String> = d
+                    .materials
+                    .iter()
+                    .flatten()
+                    .filter(|m| !m.is_empty())
+                    .map(|m| normalize(&blob::resolve_material(pmd_path, m)))
+                    .collect();
                 set.into_iter().collect()
             }
-            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("pmd: {e:#}")), Vec::new()),
+            Err(e) => {
+                return (
+                    self.fail(name, KIND_MESH, stamp, format!("pmd: {e:#}")),
+                    Vec::new(),
+                );
+            }
         };
-        if let Some(e) = self.known(name).filter(|e| e.stamp == stamp && e.kind == KIND_MESH && still_valid(e)) {
-            let out = if e.status == STATUS_OK { Outcome::Hit } else { Outcome::Failed("failed in an earlier run (source unchanged)".into()) };
+        if let Some(e) = self
+            .known(name)
+            .filter(|e| e.stamp == stamp && e.kind == KIND_MESH && still_valid(e))
+        {
+            let out = if e.status == STATUS_OK {
+                Outcome::Hit
+            } else {
+                Outcome::Failed("failed in an earlier run (source unchanged)".into())
+            };
             return (out, materials);
         }
         if self.late() {
@@ -589,17 +745,52 @@ impl<'a> Cooker<'a> {
         }
         let pmg = match self.vfs.read(&pmg_path) {
             Ok(b) => b,
-            Err(e) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), materials),
+            Err(e) => {
+                return (
+                    self.fail(name, KIND_MESH, stamp, format!("{e:#}")),
+                    materials,
+                );
+            }
         };
         // The model's own path is part of the key: material paths in the blob
         // are resolved against it.
         let clip = match clip_path.map(|c| self.vfs.read(c)) {
             Some(Ok(b)) => Some(b),
-            Some(Err(e)) => return (self.fail(name, KIND_MESH, stamp, format!("{e:#}")), materials),
+            Some(Err(e)) => {
+                return (
+                    self.fail(name, KIND_MESH, stamp, format!("{e:#}")),
+                    materials,
+                );
+            }
             None => None,
         };
-        let key = key_of(KIND_MESH, crate::billboard::REV, &[name.as_bytes(), &pmd, &pmg, clip.as_deref().unwrap_or(&[]), &if clip.is_some() { crate::posed::REV.to_le_bytes().to_vec() } else { Vec::new() }]);
-        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
+        let key = key_of(
+            KIND_MESH,
+            crate::billboard::REV,
+            &[
+                name.as_bytes(),
+                &pmd,
+                &pmg,
+                clip.as_deref().unwrap_or(&[]),
+                &if clip.is_some() {
+                    crate::posed::REV.to_le_bytes().to_vec()
+                } else {
+                    Vec::new()
+                },
+            ],
+        );
+        (
+            self.put(name, KIND_MESH, stamp, key, [0; 2], || {
+                blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| {
+                    wts_formats::material::Material::load(
+                        &self.vfs,
+                        &blob::resolve_material(pmd_path, m),
+                    )
+                    .is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect))
+                })
+            }),
+            materials,
+        )
     }
 
     /// One material. Also returns the textures it uses.
@@ -608,18 +799,38 @@ impl<'a> Cooker<'a> {
         let Some(stamp) = stamp_hash(&[self.vfs.stamp(path)]) else {
             return (Outcome::Missing, Vec::new());
         };
-        let parsed = self.vfs.read(path).and_then(|b| guarded(|| Material::parse(&String::from_utf8_lossy(&b), path)).map(|m| (b, m)));
+        let parsed = self.vfs.read(path).and_then(|b| {
+            guarded(|| Material::parse(&String::from_utf8_lossy(&b), path)).map(|m| (b, m))
+        });
         let (bytes, mat) = match parsed {
             Ok(x) => x,
-            Err(e) => return (self.fail(path, KIND_MATERIAL, stamp, format!("{e:#}")), Vec::new()),
+            Err(e) => {
+                return (
+                    self.fail(path, KIND_MATERIAL, stamp, format!("{e:#}")),
+                    Vec::new(),
+                );
+            }
         };
-        let textures: BTreeSet<String> = mat.textures.iter().map(|(_, p)| normalize(p)).filter(|p| p.ends_with(".tobj")).collect();
+        let textures: BTreeSet<String> = mat
+            .textures
+            .iter()
+            .map(|(_, p)| normalize(p))
+            .filter(|p| p.ends_with(".tobj"))
+            .collect();
         let textures: Vec<String> = textures.into_iter().collect();
-        if self.known(path).is_some_and(|e| e.stamp == stamp && e.kind == KIND_MATERIAL && e.status == STATUS_OK) {
+        if self
+            .known(path)
+            .is_some_and(|e| e.stamp == stamp && e.kind == KIND_MATERIAL && e.status == STATUS_OK)
+        {
             return (Outcome::Hit, textures);
         }
         let key = key_of(KIND_MATERIAL, 0, &[path.as_bytes(), &bytes]);
-        (self.put(path, KIND_MATERIAL, stamp, key, [0; 2], || Ok(blob::material_blob(&mat))), textures)
+        (
+            self.put(path, KIND_MATERIAL, stamp, key, [0; 2], || {
+                Ok(blob::material_blob(&mat))
+            }),
+            textures,
+        )
     }
 
     /// One texture.
@@ -631,15 +842,26 @@ impl<'a> Cooker<'a> {
         }
         // A plain `.tobj` points at a `.dds`, whose stamp counts too. (Packed
         // textures have no plain chunk, so this read fails at once for them.)
-        if let Ok((dds, _)) = self.vfs.read(tobj).and_then(|b| wts_formats::texture::loose_tobj(&b)) {
+        if let Ok((dds, _)) = self
+            .vfs
+            .read(tobj)
+            .and_then(|b| wts_formats::texture::loose_tobj(&b))
+        {
             stamps.push(self.vfs.stamp(&dds));
             if stamps[1].is_none() {
                 return Outcome::Failed(format!("{dds}: not found"));
             }
         }
         let stamp = stamp_hash(&stamps).unwrap_or(0) ^ u64::from(self.opts.texture_max);
-        if let Some(e) = self.known(tobj).filter(|e| e.stamp == stamp && e.kind == KIND_TEXTURE && still_valid(e)) {
-            return if e.status == STATUS_OK { Outcome::Hit } else { Outcome::Failed("failed in an earlier run (source unchanged)".into()) };
+        if let Some(e) = self
+            .known(tobj)
+            .filter(|e| e.stamp == stamp && e.kind == KIND_TEXTURE && still_valid(e))
+        {
+            return if e.status == STATUS_OK {
+                Outcome::Hit
+            } else {
+                Outcome::Failed("failed in an earlier run (source unchanged)".into())
+            };
         }
         if self.late() {
             return Outcome::Deferred;
@@ -651,12 +873,24 @@ impl<'a> Cooker<'a> {
         let two_channel = !source.rg16.is_empty();
         // How a source that is not block-compressed is stored: 0 BC7, 1 as it
         // is, 2 as its 16-bit two-channel levels.
-        let mode = match (source.format.is_bc(), two_channel && self.opts.rg16_exact, self.opts.exact_textures) {
+        let mode = match (
+            source.format.is_bc(),
+            two_channel && self.opts.rg16_exact,
+            self.opts.exact_textures,
+        ) {
             (true, ..) => 1u32,
             (_, true, _) => 2,
             (_, _, exact) => u32::from(exact),
         };
-        let head = [source.width, source.height, source.format.code(), u32::from(source.srgb), u32::from(source.repeat[0]), u32::from(source.repeat[1]), mode];
+        let head = [
+            source.width,
+            source.height,
+            source.format.code(),
+            u32::from(source.srgb),
+            u32::from(source.repeat[0]),
+            u32::from(source.repeat[1]),
+            mode,
+        ];
         let mut parts: Vec<&[u8]> = vec![bytemuck::cast_slice(&head)];
         parts.extend(source.mips.iter().map(Vec::as_slice));
         parts.extend(source.rg16.iter().map(Vec::as_slice));
@@ -667,7 +901,11 @@ impl<'a> Cooker<'a> {
             _ => source.format.code(),
         };
 
-        let source_code = if two_channel { AUX_RG16 } else { source.format.code() as u8 };
+        let source_code = if two_channel {
+            AUX_RG16
+        } else {
+            source.format.code() as u8
+        };
         let aux = [source_code | u8::from(source.srgb) << 4, cooked_code as u8];
         self.put(tobj, KIND_TEXTURE, stamp, key, aux, || {
             Ok(match mode {
@@ -677,7 +915,6 @@ impl<'a> Cooker<'a> {
                 _ => blob::texture_blob(&crate::texture::as_it_is(&source)),
             })
         })
-
     }
 
     /// Writes the index. Call once when the cook is over.
@@ -693,9 +930,20 @@ impl<'a> Cooker<'a> {
 }
 
 /// Adds one asset to its archive's row.
-fn note(by: &mut BTreeMap<String, ArchiveStats>, vfs: &Vfs, named: &Named, kind: u8, path: &str, o: &Outcome) {
+fn note(
+    by: &mut BTreeMap<String, ArchiveStats>,
+    vfs: &Vfs,
+    named: &Named,
+    kind: u8,
+    path: &str,
+    o: &Outcome,
+) {
     let archive = match o {
-        Outcome::Missing => named.named_in.get(path).and_then(|def| vfs.archive_of(def)).unwrap_or("(named by a model or a material)"),
+        Outcome::Missing => named
+            .named_in
+            .get(path)
+            .and_then(|def| vfs.archive_of(def))
+            .unwrap_or("(named by a model or a material)"),
         _ => vfs.archive_of(path).unwrap_or("(none)"),
     };
     let row = by.entry(archive.to_string()).or_default();
@@ -711,7 +959,13 @@ fn note(by: &mut BTreeMap<String, ArchiveStats>, vfs: &Vfs, named: &Named, kind:
     }
 }
 
-fn tally(stats: &mut KindStats, summary_failures: &mut Vec<(String, String)>, missing: &mut Vec<String>, path: &str, o: Outcome) {
+fn tally(
+    stats: &mut KindStats,
+    summary_failures: &mut Vec<(String, String)>,
+    missing: &mut Vec<String>,
+    path: &str,
+    o: Outcome,
+) {
     stats.total += 1;
     match o {
         Outcome::Hit => stats.hit += 1,
@@ -740,7 +994,12 @@ pub fn cook_all(vfs: &Vfs, opts: Options, progress: bool) -> Result<Summary> {
 
 /// [`cook_all`] over several definition folders (`def/vehicle` adds trucks,
 /// trailers, coaches, cars and traffic).
-pub fn cook_all_roots(vfs: &Vfs, opts: Options, roots: &[String], progress: bool) -> Result<Summary> {
+pub fn cook_all_roots(
+    vfs: &Vfs,
+    opts: Options,
+    roots: &[String],
+    progress: bool,
+) -> Result<Summary> {
     wts_trace::zone!("cook all");
     let start = Instant::now();
     let cooker = Cooker::new(vfs, opts)?;
@@ -753,8 +1012,17 @@ pub fn cook_all_roots(vfs: &Vfs, opts: Options, roots: &[String], progress: bool
     })
 }
 
-fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, progress: bool) -> Result<Summary> {
-    let mut sum = Summary { skipped_archives: vfs.skipped_archives().to_vec(), ..Default::default() };
+fn cook_stages(
+    vfs: &Vfs,
+    cooker: &Cooker,
+    roots: &[String],
+    start: Instant,
+    progress: bool,
+) -> Result<Summary> {
+    let mut sum = Summary {
+        skipped_archives: vfs.skipped_archives().to_vec(),
+        ..Default::default()
+    };
     let mut named = Named::default();
     for root in roots {
         let n = enumerate_defs(vfs, root);
@@ -786,7 +1054,10 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
     cooker.set_stage("models");
     let t = Instant::now();
     let models: Vec<&String> = named.models.iter().collect();
-    let done: Vec<(Outcome, Vec<String>)> = models.par_iter().map(|p| cooker.track(p, || cooker.model(p))).collect();
+    let done: Vec<(Outcome, Vec<String>)> = models
+        .par_iter()
+        .map(|p| cooker.track(p, || cooker.model(p)))
+        .collect();
     let mut materials = named.materials.clone();
     for (p, (o, mats)) in models.iter().zip(done) {
         materials.extend(mats);
@@ -801,12 +1072,21 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
     cooker.set_stage("materials");
     let t = Instant::now();
     let materials: Vec<String> = materials.into_iter().collect();
-    let done: Vec<(Outcome, Vec<String>)> = materials.par_iter().map(|p| cooker.track(p, || cooker.material(p))).collect();
+    let done: Vec<(Outcome, Vec<String>)> = materials
+        .par_iter()
+        .map(|p| cooker.track(p, || cooker.material(p)))
+        .collect();
     let mut textures = named.textures.clone();
     for (p, (o, tex)) in materials.iter().zip(done) {
         textures.extend(tex);
         note(&mut sum.by_archive, vfs, &named, KIND_MATERIAL, p, &o);
-        tally(&mut sum.materials, &mut sum.failures, &mut sum.missing, p, o);
+        tally(
+            &mut sum.materials,
+            &mut sum.failures,
+            &mut sum.missing,
+            p,
+            o,
+        );
     }
     sum.materials.seconds = t.elapsed().as_secs_f64();
     if progress {
@@ -816,7 +1096,10 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
     cooker.set_stage("textures");
     let t = Instant::now();
     let textures: Vec<String> = textures.into_iter().collect();
-    let done: Vec<Outcome> = textures.par_iter().map(|p| cooker.track(p, || cooker.texture(p))).collect();
+    let done: Vec<Outcome> = textures
+        .par_iter()
+        .map(|p| cooker.track(p, || cooker.texture(p)))
+        .collect();
     for (p, o) in textures.iter().zip(done) {
         note(&mut sum.by_archive, vfs, &named, KIND_TEXTURE, p, &o);
         tally(&mut sum.textures, &mut sum.failures, &mut sum.missing, p, o);
@@ -833,7 +1116,17 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
     sum.missing_causes = sum
         .missing
         .iter()
-        .map(|p| (p.clone(), missing_cause(vfs, p), named.named_in.get(p).cloned().unwrap_or_else(|| "(a model look or a material)".into())))
+        .map(|p| {
+            (
+                p.clone(),
+                missing_cause(vfs, p),
+                named
+                    .named_in
+                    .get(p)
+                    .cloned()
+                    .unwrap_or_else(|| "(a model look or a material)".into()),
+            )
+        })
         .collect();
     sum.total_seconds = start.elapsed().as_secs_f64();
     write_report(cooker.cache(), &sum)?;
@@ -843,7 +1136,10 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
 /// Why a named path is not in the tree, from what the archives' own folder
 /// listings hold next to it. Nothing is guessed about the file itself.
 pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
-    let (dir, name) = path.trim_start_matches('/').rsplit_once('/').unwrap_or(("", path));
+    let (dir, name) = path
+        .trim_start_matches('/')
+        .rsplit_once('/')
+        .unwrap_or(("", path));
     let (files, dirs) = vfs.list(dir);
     if files.is_empty() && dirs.is_empty() {
         // Walk up to the deepest folder that does exist.
@@ -867,7 +1163,12 @@ pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
             (false, false) => {
                 if let Some(f) = files.iter().find(|f| f.eq_ignore_ascii_case(name)) {
                     format!("name differs in case in the archive ({f})")
-                } else if files.iter().any(|f| f.starts_with(stem.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches("_lod"))) {
+                } else if files.iter().any(|f| {
+                    f.starts_with(
+                        stem.trim_end_matches(|c: char| c.is_ascii_digit())
+                            .trim_end_matches("_lod"),
+                    )
+                }) {
                     "folder present, model absent (other files of the same base name exist)".into()
                 } else {
                     "folder present, model absent".into()
@@ -879,7 +1180,10 @@ pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
         "listed but not readable by path".into()
     } else if let Some(f) = files.iter().find(|f| f.eq_ignore_ascii_case(name)) {
         format!("name differs in case in the archive ({f})")
-    } else if files.iter().any(|f| f.rsplit_once('.').is_some_and(|(s, _)| s == stem)) {
+    } else if files
+        .iter()
+        .any(|f| f.rsplit_once('.').is_some_and(|(s, _)| s == stem))
+    {
         "folder present, file absent (another file of the same stem exists)".into()
     } else {
         "folder present, file absent".into()
@@ -890,7 +1194,11 @@ pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
 pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
     let mut s = String::new();
     s += &format!("complete: {}\n", sum.complete);
-    for (name, k) in [("models", &sum.models), ("materials", &sum.materials), ("textures", &sum.textures)] {
+    for (name, k) in [
+        ("models", &sum.models),
+        ("materials", &sum.materials),
+        ("textures", &sum.textures),
+    ] {
         s += &format!(
             "{name}: total {} cooked {} reused {} hit {} missing {} failed {} deferred {}\n",
             k.total, k.cooked, k.reused, k.hit, k.missing, k.failed, k.deferred
@@ -899,7 +1207,9 @@ pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     for (_, why) in &sum.failures {
         // Group by the reason without the path it starts with.
-        *reasons.entry(why.rsplit(": ").next().unwrap_or(why).to_string()).or_default() += 1;
+        *reasons
+            .entry(why.rsplit(": ").next().unwrap_or(why).to_string())
+            .or_default() += 1;
     }
     s += &format!("\nfailure reasons ({}):\n", sum.failures.len());
     for (why, n) in &reasons {
@@ -925,19 +1235,30 @@ pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
     for (p, why, def) in &sum.missing_causes {
         s += &format!("{p}\t{why}\t{def}\n");
     }
-    s += &format!("
+    s += &format!(
+        "
 by archive ({}): models, materials, textures in the cache, then missing and failed
-", sum.by_archive.len());
+",
+        sum.by_archive.len()
+    );
     for (name, a) in &sum.by_archive {
-        s += &format!("{name}	{}	{}	{}	{}	{}
-", a.models, a.materials, a.textures, a.missing, a.failed);
+        s += &format!(
+            "{name}	{}	{}	{}	{}	{}
+",
+            a.models, a.materials, a.textures, a.missing, a.failed
+        );
     }
-    s += &format!("
+    s += &format!(
+        "
 archives not mounted ({}):
-", sum.skipped_archives.len());
+",
+        sum.skipped_archives.len()
+    );
     for (name, why) in &sum.skipped_archives {
-        s += &format!("{name}	{why}
-");
+        s += &format!(
+            "{name}	{why}
+"
+        );
     }
     let path = cache.join("report.txt");
     std::fs::write(&path, s).with_context(|| path.display().to_string())
@@ -945,11 +1266,23 @@ archives not mounted ({}):
 
 /// Texture formats in the cache: (source format, sRGB, cooked format) to count.
 pub fn texture_formats(store: &store::Store) -> BTreeMap<(String, bool, String), usize> {
-    let name = |c: u8| if c == AUX_RG16 { "Rg16".to_string() } else { Format::from_code(u32::from(c)).map_or_else(|| format!("code {c}"), |f| format!("{f:?}")) };
+    let name = |c: u8| {
+        if c == AUX_RG16 {
+            "Rg16".to_string()
+        } else {
+            Format::from_code(u32::from(c))
+                .map_or_else(|| format!("code {c}"), |f| format!("{f:?}"))
+        }
+    };
 
     let mut out = BTreeMap::new();
-    for e in store.entries().iter().filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK) {
-        *out.entry((name(e.aux[0] & 15), e.aux[0] & 16 != 0, name(e.aux[1]))).or_default() += 1;
+    for e in store
+        .entries()
+        .iter()
+        .filter(|e| e.kind == KIND_TEXTURE && e.status == STATUS_OK)
+    {
+        *out.entry((name(e.aux[0] & 15), e.aux[0] & 16 != 0, name(e.aux[1])))
+            .or_default() += 1;
     }
     out
 }
@@ -967,7 +1300,9 @@ mod tests {
     #[test]
     fn quoted_strings() {
         let mut got = Vec::new();
-        quoted("a: \"/x/y.pmd\"\n b: \"broken\n c: \"z.mat\" \"\"", |s| got.push(s.to_string()));
+        quoted("a: \"/x/y.pmd\"\n b: \"broken\n c: \"z.mat\" \"\"", |s| {
+            got.push(s.to_string())
+        });
         assert_eq!(got, ["/x/y.pmd", "z.mat", ""]);
     }
 

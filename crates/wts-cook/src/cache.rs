@@ -32,10 +32,17 @@ impl CookedModel {
         self.looks.iter().position(|&l| l == look).unwrap_or(0)
     }
     pub fn variant_index(&self, variant: u64) -> usize {
-        self.variants.iter().position(|&v| v == variant).unwrap_or(0)
+        self.variants
+            .iter()
+            .position(|&v| v == variant)
+            .unwrap_or(0)
     }
     pub fn shows(&self, variant: usize, part: usize) -> bool {
-        self.visible.get(variant).and_then(|v| v.get(part)).copied().unwrap_or(true)
+        self.visible
+            .get(variant)
+            .and_then(|v| v.get(part))
+            .copied()
+            .unwrap_or(true)
     }
 }
 
@@ -65,7 +72,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // Two threads can cook the same path at once (the maps are not locked over a cook), so the
     // temporary name is per write, not per process: a shared name made one of the renames fail.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = path.with_extension(format!(
+        "tmp{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(&tmp, bytes).with_context(|| tmp.display().to_string())?;
     std::fs::rename(&tmp, path).with_context(|| path.display().to_string())?;
     Ok(())
@@ -79,7 +90,12 @@ fn meta_bytes(m: &Model) -> Vec<u8> {
     s += &format!("variants {}\n", join(&m.desc.variants));
     s += &format!("parts {}\n", join(&m.part_names));
     for v in &m.desc.visible {
-        s += &format!("visible {}\n", v.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+        s += &format!(
+            "visible {}\n",
+            v.iter()
+                .map(|b| if *b { '1' } else { '0' })
+                .collect::<String>()
+        );
     }
     for row in &m.desc.materials {
         s += &format!("materials {}\n", row.join("|"));
@@ -88,8 +104,19 @@ fn meta_bytes(m: &Model) -> Vec<u8> {
 }
 
 fn parse_meta(text: &str, mesh: CookedMesh) -> CookedModel {
-    let mut m = CookedModel { mesh: Arc::new(mesh), looks: vec![], variants: vec![], visible: vec![], materials: vec![], part_names: vec![] };
-    let nums = |s: &str| s.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<u64>>();
+    let mut m = CookedModel {
+        mesh: Arc::new(mesh),
+        looks: vec![],
+        variants: vec![],
+        visible: vec![],
+        materials: vec![],
+        part_names: vec![],
+    };
+    let nums = |s: &str| {
+        s.split(',')
+            .filter_map(|x| x.parse().ok())
+            .collect::<Vec<u64>>()
+    };
     for line in text.lines() {
         let (k, v) = line.split_once(' ').unwrap_or((line, ""));
         match k {
@@ -97,7 +124,11 @@ fn parse_meta(text: &str, mesh: CookedMesh) -> CookedModel {
             "variants" => m.variants = nums(v),
             "parts" => m.part_names = nums(v),
             "visible" => m.visible.push(v.chars().map(|c| c == '1').collect()),
-            "materials" => m.materials.push(if v.is_empty() { vec![] } else { v.split('|').map(str::to_string).collect() }),
+            "materials" => m.materials.push(if v.is_empty() {
+                vec![]
+            } else {
+                v.split('|').map(str::to_string).collect()
+            }),
             _ => {}
         }
     }
@@ -133,13 +164,20 @@ impl Cache {
     }
 
     fn file(&self, kind: &str, path: &str, ext: &str) -> PathBuf {
-        self.dir.join(kind).join(format!("{:016x}.{ext}", xxh3_64(path.as_bytes())))
+        self.dir
+            .join(kind)
+            .join(format!("{:016x}.{ext}", xxh3_64(path.as_bytes())))
     }
 
     /// A model, from memory, the cache file, or cooked now. None when the
     /// source is missing or does not parse.
     pub fn model(&self, vfs: &Vfs, pmd: &str) -> Option<Arc<CookedModel>> {
-        if let Some(m) = self.models.lock().unwrap_or_else(|e| e.into_inner()).get(pmd) {
+        if let Some(m) = self
+            .models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pmd)
+        {
             return m.clone();
         }
         let r = self.model_uncached(vfs, pmd);
@@ -150,7 +188,10 @@ impl Cache {
             }
         }
         let m = r.ok().map(Arc::new);
-        self.models.lock().unwrap_or_else(|e| e.into_inner()).insert(pmd.to_string(), m.clone());
+        self.models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pmd.to_string(), m.clone());
         m
     }
 
@@ -181,7 +222,10 @@ impl Cache {
         if std::env::var("WTS_PROBE_CLUMPS").is_ok_and(|s| pmd.contains(&s)) {
             crate::billboard::describe(pmd, &model);
         }
-        crate::billboard::expand_model(&mut model, &|m| wts_formats::material::Material::load(vfs, &crate::blob::resolve_material(pmd, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)));
+        crate::billboard::expand_model(&mut model, &|m| {
+            wts_formats::material::Material::load(vfs, &crate::blob::resolve_material(pmd, m))
+                .is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect))
+        });
         let inputs: Vec<MeshInput<'_>> = model
             .pieces
             .iter()
@@ -194,17 +238,33 @@ impl Cache {
                 indices: &p.indices,
             })
             .collect();
-        let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+        let extras: Vec<PieceExtra<'_>> = model
+            .pieces
+            .iter()
+            .map(|p| PieceExtra {
+                colors: &p.colors,
+                uv1: &p.uv1,
+                uv2: &p.uv2,
+            })
+            .collect();
         let mesh = cook_mesh_ex(&inputs, &extras);
         write_atomic(&file, &mesh.to_bytes(stamp))?;
         write_atomic(&meta_file, &meta_bytes(&model))?;
         self.models_cooked.fetch_add(1, Ordering::Relaxed);
-        Ok(parse_meta(&String::from_utf8_lossy(&meta_bytes(&model)), mesh))
+        Ok(parse_meta(
+            &String::from_utf8_lossy(&meta_bytes(&model)),
+            mesh,
+        ))
     }
 
     /// A texture, from memory, the cache file, or cooked now.
     pub fn texture(&self, vfs: &Vfs, tobj: &str) -> Option<Arc<CookedTexture>> {
-        if let Some(t) = self.textures.lock().unwrap_or_else(|e| e.into_inner()).get(tobj) {
+        if let Some(t) = self
+            .textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tobj)
+        {
             return t.clone();
         }
         let r = self.texture_uncached(vfs, tobj);
@@ -215,12 +275,20 @@ impl Cache {
             }
         }
         let t = r.ok().map(Arc::new);
-        self.textures.lock().unwrap_or_else(|e| e.into_inner()).insert(tobj.to_string(), t.clone());
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tobj.to_string(), t.clone());
         t
     }
 
     fn texture_uncached(&self, vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
-        let stamp_text = format!("{:?}|{}", vfs.stamp(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?, self.texture_max);
+        let stamp_text = format!(
+            "{:?}|{}",
+            vfs.stamp(tobj)
+                .ok_or_else(|| anyhow!("{tobj}: not found"))?,
+            self.texture_max
+        );
         let stamp = xxh3_64(stamp_text.as_bytes());
         let file = self.file("textures", tobj, "wtst");
         if let Ok(b) = std::fs::read(&file) {

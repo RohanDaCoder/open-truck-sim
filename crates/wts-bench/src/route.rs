@@ -86,7 +86,13 @@ pub struct Check {
 
 impl Route {
     /// Builds a route from points and speeds; lengths are measured here.
-    pub fn new(name: &str, map: &str, map_scale: f64, points: Vec<[f64; 3]>, speed_mps: Vec<f32>) -> Self {
+    pub fn new(
+        name: &str,
+        map: &str,
+        map_scale: f64,
+        points: Vec<[f64; 3]>,
+        speed_mps: Vec<f32>,
+    ) -> Self {
         let mut r = Route {
             format: FORMAT.into(),
             version: VERSION,
@@ -127,12 +133,16 @@ impl Route {
 
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        let mut r: Route = serde_json::from_str(&text).with_context(|| path.display().to_string())?;
+        let mut r: Route =
+            serde_json::from_str(&text).with_context(|| path.display().to_string())?;
         if r.format != FORMAT || r.version != VERSION {
             bail!("{}: not a {FORMAT} version {VERSION} file", path.display());
         }
         if r.points.len() < 2 || r.speed_mps.len() != r.points.len() {
-            bail!("{}: needs at least 2 points and one speed per point", path.display());
+            bail!(
+                "{}: needs at least 2 points and one speed per point",
+                path.display()
+            );
         }
         r.prepare();
         Ok(r)
@@ -166,7 +176,11 @@ impl Route {
             if i % 16 == 0 {
                 let _ = write!(s, "\n    ");
             }
-            let comma = if i + 1 < self.speed_mps.len() { "," } else { "" };
+            let comma = if i + 1 < self.speed_mps.len() {
+                ","
+            } else {
+                ""
+            };
             let _ = write!(s, "{v:.1}{comma}");
         }
         let _ = writeln!(s, "\n  ]\n}}");
@@ -212,10 +226,19 @@ impl Route {
         }
         *cursor = i;
         let seg = self.cum[i + 1] - self.cum[i];
-        let t = if seg > 0.0 { (s - self.cum[i]) / seg } else { 0.0 };
+        let t = if seg > 0.0 {
+            (s - self.cum[i]) / seg
+        } else {
+            0.0
+        };
         let (a, b) = (self.points[i], self.points[i + 1]);
-        let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-        let v = f64::from(self.speed_mps[i]) + f64::from(self.speed_mps[i + 1] - self.speed_mps[i]) * t;
+        let p = [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ];
+        let v =
+            f64::from(self.speed_mps[i]) + f64::from(self.speed_mps[i + 1] - self.speed_mps[i]) * t;
         (p, v.max(MIN_SPEED) * self.speed_scale)
     }
 
@@ -243,36 +266,61 @@ impl Route {
                     (c.max_gap_m, c.max_gap_index) = (g, i);
                 }
             }
-            c.barstow_m = c.barstow_m.min(((p[0] - BARSTOW[0]).powi(2) + (p[2] - BARSTOW[1]).powi(2)).sqrt());
+            c.barstow_m = c
+                .barstow_m
+                .min(((p[0] - BARSTOW[0]).powi(2) + (p[2] - BARSTOW[1]).powi(2)).sqrt());
         }
         for &v in &self.speed_mps {
             c.min_speed = c.min_speed.min(v);
             c.max_speed = c.max_speed.max(v);
         }
-        let mut sectors: Vec<(i32, i32)> = self.points.iter().map(|p| ((p[0] / 4000.0).floor() as i32, (p[2] / 4000.0).floor() as i32)).collect();
+        let mut sectors: Vec<(i32, i32)> = self
+            .points
+            .iter()
+            .map(|p| {
+                (
+                    (p[0] / 4000.0).floor() as i32,
+                    (p[2] / 4000.0).floor() as i32,
+                )
+            })
+            .collect();
         sectors.sort_unstable();
         sectors.dedup();
         c.sectors = sectors.len();
         if c.map_km < min_map_km {
-            c.problems.push(format!("length {:.2} km of map is under {min_map_km} km", c.map_km));
+            c.problems.push(format!(
+                "length {:.2} km of map is under {min_map_km} km",
+                c.map_km
+            ));
         }
         if self.duration_s() > max_seconds {
-            c.problems.push(format!("flight time {:.0} s is over {max_seconds} s", self.duration_s()));
+            c.problems.push(format!(
+                "flight time {:.0} s is over {max_seconds} s",
+                self.duration_s()
+            ));
         }
         if !(self.speed_scale > 0.0) {
             c.problems.push("speed_scale must be positive".into());
         }
         if c.max_gap_m > self.max_gap_m {
-            c.problems.push(format!("gap {:.2} m before point {} is over {} m", c.max_gap_m, c.max_gap_index, self.max_gap_m));
+            c.problems.push(format!(
+                "gap {:.2} m before point {} is over {} m",
+                c.max_gap_m, c.max_gap_index, self.max_gap_m
+            ));
         }
         if self.speed_mps.len() != self.points.len() {
-            c.problems.push("speed_mps and points differ in length".into());
+            c.problems
+                .push("speed_mps and points differ in length".into());
         }
         if !(c.min_speed > 0.0) {
-            c.problems.push("a speed is zero, negative or not a number".into());
+            c.problems
+                .push("a speed is zero, negative or not a number".into());
         }
         if (self.length_m - c.length_m).abs() > 1.0 {
-            c.problems.push(format!("stored length_m {:.1} differs from measured {:.1}", self.length_m, c.length_m));
+            c.problems.push(format!(
+                "stored length_m {:.1} differs from measured {:.1}",
+                self.length_m, c.length_m
+            ));
         }
         c
     }
@@ -294,7 +342,10 @@ pub(crate) mod tests {
     fn length_gap_and_sampling() {
         let r = straight(101, 20.0);
         assert!((r.length_m - 2000.0).abs() < 1e-9);
-        assert!((r.map_length_km - 2.0).abs() < 1e-9 && (r.map_length_mi - 2000.0 / METERS_PER_MILE).abs() < 1e-9);
+        assert!(
+            (r.map_length_km - 2.0).abs() < 1e-9
+                && (r.map_length_mi - 2000.0 / METERS_PER_MILE).abs() < 1e-9
+        );
         assert!((r.game_length_mi - 2000.0 * 20.0 / METERS_PER_MILE).abs() < 1e-9);
         let c = r.check(1.0, 100.0);
         assert!(c.problems.is_empty(), "{:?}", c.problems);
@@ -315,13 +366,19 @@ pub(crate) mod tests {
         assert!(!r.check(804.7, f64::INFINITY).problems.is_empty());
         r.points[5][0] += 400.0;
         r.prepare();
-        assert!(r.check(0.0, f64::INFINITY).problems.iter().any(|p| p.contains("gap")));
+        assert!(
+            r.check(0.0, f64::INFINITY)
+                .problems
+                .iter()
+                .any(|p| p.contains("gap"))
+        );
     }
 
     #[test]
     fn save_load_round_trip() {
         let r = straight(40, 19.5);
-        let path = std::env::temp_dir().join(format!("wts-bench-route-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("wts-bench-route-{}.json", std::process::id()));
         r.save(&path).unwrap();
         let back = Route::load(&path).unwrap();
         std::fs::remove_file(&path).ok();

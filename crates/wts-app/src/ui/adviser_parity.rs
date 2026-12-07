@@ -43,9 +43,16 @@ impl Default for DialTickSpec {
 impl DialTickSpec {
     pub fn from_script(script: &Script) -> Self {
         let mut out = Self::default();
-        let Some(e) = script.by_id(2110) else { return out };
+        let Some(e) = script.by_id(2110) else {
+            return out;
+        };
         let num = |k: &str| e.unit.get(k).and_then(super::script_number);
-        if let Some(m) = e.unit.get("material").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(m) = e
+            .unit
+            .get("material")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             out.material = m.trim_matches('"').to_string();
         }
         if let (Some(a), Some(b)) = (num("min"), num("max")) {
@@ -60,10 +67,19 @@ impl DialTickSpec {
 
 /// Top-left draw coordinates `[x, y]` for a dial label centered on `(pivot + radial)`
 /// using the font's cap-height ascent so `0` and top scale marks sit even with their ticks.
-pub fn dial_label_origin(pivot: [f32; 2], angle_rad: f32, radius_px: f32, text_w: f32, ascent_px: f32) -> [f32; 2] {
+pub fn dial_label_origin(
+    pivot: [f32; 2],
+    angle_rad: f32,
+    radius_px: f32,
+    text_w: f32,
+    ascent_px: f32,
+) -> [f32; 2] {
     let at_x = pivot[0] - angle_rad.sin() * radius_px;
     let at_y = pivot[1] + angle_rad.cos() * radius_px;
-    [(at_x - text_w * 0.5).round(), (at_y - ascent_px * 0.5).round()]
+    [
+        (at_x - text_w * 0.5).round(),
+        (at_y - ascent_px * 0.5).round(),
+    ]
 }
 
 /// Computes panel/box `[r, g, b, a]` from a layout `txt.window.bcg_rect4` hex color.
@@ -89,7 +105,11 @@ pub struct AdvisorClock {
 
 impl AdvisorClock {
     pub fn new(initial_hour: f32) -> Self {
-        Self { day: 0, hours: initial_hour.rem_euclid(24.0), last_world: None }
+        Self {
+            day: 0,
+            hours: initial_hour.rem_euclid(24.0),
+            last_world: None,
+        }
     }
 
     /// Updates `(day, hours)`: follows `world_hours` when active (`--time` / `T`/`G`/`Y`),
@@ -189,10 +209,22 @@ mod tests {
     #[ignore]
     fn measure_stock_advisor_pixels() {
         for (label, path) in [
-            ("stock-gps", "A:/dev/wts-parity/gemini-advisor/stock-gps.png"),
-            ("stock-2200-gps", "A:/dev/wts-parity/gemini-advisor/stock-2200-gps.png"),
-            ("stock-tach", "A:/dev/wts-parity/gemini-advisor/stock-tach.png"),
-            ("stock-2200-tach", "A:/dev/wts-parity/gemini-advisor/stock-2200-tach.png"),
+            (
+                "stock-gps",
+                "A:/dev/wts-parity/gemini-advisor/stock-gps.png",
+            ),
+            (
+                "stock-2200-gps",
+                "A:/dev/wts-parity/gemini-advisor/stock-2200-gps.png",
+            ),
+            (
+                "stock-tach",
+                "A:/dev/wts-parity/gemini-advisor/stock-tach.png",
+            ),
+            (
+                "stock-2200-tach",
+                "A:/dev/wts-parity/gemini-advisor/stock-2200-tach.png",
+            ),
         ] {
             let f = std::fs::File::open(path).unwrap();
             let decoder = png::Decoder::new(std::io::BufReader::new(f));

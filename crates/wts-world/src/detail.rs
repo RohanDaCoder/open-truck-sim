@@ -58,7 +58,9 @@ use wts_formats::map::Node;
 use wts_formats::map::items::{Road, RoadData, Terrain};
 use wts_formats::map::kdop::node_position;
 
-use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile};
+use crate::build::{
+    Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile,
+};
 
 /// See the module doc: `density * global density / RATE_DIV` plants per m2.
 const RATE_DIV: f64 = 4_800.0;
@@ -83,18 +85,47 @@ impl DetailDefs {
     pub fn load(vfs: &Vfs) -> Self {
         let mut by_texture = HashMap::new();
         for u in definitions(vfs, "def/world", "detail_vegetation_def").values() {
-            let Some(texture) = u.get("texture") else { continue };
-            let occ: Vec<f64> = u.all("occurrence").filter_map(|v| v.trim().parse().ok()).collect();
-            let models: Vec<(String, f64)> = u.all("model").enumerate().map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0))).collect();
+            let Some(texture) = u.get("texture") else {
+                continue;
+            };
+            let occ: Vec<f64> = u
+                .all("occurrence")
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            let models: Vec<(String, f64)> = u
+                .all("model")
+                .enumerate()
+                .map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0)))
+                .collect();
             let total: f64 = models.iter().map(|m| m.1).sum();
-            let density = u.get("density").and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
+            let density = u
+                .get("density")
+                .and_then(|d| d.trim().parse().ok())
+                .unwrap_or(0.0);
             if total > 0.0 && density > 0.0 {
-                by_texture.insert(texture.to_ascii_lowercase(), Def { models, total, density });
+                by_texture.insert(
+                    texture.to_ascii_lowercase(),
+                    Def {
+                        models,
+                        total,
+                        density,
+                    },
+                );
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
-        let num = |key: &str, default: f64| global.values().find_map(|u| u.get(key)).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
-        DetailDefs { by_texture, density: num("density", 60.0), max_distance: num("max_distance", 105.0) }
+        let num = |key: &str, default: f64| {
+            global
+                .values()
+                .find_map(|u| u.get(key))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(default)
+        };
+        DetailDefs {
+            by_texture,
+            density: num("density", 60.0),
+            max_distance: num("max_distance", 105.0),
+        }
     }
 }
 
@@ -105,7 +136,11 @@ fn base_texture(vfs: &Vfs, mat: &str) -> Option<String> {
     let end = text.find(".tobj\"")?;
     let start = text[..end].rfind('"')? + 1;
     let name = &text[start..end + 5];
-    Some(if name.starts_with('/') { name.to_ascii_lowercase() } else { format!("{}/{}", mat.rsplit_once('/').map_or("", |d| d.0), name).to_ascii_lowercase() })
+    Some(if name.starts_with('/') {
+        name.to_ascii_lowercase()
+    } else {
+        format!("{}/{}", mat.rsplit_once('/').map_or("", |d| d.0), name).to_ascii_lowercase()
+    })
 }
 impl DetailDefs {
     /// Number of ground textures with plants.
@@ -147,17 +182,38 @@ struct Sprites {
 fn sprites(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
     let m = Model::load(vfs, pmd.trim_start_matches('/')).ok()?;
     let piece = m.pieces.first()?;
-    let material = wts_cook::blob::resolve_material(pmd, m.desc.materials.first()?.get(piece.material)?);
+    let material =
+        wts_cook::blob::resolve_material(pmd, m.desc.materials.first()?.get(piece.material)?);
     let mut sprites = Vec::new();
     for p in &m.pieces {
-        if p.material != piece.material || p.positions.len() % 4 != 0 || p.uv1.len() != p.positions.len() || p.uvs.len() != p.positions.len() {
+        if p.material != piece.material
+            || p.positions.len() % 4 != 0
+            || p.uv1.len() != p.positions.len()
+            || p.uvs.len() != p.positions.len()
+        {
             return None;
         }
         for q in 0..p.positions.len() / 4 {
             let at = |k: usize| p.positions[q * 4 + k];
             // Level centre of the quad; each corner keeps its own stored height.
-            let centre = [0, 1, 2].map(|a| if a == 1 { 0.0 } else { (0..4).map(|k| at(k)[a]).sum::<f32>() / 4.0 });
-            sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|k| [p.uv1[q * 4 + k][0], at(k)[1] + p.uv1[q * 4 + k][1], p.uvs[q * 4 + k][0], p.uvs[q * 4 + k][1]]) });
+            let centre = [0, 1, 2].map(|a| {
+                if a == 1 {
+                    0.0
+                } else {
+                    (0..4).map(|k| at(k)[a]).sum::<f32>() / 4.0
+                }
+            });
+            sprites.push(Sprite {
+                centre,
+                corners: [0, 1, 2, 3].map(|k| {
+                    [
+                        p.uv1[q * 4 + k][0],
+                        at(k)[1] + p.uv1[q * 4 + k][1],
+                        p.uvs[q * 4 + k][0],
+                        p.uvs[q * 4 + k][1],
+                    ]
+                }),
+            });
         }
     }
     Some(Sprites { material, sprites })
@@ -206,21 +262,44 @@ struct Paint {
 }
 
 impl Paint {
-    fn new(defs: &WorldDefs, quads: &QuadInfo, size: f64, profile: &str, edge: f64) -> Option<Paint> {
+    fn new(
+        defs: &WorldDefs,
+        quads: &QuadInfo,
+        size: f64,
+        profile: &str,
+        edge: f64,
+    ) -> Option<Paint> {
         let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
         if qx == 0 || qy == 0 || quads.quads.len() < qx * qy || size <= 0.1 {
             return None;
         }
         // The same columns the ground mesh has (`build::terrain_strip`).
         let cross: Vec<f32> = match terrain_profile(defs, profile) {
-            Some(p) => p.vertices(size as f32).into_iter().map(|(d, _)| d).collect(),
-            None => (0..=qx).map(|c| size as f32 * c as f32 / qx as f32).collect(),
+            Some(p) => p
+                .vertices(size as f32)
+                .into_iter()
+                .map(|(d, _)| d)
+                .collect(),
+            None => (0..=qx)
+                .map(|c| size as f32 * c as f32 / qx as f32)
+                .collect(),
         };
         if cross.len() < 2 {
             return None;
         }
-        let mats = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-        Some(Paint { mats, qx, qy, words: quads.quads.clone(), cross, edge })
+        let mats = quads
+            .materials
+            .iter()
+            .map(|m| terrain_mat(defs, &m.material.to_string()))
+            .collect();
+        Some(Paint {
+            mats,
+            qx,
+            qy,
+            words: quads.quads.clone(),
+            cross,
+            edge,
+        })
     }
 
     /// The share of each material (by its number in `mats`) in the cell at `t` along the item
@@ -231,12 +310,22 @@ impl Paint {
             return None;
         }
         let across = self.cross.len() - 1;
-        let c = self.cross[1..].iter().position(|&far| d <= far).unwrap_or(across - 1);
-        let (row, col) = (((t * self.qy as f64) as usize).min(self.qy - 1), (c * self.qx / across).min(self.qx - 1));
+        let c = self.cross[1..]
+            .iter()
+            .position(|&far| d <= far)
+            .unwrap_or(across - 1);
+        let (row, col) = (
+            ((t * self.qy as f64) as usize).min(self.qy - 1),
+            (c * self.qx / across).min(self.qx - 1),
+        );
         let mut out = [0.0f32; 16];
         let per_vertex = self.words.len() >= (self.qx + 1) * (self.qy + 1);
         let at = row * (self.qx + usize::from(per_vertex)) + col;
-        for i in if per_vertex { [at, at + 1, at + self.qx + 1, at + self.qx + 2] } else { [at; 4] } {
+        for i in if per_vertex {
+            [at, at + 1, at + self.qx + 1, at + self.qx + 2]
+        } else {
+            [at; 4]
+        } {
             let q = self.words[i];
             let second = ((q >> 8) & 0xf) as f32 / 16.0;
             out[(q & 0xf) as usize] += (1.0 - second) / 4.0;
@@ -247,17 +336,35 @@ impl Paint {
 }
 
 impl Strip {
-    fn new(a: &Node, b: &Node, tenths: [u16; 4], edge: [f64; 2], paint: [Option<Paint>; 2]) -> Strip {
+    fn new(
+        a: &Node,
+        b: &Node,
+        tenths: [u16; 4],
+        edge: [f64; 2],
+        paint: [Option<Paint>; 2],
+    ) -> Strip {
         let chord = DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)));
         let n = ((chord / 4.0).ceil() as usize).clamp(1, 2000);
         let line = (0..=n)
             .map(|i| {
                 let (p, t) = hermite(a, b, i as f64 / n as f64);
-                (p, DVec3::new(-t.z, 0.0, t.x).try_normalize().unwrap_or(DVec3::X))
+                (
+                    p,
+                    DVec3::new(-t.z, 0.0, t.x)
+                        .try_normalize()
+                        .unwrap_or(DVec3::X),
+                )
             })
             .collect();
         let m = |v: u16, side: usize| edge[side] + f64::from(v) / 10.0;
-        Strip { line, range: [[m(tenths[0], 0), m(tenths[1], 0)], [m(tenths[2], 1), m(tenths[3], 1)]], paint }
+        Strip {
+            line,
+            range: [
+                [m(tenths[0], 0), m(tenths[1], 0)],
+                [m(tenths[2], 1), m(tenths[3], 1)],
+            ],
+            paint,
+        }
     }
 
     /// The strip of a prefab node's ground (sidewalk.rs): `line` is the inner edge of that
@@ -270,18 +377,31 @@ impl Strip {
             let n = ((pair[0].0.distance(pair[1].0) / 4.0).ceil() as usize).max(1);
             dense.extend((0..n).map(|i| {
                 let t = i as f64 / n as f64;
-                (pair[0].0.lerp(pair[1].0, t), pair[0].1.lerp(pair[1].1, t).try_normalize().unwrap_or(pair[0].1))
+                (
+                    pair[0].0.lerp(pair[1].0, t),
+                    pair[0]
+                        .1
+                        .lerp(pair[1].1, t)
+                        .try_normalize()
+                        .unwrap_or(pair[0].1),
+                )
             }));
         }
         dense.extend(line.last().copied());
         let m = |v: u16| edge + f64::from(v) / 10.0;
-        Strip { line: dense, range: [[m(tenths[0]), m(tenths[1])], [f64::MAX, f64::MAX]], paint: [None, None] }
+        Strip {
+            line: dense,
+            range: [[m(tenths[0]), m(tenths[1])], [f64::MAX, f64::MAX]],
+            paint: [None, None],
+        }
     }
 
     /// The sample nearest to `p` (level distance).
     fn nearest(&self, p: DVec3) -> usize {
         let d2 = |q: &(DVec3, DVec3)| (q.0.x - p.x).powi(2) + (q.0.z - p.z).powi(2);
-        (0..self.line.len()).min_by(|&i, &j| d2(&self.line[i]).total_cmp(&d2(&self.line[j]))).unwrap_or(0)
+        (0..self.line.len())
+            .min_by(|&i, &j| d2(&self.line[i]).total_cmp(&d2(&self.line[j])))
+            .unwrap_or(0)
     }
 
     /// Whether a plant at `w`, beside sample `i`, stands between the start
@@ -307,17 +427,45 @@ impl Strip {
 /// The [`Strip`] of every road (none for a road without data) and of every
 /// terrain item, in the order given. `edges` is each road's surface edge
 /// (right, left; metres from the centre line).
-pub(crate) fn strips(defs: &WorldDefs, roads: &[(Box<Road>, Node, Node, Option<Box<RoadData>>)], terrains: &[(Box<Terrain>, Node, Node)], edges: &[[f64; 2]]) -> (Vec<Option<Strip>>, Vec<Strip>) {
+pub(crate) fn strips(
+    defs: &WorldDefs,
+    roads: &[(Box<Road>, Node, Node, Option<Box<RoadData>>)],
+    terrains: &[(Box<Terrain>, Node, Node)],
+    edges: &[[f64; 2]],
+) -> (Vec<Option<Strip>>, Vec<Strip>) {
     let roads: Vec<Option<Strip>> = roads
         .iter()
         .zip(edges)
         .map(|((r, a, b, d), edge)| {
             d.as_ref().map(|d| {
                 let paint = [
-                    Paint::new(defs, &d.right.terrain, d.right.terrain_size.to_f64(), &r.right_profile.to_string(), edge[0]),
-                    Paint::new(defs, &d.left.terrain, d.left.terrain_size.to_f64(), &r.left_profile.to_string(), edge[1]),
+                    Paint::new(
+                        defs,
+                        &d.right.terrain,
+                        d.right.terrain_size.to_f64(),
+                        &r.right_profile.to_string(),
+                        edge[0],
+                    ),
+                    Paint::new(
+                        defs,
+                        &d.left.terrain,
+                        d.left.terrain_size.to_f64(),
+                        &r.left_profile.to_string(),
+                        edge[1],
+                    ),
                 ];
-                Strip::new(a, b, [d.right_detail_vegetation_min, d.right_detail_vegetation, d.left_detail_vegetation_min, d.left_detail_vegetation], *edge, paint)
+                Strip::new(
+                    a,
+                    b,
+                    [
+                        d.right_detail_vegetation_min,
+                        d.right_detail_vegetation,
+                        d.left_detail_vegetation_min,
+                        d.left_detail_vegetation,
+                    ],
+                    *edge,
+                    paint,
+                )
             })
         })
         .collect();
@@ -325,10 +473,33 @@ pub(crate) fn strips(defs: &WorldDefs, roads: &[(Box<Road>, Node, Node, Option<B
         .iter()
         .map(|(t, a, b)| {
             let paint = [
-                Paint::new(defs, &t.right_terrain, t.right.terrain_size.to_f64(), &t.right.profile.to_string(), 0.0),
-                Paint::new(defs, &t.left_terrain, t.left.terrain_size.to_f64(), &t.left.profile.to_string(), 0.0),
+                Paint::new(
+                    defs,
+                    &t.right_terrain,
+                    t.right.terrain_size.to_f64(),
+                    &t.right.profile.to_string(),
+                    0.0,
+                ),
+                Paint::new(
+                    defs,
+                    &t.left_terrain,
+                    t.left.terrain_size.to_f64(),
+                    &t.left.profile.to_string(),
+                    0.0,
+                ),
             ];
-            Strip::new(a, b, [t.right.detail_vegetation_min, t.right.detail_vegetation_max, t.left.detail_vegetation_min, t.left.detail_vegetation_max], [0.0; 2], paint)
+            Strip::new(
+                a,
+                b,
+                [
+                    t.right.detail_vegetation_min,
+                    t.right.detail_vegetation_max,
+                    t.left.detail_vegetation_min,
+                    t.left.detail_vegetation_max,
+                ],
+                [0.0; 2],
+                paint,
+            )
         })
         .collect();
     if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
@@ -378,20 +549,33 @@ fn place<'a>(
         if !texture_of.contains_key(mat) {
             texture_of.insert(mat.to_string(), base_texture(vfs, mat));
         }
-        texture_of[mat].as_ref().and_then(|t| defs.by_texture.get(t))
+        texture_of[mat]
+            .as_ref()
+            .and_then(|t| defs.by_texture.get(t))
     };
     // `WTS_PROBE_TUFTS=x,z,radius`: per ground material near a point, its area, the density of its
     // definition, and how many plants grew on it or were refused (off the strip, on a road).
-    let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_TUFTS").ok().and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 3);
+    let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_TUFTS")
+        .ok()
+        .and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect())
+        .filter(|v: &Vec<f64>| v.len() == 3);
     let list = probe.is_some() && std::env::var_os("WTS_PROBE_TUFTS_LIST").is_some();
     let mut tally: std::collections::BTreeMap<String, [f64; 5]> = Default::default();
-    let near = |p: DVec3| probe.as_ref().is_some_and(|at| (p.x - at[0]).hypot(p.z - at[1]) <= at[2]);
+    let near = |p: DVec3| {
+        probe
+            .as_ref()
+            .is_some_and(|at| (p.x - at[0]).hypot(p.z - at[1]) <= at[2])
+    };
     // What one triangle grows: definition, share of its full rate, and a number that tells the
     // random streams of two definitions on one triangle apart (0 for the triangle's own material).
     let mut plans: Vec<(&Def, f64, u64)> = Vec::with_capacity(16);
     'all: for (mesh, strip) in meshes {
         // The definitions of the materials each side of the strip mixes.
-        let side_defs: [Vec<Option<&Def>>; 2] = [0, 1].map(|s| strip.and_then(|st| st.paint[s].as_ref()).map_or(Vec::new(), |p| p.mats.iter().map(|m| def_of(m)).collect()));
+        let side_defs: [Vec<Option<&Def>>; 2] = [0, 1].map(|s| {
+            strip
+                .and_then(|st| st.paint[s].as_ref())
+                .map_or(Vec::new(), |p| p.mats.iter().map(|m| def_of(m)).collect())
+        });
         let painted = side_defs.iter().any(|d| d.iter().any(Option::is_some));
         for (key, b) in &mesh.batches {
             let mat = key.split('#').next().unwrap_or(key);
@@ -399,12 +583,25 @@ fn place<'a>(
             if def.is_none() && !painted {
                 continue;
             }
-            let label = if probe.is_some() { format!("{mat} | density {} | strip {:?}", def.map_or(0.0, |d| d.density), strip.map(|s| s.range)) } else { String::new() };
+            let label = if probe.is_some() {
+                format!(
+                    "{mat} | density {} | strip {:?}",
+                    def.map_or(0.0, |d| d.density),
+                    strip.map(|s| s.range)
+                )
+            } else {
+                String::new()
+            };
             if std::env::var_os("WTS_PROBE_DETAIL").is_some()
                 && b.idx.len() > 600
                 && let Some(def) = def
             {
-                eprintln!("detail ground {mat}: density {} models {} triangles {}", def.density, def.models.len(), b.idx.len() / 3);
+                eprintln!(
+                    "detail ground {mat}: density {} models {} triangles {}",
+                    def.density,
+                    def.models.len(),
+                    b.idx.len() / 3
+                );
             }
             let at = |i: u32| {
                 let p = b.pos[i as usize];
@@ -423,13 +620,24 @@ fn place<'a>(
                     tally.entry(label.clone()).or_default()[0] += area_m2;
                 }
                 plans.clear();
-                match beside.filter(|_| painted).and_then(|(s, i)| s.shares(i, centre)) {
+                match beside
+                    .filter(|_| painted)
+                    .and_then(|(s, i)| s.shares(i, centre))
+                {
                     Some((side, shares)) => {
                         let paint = strip.and_then(|s| s.paint[side].as_ref());
                         for (m, share) in shares.iter().enumerate().filter(|s| *s.1 > 0.0) {
                             if let Some(Some(d)) = side_defs[side].get(m) {
                                 let own = paint.is_some_and(|p| p.mats[m] == mat);
-                                plans.push((d, f64::from(*share), if own { 0 } else { (m as u64 + 1).wrapping_mul(0x9e6c_63d0_676a_9a99) }));
+                                plans.push((
+                                    d,
+                                    f64::from(*share),
+                                    if own {
+                                        0
+                                    } else {
+                                        (m as u64 + 1).wrapping_mul(0x9e6c_63d0_676a_9a99)
+                                    },
+                                ));
                             }
                         }
                     }
@@ -437,9 +645,14 @@ fn place<'a>(
                 }
                 for &(def, share, stream) in &plans {
                     // Seeded by where the triangle is, so a rebuild grows the same plants.
-                    let mut state = (p0.x * 16.0).to_bits() ^ (p0.z * 16.0).to_bits().rotate_left(21) ^ (p1.x * 16.0).to_bits().rotate_left(42) ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d) ^ stream;
+                    let mut state = (p0.x * 16.0).to_bits()
+                        ^ (p0.z * 16.0).to_bits().rotate_left(21)
+                        ^ (p1.x * 16.0).to_bits().rotate_left(42)
+                        ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)
+                        ^ stream;
                     let expected = area_m2 * def.density * defs.density / RATE_DIV * share;
-                    let count = expected.floor() as usize + usize::from(next(&mut state) < expected.fract());
+                    let count = expected.floor() as usize
+                        + usize::from(next(&mut state) < expected.fract());
                     for _ in 0..count {
                         let (mut u, mut v) = (next(&mut state), next(&mut state));
                         if u + v > 1.0 {
@@ -462,7 +675,10 @@ fn place<'a>(
                             tally.entry(label.clone()).or_default()[refused.max(1)] += 1.0;
                             // `WTS_PROBE_TUFTS_LIST=1` also prints each plant that grew.
                             if list && refused == 0 {
-                                eprintln!("tuft {:.1} {:.1} {:.1} share {share:.2} on {mat}", w.x, w.y, w.z);
+                                eprintln!(
+                                    "tuft {:.1} {:.1} {:.1} share {share:.2} on {mat}",
+                                    w.x, w.y, w.z
+                                );
                             }
                         }
                         if refused != 0 {
@@ -472,7 +688,9 @@ fn place<'a>(
                             pick -= m.1;
                             pick < 0.0
                         });
-                        let Some(model) = model.or(def.models.last()) else { continue };
+                        let Some(model) = model.or(def.models.last()) else {
+                            continue;
+                        };
                         if !emit(w, &model.0, yaw, scale) {
                             break 'all;
                         }
@@ -482,14 +700,25 @@ fn place<'a>(
         }
     }
     for (k, v) in &tally {
-        eprintln!("tufts probe: {:7.0} m2, grew {:4}, off strip {:4}, on road {:4}, not kept {:4} | {k}", v[0], v[1], v[2], v[3], v[4]);
+        eprintln!(
+            "tufts probe: {:7.0} m2, grew {:4}, off strip {:4}, on road {:4}, not kept {:4} | {k}",
+            v[0], v[1], v[2], v[3], v[4]
+        );
     }
 }
 
 /// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
 /// (level, square to the line from the viewer to the plant). Positions are
 /// stored from `anchor`.
-fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, viewer: DVec3, anchor: DVec3) {
+fn face(
+    batch: &mut Batch,
+    sprites: &[Sprite],
+    w: DVec3,
+    yaw: f64,
+    scale: f64,
+    viewer: DVec3,
+    anchor: DVec3,
+) {
     let away = DVec3::new(w.x - viewer.x, 0.0, w.z - viewer.z).normalize_or(DVec3::X);
     let across = DVec3::new(-away.z, 0.0, away.x);
     let (sin, cos) = yaw.sin_cos();
@@ -498,16 +727,23 @@ fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, v
     // the camera would be turned to face down and go dark.
     let nrm = (DVec3::Y - away).normalize().as_vec3().to_array();
     for s in sprites {
-        let c = DVec3::new(f64::from(s.centre[0]), f64::from(s.centre[1]), f64::from(s.centre[2])) * scale;
+        let c = DVec3::new(
+            f64::from(s.centre[0]),
+            f64::from(s.centre[1]),
+            f64::from(s.centre[2]),
+        ) * scale;
         let c = w + DVec3::new(c.x * cos + c.z * sin, c.y, c.z * cos - c.x * sin);
         let base = batch.pos.len() as u32;
         for k in s.corners {
-            let p = c + across * (f64::from(k[0]) * scale) + DVec3::Y * (f64::from(k[1]) * scale) - anchor;
+            let p = c + across * (f64::from(k[0]) * scale) + DVec3::Y * (f64::from(k[1]) * scale)
+                - anchor;
             batch.pos.push([p.x as f32, p.y as f32, p.z as f32]);
             batch.nrm.push(nrm);
             batch.uv.push([k[2], k[3]]);
         }
-        batch.idx.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        batch
+            .idx
+            .extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
     }
 }
 
@@ -515,19 +751,46 @@ fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, v
 /// draw distance of the centre of `area`, as one mesh, and their number.
 /// Every sprite faces the centre of `area`. The same map always grows the
 /// same plants.
-pub(crate) fn scatter<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>, roads: &RoadIndex, area: &Area) -> (Built, usize) {
+pub(crate) fn scatter<'a>(
+    vfs: &Vfs,
+    defs: &DetailDefs,
+    meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>,
+    roads: &RoadIndex,
+    area: &Area,
+) -> (Built, usize) {
     let centre = DVec3::from(area.center);
     let mut out = Built::new(MeshClass::Item, centre);
     let mut plants = 0usize;
     let mut model_of: HashMap<String, Option<Sprites>> = HashMap::new();
     let reach = defs.max_distance.min(area.radius);
     let near = |p: DVec3| (p.x - centre.x).hypot(p.z - centre.z);
-    place(vfs, defs, meshes, roads, &|p, side| near(p[0]).min(near(p[1])).min(near(p[2])) <= reach + side, &|w| near(w) <= reach, &mut |w, model, yaw, scale| {
-        let Some(model) = model_of.entry(model.to_string()).or_insert_with(|| sprites(vfs, model)) else { return true };
-        face(out.batches.entry(model.material.clone()).or_default(), &model.sprites, w, yaw, scale, centre, centre);
-        plants += 1;
-        plants < MAX_DETAIL
-    });
+    place(
+        vfs,
+        defs,
+        meshes,
+        roads,
+        &|p, side| near(p[0]).min(near(p[1])).min(near(p[2])) <= reach + side,
+        &|w| near(w) <= reach,
+        &mut |w, model, yaw, scale| {
+            let Some(model) = model_of
+                .entry(model.to_string())
+                .or_insert_with(|| sprites(vfs, model))
+            else {
+                return true;
+            };
+            face(
+                out.batches.entry(model.material.clone()).or_default(),
+                &model.sprites,
+                w,
+                yaw,
+                scale,
+                centre,
+                centre,
+            );
+            plants += 1;
+            plants < MAX_DETAIL
+        },
+    );
     (out, plants)
 }
 
@@ -563,29 +826,56 @@ pub struct DetailSet {
 impl DetailSet {
     pub(crate) fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.plants[..]) + s(&self.sprites[..]) + s(&self.ranges[..]) + self.materials.iter().map(|m| m.len() + 24).sum::<usize>()
+        s(&self.plants[..])
+            + s(&self.sprites[..])
+            + s(&self.ranges[..])
+            + self.materials.iter().map(|m| m.len() + 24).sum::<usize>()
     }
 }
 
 /// The plants of a sector whose minimum corner is `origin`: every plant
 /// `holds` accepts, placed exactly as [`scatter`] places them.
-pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>, roads: &RoadIndex, origin: DVec3, holds: &dyn Fn(DVec3) -> bool) -> DetailSet {
-    let mut set = DetailSet { reach: defs.max_distance as f32, ..Default::default() };
+pub(crate) fn sector_plants<'a>(
+    vfs: &Vfs,
+    defs: &DetailDefs,
+    meshes: impl Iterator<Item = (&'a Built, Option<&'a Strip>)>,
+    roads: &RoadIndex,
+    origin: DVec3,
+    holds: &dyn Fn(DVec3) -> bool,
+) -> DetailSet {
+    let mut set = DetailSet {
+        reach: defs.max_distance as f32,
+        ..Default::default()
+    };
     let mut model_of: HashMap<String, Option<u32>> = HashMap::new();
-    let (mut materials, mut ranges, mut all, mut plants) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    place(vfs, defs, meshes, roads, &|_, _| true, holds, &mut |w, model, yaw, scale| {
-        let id = model_of.entry(model.to_string()).or_insert_with(|| {
-            let s = sprites(vfs, model)?;
-            materials.push(s.material);
-            ranges.push([all.len() as u32, s.sprites.len() as u32]);
-            all.extend(s.sprites);
-            Some(ranges.len() as u32 - 1)
-        });
-        let Some(model) = *id else { return true };
-        let p = w - origin;
-        plants.push(Plant { local: [p.x as f32, p.y as f32, p.z as f32], yaw: yaw as f32, scale: scale as f32, model });
-        plants.len() < MAX_SECTOR_DETAIL
-    });
+    let (mut materials, mut ranges, mut all, mut plants) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    place(
+        vfs,
+        defs,
+        meshes,
+        roads,
+        &|_, _| true,
+        holds,
+        &mut |w, model, yaw, scale| {
+            let id = model_of.entry(model.to_string()).or_insert_with(|| {
+                let s = sprites(vfs, model)?;
+                materials.push(s.material);
+                ranges.push([all.len() as u32, s.sprites.len() as u32]);
+                all.extend(s.sprites);
+                Some(ranges.len() as u32 - 1)
+            });
+            let Some(model) = *id else { return true };
+            let p = w - origin;
+            plants.push(Plant {
+                local: [p.x as f32, p.y as f32, p.z as f32],
+                yaw: yaw as f32,
+                scale: scale as f32,
+                model,
+            });
+            plants.len() < MAX_SECTOR_DETAIL
+        },
+    );
     (set.materials, set.ranges, set.sprites, set.plants) = (materials, ranges, all, plants);
     set
 }
@@ -594,7 +884,10 @@ pub(crate) fn sector_plants<'a>(vfs: &Vfs, defs: &DetailDefs, meshes: impl Itera
 /// distance of `centre`, as one cooked mesh stored from `centre` with every
 /// sprite facing it; the material name of each submesh; and the number of
 /// plants. `None` when there are none. Runs on a job.
-pub fn ring(sets: &[(DVec3, &DetailSet)], centre: DVec3) -> Option<(CookedMesh, Vec<String>, usize)> {
+pub fn ring(
+    sets: &[(DVec3, &DetailSet)],
+    centre: DVec3,
+) -> Option<(CookedMesh, Vec<String>, usize)> {
     wts_trace::zone!("detail ring");
     let mut out = Built::new(MeshClass::Item, centre);
     let mut plants = 0usize;
@@ -606,13 +899,31 @@ pub fn ring(sets: &[(DVec3, &DetailSet)], centre: DVec3) -> Option<(CookedMesh, 
             if dx * dx + dz * dz > reach * reach || plants >= MAX_DETAIL {
                 continue;
             }
-            let Some(&[first, count]) = set.ranges.get(p.model as usize) else { continue };
-            let w = *origin + DVec3::new(f64::from(p.local[0]), f64::from(p.local[1]), f64::from(p.local[2]));
+            let Some(&[first, count]) = set.ranges.get(p.model as usize) else {
+                continue;
+            };
+            let w = *origin
+                + DVec3::new(
+                    f64::from(p.local[0]),
+                    f64::from(p.local[1]),
+                    f64::from(p.local[2]),
+                );
             let batch = match out.batches.get_mut(&set.materials[p.model as usize]) {
                 Some(b) => b,
-                None => out.batches.entry(set.materials[p.model as usize].clone()).or_default(),
+                None => out
+                    .batches
+                    .entry(set.materials[p.model as usize].clone())
+                    .or_default(),
             };
-            face(batch, &set.sprites[first as usize..][..count as usize], w, f64::from(p.yaw), f64::from(p.scale), centre, centre);
+            face(
+                batch,
+                &set.sprites[first as usize..][..count as usize],
+                w,
+                f64::from(p.yaw),
+                f64::from(p.scale),
+                centre,
+                centre,
+            );
             plants += 1;
         }
     }
@@ -628,7 +939,14 @@ mod tests {
 
     fn paint(words: Vec<u32>) -> Paint {
         // Two columns (0 to 4 m, 4 to 10 m) by two rows, inner edge 8 m from the centre line.
-        Paint { mats: vec!["a".into(), "b".into(), "c".into()], qx: 2, qy: 2, words, cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
+        Paint {
+            mats: vec!["a".into(), "b".into(), "c".into()],
+            qx: 2,
+            qy: 2,
+            words,
+            cross: vec![0.0, 4.0, 10.0],
+            edge: 8.0,
+        }
     }
 
     #[test]
@@ -654,7 +972,10 @@ mod tests {
     #[test]
     fn a_prefab_strip_starts_past_its_line() {
         // The ground starts on the line x = 0 and runs toward +x; plants from 5 m to 100 m.
-        let line = [(DVec3::new(0.0, 0.0, 0.0), DVec3::X), (DVec3::new(0.0, 0.0, 40.0), DVec3::X)];
+        let line = [
+            (DVec3::new(0.0, 0.0, 0.0), DVec3::X),
+            (DVec3::new(0.0, 0.0, 40.0), DVec3::X),
+        ];
         let s = Strip::along(&line, 0.0, [50, 1000]);
         assert!(s.line.len() >= 11);
         let holds = |x: f64, z: f64| {

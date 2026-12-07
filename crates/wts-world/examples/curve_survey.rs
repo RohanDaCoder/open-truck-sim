@@ -26,7 +26,9 @@ fn main() -> Result<()> {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i))
     };
-    let game = take("--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take("--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let name = take("--map").unwrap_or_else(|| "usa".into());
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let jobs = Jobs::new(0);
@@ -38,9 +40,13 @@ fn main() -> Result<()> {
     let mut rows = [[(0usize, 0usize); 3]; 2];
     let mut extra_nodes = 0usize;
     for item in &loaded.items {
-        let ItemData::Curve(c) = &item.data else { continue };
+        let ItemData::Curve(c) = &item.data else {
+            continue;
+        };
         let Curve::Multi(m) = &**c else { continue };
-        let (Some(a), Some(b)) = (loaded.node(m.node_uids[0]), loaded.node(m.node_uids[1])) else { continue };
+        let (Some(a), Some(b)) = (loaded.node(m.node_uids[0]), loaded.node(m.node_uids[1])) else {
+            continue;
+        };
         if m.node_uids[2] != 0 || m.node_uids[3] != 0 {
             extra_nodes += 1;
         }
@@ -62,8 +68,18 @@ fn main() -> Result<()> {
             continue;
         }
         let stored = f64::from(m.length);
-        let class = if (stored - chord).abs() < 0.25 * (arc - chord) { 0 } else if (stored - arc).abs() < 0.25 * (arc - chord) { 1 } else { 2 };
-        let angle = |n| DVec3::from(node_forward(n)).angle_between(chord_v).to_degrees();
+        let class = if (stored - chord).abs() < 0.25 * (arc - chord) {
+            0
+        } else if (stored - arc).abs() < 0.25 * (arc - chord) {
+            1
+        } else {
+            2
+        };
+        let angle = |n| {
+            DVec3::from(node_forward(n))
+                .angle_between(chord_v)
+                .to_degrees()
+        };
         let cell = &mut rows[usize::from(item.header.flags & (1 << 21) != 0)][class];
         cell.0 += 1;
         if angle(a) < 3.0 && angle(b) > 30.0 {
@@ -72,7 +88,16 @@ fn main() -> Result<()> {
     }
     println!("items with a third or fourth node: {extra_nodes}");
     for (set, r) in rows.iter().enumerate() {
-        println!("bit 21 {}: stored length is the chord {} (corners {}), the Hermite arc {} (corners {}), neither {} (corners {})", if set == 1 { "set" } else { "clear" }, r[0].0, r[0].1, r[1].0, r[1].1, r[2].0, r[2].1);
+        println!(
+            "bit 21 {}: stored length is the chord {} (corners {}), the Hermite arc {} (corners {}), neither {} (corners {})",
+            if set == 1 { "set" } else { "clear" },
+            r[0].0,
+            r[0].1,
+            r[1].0,
+            r[1].1,
+            r[2].0,
+            r[2].1
+        );
     }
     Ok(())
 }

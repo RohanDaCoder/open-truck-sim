@@ -56,7 +56,11 @@ struct Entry {
 fn inflate(raw: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(expected);
     flate2::read::ZlibDecoder::new(raw).read_to_end(&mut out)?;
-    ensure!(out.len() == expected, "inflated {} bytes, expected {expected}", out.len());
+    ensure!(
+        out.len() == expected,
+        "inflated {} bytes, expected {expected}",
+        out.len()
+    );
     Ok(out)
 }
 
@@ -75,14 +79,32 @@ impl HashFs1 {
         let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
         // SAFETY: mod archives are not written while we run.
         let map = unsafe { Mmap::map(&file)? };
-        ensure!(map.len() >= 20 && &map[0..4] == b"SCS#", "{}: not a HashFS archive", path.display());
+        ensure!(
+            map.len() >= 20 && &map[0..4] == b"SCS#",
+            "{}: not a HashFS archive",
+            path.display()
+        );
         let version = le16(&map, 4);
-        ensure!(version == 1, "{}: HashFS version {version} (only 1 here)", path.display());
+        ensure!(
+            version == 1,
+            "{}: HashFS version {version} (only 1 here)",
+            path.display()
+        );
         let salt = le16(&map, 6);
-        ensure!(&map[8..12] == b"CITY", "{}: unknown hash method", path.display());
+        ensure!(
+            &map[8..12] == b"CITY",
+            "{}: unknown hash method",
+            path.display()
+        );
         let count = le32(&map, 12) as usize;
         let table_at = le32(&map, 16) as usize;
-        ensure!(table_at.checked_add(count * 32).is_some_and(|end| end <= map.len()), "{}: entry table out of range", path.display());
+        ensure!(
+            table_at
+                .checked_add(count * 32)
+                .is_some_and(|end| end <= map.len()),
+            "{}: entry table out of range",
+            path.display()
+        );
 
         let mut entries = HashMap::with_capacity(count);
         let mut listings: HashMap<u64, Vec<u8>> = HashMap::new();
@@ -99,13 +121,23 @@ impl HashFs1 {
             if is_directory {
                 // A later entry with the same hash extends the listing: the
                 // BSN marker mods split one directory over several entries.
-                let bytes = payload_bytes(&map, &payload).with_context(|| path.display().to_string())?;
+                let bytes =
+                    payload_bytes(&map, &payload).with_context(|| path.display().to_string())?;
                 listings.entry(hash).or_default().extend(bytes);
             }
-            entries.insert(hash, Entry { is_directory, payload: if is_directory { None } else { Some(payload) } });
+            entries.insert(
+                hash,
+                Entry {
+                    is_directory,
+                    payload: if is_directory { None } else { Some(payload) },
+                },
+            );
         }
         Ok(HashFs1 {
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             map,
             salt,
             entries,
@@ -119,8 +151,15 @@ impl HashFs1 {
         for e in self.entries.values() {
             let Some(p) = e.payload else { continue };
             let len = if p.compression == 0 { p.size } else { p.stored };
-            let end = p.offset.checked_add(u64::from(len)).ok_or_else(|| anyhow!("payload offset overflow"))?;
-            ensure!(end <= self.map.len() as u64, "incomplete archive: a payload ends at {end:#x}, the file is {:#x} bytes", self.map.len());
+            let end = p
+                .offset
+                .checked_add(u64::from(len))
+                .ok_or_else(|| anyhow!("payload offset overflow"))?;
+            ensure!(
+                end <= self.map.len() as u64,
+                "incomplete archive: a payload ends at {end:#x}, the file is {:#x} bytes",
+                self.map.len()
+            );
         }
         Ok(())
     }
@@ -139,11 +178,17 @@ impl HashFs1 {
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let e = self.entries.get(&self.hash(path)).copied().ok_or_else(|| anyhow!("{path}: not found"))?;
+        let e = self
+            .entries
+            .get(&self.hash(path))
+            .copied()
+            .ok_or_else(|| anyhow!("{path}: not found"))?;
         if e.is_directory {
             bail!("{path}: is a directory");
         }
-        let p = e.payload.ok_or_else(|| anyhow!("{path}: not a plain file"))?;
+        let p = e
+            .payload
+            .ok_or_else(|| anyhow!("{path}: not a plain file"))?;
         payload_bytes(&self.map, &p).with_context(|| path.to_string())
     }
 
@@ -177,8 +222,15 @@ impl HashFs1 {
 }
 
 fn payload_bytes(map: &[u8], p: &Payload) -> Result<Vec<u8>> {
-    let end = p.offset.checked_add(u64::from(p.stored)).ok_or_else(|| anyhow!("payload offset overflow"))?;
-    ensure!(end <= map.len() as u64, "payload at {:#x} ends past the file", p.offset);
+    let end = p
+        .offset
+        .checked_add(u64::from(p.stored))
+        .ok_or_else(|| anyhow!("payload offset overflow"))?;
+    ensure!(
+        end <= map.len() as u64,
+        "payload at {:#x} ends past the file",
+        p.offset
+    );
     let raw = &map[p.offset as usize..end as usize];
     if p.compression == 0 {
         Ok(raw.to_vec())
@@ -222,7 +274,13 @@ mod tests {
             (hash(""), 1 | 2, 5, p_root_a.len() as u32, &p_root_a),
             (hash(""), 1 | 2, 10, p_root_b.len() as u32, &p_root_b),
             (hash("hello.txt"), 2, 8, p_hello.len() as u32, &p_hello),
-            (hash("sub/plain.txt"), 0, raw_sii.len() as u32, raw_sii.len() as u32, &raw_sii),
+            (
+                hash("sub/plain.txt"),
+                0,
+                raw_sii.len() as u32,
+                raw_sii.len() as u32,
+                &raw_sii,
+            ),
         ];
         let mut out = vec![0u8; table_at];
         out.resize(table_at + entries.len() * 32, 0);
@@ -244,7 +302,11 @@ mod tests {
             out.extend_from_slice(data);
             cursor += data.len() as u64;
         }
-        let path = dir.join(if salt == 0 { "mod_v1.scs" } else { "mod_v1_salt.scs" });
+        let path = dir.join(if salt == 0 {
+            "mod_v1.scs"
+        } else {
+            "mod_v1_salt.scs"
+        });
         std::fs::write(&path, out).unwrap();
         path
     }

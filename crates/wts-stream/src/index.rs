@@ -21,7 +21,11 @@ impl SectorIndex {
     pub fn from_file_names<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Self {
         Self::from_ids(names.into_iter().filter_map(|n| {
             let n = n.as_ref();
-            if n.ends_with(".base") { SectorId::parse(n) } else { None }
+            if n.ends_with(".base") {
+                SectorId::parse(n)
+            } else {
+                None
+            }
         }))
     }
 
@@ -42,7 +46,13 @@ impl SectorIndex {
         for (i, s) in ids.iter().enumerate() {
             grid[((s.z - min.z) as usize) * (w as usize) + (s.x - min.x) as usize] = i as u32;
         }
-        SectorIndex { ids, min, w, h, grid }
+        SectorIndex {
+            ids,
+            min,
+            w,
+            h,
+            grid,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -79,7 +89,10 @@ impl SectorIndex {
 
     /// The smallest and largest sector coordinates (inclusive).
     pub fn bounds(&self) -> (SectorId, SectorId) {
-        (self.min, SectorId::new(self.min.x + self.w - 1, self.min.z + self.h - 1))
+        (
+            self.min,
+            SectorId::new(self.min.x + self.w - 1, self.min.z + self.h - 1),
+        )
     }
 }
 
@@ -89,12 +102,25 @@ mod tests {
 
     #[test]
     fn lookup() {
-        let ix = SectorIndex::from_file_names(["sec-0002+0001.base", "sec+0003-0004.base", "sec-0002+0001.aux", "x.txt", "sec-0002+0001.base"]);
+        let ix = SectorIndex::from_file_names([
+            "sec-0002+0001.base",
+            "sec+0003-0004.base",
+            "sec-0002+0001.aux",
+            "x.txt",
+            "sec-0002+0001.base",
+        ]);
         assert_eq!(ix.len(), 2);
         assert!(ix.contains(SectorId::new(-2, 1)) && ix.contains(SectorId::new(3, -4)));
         assert!(!ix.contains(SectorId::new(0, 0)) && !ix.contains(SectorId::new(100, 100)));
         assert_eq!(ix.bounds(), (SectorId::new(-2, -4), SectorId::new(3, 1)));
-        assert_eq!(ix.id(ix.slot(SectorId::new(3, -4)).unwrap()), SectorId::new(3, -4));
-        assert!(SectorIndex::from_ids([]).slot(SectorId::new(0, 0)).is_none());
+        assert_eq!(
+            ix.id(ix.slot(SectorId::new(3, -4)).unwrap()),
+            SectorId::new(3, -4)
+        );
+        assert!(
+            SectorIndex::from_ids([])
+                .slot(SectorId::new(0, 0))
+                .is_none()
+        );
     }
 }

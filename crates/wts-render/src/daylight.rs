@@ -40,7 +40,11 @@ impl Profile {
     /// Entry `variant` of array `key` (the last entry when the array is shorter), or zeros.
     pub fn get<const N: usize>(&self, key: &str, variant: usize) -> [f32; N] {
         let mut out = [0.0; N];
-        if let Some(row) = self.values.get(key).and_then(|rows| rows.get(variant).or(rows.last())) {
+        if let Some(row) = self
+            .values
+            .get(key)
+            .and_then(|rows| rows.get(variant).or(rows.last()))
+        {
             for (o, v) in out.iter_mut().zip(row) {
                 *o = *v;
             }
@@ -70,7 +74,10 @@ pub(crate) fn number(s: &str) -> Option<f32> {
 /// A scalar or a `(a, b, c)` tuple; `None` for text.
 pub(crate) fn numbers(s: &str) -> Option<Vec<f32>> {
     let s = s.trim();
-    let inner = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(s);
+    let inner = s
+        .strip_prefix('(')
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(s);
     inner.split(',').map(number).collect()
 }
 
@@ -91,7 +98,10 @@ pub struct Climate {
 /// pictures taken with weather 0 (docs/slice-defects.md). `OTS_SKY_VARIANT=n`
 /// forces an entry, for measuring. Without a count the old fitted entry stays.
 pub fn clear_variant(vfs: &Vfs, climate: &str) -> usize {
-    if let Some(n) = std::env::var("OTS_SKY_VARIANT").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = std::env::var("OTS_SKY_VARIANT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return n;
     }
     let name = format!("climate.{climate}");
@@ -100,7 +110,11 @@ pub fn clear_variant(vfs: &Vfs, climate: &str) -> usize {
         .find(|u| u.kind == "climate_profile" && u.name == name)
         .and_then(|u| u.get("clear_skyboxes_count").and_then(number))
         .map_or(0, |n| n as usize);
-    if count == 0 { VARIANT } else { CLEAR_PICK.min(count - 1) }
+    if count == 0 {
+        VARIANT
+    } else {
+        CLEAR_PICK.min(count - 1)
+    }
 }
 
 /// Which of the clear entries is shown (see [`clear_variant`]).
@@ -128,7 +142,10 @@ impl Climate {
                 if let Some(n) = numbers(v) {
                     values.entry(k.clone()).or_default().push(n);
                 } else {
-                    strings.entry(k.clone()).or_default().push(v.trim().trim_matches('"').to_string());
+                    strings
+                        .entry(k.clone())
+                        .or_default()
+                        .push(v.trim().trim_matches('"').to_string());
                 }
             }
             // An array is written as its length, then its entries: drop the length.
@@ -137,10 +154,26 @@ impl Climate {
                     rows.remove(0);
                 }
             }
-            let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
-            profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values, strings });
+            let one = |k: &str| {
+                values
+                    .get(k)
+                    .and_then(|r| r.first())
+                    .and_then(|r| r.first())
+                    .copied()
+                    .unwrap_or(0.0)
+            };
+            profiles.push(Profile {
+                name: u.name.clone(),
+                elevation: one("low_elevation"),
+                direction: one("sun_direction") as i32,
+                values,
+                strings,
+            });
         }
-        Climate { profiles, variant: VARIANT }
+        Climate {
+            profiles,
+            variant: VARIANT,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -151,7 +184,11 @@ impl Climate {
     /// weight of the second. `rising` picks the morning side.
     pub fn around(&self, elevation: f32, rising: bool) -> Option<(&Profile, &Profile, f32)> {
         let side = if rising { 1 } else { -1 };
-        let mut list: Vec<&Profile> = self.profiles.iter().filter(|p| p.direction == side || p.direction == 0).collect();
+        let mut list: Vec<&Profile> = self
+            .profiles
+            .iter()
+            .filter(|p| p.direction == side || p.direction == 0)
+            .collect();
         list.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
         let (first, last) = (*list.first()?, *list.last()?);
         if elevation <= first.elevation {
@@ -162,7 +199,11 @@ impl Climate {
         }
         let i = list.partition_point(|p| p.elevation <= elevation);
         let (a, b) = (list[i - 1], list[i]);
-        Some((a, b, (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6)))
+        Some((
+            a,
+            b,
+            (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6),
+        ))
     }
 }
 
@@ -178,8 +219,14 @@ const DECLINATION: f32 = 23.44;
 pub fn sun_angles(hours: f32) -> (f32, f32) {
     let h = ((hours - SOLAR_NOON) * 15.0).to_radians();
     let (lat, dec) = (LATITUDE.to_radians(), DECLINATION.to_radians());
-    let el = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos()).clamp(-1.0, 1.0).asin();
-    let az = h.sin().atan2(h.cos() * lat.sin() - dec.tan() * lat.cos()).to_degrees() + 180.0;
+    let el = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos())
+        .clamp(-1.0, 1.0)
+        .asin();
+    let az = h
+        .sin()
+        .atan2(h.cos() * lat.sin() - dec.tan() * lat.cos())
+        .to_degrees()
+        + 180.0;
     (az.rem_euclid(360.0), el.to_degrees())
 }
 
@@ -242,7 +289,12 @@ pub struct Grade {
 impl Default for Grade {
     /// No meter, colours as they are.
     fn default() -> Self {
-        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0 }
+        Grade {
+            bounds: [0.0; 2],
+            weight: 0.0,
+            adapt: [0.9, 0.38],
+            saturation: 1.0,
+        }
     }
 }
 
@@ -259,37 +311,59 @@ impl Daylight {
         let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
         let around = c.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
-            let Some((a, b, w)) = around else { return [0.0; 3] };
+            let Some((a, b, w)) = around else {
+                return [0.0; 3];
+            };
             let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
             std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
         };
         let mix1 = |key: &str| mix3(key)[0];
         let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
         // The light never comes from under 8 degrees: shadows there stretch without end.
-        let light_dir = if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
+        let light_dir = if el >= 0.0 {
+            dir(az, el.max(8.0))
+        } else {
+            dir(az + 180.0, (-el).max(8.0))
+        };
         let specular = mix3("specular");
         // The 4.5 comes in over the first four degrees under the horizon.
-        let sun_color = scale(mix3("diffuse"), 1.0 + (NIGHT_DIFFUSE - 1.0) * (-el / 4.0).clamp(0.0, 1.0));
+        let sun_color = scale(
+            mix3("diffuse"),
+            1.0 + (NIGHT_DIFFUSE - 1.0) * (-el / 4.0).clamp(0.0, 1.0),
+        );
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let sky = mix3("sky_color");
-        let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient) + 0.25 * lum(sky);
+        let level =
+            lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient) + 0.25 * lum(sky);
         // Exposure by day: the value a scene lit by this sun, sky and sunlit surfaces settles at,
         // inside the file's `min_scale`..`max_scale`, times `target_gray`. Using a 0.68 power
         // keeps 1:00 pm near 0.165 while avoiding slamming into `max_scale` at dawn/dusk
         // (08:00 ~0.45 vs 0.54, 18:00 ~0.61 vs 0.75). Once dark we move to `NIGHT_EXPOSURE`.
         let (lo, hi) = (mix1("min_scale"), mix1("max_scale"));
-        let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
+        let adapted = if hi > lo {
+            (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi)
+        } else {
+            0.56
+        };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
         let gray = mix1("target_gray").max(0.01);
         let natural = adapted * gray;
-        let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
+        let exposure = if natural > NIGHT_EXPOSURE {
+            (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp()
+        } else {
+            natural
+        };
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
         // throw (no lamp pools yet).
         let sky_top = scale(sky, NIGHT_SKY * dark / (lum(sky).max(1e-9) * exposure));
-        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
+        let stars = if mix1("stars_color") > 0.0 {
+            NIGHT_STARS * dark / exposure
+        } else {
+            0.0
+        };
         let lamp_fill = LAMP_COLOR.map(|v| v * LAMP_FILL * dark);
         Daylight {
             light_dir,
@@ -299,7 +373,12 @@ impl Daylight {
             ambient,
             fog: mix3("fog_color"),
             fog_sun: mix3("fog_color2"),
-            fog_curve: [mix1("fog_offset"), mix1("fog_density"), FOG_HEIGHT_OFFSET, mix1("fog_vgradient")],
+            fog_curve: [
+                mix1("fog_offset"),
+                mix1("fog_density"),
+                FOG_HEIGHT_OFFSET,
+                mix1("fog_vgradient"),
+            ],
             exposure,
             night,
             disc: scale(mix3("sun_color"), 0.6),
@@ -309,8 +388,15 @@ impl Daylight {
             grade: Grade {
                 bounds: [lo * gray, hi * gray],
                 weight: if hi > lo { 1.0 - dark } else { 0.0 },
-                adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
-                saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
+                adapt: [
+                    mix1("bright_adaptation_speed"),
+                    mix1("dark_adaptation_speed"),
+                ],
+                saturation: if mix1("color_saturation") > 0.0 {
+                    mix1("color_saturation")
+                } else {
+                    1.0
+                },
             },
         }
     }
@@ -344,17 +430,23 @@ impl Climate {
         let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
         let around = self.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
-            let Some((a, b, w)) = around else { return [0.0; 3] };
+            let Some((a, b, w)) = around else {
+                return [0.0; 3];
+            };
             let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, self.variant), b.get(key, self.variant));
             std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
         };
         let mix1 = |key: &str| mix3(key)[0];
         let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
             (
-                a.get_str("skybox_texture", self.variant).map(str::to_string),
-                b.get_str("skybox_texture", self.variant).map(str::to_string),
+                a.get_str("skybox_texture", self.variant)
+                    .map(str::to_string),
+                b.get_str("skybox_texture", self.variant)
+                    .map(str::to_string),
                 w,
-                a.get_str("stars_texture", self.variant).or_else(|| b.get_str("stars_texture", self.variant)).map(str::to_string),
+                a.get_str("stars_texture", self.variant)
+                    .or_else(|| b.get_str("stars_texture", self.variant))
+                    .map(str::to_string),
             )
         } else {
             (None, None, 0.0, None)
@@ -366,7 +458,11 @@ impl Climate {
         // `sky_color * clear_02` drops to ~3e-5; boost smoothly with `dark` toward Stock's measured
         // night horizon (~0.005..0.008 linear) while keeping daytime (=1.0) untouched.
         let sky_lum = lum(sky_color) * 0.022;
-        let target_boost = if dark > 0.0 && sky_lum > 1e-8 { (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0) } else { 1.0 };
+        let target_boost = if dark > 0.0 && sky_lum > 1e-8 {
+            (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0)
+        } else {
+            1.0
+        };
         let night_boost = 1.0 + (target_boost - 1.0) * dark;
         SkySample {
             tex_a,
@@ -412,7 +508,10 @@ fn dir(azimuth: f32, elevation: f32) -> Vec3 {
 
 /// The sun elevation under which the game turns lamps on (`def/env_data.sii`, `lamps_on_elevation`).
 pub fn lamps_on_elevation(vfs: &Vfs) -> f32 {
-    units(vfs, "def/env_data.sii").iter().find_map(|u| u.get("lamps_on_elevation").and_then(number)).unwrap_or(LAMPS_ON_ELEVATION)
+    units(vfs, "def/env_data.sii")
+        .iter()
+        .find_map(|u| u.get("lamps_on_elevation").and_then(number))
+        .unwrap_or(LAMPS_ON_ELEVATION)
 }
 
 /// One spot light: a headlight beam.
@@ -509,7 +608,10 @@ mod tests {
     #[test]
     fn one_pm_is_the_measured_sun() {
         let (az, el) = sun_angles(13.0);
-        assert!((az - 194.5).abs() < 1.0 && (el - 78.5).abs() < 0.3, "{az} {el}");
+        assert!(
+            (az - 194.5).abs() < 1.0 && (el - 78.5).abs() < 0.3,
+            "{az} {el}"
+        );
         assert!(sun_angles(23.0).1 < -20.0);
         assert!(sun_angles(19.5).1 > 0.0 && sun_angles(19.5).1 < 12.0);
     }

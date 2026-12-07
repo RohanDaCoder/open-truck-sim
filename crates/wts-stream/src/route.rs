@@ -87,7 +87,15 @@ pub struct RouteConfig {
 
 impl Default for RouteConfig {
     fn default() -> Self {
-        RouteConfig { corridor_m: 750.0, rejoin_m: 500.0, ahead_m: 5000.0, behind_m: 2000.0, keep_margin_m: 500.0, leave_grace_s: 15.0, prefetch_budget_share: 0.85 }
+        RouteConfig {
+            corridor_m: 750.0,
+            rejoin_m: 500.0,
+            ahead_m: 5000.0,
+            behind_m: 2000.0,
+            keep_margin_m: 500.0,
+            leave_grace_s: 15.0,
+            prefetch_budget_share: 0.85,
+        }
     }
 }
 
@@ -120,7 +128,10 @@ impl Path {
 
     pub fn set(&mut self, points: &[[f64; 2]]) {
         self.clear();
-        let mut pts = points.iter().copied().filter(|p| p[0].is_finite() && p[1].is_finite());
+        let mut pts = points
+            .iter()
+            .copied()
+            .filter(|p| p[0].is_finite() && p[1].is_finite());
         let Some(first) = pts.next() else { return };
         self.pts.push(first);
         self.cum.push(0.0);
@@ -132,7 +143,8 @@ impl Path {
             let parts = (chord / MAX_STEP).ceil().max(1.0) as usize;
             for j in 1..=parts {
                 let t = j as f64 / parts as f64;
-                me.pts.push([k[0] + (q[0] - k[0]) * t, k[1] + (q[1] - k[1]) * t]);
+                me.pts
+                    .push([k[0] + (q[0] - k[0]) * t, k[1] + (q[1] - k[1]) * t]);
                 me.cum.push(ck + (run - ck) * t);
             }
         };
@@ -158,7 +170,11 @@ impl Path {
 pub(crate) fn point_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let d = [b[0] - a[0], b[1] - a[1]];
     let len2 = d[0] * d[0] + d[1] * d[1];
-    let t = if len2 > 0.0 { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let (x, z) = (a[0] + d[0] * t - p[0], a[1] + d[1] * t - p[1]);
     ((x * x + z * z).sqrt(), t)
 }
@@ -177,7 +193,10 @@ mod tests {
         assert!((p.cum[p.cum.len() - 1] - 13_000.0).abs() < 1e-6);
         assert_eq!(p.pts[p.pts.len() - 1], [10_000.0, 3000.0]);
         for w in p.cum.windows(2) {
-            assert!(w[1] - w[0] >= MIN_STEP - 1e-6 && w[1] - w[0] <= MAX_STEP + 1e-6, "{w:?}");
+            assert!(
+                w[1] - w[0] >= MIN_STEP - 1e-6 && w[1] - w[0] <= MAX_STEP + 1e-6,
+                "{w:?}"
+            );
         }
         p.set(&[[0.0, 0.0]]);
         assert_eq!(p.segs(), 0);

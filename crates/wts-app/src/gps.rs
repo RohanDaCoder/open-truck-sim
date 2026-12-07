@@ -68,7 +68,12 @@ pub fn note(path: &str) {
 
 /// What the screen shows before its first picture is ready: the script's background color.
 pub fn placeholder() -> CookedTexture {
-    cpu_ui::texture(SIZE, SIZE, [0x19u8, 0x19, 0x19, 255].repeat(SIZE * SIZE), LEVELS)
+    cpu_ui::texture(
+        SIZE,
+        SIZE,
+        [0x19u8, 0x19, 0x19, 255].repeat(SIZE * SIZE),
+        LEVELS,
+    )
 }
 
 enum Kind {
@@ -122,20 +127,39 @@ impl Gps {
         let script = crate::ui::Script::load(vfs, &path).ok()?;
         let mut templates = HashMap::new();
         // `text.sii` and the game's own additions to it (`text.ats.sii` holds the dashboard sign).
-        for u in ["/ui/template/text.sii", "/ui/template/text.ats.sii"].into_iter().flat_map(|f| wts_formats::defs::units(vfs, f)) {
+        for u in ["/ui/template/text.sii", "/ui/template/text.ats.sii"]
+            .into_iter()
+            .flat_map(|f| wts_formats::defs::units(vfs, f))
+        {
             if let Some(t) = u.get("text") {
-                let name = u.name.strip_prefix(':').and_then(|r| r.split_once(" : ")).map_or(u.name.clone(), |(_, n)| n.trim().to_string());
+                let name = u
+                    .name
+                    .strip_prefix(':')
+                    .and_then(|r| r.split_once(" : "))
+                    .map_or(u.name.clone(), |(_, n)| n.trim().to_string());
                 templates.insert(name, t.trim().trim_matches('"').to_string());
             }
         }
         // Group 200 is the black cover: its children are left out.
-        let cover: Vec<&str> = script.elements.iter().filter(|e| e.kind == "ui::group" && e.id == 200).map(|e| e.name.as_str()).collect();
+        let cover: Vec<&str> = script
+            .elements
+            .iter()
+            .filter(|e| e.kind == "ui::group" && e.id == 200)
+            .map(|e| e.name.as_str())
+            .collect();
         let widgets: Vec<Widget> = script
             .elements
             .iter()
-            .filter(|e| (e.kind == "ui::text_common" || e.kind == "ui::text") && !cover.contains(&e.parent.as_str()))
+            .filter(|e| {
+                (e.kind == "ui::text_common" || e.kind == "ui::text")
+                    && !cover.contains(&e.parent.as_str())
+            })
             .filter_map(|e| {
-                let get = |k: &str| e.unit.get(k).map(|v| v.trim().trim_matches('"').to_string());
+                let get = |k: &str| {
+                    e.unit
+                        .get(k)
+                        .map(|v| v.trim().trim_matches('"').to_string())
+                };
                 let markup = get("text").unwrap_or_default();
                 let kind = if markup.contains("bare_map.mat") {
                     Kind::Map
@@ -144,7 +168,15 @@ impl Gps {
                 } else {
                     Kind::Markup(markup)
                 };
-                Some(Widget { kind, rect: [e.coords[0], e.coords[3], e.coords[1], e.coords[2]], layer: e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0) })
+                Some(Widget {
+                    kind,
+                    rect: [e.coords[0], e.coords[3], e.coords[1], e.coords[2]],
+                    layer: e
+                        .unit
+                        .get("layer")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
+                })
             })
             .collect();
         if !widgets.iter().any(|w| matches!(w.kind, Kind::Map)) {
@@ -164,7 +196,16 @@ impl Gps {
             route: Vec::new(),
             dump: std::env::var("OTS_DASH_DUMP").ok(),
         };
-        Some(Gps { painter: Arc::new(Mutex::new(painter)), metric, limit: 0, last: None, sent_at: f64::NEG_INFINITY, looked_at: f64::NEG_INFINITY, painting: None, pending: None })
+        Some(Gps {
+            painter: Arc::new(Mutex::new(painter)),
+            metric,
+            limit: 0,
+            last: None,
+            sent_at: f64::NEG_INFINITY,
+            looked_at: f64::NEG_INFINITY,
+            painting: None,
+            pending: None,
+        })
     }
 
     /// Called every frame, seated or not: keeps the limit of the last road under the truck.
@@ -175,11 +216,22 @@ impl Gps {
             return;
         }
         self.looked_at = now;
-        if let Some(hit) = graph.nearest(st.position, 1.0).filter(|hit| hit.distance < 12.0) {
+        if let Some(hit) = graph
+            .nearest(st.position, 1.0)
+            .filter(|hit| hit.distance < 12.0)
+        {
             let e = &graph.edges[hit.edge as usize];
-            let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
+            let kph = f32::from(if e.truck_kph > 0 {
+                e.truck_kph
+            } else {
+                e.speed_kph
+            });
             if kph > 0.0 {
-                self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
+                self.limit = if self.metric {
+                    kph.round() as u32
+                } else {
+                    ((kph / 1.609_344 / 5.0).round() * 5.0) as u32
+                };
             }
         }
     }
@@ -187,7 +239,15 @@ impl Gps {
     /// Called every frame from the play loop. When the picture changed, a job paints it and a
     /// later frame uploads it; the frame thread only compares, copies the route's points and
     /// hands the picture to the renderer.
-    pub fn frame(&mut self, vfs: &Arc<Vfs>, jobs: &wts_jobs::Jobs, r: &mut Renderer, graph: &Arc<Graph>, st: &TruckState, now: f64) {
+    pub fn frame(
+        &mut self,
+        vfs: &Arc<Vfs>,
+        jobs: &wts_jobs::Jobs,
+        r: &mut Renderer,
+        graph: &Arc<Graph>,
+        st: &TruckState,
+        now: f64,
+    ) {
         if let Some(done) = self.painting.take_if(|p| p.is_done()) {
             self.pending = Some(done.join());
         }
@@ -226,7 +286,8 @@ impl Gps {
                 }
             });
         }
-        let (painter, vfs, graph, limit) = (self.painter.clone(), vfs.clone(), graph.clone(), self.limit);
+        let (painter, vfs, graph, limit) =
+            (self.painter.clone(), vfs.clone(), graph.clone(), self.limit);
         self.painting = Some(jobs.spawn_in(wts_jobs::Priority::Streaming, move || {
             wts_trace::zone!("gps paint");
             let mut p = painter.lock().unwrap_or_else(|e| e.into_inner());
@@ -246,7 +307,12 @@ impl Painter {
     /// Keeps the strips of the sectors within `reach` metres of `at`.
     fn hold(&mut self, graph: &Graph, at: [f64; 2], reach: f64) {
         let cell = |v: f64| (v / SECTOR_SIZE).floor() as i32;
-        let want = [cell(at[0] - reach), cell(at[0] + reach), cell(at[1] - reach), cell(at[1] + reach)];
+        let want = [
+            cell(at[0] - reach),
+            cell(at[0] + reach),
+            cell(at[1] - reach),
+            cell(at[1] + reach),
+        ];
         if self.held == Some(want) {
             return;
         }
@@ -254,7 +320,14 @@ impl Painter {
         self.segs.clear();
         for (si, s) in graph.sectors.iter().enumerate() {
             if s.x >= want[0] && s.x <= want[1] && s.z >= want[2] && s.z <= want[3] {
-                sector_segments(graph, si, &self.style, &mut self.segs, &mut self.pts, &mut self.scratch);
+                sector_segments(
+                    graph,
+                    si,
+                    &self.style,
+                    &mut self.segs,
+                    &mut self.pts,
+                    &mut self.scratch,
+                );
             }
         }
     }
@@ -265,7 +338,12 @@ impl Painter {
         order.sort_by_key(|&i| self.widgets[i].layer);
         for i in order {
             let r = self.widgets[i].rect;
-            let rect = [r[0] * SUPER, (DESIGN - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
+            let rect = [
+                r[0] * SUPER,
+                (DESIGN - r[3]) * SUPER,
+                (r[2] - r[0]) * SUPER,
+                (r[3] - r[1]) * SUPER,
+            ];
             match &self.widgets[i].kind {
                 Kind::Map => self.map(vfs, graph, rect, at, turn),
                 Kind::Limit(tpl) if limit > 0 => {
@@ -292,15 +370,28 @@ impl Painter {
         let (cos, sin) = (turn.cos(), turn.sin());
         let to_px = |p: [f32; 2]| {
             let (dx, dy) = ((p[0] - center[0]) * zoom, (p[1] - center[1]) * zoom);
-            [origin[0] + dx * cos - dy * sin, origin[1] + dx * sin + dy * cos]
+            [
+                origin[0] + dx * cos - dy * sin,
+                origin[1] + dx * sin + dy * cos,
+            ]
         };
         let width_scale = self.style.road_factor[2];
         let w = self.canvas.w;
         self.mask.fill(0.0);
         for s in &self.segs {
-            line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), (s.half_width * width_scale * zoom).max(SUPER));
+            line(
+                &mut self.mask,
+                w,
+                rect,
+                to_px(s.a),
+                to_px(s.b),
+                (s.half_width * width_scale * zoom).max(SUPER),
+            );
         }
-        self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
+        self.canvas.mask(
+            &self.mask,
+            [self.style.road[0], self.style.road[1], self.style.road[2]],
+        );
         // The job's route from the truck on.
         if self.route.len() >= 2 {
             self.mask.fill(0.0);
@@ -317,7 +408,12 @@ impl Painter {
             let pic = self.ui.pic_ref(i);
             let h = ARROW * SUPER;
             let wd = h * pic.w as f32 / pic.h.max(1) as f32;
-            self.canvas.pic(pic, [origin[0] - wd * 0.5, origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
+            self.canvas.pic(
+                pic,
+                [origin[0] - wd * 0.5, origin[1] - h * 0.5, wd, h],
+                [0.0, 0.0, 1.0, 1.0],
+                [255; 4],
+            );
         }
     }
 }
@@ -356,7 +452,14 @@ mod tests {
     #[test]
     fn a_line_covers_its_width_and_stays_inside_the_rectangle() {
         let mut mask = vec![0.0f32; 32 * 32];
-        line(&mut mask, 32, [0.0, 0.0, 16.0, 32.0], [-10.0, 10.5], [40.0, 10.5], 2.0);
+        line(
+            &mut mask,
+            32,
+            [0.0, 0.0, 16.0, 32.0],
+            [-10.0, 10.5],
+            [40.0, 10.5],
+            2.0,
+        );
         assert_eq!(mask[10 * 32 + 5], 1.0);
         assert_eq!(mask[14 * 32 + 5], 0.0);
         assert_eq!(mask[10 * 32 + 20], 0.0, "outside the rectangle");

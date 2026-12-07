@@ -65,7 +65,11 @@ fn le64(b: &[u8], at: usize) -> u64 {
 fn inflate(raw: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(expected);
     flate2::read::ZlibDecoder::new(raw).read_to_end(&mut out)?;
-    ensure!(out.len() == expected, "inflated {} bytes, expected {expected}", out.len());
+    ensure!(
+        out.len() == expected,
+        "inflated {} bytes, expected {expected}",
+        out.len()
+    );
     Ok(out)
 }
 
@@ -83,8 +87,17 @@ impl Archive {
         let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
         // SAFETY: the game's archives are not written while we run.
         let map = unsafe { Mmap::map(&file)? };
-        ensure!(map.len() >= 0x2c && &map[0..4] == b"SCS#", "{}: not a HashFS archive", path.display());
-        ensure!(le16(&map, 4) == 2, "{}: HashFS version {} (only 2)", path.display(), le16(&map, 4));
+        ensure!(
+            map.len() >= 0x2c && &map[0..4] == b"SCS#",
+            "{}: not a HashFS archive",
+            path.display()
+        );
+        ensure!(
+            le16(&map, 4) == 2,
+            "{}: HashFS version {} (only 2)",
+            path.display(),
+            le16(&map, 4)
+        );
         let salt = le16(&map, 6);
         let entry_count = le32(&map, 0x0c) as usize;
         let entry_len = le32(&map, 0x10) as usize;
@@ -92,16 +105,31 @@ impl Archive {
         let meta_len = le32(&map, 0x18) as usize;
         let entry_at = le64(&map, 0x1c) as usize;
         let meta_at = le64(&map, 0x24) as usize;
-        ensure!(entry_at + entry_len <= map.len() && meta_at + meta_len <= map.len(), "{}: tables out of range", path.display());
+        ensure!(
+            entry_at + entry_len <= map.len() && meta_at + meta_len <= map.len(),
+            "{}: tables out of range",
+            path.display()
+        );
         let table = inflate(&map[entry_at..entry_at + entry_len], entry_count * 16)?;
         let meta = inflate(&map[meta_at..meta_at + meta_len], words * 4)?;
         let metadata = meta.chunks_exact(4).map(|c| le32(c, 0)).collect();
         let entries = table
             .chunks_exact(16)
-            .map(|e| (le64(e, 0), Entry { first: le32(e, 8), count: le16(e, 12) }))
+            .map(|e| {
+                (
+                    le64(e, 0),
+                    Entry {
+                        first: le32(e, 8),
+                        count: le16(e, 12),
+                    },
+                )
+            })
             .collect();
         Ok(Archive {
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             map,
             salt,
             entries,
@@ -120,7 +148,12 @@ impl Archive {
                 }
                 let p = self.payload(at)?;
                 let len = if p.compression == 0 { p.size } else { p.stored };
-                ensure!(p.offset + u64::from(len) <= self.map.len() as u64, "incomplete archive: a payload ends at {:#x}, the file is {:#x} bytes", p.offset + u64::from(len), self.map.len());
+                ensure!(
+                    p.offset + u64::from(len) <= self.map.len() as u64,
+                    "incomplete archive: a payload ends at {:#x}, the file is {:#x} bytes",
+                    p.offset + u64::from(len),
+                    self.map.len()
+                );
             }
         }
         Ok(())
@@ -155,7 +188,9 @@ impl Archive {
 
     fn raw(&self, p: Payload, len: u32) -> Result<&[u8]> {
         let at = p.offset as usize;
-        self.map.get(at..at + len as usize).ok_or_else(|| anyhow!("{}: payload out of range", self.name))
+        self.map
+            .get(at..at + len as usize)
+            .ok_or_else(|| anyhow!("{}: payload out of range", self.name))
     }
 
     /// A texture pixel chunk: GDeflate tiles when the low compression bit is set.
@@ -168,7 +203,9 @@ impl Archive {
     }
 
     fn bytes(&self, p: Payload) -> Result<Vec<u8>> {
-        let _load = wts_trace::load::scope("vfs read").values(p.offset, u64::from(p.stored), u64::from(p.size)).text(|| self.name.clone());
+        let _load = wts_trace::load::scope("vfs read")
+            .values(p.offset, u64::from(p.stored), u64::from(p.size))
+            .text(|| self.name.clone());
         match p.compression {
             0 => Ok(self.raw(p, p.size)?.to_vec()),
             1 => inflate(self.raw(p, p.stored)?, p.size as usize),
@@ -220,7 +257,11 @@ impl AnyArchive {
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         match self {
             AnyArchive::V2(a) => {
-                let e = a.entries.get(&a.hash(path)).copied().ok_or_else(|| anyhow!("{path}: not found"))?;
+                let e = a
+                    .entries
+                    .get(&a.hash(path))
+                    .copied()
+                    .ok_or_else(|| anyhow!("{path}: not found"))?;
                 let at = a
                     .chunks(e)
                     .into_iter()
@@ -239,7 +280,11 @@ impl AnyArchive {
         match self {
             AnyArchive::V2(a) => {
                 let e = a.entries.get(&a.hash(dir)).copied()?;
-                let at = a.chunks(e).into_iter().find(|(k, _)| *k == CHUNK_DIRECTORY).map(|(_, at)| at)?;
+                let at = a
+                    .chunks(e)
+                    .into_iter()
+                    .find(|(k, _)| *k == CHUNK_DIRECTORY)
+                    .map(|(_, at)| at)?;
                 let data = a.payload(at).and_then(|p| a.bytes(p)).ok()?;
                 if data.len() < 4 {
                     return None;
@@ -326,11 +371,20 @@ impl Vfs {
                 // still being downloaded are skipped and named.
                 Err(e) => {
                     eprintln!("skipping {}: {e:#}", p.display());
-                    skipped.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{e:#}")));
+                    skipped.push((
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        format!("{e:#}"),
+                    ));
                 }
             }
         }
-        ensure!(!stock.is_empty(), "no HashFS v2 archives in {}", game.display());
+        ensure!(
+            !stock.is_empty(),
+            "no HashFS v2 archives in {}",
+            game.display()
+        );
         // Stable sort: equal priority keeps name order; reverse so later names win.
         stock.reverse();
         stock.sort_by_key(|a| -priority(a.name()));
@@ -347,8 +401,14 @@ impl Vfs {
         mods.reverse();
         mods.extend(stock);
         // A map mod folder (`ots --map-mod DIR`, docs/testmap.md) sits in front of the archives.
-        let dirs = std::env::var_os("OTS_MOD").map(|d| vec![PathBuf::from(d)]).unwrap_or_default();
-        Ok(Vfs { skipped, dirs, archives: mods })
+        let dirs = std::env::var_os("OTS_MOD")
+            .map(|d| vec![PathBuf::from(d)])
+            .unwrap_or_default();
+        Ok(Vfs {
+            skipped,
+            dirs,
+            archives: mods,
+        })
     }
 
     /// Puts a loose folder (a mod) in front of the archives.
@@ -402,7 +462,11 @@ impl Vfs {
     pub fn stamp(&self, path: &str) -> Option<Stamp> {
         if let Some(p) = self.loose(path) {
             let m = std::fs::metadata(&p).ok()?;
-            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
             return Some(Stamp(format!("loose:{}:{}", m.len(), t)));
         }
         self.find(path).and_then(|a| a.stamp(path))
@@ -413,7 +477,9 @@ impl Vfs {
         if let Some(p) = self.loose(path) {
             return Ok(std::fs::read(p)?);
         }
-        let a = self.find(path).ok_or_else(|| anyhow!("{path}: not found"))?;
+        let a = self
+            .find(path)
+            .ok_or_else(|| anyhow!("{path}: not found"))?;
         a.read(path)
     }
 
@@ -459,20 +525,32 @@ impl Vfs {
         if self.loose(tobj).is_some() {
             return from_dds(&self.read(tobj)?);
         }
-        let a = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let a = self
+            .find(tobj)
+            .ok_or_else(|| anyhow!("{tobj}: not found"))?;
         let Some(v2) = a.as_v2() else {
             return from_dds(&self.read(tobj)?);
         };
-        let e = v2.entries.get(&v2.hash(tobj)).copied().ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let e = v2
+            .entries
+            .get(&v2.hash(tobj))
+            .copied()
+            .ok_or_else(|| anyhow!("{tobj}: not found"))?;
         let a = v2;
         let chunks = a.chunks(e);
         let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
         let Some(image) = at(CHUNK_IMAGE) else {
             return from_dds(&self.read(tobj)?);
         };
-        ensure!(image + 1 < a.metadata.len(), "{tobj}: image chunk out of range");
+        ensure!(
+            image + 1 < a.metadata.len(),
+            "{tobj}: image chunk out of range"
+        );
         let meta = texture::ImageMeta::parse(a.metadata[image], a.metadata[image + 1]);
-        let repeat = at(CHUNK_SAMPLE).and_then(|s| a.metadata.get(s)).map(|&w| texture::sample_repeat(w)).unwrap_or([true, true]);
+        let repeat = at(CHUNK_SAMPLE)
+            .and_then(|s| a.metadata.get(s))
+            .map(|&w| texture::sample_repeat(w))
+            .unwrap_or([true, true]);
         let mut skip = 0;
         while skip + 1 < meta.mips && (meta.width.max(meta.height) >> skip) > max {
             skip += 1;
@@ -496,7 +574,9 @@ impl Vfs {
             }
             (blob, first)
         } else {
-            let c = at(CHUNK_MIPTAIL).or(at(CHUNK_PLAIN)).ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
+            let c = at(CHUNK_MIPTAIL)
+                .or(at(CHUNK_PLAIN))
+                .ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
             (a.packed(a.payload(c)?)?, 0)
         };
         let (format, srgb, mips, rg16) = texture::unpack_levels(&meta, &blob, first)?;
@@ -539,7 +619,10 @@ fn collect_mod_archives(path: &Path, out: &mut Vec<PathBuf>) {
 fn open_mod_archives(paths: &[PathBuf], skipped: &mut Vec<(String, String)>) -> Vec<AnyArchive> {
     let mut out = Vec::new();
     for p in paths {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         match open_one_mod(p) {
             Ok((a, notes)) => {
                 out.push(a);
@@ -557,12 +640,17 @@ fn open_mod_archives(paths: &[PathBuf], skipped: &mut Vec<(String, String)>) -> 
 fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
     let mut file = std::fs::File::open(p).with_context(|| p.display().to_string())?;
     let mut head = [0u8; 6];
-    file.read_exact(&mut head).with_context(|| p.display().to_string())?;
+    file.read_exact(&mut head)
+        .with_context(|| p.display().to_string())?;
     if &head[0..4] == b"SCS#" {
         let version = u16::from_le_bytes([head[4], head[5]]);
         match version {
-            1 => HashFs1::open(p).and_then(|a| a.complete().map(|()| a)).map(|a| (AnyArchive::V1(a), Vec::new())),
-            2 => Archive::open(p).and_then(|a| a.complete().map(|()| a)).map(|a| (AnyArchive::V2(a), Vec::new())),
+            1 => HashFs1::open(p)
+                .and_then(|a| a.complete().map(|()| a))
+                .map(|a| (AnyArchive::V1(a), Vec::new())),
+            2 => Archive::open(p)
+                .and_then(|a| a.complete().map(|()| a))
+                .map(|a| (AnyArchive::V2(a), Vec::new())),
             v => bail!("{}: HashFS version {v} (only 1 and 2)", p.display()),
         }
     } else if &head[0..2] == b"PK" {
@@ -592,7 +680,10 @@ mod tests {
         std::fs::write(dir.join("not.txt"), b"ignored").unwrap();
         let mut out = Vec::new();
         collect_mod_archives(&dir, &mut out);
-        let names: Vec<&str> = out.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        let names: Vec<&str> = out
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap())
+            .collect();
         assert_eq!(names, ["a.scs", "b.scs"]);
         let mut single = Vec::new();
         collect_mod_archives(&dir.join("a.scs"), &mut single);

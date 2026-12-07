@@ -20,8 +20,8 @@ pub mod defs;
 pub mod hashfs1;
 pub mod locator;
 pub mod material;
-pub mod stock;
 pub mod model;
+pub mod stock;
 pub mod texture;
 pub mod vfs;
 pub mod zipmod;
@@ -37,7 +37,10 @@ pub fn token(text: &str) -> u64 {
     let mut value = 0u64;
     let mut scale = 1u64;
     for c in text.bytes() {
-        let digit = CHARS.iter().position(|&x| x == c).map_or(0, |p| p as u64 + 1);
+        let digit = CHARS
+            .iter()
+            .position(|&x| x == c)
+            .map_or(0, |p| p as u64 + 1);
         value = value.wrapping_add(digit.wrapping_mul(scale));
         scale = scale.wrapping_mul(38);
     }

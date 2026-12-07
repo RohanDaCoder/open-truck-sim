@@ -7,7 +7,7 @@
 use crate::common::{
     BoardOverride, Float3, ItemHeader, Node, QuadInfo, Vegetation, VegetationSphere,
 };
-use crate::primitives::{ScsString, S16Hundredths, S32Hundredths, Token, U16Tenths, U8Tenths};
+use crate::primitives::{S16Hundredths, S32Hundredths, ScsString, Token, U16Tenths, U8Tenths};
 use crate::wire::{wire_struct, Reader, Since, Wire, WireResult, Writer};
 
 mod roads;

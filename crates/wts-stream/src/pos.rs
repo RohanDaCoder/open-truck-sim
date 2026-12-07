@@ -33,7 +33,10 @@ impl WorldPos {
 
     /// The sector this position is in.
     pub fn sector(self) -> SectorId {
-        SectorId { x: (self.0.x / SECTOR_SIZE).floor() as i32, z: (self.0.z / SECTOR_SIZE).floor() as i32 }
+        SectorId {
+            x: (self.0.x / SECTOR_SIZE).floor() as i32,
+            z: (self.0.z / SECTOR_SIZE).floor() as i32,
+        }
     }
 
     /// The sector and the `f32` position inside it (X and Z in 0..4000).
@@ -62,7 +65,11 @@ impl SectorId {
 
     /// The sector's minimum corner at height 0, in the world frame.
     pub fn origin(self) -> DVec3 {
-        DVec3::new(f64::from(self.x) * SECTOR_SIZE, 0.0, f64::from(self.z) * SECTOR_SIZE)
+        DVec3::new(
+            f64::from(self.x) * SECTOR_SIZE,
+            0.0,
+            f64::from(self.z) * SECTOR_SIZE,
+        )
     }
 
     /// Distance on the ground plane from `p` to the nearest point of this
@@ -82,7 +89,10 @@ impl SectorId {
         if s.len() != 10 || !s.is_char_boundary(5) {
             return None;
         }
-        Some(SectorId { x: s[0..5].parse().ok()?, z: s[5..10].parse().ok()? })
+        Some(SectorId {
+            x: s[0..5].parse().ok()?,
+            z: s[5..10].parse().ok()?,
+        })
     }
 }
 
@@ -106,7 +116,10 @@ mod tests {
 
     #[test]
     fn parse_names() {
-        assert_eq!(SectorId::parse("sec-0012+0003.base"), Some(SectorId::new(-12, 3)));
+        assert_eq!(
+            SectorId::parse("sec-0012+0003.base"),
+            Some(SectorId::new(-12, 3))
+        );
         assert_eq!(SectorId::parse("sec+0000-0001"), Some(SectorId::new(0, -1)));
         assert_eq!(SectorId::parse("sec-0012+0003.aux"), None);
         assert_eq!(SectorId::parse("usa.mbd"), None);
@@ -114,8 +127,14 @@ mod tests {
 
     #[test]
     fn sector_of_position() {
-        assert_eq!(WorldPos::new(-0.5, 10.0, 3999.9).sector(), SectorId::new(-1, 0));
-        assert_eq!(WorldPos::new(4000.0, 0.0, -4000.0).sector(), SectorId::new(1, -1));
+        assert_eq!(
+            WorldPos::new(-0.5, 10.0, 3999.9).sector(),
+            SectorId::new(-1, 0)
+        );
+        assert_eq!(
+            WorldPos::new(4000.0, 0.0, -4000.0).sector(),
+            SectorId::new(1, -1)
+        );
         let p = WorldPos::new(-47_123.25, 310.5, 12_001.75);
         let (s, l) = p.to_sector_local();
         assert!(l.x >= 0.0 && l.x < 4000.0 && l.z >= 0.0 && l.z < 4000.0);

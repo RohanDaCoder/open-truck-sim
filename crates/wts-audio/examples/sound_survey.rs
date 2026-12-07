@@ -15,19 +15,37 @@ use anyhow::{Context, Result};
 use wts_audio::fsb5::{Codec, Fsb5, bank_fsb5, riff_chunks};
 use wts_formats::vfs::Vfs;
 
-const SOUND_EXT: [&str; 12] = ["bank", "guids", "soundref", "ogg", "wav", "mp3", "flac", "opus", "fsb", "wem", "bnk", "fev"];
+const SOUND_EXT: [&str; 12] = [
+    "bank", "guids", "soundref", "ogg", "wav", "mp3", "flac", "opus", "fsb", "wem", "bnk", "fev",
+];
 
 fn walk(vfs: &Vfs, dir: &str, out: &mut Vec<String>, all: &mut BTreeMap<String, u64>) {
     let (files, dirs) = vfs.list(dir);
     for f in files {
         let ext = f.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         *all.entry(ext.clone()).or_default() += 1;
-        if SOUND_EXT.contains(&ext.as_str()) || dir.starts_with("sound") || dir.starts_with("offline_radio") {
-            out.push(if dir.is_empty() { f } else { format!("{dir}/{f}") });
+        if SOUND_EXT.contains(&ext.as_str())
+            || dir.starts_with("sound")
+            || dir.starts_with("offline_radio")
+        {
+            out.push(if dir.is_empty() {
+                f
+            } else {
+                format!("{dir}/{f}")
+            });
         }
     }
     for d in dirs {
-        walk(vfs, &if dir.is_empty() { d } else { format!("{dir}/{d}") }, out, all);
+        walk(
+            vfs,
+            &if dir.is_empty() {
+                d
+            } else {
+                format!("{dir}/{d}")
+            },
+            out,
+            all,
+        );
     }
 }
 
@@ -47,17 +65,35 @@ fn main() -> Result<()> {
         args.drain(i..(i + 2).min(args.len()));
         v
     };
-    let game = take("--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take("--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
 
     if let Some(path) = take("--chunks") {
         let b = vfs.read(&path)?;
-        println!("{path}: {} bytes, form {:?}, format version {}", b.len(), String::from_utf8_lossy(&b[8..12]), if b.len() >= 0x18 { u32::from_le_bytes([b[0x14], b[0x15], b[0x16], b[0x17]]) } else { 0 });
+        println!(
+            "{path}: {} bytes, form {:?}, format version {}",
+            b.len(),
+            String::from_utf8_lossy(&b[8..12]),
+            if b.len() >= 0x18 {
+                u32::from_le_bytes([b[0x14], b[0x15], b[0x16], b[0x17]])
+            } else {
+                0
+            }
+        );
         // Chunk ids with their count and total size, LIST chunks opened to any depth.
-        fn walk_chunks(b: &[u8], mut at: usize, end: usize, prefix: &str, out: &mut BTreeMap<String, (u64, u64)>) {
+        fn walk_chunks(
+            b: &[u8],
+            mut at: usize,
+            end: usize,
+            prefix: &str,
+            out: &mut BTreeMap<String, (u64, u64)>,
+        ) {
             while at + 8 <= end {
                 let id = String::from_utf8_lossy(&b[at..at + 4]).into_owned();
-                let size = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
+                let size =
+                    u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
                 let stop = (at + 8 + size).min(end);
                 if id == "LIST" && size >= 4 {
                     let kind = String::from_utf8_lossy(&b[at + 8..at + 12]).into_owned();
@@ -81,7 +117,12 @@ fn main() -> Result<()> {
         let b = vfs.read(&path)?;
         for r in bank_fsb5(&b)? {
             let f = Fsb5::parse(&b[r])?;
-            println!("{path}: FSB5 v{} {:?}, {} samples", f.version, f.codec, f.samples.len());
+            println!(
+                "{path}: FSB5 v{} {:?}, {} samples",
+                f.version,
+                f.codec,
+                f.samples.len()
+            );
             for s in &f.samples {
                 println!(
                     "  {:40} {} Hz {} ch {:8} frames {:6.2} s {:8} bytes loop {:?} setup {:08x?}",
@@ -119,22 +160,45 @@ fn main() -> Result<()> {
             bad.push(p.clone());
             continue;
         };
-        let top = p.split('/').take(if p.starts_with("sound/") { 2 } else { 1 }).collect::<Vec<_>>().join("/");
+        let top = p
+            .split('/')
+            .take(if p.starts_with("sound/") { 2 } else { 1 })
+            .collect::<Vec<_>>()
+            .join("/");
         let ext = p.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         let t = tallies.entry((top, ext.clone())).or_default();
         t.files += 1;
         t.bytes += b.len() as u64;
-        let magic: String = b.iter().take(4).map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect();
-        let magic = if ext == "bank" && b.len() >= 12 { format!("{magic}/{}", String::from_utf8_lossy(&b[8..12])) } else if matches!(ext.as_str(), "guids" | "soundref" | "sii" | "sui") { "text".into() } else { magic };
+        let magic: String = b
+            .iter()
+            .take(4)
+            .map(|&c| {
+                if c.is_ascii_graphic() || c == b' ' {
+                    c as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        let magic = if ext == "bank" && b.len() >= 12 {
+            format!("{magic}/{}", String::from_utf8_lossy(&b[8..12]))
+        } else if matches!(ext.as_str(), "guids" | "soundref" | "sii" | "sui") {
+            "text".into()
+        } else {
+            magic
+        };
         *t.magic.entry(magic).or_default() += 1;
-        *t.archives.entry(vfs.archive_of(p).unwrap_or("?").to_string()).or_default() += 1;
+        *t.archives
+            .entry(vfs.archive_of(p).unwrap_or("?").to_string())
+            .or_default() += 1;
         if ext == "bank" {
             match riff_chunks(&b) {
                 Ok(chunks) => {
                     for (id, r) in chunks {
                         let mut name = String::from_utf8_lossy(&id).into_owned();
                         if &id == b"LIST" && r.len() >= 4 {
-                            name += &format!(":{}", String::from_utf8_lossy(&b[r.start..r.start + 4]));
+                            name +=
+                                &format!(":{}", String::from_utf8_lossy(&b[r.start..r.start + 4]));
                         }
                         *riff_ids.entry(name).or_default() += 1;
                     }
@@ -169,13 +233,19 @@ fn main() -> Result<()> {
     }
     println!("\nfolder | ext | files | bytes | first bytes | archives");
     for ((top, ext), t) in &tallies {
-        println!("{top} | {ext} | {} | {} | {:?} | {:?}", t.files, t.bytes, t.magic, t.archives);
+        println!(
+            "{top} | {ext} | {} | {} | {:?} | {:?}",
+            t.files, t.bytes, t.magic, t.archives
+        );
     }
     println!("\nRIFF chunks over all banks: {riff_ids:?}");
     println!("banks with no SND chunk: {banks_without_audio}");
     println!("\ncodec | FSB5 images | samples | hours | coded bytes");
     for (c, (banks, samples, secs, bytes)) in &codecs {
-        println!("{c:?} | {banks} | {samples} | {:.2} | {bytes}", secs / 3600.0);
+        println!(
+            "{c:?} | {banks} | {samples} | {:.2} | {bytes}",
+            secs / 3600.0
+        );
     }
     println!("\n(rate, channels): samples {shapes:?}");
     println!("\nVorbis setup ids ({}): {:08x?}", setups.len(), setups);

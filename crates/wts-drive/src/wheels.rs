@@ -22,8 +22,10 @@ pub(crate) const RPM: f32 = 30.0 / std::f32::consts::PI;
 const RAY_HEAD: f32 = 0.5;
 
 /// The spring curve of 6.1: 21 samples from 0 to 1, linear between them.
-const SPRING_CURVE: [f32; 21] =
-    [0.0, 0.05, 0.10, 0.15, 0.20, 0.251, 0.303, 0.361, 0.413, 0.464, 0.523, 0.592, 0.643, 0.696, 0.748, 0.821, 0.896, 0.962, 1.027, 1.593, 2.159];
+const SPRING_CURVE: [f32; 21] = [
+    0.0, 0.05, 0.10, 0.15, 0.20, 0.251, 0.303, 0.361, 0.413, 0.464, 0.523, 0.592, 0.643, 0.696,
+    0.748, 0.821, 0.896, 0.962, 1.027, 1.593, 2.159,
+];
 
 pub(crate) fn spring_curve(x: f32) -> f32 {
     let a = x.abs();
@@ -38,7 +40,11 @@ pub(crate) fn spring_curve(x: f32) -> f32 {
 }
 
 pub(crate) fn approach(v: f32, target: f32, step: f32) -> f32 {
-    if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
+    if (target - v).abs() <= step {
+        target
+    } else {
+        v + step.copysign(target - v)
+    }
 }
 
 pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -103,7 +109,6 @@ pub(crate) struct Wheel {
     pub angle: f32,
 }
 
-
 /// Force and torque on a body, summed over a sub-step.
 pub(crate) struct Forces {
     pub force: Vec3,
@@ -139,9 +144,27 @@ pub(crate) struct Pose {
 
 impl Pose {
     /// `com` is the centre of mass in the body's model frame.
-    pub fn new(frame_origin: [f64; 3], pos: Vec3, rot: Quat, linvel: Vec3, angvel: Vec3, com: Vec3) -> Pose {
+    pub fn new(
+        frame_origin: [f64; 3],
+        pos: Vec3,
+        rot: Quat,
+        linvel: Vec3,
+        angvel: Vec3,
+        com: Vec3,
+    ) -> Pose {
         let (up, fwd, right) = (rot * Vec3::Y, rot * Vec3::NEG_Z, rot * Vec3::X);
-        Pose { frame_origin, pos, rot, linvel, angvel, com_w: pos + rot * com, up, fwd, right, tilt_deg: up.y.clamp(-1.0, 1.0).acos().to_degrees() }
+        Pose {
+            frame_origin,
+            pos,
+            rot,
+            linvel,
+            angvel,
+            com_w: pos + rot * com,
+            up,
+            fwd,
+            right,
+            tilt_deg: up.y.clamp(-1.0, 1.0).acos().to_degrees(),
+        }
     }
 
     /// Velocity of the body at a physics-frame point.
@@ -202,7 +225,11 @@ pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
         let at = p.pos + p.rot * w.mount - p.up * w.radius;
         let v = p.linvel + p.angvel.cross(at - p.com_w);
         let v_f = v.dot(p.fwd * w.angle.cos() + p.right * w.angle.sin());
-        let rho = if v_f.abs() <= 0.5 { 1.0 } else { w.omega * w.radius_data / v_f };
+        let rho = if v_f.abs() <= 0.5 {
+            1.0
+        } else {
+            w.omega * w.radius_data / v_f
+        };
         if !w.abs_open {
             w.abs_open = rho > 0.95;
         } else if enabled {
@@ -213,7 +240,13 @@ pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
 
 /// Ground probes and suspension (5.8, section 6). Returns the ground normal
 /// under each wheel.
-pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c: &WheelConsts, acc: &mut Forces) -> [Vec3; MAX_WHEELS] {
+pub(crate) fn suspension(
+    wheels: &mut [Wheel],
+    p: &Pose,
+    view: &CollisionView,
+    c: &WheelConsts,
+    acc: &mut Forces,
+) -> [Vec3; MAX_WHEELS] {
     let n = wheels.len();
     let (pos, rot, up) = (p.pos, p.rot, p.up);
     let mut normal = [Vec3::Y; MAX_WHEELS];
@@ -259,7 +292,11 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     // Anti-roll bar, first axle only (6.5).
     if c.sway != 0.0 && n >= 2 && wheels[0].contact && wheels[1].contact {
         let ratio = (5.0 * (wheels[0].x - wheels[1].x).abs() * c.sway).min(0.6);
-        let (small, big) = if spring_f[0] <= spring_f[1] { (0, 1) } else { (1, 0) };
+        let (small, big) = if spring_f[0] <= spring_f[1] {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
         let moved = ratio * spring_f[small].max(0.0);
         spring_f[small] -= moved;
         spring_f[big] += moved;
@@ -284,7 +321,14 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
 
 /// Brakes, tire coefficients and wheel spin with the bristles (section 5).
 /// Returns the torque the powered wheels' tires pass to the road, N m.
-pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &WheelInput, normal: &[Vec3; MAX_WHEELS], acc: &mut Forces) -> f32 {
+pub(crate) fn tires(
+    wheels: &mut [Wheel],
+    p: &Pose,
+    c: &WheelConsts,
+    inp: &WheelInput,
+    normal: &[Vec3; MAX_WHEELS],
+    acc: &mut Forces,
+) -> f32 {
     let n = wheels.len();
     let (pos, rot, up, fwd, right) = (p.pos, p.rot, p.up, p.fwd, p.right);
     let (t_wheel, i_add, b_add) = inp.drive;
@@ -304,14 +348,26 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let w = &mut wheels[i];
         let r = w.radius;
         let curve = 1.0 + (c.curve_peak - 1.0) / (1.0 + w.omega.abs() * RPM / c.curve_rpm);
-        let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
-        w.pressure = if asked > w.pressure { w.pressure + inp.rise * (asked - w.pressure) } else { asked };
+        let asked = if w.abs_open {
+            (pedal + inp.extra[i]).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        w.pressure = if asked > w.pressure {
+            w.pressure + inp.rise * (asked - w.pressure)
+        } else {
+            asked
+        };
         let mut u_i = w.pressure;
         if w.parking && inp.parking {
             u_i = 1.0;
         }
         let t_b = u_i * w.brake * fade * curve;
-        let (t_w, inertia, mut b) = if w.powered { (t_wheel, w.inertia + i_add, c.wheel_viscous + b_add) } else { (0.0, w.inertia, c.wheel_viscous) };
+        let (t_w, inertia, mut b) = if w.powered {
+            (t_wheel, w.inertia + i_add, c.wheel_viscous + b_add)
+        } else {
+            (0.0, w.inertia, c.wheel_viscous)
+        };
         let slow = w.omega.abs() < 0.01;
         if slow {
             b += 100.0 * t_b;
@@ -346,7 +402,10 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let (s_x, s_y) = (v_x + r * w.omega, v_y);
         // Sliding ratio (5.3). A tire that has not broken away is held along the wheel
         // (`rolling_hold`, ours): its longitudinal slip counts as none here.
-        let (small_x, small_y) = (s_x.abs() <= 0.001 || (hold_on && !w.sliding), s_y.abs() <= 0.001);
+        let (small_x, small_y) = (
+            s_x.abs() <= 0.001 || (hold_on && !w.sliding),
+            s_y.abs() <= 0.001,
+        );
         let q = if small_x && small_y {
             0.0
         } else if small_x {
@@ -356,7 +415,8 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         } else {
             let n_k = ((mkx * mkx * s_x).powi(2) + (mky * mky * s_y).powi(2)).sqrt();
             let g_k = n_k / ((mkx * s_x).powi(2) + (mky * s_y).powi(2)).sqrt();
-            let g_st = ((msx * msx * s_x).powi(2) + (msy * msy * s_y).powi(2)).sqrt() / ((msx * s_x).powi(2) + (msy * s_y).powi(2)).sqrt();
+            let g_st = ((msx * msx * s_x).powi(2) + (msy * msy * s_y).powi(2)).sqrt()
+                / ((msx * s_x).powi(2) + (msy * s_y).powi(2)).sqrt();
             n_k / (g_k + (g_st - g_k) * (-0.25 * (s_x * s_x + s_y * s_y).sqrt()).exp())
         };
         let (sigma_x, sigma_y) = (k_x * q / (mkx * mkx), k_y * q / (mky * mky));
@@ -366,7 +426,8 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         touching[i] = true;
 
         // Backward Euler on (wheel speed, longitudinal deflection), 5.4.
-        let t_rr = sign(w.omega) * (100.0 * w.omega.abs()).min(1.0) * c.rolling * c.crr_ratio * load * r;
+        let t_rr =
+            sign(w.omega) * (100.0 * w.omega.abs()).min(1.0) * c.rolling * c.crr_ratio * load * r;
         let cd = c_x + d_x;
         let a11 = 1.0 + H * (r * r * load * cd + b) / inertia;
         let a12 = H * r * load * (k_x - sigma_x * d_x) / inertia;
@@ -413,7 +474,9 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     // Lateral coupling between the wheels of the non-steered axles, per side (5.3).
     let any_fixed = wheels.iter().any(|w| !w.steered);
     for right_side in [false, true] {
-        let in_group = |w: &Wheel, i: usize| touching[i] && w.right == right_side && (!w.steered || !any_fixed);
+        let in_group = |w: &Wheel, i: usize| {
+            touching[i] && w.right == right_side && (!w.steered || !any_fixed)
+        };
         let (mut sum, mut count) = (0.0f32, 0.0f32);
         for (i, w) in wheels.iter().enumerate() {
             if in_group(w, i) {
@@ -440,7 +503,10 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let m_y = if zy_new[i].abs() > 0.002 { 1.5 } else { 1.0 };
         let f_y = -w.load * (m_y * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]);
         w.z[1] = zy_new[i];
-        acc.add(side * (f_y * tire_fade), pos + rot * w.mount - up * w.radius);
+        acc.add(
+            side * (f_y * tire_fade),
+            pos + rot * w.mount - up * w.radius,
+        );
         // Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
         if speed_x[i].abs() >= 1e-4 && slip_y[i].abs() >= 1e-4 {
             let alpha = (-slip_y[i] / speed_x[i]).atan();
@@ -452,7 +518,13 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
 
 /// Ground under a body's corner points, looked up once a step: (point, normal)
 /// in the physics frame.
-pub(crate) fn body_ground(points: &[Vec3; 8], frame_origin: &[f64; 3], pos: Vec3, rot: Quat, view: &CollisionView) -> [Option<(Vec3, Vec3)>; 8] {
+pub(crate) fn body_ground(
+    points: &[Vec3; 8],
+    frame_origin: &[f64; 3],
+    pos: Vec3,
+    rot: Quat,
+    view: &CollisionView,
+) -> [Option<(Vec3, Vec3)>; 8] {
     let mut ground = [None; 8];
     let upright = (rot * Vec3::Y).y > 0.5;
     for (i, (g, p)) in ground.iter_mut().zip(points).enumerate() {
@@ -460,17 +532,31 @@ pub(crate) fn body_ground(points: &[Vec3; 8], frame_origin: &[f64; 3], pos: Vec3
         // roof (an underpass ramp under side ground, Berlin 9716, -9756) is no ground the corner is sunk
         // in. Once the body leans past 60 degrees the roof can meet the ground, so they look from as far
         // up as the lower corners and a deeply sunk corner still finds the surface.
-        let (head, reach) = if i < 4 || !upright { (1.5, 2.2) } else { (0.3, 1.0) };
+        let (head, reach) = if i < 4 || !upright {
+            (1.5, 2.2)
+        } else {
+            (0.3, 1.0)
+        };
         let at = pos + rot * *p + Vec3::Y * head;
         let from = [0, 1, 2].map(|k| frame_origin[k] + f64::from(at.to_array()[k]));
-        *g = view.cast(from, [0.0, -1.0, 0.0], reach).map(|h| (at - Vec3::Y * h.distance, Vec3::from(h.normal)));
+        *g = view
+            .cast(from, [0.0, -1.0, 0.0], reach)
+            .map(|h| (at - Vec3::Y * h.distance, Vec3::from(h.normal)));
     }
     ground
 }
 
 /// Body corners against the ground: a stiff spring, damper and friction
 /// (ours). Returns whether a corner touched.
-pub(crate) fn body_contacts(points: &[Vec3; 8], ground: &[Option<(Vec3, Vec3)>; 8], p: &Pose, mass: f32, stiffness: f32, friction: f32, acc: &mut Forces) -> bool {
+pub(crate) fn body_contacts(
+    points: &[Vec3; 8],
+    ground: &[Option<(Vec3, Vec3)>; 8],
+    p: &Pose,
+    mass: f32,
+    stiffness: f32,
+    friction: f32,
+    acc: &mut Forces,
+) -> bool {
     let weight = mass * G;
     let k_body = stiffness * weight;
     let c_body = (k_body * mass).sqrt();
@@ -486,7 +572,10 @@ pub(crate) fn body_contacts(points: &[Vec3; 8], ground: &[Option<(Vec3, Vec3)>; 
         let vn = v.dot(*gn);
         let push = (k_body * depth - c_body * vn).max(0.0);
         let slide = v - *gn * vn;
-        acc.add(*gn * push - slide * (friction * push / (slide.length() + 0.1)), at);
+        acc.add(
+            *gn * push - slide * (friction * push / (slide.length() + 0.1)),
+            at,
+        );
         touched = true;
     }
     touched
@@ -501,17 +590,33 @@ mod tests {
 
     /// Ground at y 0 and a slab at y 5, both 100 m square around the frame origin.
     fn view() -> (CollisionView, [f64; 3]) {
-        let quad = |y: f32| [[-50.0, y, -50.0], [-50.0, y, 50.0], [50.0, y, 50.0], [50.0, y, -50.0]];
+        let quad = |y: f32| {
+            [
+                [-50.0, y, -50.0],
+                [-50.0, y, 50.0],
+                [50.0, y, 50.0],
+                [50.0, y, -50.0],
+            ]
+        };
         let vertices: Vec<[f32; 3]> = quad(0.0).into_iter().chain(quad(5.0)).collect();
         let origin = [2000.0, 0.0, 2000.0];
-        let s = SectorCollision::from_triangles(wts_stream::SectorId::new(0, 0), origin, &vertices, &[[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]);
+        let s = SectorCollision::from_triangles(
+            wts_stream::SectorId::new(0, 0),
+            origin,
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        );
         (CollisionView::of(&[Arc::new(s)]), origin)
     }
 
     fn corners() -> [Vec3; 8] {
         let mut p = [Vec3::ZERO; 8];
         for (k, q) in p.iter_mut().enumerate() {
-            *q = Vec3::new(if k & 1 == 0 { -1.25 } else { 1.25 }, if k < 4 { 0.45 } else { 4.0 }, if k & 2 == 0 { -3.0 } else { 3.0 });
+            *q = Vec3::new(
+                if k & 1 == 0 { -1.25 } else { 1.25 },
+                if k < 4 { 0.45 } else { 4.0 },
+                if k & 2 == 0 { -3.0 } else { 3.0 },
+            );
         }
         p
     }
@@ -521,8 +626,16 @@ mod tests {
     fn upright_roof_ignores_a_slab_overhead() {
         let (view, origin) = view();
         let ground = body_ground(&corners(), &origin, Vec3::ZERO, Quat::IDENTITY, &view);
-        assert!(ground[..4].iter().all(|g| g.is_some_and(|(p, _)| p.y.abs() < 1e-3)));
-        assert!(ground[4..].iter().all(Option::is_none), "{:?}", &ground[4..]);
+        assert!(
+            ground[..4]
+                .iter()
+                .all(|g| g.is_some_and(|(p, _)| p.y.abs() < 1e-3))
+        );
+        assert!(
+            ground[4..].iter().all(Option::is_none),
+            "{:?}",
+            &ground[4..]
+        );
     }
 
     /// A body on its side with its roof corners 1 m under the ground still finds the ground for them.
@@ -532,7 +645,9 @@ mod tests {
         let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         // On its side the roof corners are 4 m to one side of the origin and 1.25 m above or below it.
         let ground = body_ground(&corners(), &origin, Vec3::new(0.0, 0.25, 0.0), rot, &view);
-        let low: Vec<_> = (4..8).filter(|&i| (Vec3::new(0.0, 0.25, 0.0) + rot * corners()[i]).y < -0.9).collect();
+        let low: Vec<_> = (4..8)
+            .filter(|&i| (Vec3::new(0.0, 0.25, 0.0) + rot * corners()[i]).y < -0.9)
+            .collect();
         assert_eq!(low.len(), 2);
         for i in low {
             let (p, n) = ground[i].expect("roof corner under the ground has no ground");

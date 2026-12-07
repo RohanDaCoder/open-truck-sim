@@ -74,7 +74,11 @@ impl Limiter {
             let l = if f[0].is_finite() { f[0] } else { 0.0 };
             let r = if f[1].is_finite() { f[1] } else { 0.0 };
             let peak = l.abs().max(r.abs());
-            let need = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
+            let need = if peak > self.ceiling {
+                self.ceiling / peak
+            } else {
+                1.0
+            };
             self.held = need.min(self.held + (1.0 - self.held) * self.release);
 
             // Sliding minimum: drop queued values that are not below the new one, then the expired front.

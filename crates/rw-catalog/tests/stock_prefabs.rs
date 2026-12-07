@@ -51,13 +51,19 @@ fn stock_descriptors_are_consistent() {
         }
         for (i, c) in d.curves.iter().enumerate() {
             quat.add(unit(&c.start_rotation) && unit(&c.end_rotation));
-            let chord: f32 = (0..3).map(|a| (c.end[a] - c.start[a]).powi(2)).sum::<f32>().sqrt();
+            let chord: f32 = (0..3)
+                .map(|a| (c.end[a] - c.start[a]).powi(2))
+                .sum::<f32>()
+                .sqrt();
             length.add(c.length >= chord - 0.05 && c.length <= chord * 4.0 + 5.0);
             for &next in &c.next {
                 index.add(next < curves);
                 // The next curve must start where this one ends.
                 if let Some(n) = d.curves.get(next as usize) {
-                    let gap: f32 = (0..3).map(|a| (n.start[a] - c.end[a]).powi(2)).sum::<f32>().sqrt();
+                    let gap: f32 = (0..3)
+                        .map(|a| (n.start[a] - c.end[a]).powi(2))
+                        .sum::<f32>()
+                        .sqrt();
                     link.add(gap < 0.1 && n.previous.contains(&(i as u32)));
                 }
             }
@@ -77,6 +83,9 @@ fn stock_descriptors_are_consistent() {
     ] {
         eprintln!("{name:16} checked {:7} bad {}", t.checked, t.bad);
         assert!(t.checked > 0, "{name}: nothing checked");
-        assert!(t.bad * 200 <= t.checked, "{name}: more than 0.5% inconsistent");
+        assert!(
+            t.bad * 200 <= t.checked,
+            "{name}: more than 0.5% inconsistent"
+        );
     }
 }

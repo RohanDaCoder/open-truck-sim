@@ -36,7 +36,10 @@ pub fn split(name: &str) -> (&str, Option<&str>) {
 }
 
 fn clean(v: &str) -> String {
-    v.trim().trim_matches('"').trim_start_matches('/').to_string()
+    v.trim()
+        .trim_matches('"')
+        .trim_start_matches('/')
+        .to_string()
 }
 
 /// A body: its tags, model and variants.
@@ -59,18 +62,32 @@ pub struct People {
 impl People {
     pub fn load(vfs: &Vfs) -> Self {
         let mut out = Self::default();
-        let tags = |u: &wts_formats::sii::Unit, key: &str| -> Vec<String> { u.all(key).map(|t| t.trim().trim_matches('"').to_string()).collect() };
+        let tags = |u: &wts_formats::sii::Unit, key: &str| -> Vec<String> {
+            u.all(key)
+                .map(|t| t.trim().trim_matches('"').to_string())
+                .collect()
+        };
         let (mut files, _) = vfs.list("def/world");
         files.sort();
-        for f in files.iter().filter(|f| f.starts_with("mover") && f.ends_with(".sii")) {
+        for f in files
+            .iter()
+            .filter(|f| f.starts_with("mover") && f.ends_with(".sii"))
+        {
             for u in units(vfs, &format!("def/world/{f}")) {
                 match u.kind.as_str() {
                     "mover_model_group" => {
-                        out.groups.insert(u.short_name().to_string(), (tags(&u, "desc_tags"), tags(&u, "anim_tags")));
+                        out.groups.insert(
+                            u.short_name().to_string(),
+                            (tags(&u, "desc_tags"), tags(&u, "anim_tags")),
+                        );
                     }
                     "mover_desc" => {
                         if let Some(pmd) = u.get("model_desc").map(clean) {
-                            out.bodies.push(Body { tags: tags(&u, "group_tags"), pmd, variants: tags(&u, "variants") });
+                            out.bodies.push(Body {
+                                tags: tags(&u, "group_tags"),
+                                pmd,
+                                variants: tags(&u, "variants"),
+                            });
                         }
                     }
                     "mover_anim" => {
@@ -88,26 +105,45 @@ impl People {
     /// The clip a body stands in for a group's clip tags: one of the fitting clips, fixed by
     /// the body's name so each body is cooked in one pose per tag set.
     fn clip(&self, body: &Body, clip_tags: &[String]) -> Option<&str> {
-        let fit: Vec<&str> = self.clips.iter().filter(|c| clip_tags.iter().all(|t| c.0.contains(t))).map(|c| c.1.as_str()).collect();
-        fit.get((xxh3_64(body.pmd.as_bytes()) % fit.len().max(1) as u64) as usize).copied()
+        let fit: Vec<&str> = self
+            .clips
+            .iter()
+            .filter(|c| clip_tags.iter().all(|t| c.0.contains(t)))
+            .map(|c| c.1.as_str())
+            .collect();
+        fit.get((xxh3_64(body.pmd.as_bytes()) % fit.len().max(1) as u64) as usize)
+            .copied()
     }
 
     /// The posed model and variant for a person of `group`; `a` and `b` in 0..1 pick the body
     /// and its variant. None when the group is unknown or nothing fits.
     pub fn pick(&self, group: &str, a: f32, b: f32) -> Option<(String, Option<&str>)> {
         let (body_tags, clip_tags) = self.groups.get(group)?;
-        let fit: Vec<&Body> = self.bodies.iter().filter(|d| body_tags.iter().all(|t| d.tags.contains(t))).collect();
+        let fit: Vec<&Body> = self
+            .bodies
+            .iter()
+            .filter(|d| body_tags.iter().all(|t| d.tags.contains(t)))
+            .collect();
         let body = fit.get(((a * fit.len() as f32) as usize).min(fit.len().saturating_sub(1)))?;
         let clip = self.clip(body, clip_tags)?;
-        let variant = body.variants.get(((b * body.variants.len() as f32) as usize).min(body.variants.len().saturating_sub(1)));
-        Some((format!("{}{SEP}{clip}", body.pmd), variant.map(String::as_str)))
+        let variant = body.variants.get(
+            ((b * body.variants.len() as f32) as usize).min(body.variants.len().saturating_sub(1)),
+        );
+        Some((
+            format!("{}{SEP}{clip}", body.pmd),
+            variant.map(String::as_str),
+        ))
     }
 
     /// Every posed model a group can ask for, for `wts-cook all`.
     pub fn names(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for (body_tags, clip_tags) in self.groups.values() {
-            for body in self.bodies.iter().filter(|d| body_tags.iter().all(|t| d.tags.contains(t))) {
+            for body in self
+                .bodies
+                .iter()
+                .filter(|d| body_tags.iter().all(|t| d.tags.contains(t)))
+            {
                 if let Some(clip) = self.clip(body, clip_tags) {
                     out.insert(format!("{}{SEP}{clip}", body.pmd));
                 }
@@ -131,7 +167,11 @@ pub fn pose(model: &mut Model, clip: &Clip, frame: usize) {
     // inverse of the parent's against this bone's), not from the stored local rotation, scale and
     // translation: the accessory bones of the people (hats, glasses) disagree with their own
     // matrices when built that way, and their pieces came out in shards.
-    let bind: Vec<Affine3A> = model.bones.iter().map(|b| affine(&b.matrix_inverse).inverse()).collect();
+    let bind: Vec<Affine3A> = model
+        .bones
+        .iter()
+        .map(|b| affine(&b.matrix_inverse).inverse())
+        .collect();
     let mut local: Vec<Affine3A> = model
         .bones
         .iter()
@@ -148,18 +188,33 @@ pub fn pose(model: &mut Model, clip: &Clip, frame: usize) {
         let mut under_head = false;
         for _ in 0..64 {
             let Some(a) = up else { break };
-            if model.bones[a].name == "ahead" { under_head = true; break; }
+            if model.bones[a].name == "ahead" {
+                under_head = true;
+                break;
+            }
             up = model.bones[a].parent;
         }
-        if under_head { continue; }
+        if under_head {
+            continue;
+        }
         let key = clip.keys[frame * clip.bones.len() + k];
         if let Some(l) = local.get_mut(bone as usize) {
-            *l = Affine3A::from_scale_rotation_translation(Vec3::from_array(key.scale), Quat::from_array(key.rotation).normalize(), Vec3::from_array(key.translation));
+            *l = Affine3A::from_scale_rotation_translation(
+                Vec3::from_array(key.scale),
+                Quat::from_array(key.rotation).normalize(),
+                Vec3::from_array(key.translation),
+            );
         }
     }
     // Parents may come after their children in the file: resolve by walking up.
     let mut world: Vec<Option<Affine3A>> = vec![None; n];
-    fn resolve(i: usize, model: &Model, local: &[Affine3A], world: &mut [Option<Affine3A>], depth: usize) -> Affine3A {
+    fn resolve(
+        i: usize,
+        model: &Model,
+        local: &[Affine3A],
+        world: &mut [Option<Affine3A>],
+        depth: usize,
+    ) -> Affine3A {
         if let Some(w) = world[i] {
             return w;
         }
@@ -170,17 +225,24 @@ pub fn pose(model: &mut Model, clip: &Clip, frame: usize) {
         world[i] = Some(w);
         w
     }
-    let skin: Vec<Affine3A> = (0..n).map(|i| resolve(i, model, &local, &mut world, 0) * affine(&model.bones[i].matrix_inverse)).collect();
+    let skin: Vec<Affine3A> = (0..n)
+        .map(|i| resolve(i, model, &local, &mut world, 0) * affine(&model.bones[i].matrix_inverse))
+        .collect();
     for p in &mut model.pieces {
         if p.bone_index.len() != p.positions.len() || p.bone_weight.len() != p.positions.len() {
             continue;
         }
         for v in 0..p.positions.len() {
-            let (at, normal) = (Vec3::from_array(p.positions[v]), p.normals.get(v).copied().map(Vec3::from_array));
+            let (at, normal) = (
+                Vec3::from_array(p.positions[v]),
+                p.normals.get(v).copied().map(Vec3::from_array),
+            );
             let (mut q, mut m, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
             for k in 0..4 {
                 let w = f32::from(p.bone_weight[v][k]) / 255.0;
-                let Some(s) = skin.get(p.bone_index[v][k] as usize).filter(|_| w > 0.0) else { continue };
+                let Some(s) = skin.get(p.bone_index[v][k] as usize).filter(|_| w > 0.0) else {
+                    continue;
+                };
                 q += s.transform_point3(at) * w;
                 if let Some(nm) = normal {
                     m += s.transform_vector3(nm) * w;

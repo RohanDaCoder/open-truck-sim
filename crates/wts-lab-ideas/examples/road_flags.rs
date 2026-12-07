@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use rw_scsmap::items::{Item, ItemData};
 use rw_scsmap::Sector;
+use rw_scsmap::items::{Item, ItemData};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 
@@ -23,12 +23,24 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
     (i < args.len()).then(|| args.remove(i))
 }
 
-const CLASSES: [&str; 5] = ["road lane", "road lane, lowpoly", "rail", "no vehicles", "other"];
+const CLASSES: [&str; 5] = [
+    "road lane",
+    "road lane, lowpoly",
+    "rail",
+    "no vehicles",
+    "other",
+];
 
 fn walk(items: &[Item], out: &mut Vec<(u32, u32, String, u64, u64)>) {
     for i in items {
         match &i.data {
-            ItemData::Road(r) => out.push((i.header.flags, r.road_flags, r.road_look.to_string(), r.node0_uid, r.node1_uid)),
+            ItemData::Road(r) => out.push((
+                i.header.flags,
+                r.road_flags,
+                r.road_look.to_string(),
+                r.node0_uid,
+                r.node1_uid,
+            )),
             ItemData::Compound(c) => walk(&c.items, out),
             _ => {}
         }
@@ -37,13 +49,22 @@ fn walk(items: &[Item], out: &mut Vec<(u32, u32, String, u64, u64)>) {
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let vfs = Vfs::open(game.as_ref()).with_context(|| game.clone())?;
     let defs = WorldDefs::load(&vfs);
     let class_of = |look: &str| -> usize {
-        let Some(u) = defs.road_looks.get(look) else { return 4 };
-        let lanes: Vec<&str> = u.attributes.iter().filter(|(k, _)| k == "lanes_left" || k == "lanes_right").map(|(_, v)| v.as_str()).collect();
+        let Some(u) = defs.road_looks.get(look) else {
+            return 4;
+        };
+        let lanes: Vec<&str> = u
+            .attributes
+            .iter()
+            .filter(|(k, _)| k == "lanes_left" || k == "lanes_right")
+            .map(|(_, v)| v.as_str())
+            .collect();
         let low = u.get("name").is_some_and(|n| n.contains("lowpoly"));
         if lanes.iter().any(|l| l.starts_with("traffic_lane.road")) {
             usize::from(low)
@@ -80,13 +101,23 @@ fn main() -> Result<()> {
             bits[32 + b][c] += u64::from(rf >> b & 1);
         }
     }
-    println!("{} roads; share of each class with the bit set (classes: {CLASSES:?}, totals {total:?})", roads.len());
+    println!(
+        "{} roads; share of each class with the bit set (classes: {CLASSES:?}, totals {total:?})",
+        roads.len()
+    );
     for (b, row) in bits.iter().enumerate() {
         if row.iter().sum::<u64>() == 0 {
             continue;
         }
-        let cells: Vec<String> = (0..5).map(|c| format!("{:6.1} %", 100.0 * row[c] as f64 / total[c].max(1) as f64)).collect();
-        println!("{} bit {:2}: {}", if b < 32 { "header" } else { "road  " }, b % 32, cells.join("  "));
+        let cells: Vec<String> = (0..5)
+            .map(|c| format!("{:6.1} %", 100.0 * row[c] as f64 / total[c].max(1) as f64))
+            .collect();
+        println!(
+            "{} bit {:2}: {}",
+            if b < 32 { "header" } else { "road  " },
+            b % 32,
+            cells.join("  ")
+        );
     }
     Ok(())
 }

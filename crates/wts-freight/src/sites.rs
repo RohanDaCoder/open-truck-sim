@@ -92,12 +92,21 @@ pub fn cached(nav_cache: &Path, map: &str) -> Option<Vec<Site>> {
         match p.next()? {
             "S" => {
                 let (company, city) = (p.next()?.to_string(), p.next()?.to_string());
-                out.push(Site { company, city, position: [num(&mut p)?, num(&mut p)?, num(&mut p)?], spots: Vec::new() });
+                out.push(Site {
+                    company,
+                    city,
+                    position: [num(&mut p)?, num(&mut p)?, num(&mut p)?],
+                    spots: Vec::new(),
+                });
             }
             "P" => {
                 let flags = p.next()?.parse().ok()?;
                 let position = [num(&mut p)?, num(&mut p)?, num(&mut p)?];
-                out.last_mut()?.spots.push(Spot { position, heading: [num(&mut p)?, num(&mut p)?], flags });
+                out.last_mut()?.spots.push(Spot {
+                    position,
+                    heading: [num(&mut p)?, num(&mut p)?],
+                    flags,
+                });
             }
             _ => return None,
         }
@@ -113,23 +122,46 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
     let loaded = map::load(vfs, jobs, map_name, &all)?;
     let mut out = Vec::new();
     for item in &loaded.items {
-        let ItemData::Company(c) = &item.data else { continue };
-        let Some(position) = loaded.node_pos(c.node_uid) else { continue };
+        let ItemData::Company(c) = &item.data else {
+            continue;
+        };
+        let Some(position) = loaded.node_pos(c.node_uid) else {
+            continue;
+        };
         let mut spots = Vec::with_capacity(c.spawn_node_uids.len());
         for (uid, flags) in c.spawn_node_uids.iter().zip(&c.spawn_node_flags) {
             let Some(n) = loaded.node(*uid) else { continue };
             let f = node_forward(n);
             let len = f[0].hypot(f[2]).max(1e-9);
-            spots.push(Spot { position: node_position(n), heading: [-f[0] / len, -f[2] / len], flags: *flags });
+            spots.push(Spot {
+                position: node_position(n),
+                heading: [-f[0] / len, -f[2] / len],
+                flags: *flags,
+            });
         }
-        out.push(Site { company: c.company.to_string(), city: c.city.to_string(), position, spots });
+        out.push(Site {
+            company: c.company.to_string(),
+            city: c.city.to_string(),
+            position,
+            spots,
+        });
     }
-    out.sort_by(|a, b| (&a.city, &a.company).cmp(&(&b.city, &b.company)).then(a.position[0].total_cmp(&b.position[0])));
+    out.sort_by(|a, b| {
+        (&a.city, &a.company)
+            .cmp(&(&b.city, &b.company))
+            .then(a.position[0].total_cmp(&b.position[0]))
+    });
     let mut text = String::new();
     for s in &out {
-        text += &format!("S\t{}\t{}\t{}\t{}\t{}\n", s.company, s.city, s.position[0], s.position[1], s.position[2]);
+        text += &format!(
+            "S\t{}\t{}\t{}\t{}\t{}\n",
+            s.company, s.city, s.position[0], s.position[1], s.position[2]
+        );
         for p in &s.spots {
-            text += &format!("P\t{}\t{}\t{}\t{}\t{}\t{}\n", p.flags, p.position[0], p.position[1], p.position[2], p.heading[0], p.heading[1]);
+            text += &format!(
+                "P\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                p.flags, p.position[0], p.position[1], p.position[2], p.heading[0], p.heading[1]
+            );
         }
     }
     let path = list_path(nav_cache, map_name);

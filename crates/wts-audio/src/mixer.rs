@@ -49,10 +49,18 @@ pub struct Sound {
 impl Sound {
     /// A sound whose loop is the whole of it.
     pub fn new(rate: u32, channels: u32, data: Vec<f32>) -> Sound {
-        assert!(channels == 1 || channels == 2, "a Sound has 1 or 2 channels");
+        assert!(
+            channels == 1 || channels == 2,
+            "a Sound has 1 or 2 channels"
+        );
         assert!(rate > 0);
         let frames = (data.len() / channels as usize) as u32;
-        Sound { rate, channels, data: data.into_boxed_slice(), loop_frames: (0, frames) }
+        Sound {
+            rate,
+            channels,
+            data: data.into_boxed_slice(),
+            loop_frames: (0, frames),
+        }
     }
 
     pub fn frames(&self) -> u32 {
@@ -81,7 +89,13 @@ pub struct Spatial {
 
 impl Default for Spatial {
     fn default() -> Self {
-        Spatial { position: [0.0; 3], velocity: [0.0; 3], min_distance: 1.0, max_distance: 500.0, doppler: 1.0 }
+        Spatial {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            min_distance: 1.0,
+            max_distance: 500.0,
+            doppler: 1.0,
+        }
     }
 }
 
@@ -99,7 +113,12 @@ pub struct VoiceParams {
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None }
+        VoiceParams {
+            gain: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+            spatial: None,
+        }
     }
 }
 
@@ -114,7 +133,11 @@ pub struct Listener {
 
 impl Default for Listener {
     fn default() -> Self {
-        Listener { position: [0.0; 3], velocity: [0.0; 3], right: [1.0, 0.0, 0.0] }
+        Listener {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            right: [1.0, 0.0, 0.0],
+        }
     }
 }
 
@@ -128,10 +151,22 @@ pub struct VoiceId {
 /// What the game thread sends. Applied at the start of the next render call, in order.
 #[derive(Debug)]
 pub enum Command {
-    Play { voice: VoiceId, sound: Arc<Sound>, params: VoiceParams, looping: bool, start_frame: u32 },
-    Set { voice: VoiceId, params: VoiceParams },
+    Play {
+        voice: VoiceId,
+        sound: Arc<Sound>,
+        params: VoiceParams,
+        looping: bool,
+        start_frame: u32,
+    },
+    Set {
+        voice: VoiceId,
+        params: VoiceParams,
+    },
     /// Fades out over `fade` seconds, then ends the voice.
-    Stop { voice: VoiceId, fade: f32 },
+    Stop {
+        voice: VoiceId,
+        fade: f32,
+    },
     Listener(Listener),
     MasterGain(f32),
 }
@@ -192,7 +227,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { rate: 48_000, queue: 4096, ceiling: 0.98 }
+        Config {
+            rate: 48_000,
+            queue: 4096,
+            ceiling: 0.98,
+        }
     }
 }
 
@@ -235,18 +274,38 @@ impl Handle {
     }
 
     /// Starts a voice. `None` when every voice slot is taken or the queue is full.
-    pub fn play(&mut self, sound: &Arc<Sound>, params: VoiceParams, looping: bool) -> Option<VoiceId> {
+    pub fn play(
+        &mut self,
+        sound: &Arc<Sound>,
+        params: VoiceParams,
+        looping: bool,
+    ) -> Option<VoiceId> {
         self.play_from(sound, params, looping, 0)
     }
 
     /// Starts a voice at `start_frame` of its sound.
-    pub fn play_from(&mut self, sound: &Arc<Sound>, params: VoiceParams, looping: bool, start_frame: u32) -> Option<VoiceId> {
+    pub fn play_from(
+        &mut self,
+        sound: &Arc<Sound>,
+        params: VoiceParams,
+        looping: bool,
+        start_frame: u32,
+    ) -> Option<VoiceId> {
         if self.commands.is_full() {
             return None;
         }
         let index = self.free.pop()?;
-        let voice = VoiceId { index, generation: self.generations[usize::from(index)] };
-        match self.commands.push(Command::Play { voice, sound: sound.clone(), params, looping, start_frame }) {
+        let voice = VoiceId {
+            index,
+            generation: self.generations[usize::from(index)],
+        };
+        match self.commands.push(Command::Play {
+            voice,
+            sound: sound.clone(),
+            params,
+            looping,
+            start_frame,
+        }) {
             Ok(()) => Some(voice),
             Err(_) => {
                 self.free.push(index);
@@ -325,7 +384,10 @@ impl Voice {
     fn empty() -> Voice {
         Voice {
             sound: None,
-            id: VoiceId { index: 0, generation: u32::MAX },
+            id: VoiceId {
+                index: 0,
+                generation: u32::MAX,
+            },
             params: VoiceParams::default(),
             looping: false,
             position: 0.0,
@@ -367,7 +429,9 @@ pub fn new(config: Config) -> (Handle, Mixer) {
     // Every voice can end in the same block, and each sends one event.
     let (event_tx, event_rx) = RingBuffer::new(MAX_VOICES * 2);
     let stats = Arc::new(Stats::default());
-    stats.limiter_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+    stats
+        .limiter_gain
+        .store(1.0f32.to_bits(), Ordering::Relaxed);
     let handle = Handle {
         commands: command_tx,
         events: event_rx,
@@ -406,7 +470,11 @@ pub fn pan_gains(pan: f32) -> [f32; 2] {
 /// listener's right. The pitch factor is the Doppler shift
 /// `(c + listener speed toward the source) / (c + source speed away from the listener)`.
 pub fn spatialize(listener: &Listener, s: &Spatial) -> (f32, f32, f32) {
-    let d = [(s.position[0] - listener.position[0]) as f32, (s.position[1] - listener.position[1]) as f32, (s.position[2] - listener.position[2]) as f32];
+    let d = [
+        (s.position[0] - listener.position[0]) as f32,
+        (s.position[1] - listener.position[1]) as f32,
+        (s.position[2] - listener.position[2]) as f32,
+    ];
     let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let min = s.min_distance.max(1e-3);
     let level = min / dist.clamp(min, s.max_distance.max(min));
@@ -447,15 +515,31 @@ impl Mixer {
 
     fn apply(&mut self, c: Command) {
         match c {
-            Command::Play { voice, sound, params, looping, start_frame } => {
+            Command::Play {
+                voice,
+                sound,
+                params,
+                looping,
+                start_frame,
+            } => {
                 let v = &mut self.voices[usize::from(voice.index) % MAX_VOICES];
                 if v.sound.is_some() || sound.frames() == 0 {
                     // The slot is still held (never by a correct Handle) or there is
                     // nothing to play: hand the sound straight back.
-                    let _ = self.events.push(Event::Finished { voice, sound }).map_err(std::mem::forget);
+                    let _ = self
+                        .events
+                        .push(Event::Finished { voice, sound })
+                        .map_err(std::mem::forget);
                     return;
                 }
-                *v = Voice { sound: Some(sound), id: voice, params, looping, position: f64::from(start_frame), ..Voice::empty() };
+                *v = Voice {
+                    sound: Some(sound),
+                    id: voice,
+                    params,
+                    looping,
+                    position: f64::from(start_frame),
+                    ..Voice::empty()
+                };
             }
             Command::Set { voice, params } => {
                 let v = &mut self.voices[usize::from(voice.index) % MAX_VOICES];
@@ -516,7 +600,9 @@ impl Mixer {
         for v in self.voices.iter_mut() {
             if v.done {
                 if let Some(sound) = v.sound.take() {
-                    if let Err(rtrb::PushError::Full(Event::Finished { sound, .. })) = self.events.push(Event::Finished { voice: v.id, sound }) {
+                    if let Err(rtrb::PushError::Full(Event::Finished { sound, .. })) =
+                        self.events.push(Event::Finished { voice: v.id, sound })
+                    {
                         v.sound = Some(sound);
                     }
                 }
@@ -527,21 +613,31 @@ impl Mixer {
         for s in out.iter() {
             peak = peak.max(s.abs());
         }
-        self.stats.frames.fetch_add(frames as u64, Ordering::Relaxed);
+        self.stats
+            .frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
         self.stats.voices.store(active, Ordering::Relaxed);
         self.stats.peak.store(peak.to_bits(), Ordering::Relaxed);
-        self.stats.limiter_gain.store(floor.to_bits(), Ordering::Relaxed);
+        self.stats
+            .limiter_gain
+            .store(floor.to_bits(), Ordering::Relaxed);
         self.stats.commands.fetch_add(applied, Ordering::Relaxed);
     }
 }
 
 /// Adds one block of one voice to `block` (interleaved stereo).
 fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32]) {
-    let Some(sound) = v.sound.as_deref() else { return };
+    let Some(sound) = v.sound.as_deref() else {
+        return;
+    };
     let n = block.len() / 2;
     let stereo = sound.channels == 2;
     let p = &v.params;
-    let gain = if p.gain.is_finite() { p.gain.max(0.0) } else { 0.0 };
+    let gain = if p.gain.is_finite() {
+        p.gain.max(0.0)
+    } else {
+        0.0
+    };
     let pitch = if p.pitch.is_finite() { p.pitch } else { 1.0 };
 
     // Targets for the end of this block.
@@ -557,14 +653,19 @@ fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32
             ([g[0] * gain, g[1] * gain], 1.0, false)
         }
     };
-    let step_target = ((pitch * doppler).clamp(PITCH_RANGE.0, PITCH_RANGE.1) * sound.rate as f32 / out_rate as f32).max(1e-6);
+    let step_target = ((pitch * doppler).clamp(PITCH_RANGE.0, PITCH_RANGE.1) * sound.rate as f32
+        / out_rate as f32)
+        .max(1e-6);
     let fade0 = v.fade;
     let fade1 = (v.fade + v.fade_step * n as f32).max(0.0);
     target[0] *= fade1;
     target[1] *= fade1;
     if !v.started {
         v.started = true;
-        v.gain = [target[0] / fade1.max(1e-9) * fade0, target[1] / fade1.max(1e-9) * fade0];
+        v.gain = [
+            target[0] / fade1.max(1e-9) * fade0,
+            target[1] / fade1.max(1e-9) * fade0,
+        ];
         v.step = step_target;
     }
     let inv = 1.0 / n as f32;
@@ -629,7 +730,12 @@ fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32
         let i = pos.floor();
         let t = (pos - i) as f32;
         let i = i as i64;
-        let (a, b, c, d) = (fetch(i - 1, wrapped), fetch(i, wrapped), fetch(i + 1, wrapped), fetch(i + 2, wrapped));
+        let (a, b, c, d) = (
+            fetch(i - 1, wrapped),
+            fetch(i, wrapped),
+            fetch(i + 1, wrapped),
+            fetch(i + 2, wrapped),
+        );
         f[0] += hermite(a.0, b.0, c.0, d.0, t) * g[0];
         f[1] += hermite(a.1, b.1, c.1, d.1, t) * g[1];
         pos += f64::from(step);

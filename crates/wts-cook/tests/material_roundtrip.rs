@@ -20,8 +20,14 @@ use wts_formats::vfs::Vfs;
 
 #[test]
 fn cooked_materials_equal_parsed_mat_files() {
-    let game = std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"), PathBuf::from);
-    let cache = std::env::var_os("WTS_COOK").map_or_else(|| PathBuf::from("A:/dev/cache/wts-cook-3002"), PathBuf::from);
+    let game = std::env::var_os("WTS_GAME").map_or_else(
+        || PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"),
+        PathBuf::from,
+    );
+    let cache = std::env::var_os("WTS_COOK").map_or_else(
+        || PathBuf::from("A:/dev/cache/wts-cook-3002"),
+        PathBuf::from,
+    );
     let Ok(vfs) = Vfs::open(&game) else {
         eprintln!("no game install at {}: skipped", game.display());
         return;
@@ -30,15 +36,28 @@ fn cooked_materials_equal_parsed_mat_files() {
         eprintln!("no cooked cache at {}: skipped", cache.display());
         return;
     };
-    let entries: Vec<IndexEntry> = store.entries().iter().filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK).copied().collect();
-    assert!(entries.len() > 1000, "only {} cooked materials", entries.len());
+    let entries: Vec<IndexEntry> = store
+        .entries()
+        .iter()
+        .filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK)
+        .copied()
+        .collect();
+    assert!(
+        entries.len() > 1000,
+        "only {} cooked materials",
+        entries.len()
+    );
     let (mut reader, mut dec) = (Reader::new(), Decoder::new().expect("zstd decoder"));
     let (mut same, mut stale, mut differ) = (0usize, 0usize, Vec::new());
     let reads = store
         .read_many(&entries, &mut reader, |n, stored| {
             let e = &entries[n];
             let path = store.path(e).to_string();
-            let cooked = store.decode(e, stored, &mut dec).ok().and_then(MaterialView::new).map(|v| v.to_material(&path));
+            let cooked = store
+                .decode(e, stored, &mut dec)
+                .ok()
+                .and_then(MaterialView::new)
+                .map(|v| v.to_material(&path));
             // A file changed or removed since the cook is the cook's business, not this test's.
             let Ok(parsed) = Material::load(&vfs, &path) else {
                 stale += 1;
@@ -48,7 +67,14 @@ fn cooked_materials_equal_parsed_mat_files() {
                 c.effect == parsed.effect
                     && c.textures == parsed.textures
                     && c.attributes.len() == parsed.attributes.len()
-                    && c.attributes.iter().zip(&parsed.attributes).all(|(a, b)| a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(x, y)| x.to_bits() == y.to_bits()))
+                    && c.attributes.iter().zip(&parsed.attributes).all(|(a, b)| {
+                        a.0 == b.0
+                            && a.1.len() == b.1.len()
+                            && a.1
+                                .iter()
+                                .zip(&b.1)
+                                .all(|(x, y)| x.to_bits() == y.to_bits())
+                    })
             });
             if equal {
                 same += 1;
@@ -59,7 +85,19 @@ fn cooked_materials_equal_parsed_mat_files() {
             }
         })
         .expect("read the cooked materials");
-    eprintln!("{} cooked materials in {reads} grouped reads: {same} equal, {stale} no longer in the archives, {} differ", entries.len(), differ.len());
-    assert!(differ.is_empty(), "{} cooked materials differ from their .mat, first: {:?}", differ.len(), &differ[..differ.len().min(10)]);
-    assert!(stale * 100 < entries.len(), "{stale} cooked materials are not in the archives");
+    eprintln!(
+        "{} cooked materials in {reads} grouped reads: {same} equal, {stale} no longer in the archives, {} differ",
+        entries.len(),
+        differ.len()
+    );
+    assert!(
+        differ.is_empty(),
+        "{} cooked materials differ from their .mat, first: {:?}",
+        differ.len(),
+        &differ[..differ.len().min(10)]
+    );
+    assert!(
+        stale * 100 < entries.len(),
+        "{stale} cooked materials are not in the archives"
+    );
 }

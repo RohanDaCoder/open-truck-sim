@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use wts_input::ffb::SpeedCentering;
-use wts_input::wheel::{AxisLog, DEFAULT_WHEEL_BINDINGS, DeviceKind, MAX_DEVICES, RigConfig, SimWheel, WheelBackend, WheelRig};
+use wts_input::wheel::{
+    AxisLog, DEFAULT_WHEEL_BINDINGS, DeviceKind, MAX_DEVICES, RigConfig, SimWheel, WheelBackend,
+    WheelRig,
+};
 use wts_input::{Bindings, DEFAULT_BINDINGS, InputMapper};
 
 const HELP: &str = "\
@@ -36,7 +39,27 @@ feedback frame the worker sent.
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut sim, mut replay, mut record, mut seconds, mut hz, mut bindings, mut ffb, mut speed, mut lines) = (false, None::<PathBuf>, None::<PathBuf>, None::<f32>, 250u32, None::<PathBuf>, false, 20.0f32, 10.0f32);
+    let (
+        mut sim,
+        mut replay,
+        mut record,
+        mut seconds,
+        mut hz,
+        mut bindings,
+        mut ffb,
+        mut speed,
+        mut lines,
+    ) = (
+        false,
+        None::<PathBuf>,
+        None::<PathBuf>,
+        None::<f32>,
+        250u32,
+        None::<PathBuf>,
+        false,
+        20.0f32,
+        10.0f32,
+    );
     while let Some(a) = args.next() {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
@@ -66,13 +89,25 @@ fn main() -> Result<()> {
         Some(log) => {
             hz = log.hz;
             seconds = seconds.or(Some(log.frames.len() as f32 / hz as f32));
-            println!("simulated wheel: {} ticks at {hz} Hz ({:.1} s)", log.frames.len(), log.frames.len() as f32 / hz as f32);
+            println!(
+                "simulated wheel: {} ticks at {hz} Hz ({:.1} s)",
+                log.frames.len(),
+                log.frames.len() as f32 / hz as f32
+            );
             let (wheel, p) = SimWheel::new(log, false);
             probe = Some(p);
-            WheelRig::threaded(move || Box::new(wheel) as Box<dyn WheelBackend>, RigConfig { rate_hz: hz, ..Default::default() })?
+            WheelRig::threaded(
+                move || Box::new(wheel) as Box<dyn WheelBackend>,
+                RigConfig {
+                    rate_hz: hz,
+                    ..Default::default()
+                },
+            )?
         }
         None => {
-            println!("real devices through Windows.Gaming.Input (keep this window focused: Windows only reports input to the focused program)");
+            println!(
+                "real devices through Windows.Gaming.Input (keep this window focused: Windows only reports input to the focused program)"
+            );
             WheelRig::start()?
         }
     };
@@ -99,7 +134,15 @@ fn main() -> Result<()> {
         mapper.poll(&mut rig);
         let c = mapper.sample(period.as_secs_f32());
         let extras = mapper.extras();
-        rig.drive(&SpeedCentering { steer: c.steer, speed, engine_rpm: 900.0 + 900.0 * c.throttle, throttle: c.throttle }, &gains);
+        rig.drive(
+            &SpeedCentering {
+                steer: c.steer,
+                speed,
+                engine_rpm: 900.0 + 900.0 * c.throttle,
+                throttle: c.throttle,
+            },
+            &gains,
+        );
         let sent = rig.sent();
         frames += 1;
         steer_range = (steer_range.0.min(c.steer), steer_range.1.max(c.steer));
@@ -118,21 +161,63 @@ fn main() -> Result<()> {
                 match s.kind {
                     DeviceKind::None => {}
                     DeviceKind::Wheel => {
-                        let _ = write!(line, " [{}] wheel {:04x}:{:04x} {:.0} deg steer {:+.3} thr {:.2} brk {:.2} clu {:.2} hbk {:.2} gear {} btn {:06x}{} |", slot + 1, s.id >> 16, s.id & 0xffff, s.max_angle, s.axes[0], s.axes[1], s.axes[2], s.axes[3], s.axes[4], s.gear, s.buttons, if s.ffb { " ffb" } else { "" });
+                        let _ = write!(
+                            line,
+                            " [{}] wheel {:04x}:{:04x} {:.0} deg steer {:+.3} thr {:.2} brk {:.2} clu {:.2} hbk {:.2} gear {} btn {:06x}{} |",
+                            slot + 1,
+                            s.id >> 16,
+                            s.id & 0xffff,
+                            s.max_angle,
+                            s.axes[0],
+                            s.axes[1],
+                            s.axes[2],
+                            s.axes[3],
+                            s.axes[4],
+                            s.gear,
+                            s.buttons,
+                            if s.ffb { " ffb" } else { "" }
+                        );
                     }
                     DeviceKind::Raw => {
-                        let _ = write!(line, " [{}] joy {:04x}:{:04x} axes", slot + 1, s.id >> 16, s.id & 0xffff);
+                        let _ = write!(
+                            line,
+                            " [{}] joy {:04x}:{:04x} axes",
+                            slot + 1,
+                            s.id >> 16,
+                            s.id & 0xffff
+                        );
                         for a in s.axes {
                             let _ = write!(line, " {a:.2}");
                         }
-                        let _ = write!(line, " btn {:x} hat {:?}{} |", s.buttons, s.switches, if s.ffb { " ffb" } else { "" });
+                        let _ = write!(
+                            line,
+                            " btn {:x} hat {:?}{} |",
+                            s.buttons,
+                            s.switches,
+                            if s.ffb { " ffb" } else { "" }
+                        );
                     }
                 }
             }
             if rig.connected() == 0 {
                 line.push_str(" no devices |");
             }
-            let _ = write!(line, " controls: steer {:+.3} thr {:.2} brk {:.2} clutch {:.2} H {} {}{} | ffb: const {:+.3} spring {:.2} damper {:.2} engine {:.2}@{:.0}Hz", c.steer, c.throttle, c.brake, extras.clutch, extras.h_gear.map_or("-".to_string(), |g| g.to_string()), if c.gear_up { "UP " } else { "" }, if c.gear_down { "DOWN " } else { "" }, sent.constant, sent.spring, sent.damper, sent.engine.amplitude, sent.engine.hz);
+            let _ = write!(
+                line,
+                " controls: steer {:+.3} thr {:.2} brk {:.2} clutch {:.2} H {} {}{} | ffb: const {:+.3} spring {:.2} damper {:.2} engine {:.2}@{:.0}Hz",
+                c.steer,
+                c.throttle,
+                c.brake,
+                extras.clutch,
+                extras.h_gear.map_or("-".to_string(), |g| g.to_string()),
+                if c.gear_up { "UP " } else { "" },
+                if c.gear_down { "DOWN " } else { "" },
+                sent.constant,
+                sent.spring,
+                sent.damper,
+                sent.engine.amplitude,
+                sent.engine.hz
+            );
             println!("{line}");
         }
         due += period;
@@ -145,14 +230,27 @@ fn main() -> Result<()> {
     }
     let elapsed = start.elapsed().as_secs_f32();
     let ticks = rig.ticks();
-    println!("ran {elapsed:.2} s: {frames} polls, {ticks} worker ticks ({:.0} per second, asked {hz}); most devices at once {most_devices}; steer {:+.3} to {:+.3}; peak constant force sent {peak_force:.3}", ticks as f32 / elapsed, steer_range.0, steer_range.1);
+    println!(
+        "ran {elapsed:.2} s: {frames} polls, {ticks} worker ticks ({:.0} per second, asked {hz}); most devices at once {most_devices}; steer {:+.3} to {:+.3}; peak constant force sent {peak_force:.3}",
+        ticks as f32 / elapsed,
+        steer_range.0,
+        steer_range.1
+    );
     drop(rig);
     if let Some(p) = probe {
-        println!("simulated wheel after exit: {} force frames received, last frame zero: {}", p.frames(), p.last().is_zero());
+        println!(
+            "simulated wheel after exit: {} force frames received, last frame zero: {}",
+            p.frames(),
+            p.last().is_zero()
+        );
     }
     if let Some(path) = record {
         recorded.save(&path)?;
-        println!("recorded {} ticks of device slot 1 to {}", recorded.frames.len(), path.display());
+        println!(
+            "recorded {} ticks of device slot 1 to {}",
+            recorded.frames.len(),
+            path.display()
+        );
     }
     Ok(())
 }

@@ -105,7 +105,6 @@ pub enum Act {
 pub fn act(code: KeyCode) -> Option<Act> {
     Some(match code {
         // Stock defaults.
-
         KeyCode::KeyT => Act::Hitch,
         KeyCode::KeyL => Act::Lights,
         KeyCode::BracketLeft => Act::Signal(0),
@@ -123,8 +122,25 @@ pub fn act(code: KeyCode) -> Option<Act> {
             Act::View(if code == KeyCode::Digit1 { 1 } else { 2 })
         }
         // Cameras 3 to 8 (cameras.rs) sit on top of the outside view.
-        KeyCode::Digit3 | KeyCode::Digit4 | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8 => {
-            crate::cameras::select(3 + [KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == code).unwrap_or(0) as u8);
+        KeyCode::Digit3
+        | KeyCode::Digit4
+        | KeyCode::Digit5
+        | KeyCode::Digit6
+        | KeyCode::Digit7
+        | KeyCode::Digit8 => {
+            crate::cameras::select(
+                3 + [
+                    KeyCode::Digit3,
+                    KeyCode::Digit4,
+                    KeyCode::Digit5,
+                    KeyCode::Digit6,
+                    KeyCode::Digit7,
+                    KeyCode::Digit8,
+                ]
+                .iter()
+                .position(|k| *k == code)
+                .unwrap_or(0) as u8,
+            );
             Act::View(2)
         }
         KeyCode::KeyM | KeyCode::F5 | KeyCode::F3 => Act::Hud(code),
@@ -211,7 +227,13 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
         let px = |v: f32| (v * h / 900.0).round();
         let text = format!("Cruise {:.0} mph ({:.0} km/h)", v * 2.236_936, v * 3.6);
         let (x, y, tw) = (px(14.0), h - px(232.0), o.text_width(1, &text));
-        o.rect(x, y, tw + px(16.0), o.line_height(1) + px(8.0), [8, 10, 14, 200]);
+        o.rect(
+            x,
+            y,
+            tw + px(16.0),
+            o.line_height(1) + px(8.0),
+            [8, 10, 14, 200],
+        );
         o.text(1, x + px(8.0), y + px(4.0), [120, 220, 120, 255], &text);
     }
     if !paused || w < 1.0 || h < 1.0 {
@@ -220,18 +242,43 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
     let px = |v: f32| (v * h / 900.0).round();
     let (medium, big) = (o.line_height(1), o.line_height(2));
     let row_h = medium + px(14.0);
-    let (pw, ph) = (px(320.0), big + px(36.0) + row_h * MENU.len() as f32 + px(30.0));
+    let (pw, ph) = (
+        px(320.0),
+        big + px(36.0) + row_h * MENU.len() as f32 + px(30.0),
+    );
     let (x, y) = (((w - pw) * 0.5).round(), ((h - ph) * 0.5).round());
     o.rect(0.0, 0.0, w, h, [0, 0, 0, 160]);
     o.rect(x, y, pw, ph, [8, 10, 14, 235]);
     o.rect(x, y, pw, px(5.0), [240, 170, 40, 255]);
-    o.text(2, x + px(20.0), y + px(16.0), [240, 242, 245, 255], "Paused");
+    o.text(
+        2,
+        x + px(20.0),
+        y + px(16.0),
+        [240, 242, 245, 255],
+        "Paused",
+    );
     for (i, name) in MENU.iter().enumerate() {
         let ry = y + big + px(36.0) + row_h * i as f32;
         if i == row {
-            o.rect(x + px(12.0), ry, pw - px(24.0), row_h - px(2.0), [240, 170, 40, 255]);
+            o.rect(
+                x + px(12.0),
+                ry,
+                pw - px(24.0),
+                row_h - px(2.0),
+                [240, 170, 40, 255],
+            );
         }
-        o.text(1, x + px(22.0), ry + px(6.0), if i == row { [8, 10, 14, 255] } else { [240, 242, 245, 255] }, name);
+        o.text(
+            1,
+            x + px(22.0),
+            ry + px(6.0),
+            if i == row {
+                [8, 10, 14, 255]
+            } else {
+                [240, 242, 245, 255]
+            },
+            name,
+        );
     }
 }
 
@@ -264,7 +311,11 @@ const PAD_BUTTONS: [(&str, Option<Act>, Option<Act>); 11] = [
     ("DPadLeft", Some(Act::Signal(0)), Some(Act::Hitch)),
     ("West", Some(Act::Lights), Some(Act::Signal(3))),
     ("North", Some(Act::Hud(KeyCode::F5)), None),
-    ("Select", Some(Act::Hud(KeyCode::KeyM)), Some(Act::Signal(2))),
+    (
+        "Select",
+        Some(Act::Hud(KeyCode::KeyM)),
+        Some(Act::Signal(2)),
+    ),
     ("Start", Some(Act::Menu), None),
     ("South", Some(Act::Activate), None),
     ("DPadRight", Some(Act::Signal(1)), None),
@@ -304,7 +355,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     looking: false,
     yaw: 0.0,
     pitch: 0.0,
-    buttons: [Button { down: false, held: 0.0, fired: false }; PAD_BUTTONS.len()],
+    buttons: [Button {
+        down: false,
+        held: 0.0,
+        fired: false,
+    }; PAD_BUTTONS.len()],
     raw: [0.0; PAD_BUTTONS.len() + 3],
     stick_up: false,
     stick_down: false,
@@ -408,14 +463,24 @@ pub fn pad_frame(dt: f32) -> [Option<Act>; PAD_BUTTONS.len()] {
     let (x, y) = (s.raw[RX], s.raw[RY]);
     if s.raw[LB] > 0.5 {
         let (up, down) = (y > 0.5, y < -0.5);
-        s.gears = (s.gears.0 | (up && !s.stick_up), s.gears.1 | (down && !s.stick_down));
+        s.gears = (
+            s.gears.0 | (up && !s.stick_up),
+            s.gears.1 | (down && !s.stick_down),
+        );
         (s.stick_up, s.stick_down) = (up, down);
     } else {
         (s.stick_up, s.stick_down) = (false, false);
         if s.looking {
-            let dead = |v: f32| if v.abs() < LOOK_DEAD { 0.0 } else { f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum()) };
+            let dead = |v: f32| {
+                if v.abs() < LOOK_DEAD {
+                    0.0
+                } else {
+                    f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum())
+                }
+            };
             s.yaw = (s.yaw + dead(x) * STICK_DEG_S * f64::from(dt)).clamp(-YAW_LIMIT, YAW_LIMIT);
-            s.pitch = (s.pitch + dead(y) * STICK_DEG_S * f64::from(dt)).clamp(PITCH_LIMIT.0, PITCH_LIMIT.1);
+            s.pitch = (s.pitch + dead(y) * STICK_DEG_S * f64::from(dt))
+                .clamp(PITCH_LIMIT.0, PITCH_LIMIT.1);
         }
     }
     // The pause menu takes the gamepad while it is up: Start opens and closes it, the d-pad moves, A takes the row.
@@ -518,12 +583,17 @@ const KEYS: [(&str, KeyCode); 54] = [
 /// Reads `OTS_KEYS`: `seconds:Key[:held seconds]`, separated by commas, for example
 /// `2:KeyW:3,6:KeyT`. A key is held 0.15 s unless told. Call once before the first frame.
 pub fn script_start() {
-    let Ok(text) = std::env::var("OTS_KEYS") else { return };
+    let Ok(text) = std::env::var("OTS_KEYS") else {
+        return;
+    };
     let mut list = Vec::new();
     for item in text.split(',').map(str::trim).filter(|i| !i.is_empty()) {
         let mut parts = item.split(':');
         let at = parts.next().and_then(|t| t.parse::<f64>().ok());
-        let key = parts.next().and_then(|n| KEYS.iter().find(|k| k.0 == n)).map(|k| k.1);
+        let key = parts
+            .next()
+            .and_then(|n| KEYS.iter().find(|k| k.0 == n))
+            .map(|k| k.1);
         let held = parts.next().map_or(Some(0.15), |h| h.parse::<f64>().ok());
         match (at, key, held) {
             (Some(at), Some(key), Some(held)) => {
@@ -551,7 +621,14 @@ pub fn script_due(time_s: f64) -> Option<(KeyCode, bool)> {
     }
     s.script_next += 1;
     if pressed {
-        println!("controls check: {time_s:6.2} s key {key:?} -> {}", if key == KeyCode::Escape || s.paused { "pause menu".to_string() } else { act(key).map_or("driving input".to_string(), |a| format!("{a:?}")) });
+        println!(
+            "controls check: {time_s:6.2} s key {key:?} -> {}",
+            if key == KeyCode::Escape || s.paused {
+                "pause menu".to_string()
+            } else {
+                act(key).map_or("driving input".to_string(), |a| format!("{a:?}"))
+            }
+        );
     }
     Some((key, pressed))
 }
@@ -565,20 +642,58 @@ pub fn observe(time_s: f64, c: &Controls, gear: i32, state_now: [bool; 3]) {
     }
     if s.paused != s.pause_seen {
         s.pause_seen = s.paused;
-        println!("controls check: run clock {time_s:.3} s, {}", if s.paused { "paused" } else { "resumed" });
+        println!(
+            "controls check: run clock {time_s:.3} s, {}",
+            if s.paused { "paused" } else { "resumed" }
+        );
     }
-    const NAMES: [&str; 13] = ["throttle", "brake", "steer left", "steer right", "parking brake", "lights", "cab camera", "trailer coupled", "left signal", "right signal", "hazards", "high beam", "horn"];
+    const NAMES: [&str; 13] = [
+        "throttle",
+        "brake",
+        "steer left",
+        "steer right",
+        "parking brake",
+        "lights",
+        "cab camera",
+        "trailer coupled",
+        "left signal",
+        "right signal",
+        "hazards",
+        "high beam",
+        "horn",
+    ];
     let l = crate::truck_lights::last();
     use wts_audio::truck_sound::TurnSignal as Turn;
-    let now = [c.throttle > 0.5, c.brake > 0.5, c.steer < -0.5, c.steer > 0.5, c.parking_brake, state_now[0], state_now[1], state_now[2], l.signal == Turn::Left, l.signal == Turn::Right, l.hazard, l.high_beam, l.horn];
+    let now = [
+        c.throttle > 0.5,
+        c.brake > 0.5,
+        c.steer < -0.5,
+        c.steer > 0.5,
+        c.parking_brake,
+        state_now[0],
+        state_now[1],
+        state_now[2],
+        l.signal == Turn::Left,
+        l.signal == Turn::Right,
+        l.hazard,
+        l.high_beam,
+        l.horn,
+    ];
     for i in 0..now.len() {
         if now[i] != s.watch[i] {
-            println!("controls check: {time_s:6.2} s {} {}", NAMES[i], if now[i] { "on" } else { "off" });
+            println!(
+                "controls check: {time_s:6.2} s {} {}",
+                NAMES[i],
+                if now[i] { "on" } else { "off" }
+            );
         }
     }
     s.watch = now;
     if c.gear_up || c.gear_down {
-        println!("controls check: {time_s:6.2} s range {} asked (gear now {gear})", if c.gear_up { "up" } else { "down" });
+        println!(
+            "controls check: {time_s:6.2} s range {} asked (gear now {gear})",
+            if c.gear_up { "up" } else { "down" }
+        );
     }
 }
 
@@ -635,14 +750,24 @@ mod tests {
         pad_gears(&mut c);
         assert!(!c.gear_up);
         // Without LB the stick turns the head, only in the cab.
-        feed(&[("LeftTrigger", 0.0), ("RightStickY", 0.0), ("RightStickX", 1.0)]);
+        feed(&[
+            ("LeftTrigger", 0.0),
+            ("RightStickY", 0.0),
+            ("RightStickX", 1.0),
+        ]);
         pad_frame(0.5);
         assert_eq!(look(), (0.0, 0.0));
         set_looking(true);
         pad_frame(0.5);
         assert!((look().0 - 55.0).abs() < 1e-6, "{:?}", look());
-        device_event(&DeviceEvent::MouseMotion { delta: (100.0, -50.0) });
-        assert!((look().0 - 63.0).abs() < 1e-6 && (look().1 - 4.0).abs() < 1e-6, "{:?}", look());
+        device_event(&DeviceEvent::MouseMotion {
+            delta: (100.0, -50.0),
+        });
+        assert!(
+            (look().0 - 63.0).abs() < 1e-6 && (look().1 - 4.0).abs() < 1e-6,
+            "{:?}",
+            look()
+        );
         set_looking(false);
         assert_eq!(look(), (0.0, 0.0));
         // Stock keys.

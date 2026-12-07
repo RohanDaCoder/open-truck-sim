@@ -40,7 +40,11 @@ pub struct PieceExtra<'a> {
 /// Octahedral encoding of a unit normal into two snorm16 values.
 pub fn oct_encode(n: [f32; 3]) -> u32 {
     let l = n[0].abs() + n[1].abs() + n[2].abs();
-    let (mut x, mut y) = if l > 0.0 { (n[0] / l, n[1] / l) } else { (0.0, 1.0) };
+    let (mut x, mut y) = if l > 0.0 {
+        (n[0] / l, n[1] / l)
+    } else {
+        (0.0, 1.0)
+    };
     if n[2] < 0.0 {
         let (ox, oy) = (x, y);
         x = (1.0 - oy.abs()) * ox.signum();
@@ -131,7 +135,6 @@ pub fn extras_words(form: u32) -> u32 {
     }
 }
 
-
 /// One piece to cook.
 pub struct MeshInput<'a> {
     pub material: u32,
@@ -152,7 +155,10 @@ fn sphere(points: impl Iterator<Item = [f32; 3]> + Clone) -> ([f32; 3], f32) {
         }
     }
     let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
-    let r = points.map(|p| (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>()).fold(0.0f32, f32::max).sqrt();
+    let r = points
+        .map(|p| (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>())
+        .fold(0.0f32, f32::max)
+        .sqrt();
     (c, r)
 }
 
@@ -166,15 +172,26 @@ pub fn cook_mesh(pieces: &[MeshInput<'_>]) -> CookedMesh {
 /// is kept, so an extra sits at its vertex's index.
 pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> CookedMesh {
     wts_trace::span!("cook_mesh");
-    let mut out = CookedMesh { min: [f32::MAX; 3], max: [f32::MIN; 3], ..Default::default() };
-    let any_extra = extras.iter().any(|e| !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty());
+    let mut out = CookedMesh {
+        min: [f32::MAX; 3],
+        max: [f32::MIN; 3],
+        ..Default::default()
+    };
+    let any_extra = extras
+        .iter()
+        .any(|e| !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty());
     for (pi, piece) in pieces.iter().enumerate() {
         if any_extra && piece.positions.len() > 0 && piece.indices.len() >= 3 {
             let e = extras.get(pi).copied().unwrap_or_default();
             out.extras.extend((0..piece.positions.len()).map(|i| {
                 let uv0 = piece.uvs.get(i).copied().unwrap_or([0.0; 2]);
                 let uv1 = e.uv1.get(i).copied().unwrap_or(uv0);
-                VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
+                VertexExtra {
+                    color: e.colors.get(i).copied().unwrap_or([128; 4]),
+                    uv1,
+                    uv2: e.uv2.get(i).copied().unwrap_or(uv1),
+                    spare: 0,
+                }
             }));
         }
         let n = piece.positions.len();
@@ -197,7 +214,8 @@ pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> Cook
         }
         let (center, radius) = sphere(piece.positions.iter().copied());
         let bytes: &[u8] = bytemuck::cast_slice(&verts);
-        let adapter = VertexDataAdapter::new(bytes, std::mem::size_of::<Vertex>(), 0).expect("vertex adapter");
+        let adapter = VertexDataAdapter::new(bytes, std::mem::size_of::<Vertex>(), 0)
+            .expect("vertex adapter");
         let scale = meshopt::simplify_scale(&adapter);
         let mut sub = Submesh {
             material: piece.material,
@@ -212,14 +230,22 @@ pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> Cook
         let mut error = 0.0f32;
         for lod in 0..MAX_LODS {
             let first_meshlet = out.meshlets.len() as u32;
-            let ml = meshopt::build_meshlets(&current, &adapter, MESHLET_VERTICES, MESHLET_TRIANGLES, 0.25);
+            let ml = meshopt::build_meshlets(
+                &current,
+                &adapter,
+                MESHLET_VERTICES,
+                MESHLET_TRIANGLES,
+                0.25,
+            );
             for m in ml.iter() {
                 let b = meshopt::compute_meshlet_bounds(m, &adapter);
                 let vertex_offset = out.meshlet_vertices.len() as u32;
                 let triangle_offset = out.meshlet_triangles.len() as u32;
                 out.meshlet_vertices.extend_from_slice(m.vertices);
                 out.meshlet_triangles.extend(
-                    m.triangles.chunks_exact(3).map(|t| u32::from(t[0]) | u32::from(t[1]) << 8 | u32::from(t[2]) << 16),
+                    m.triangles
+                        .chunks_exact(3)
+                        .map(|t| u32::from(t[0]) | u32::from(t[1]) << 8 | u32::from(t[2]) << 16),
                 );
                 out.meshlets.push(GpuMeshlet {
                     vertex_offset,
@@ -249,7 +275,14 @@ pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> Cook
             }
             let target = (current.len() / 2) / 3 * 3;
             let mut e = 0.0f32;
-            let next = meshopt::simplify(&current, &adapter, target, 0.02, SimplifyOptions::LockBorder, Some(&mut e));
+            let next = meshopt::simplify(
+                &current,
+                &adapter,
+                target,
+                0.02,
+                SimplifyOptions::LockBorder,
+                Some(&mut e),
+            );
             if next.len() < 3 || next.len() as f32 > current.len() as f32 * 0.8 {
                 break;
             }
@@ -264,7 +297,10 @@ pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> Cook
 
 impl CookedMesh {
     pub fn triangle_count(&self) -> usize {
-        self.submeshes.iter().map(|s| s.lods[0].index_count as usize / 3).sum()
+        self.submeshes
+            .iter()
+            .map(|s| s.lods[0].index_count as usize / 3)
+            .sum()
     }
 
     /// Our cache file layout: magic, version, stamp hash, then six counted
@@ -296,7 +332,9 @@ impl CookedMesh {
         if b.len() < 40 || &b[0..4] != b"WTSM" {
             return None;
         }
-        if u32::from_le_bytes(b[4..8].try_into().ok()?) != crate::COOK_VERSION || u64::from_le_bytes(b[8..16].try_into().ok()?) != stamp {
+        if u32::from_le_bytes(b[4..8].try_into().ok()?) != crate::COOK_VERSION
+            || u64::from_le_bytes(b[8..16].try_into().ok()?) != stamp
+        {
             return None;
         }
         let mut at = 16;
@@ -359,16 +397,30 @@ mod tests {
     #[test]
     fn lods_and_meshlets_round_trip() {
         let (p, n, uv, idx) = grid(40);
-        let m = cook_mesh(&[MeshInput { material: 3, part: 0, positions: &p, normals: &n, uvs: &uv, indices: &idx }]);
+        let m = cook_mesh(&[MeshInput {
+            material: 3,
+            part: 0,
+            positions: &p,
+            normals: &n,
+            uvs: &uv,
+            indices: &idx,
+        }]);
         let s = m.submeshes[0];
         assert!(s.lod_count >= 2, "a flat grid simplifies");
         assert!(s.lods[1].index_count < s.lods[0].index_count);
         // Every LOD 0 triangle is in exactly one meshlet.
-        let tris: u32 = m.meshlets[s.lods[0].first_meshlet as usize..][..s.lods[0].meshlet_count as usize].iter().map(|m| m.counts >> 8).sum();
+        let tris: u32 = m.meshlets[s.lods[0].first_meshlet as usize..]
+            [..s.lods[0].meshlet_count as usize]
+            .iter()
+            .map(|m| m.counts >> 8)
+            .sum();
         assert_eq!(tris * 3, s.lods[0].index_count);
         let back = CookedMesh::from_bytes(&m.to_bytes(7), 7).unwrap();
         assert_eq!(back.indices, m.indices);
-        assert!(CookedMesh::from_bytes(&m.to_bytes(7), 8).is_none(), "changed source re-cooks");
+        assert!(
+            CookedMesh::from_bytes(&m.to_bytes(7), 8).is_none(),
+            "changed source re-cooks"
+        );
     }
 
     #[test]

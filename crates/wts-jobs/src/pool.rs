@@ -55,7 +55,10 @@ struct Global {
     total: usize,
 }
 
-static GLOBAL: Mutex<Global> = Mutex::new(Global { free: Vec::new(), total: 0 });
+static GLOBAL: Mutex<Global> = Mutex::new(Global {
+    free: Vec::new(),
+    total: 0,
+});
 static SLABS: AtomicUsize = AtomicUsize::new(0);
 
 struct Cache {
@@ -168,7 +171,11 @@ pub(crate) fn free(node: *mut JobNode) {
         c.len += 1;
     });
     if cached.is_err() {
-        GLOBAL.lock().unwrap_or_else(|e| e.into_inner()).free.push(JobRef(node));
+        GLOBAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .free
+            .push(JobRef(node));
     }
 }
 
@@ -177,7 +184,12 @@ const fn fits<T>() -> bool {
 }
 
 /// Makes a node holding `value`; `call` must consume it with [`take_payload`].
-pub(crate) fn new_node<T: Send>(class: u8, name: &'static str, value: T, call: unsafe fn(*mut JobNode)) -> *mut JobNode {
+pub(crate) fn new_node<T: Send>(
+    class: u8,
+    name: &'static str,
+    value: T,
+    call: unsafe fn(*mut JobNode),
+) -> *mut JobNode {
     let node = alloc_raw();
     // SAFETY: the node is free, so nothing else reads it; every field is
     // written before the node is shared.
@@ -204,7 +216,11 @@ pub(crate) fn new_node<T: Send>(class: u8, name: &'static str, value: T, call: u
 pub(crate) unsafe fn payload<T>(node: *mut JobNode) -> *mut T {
     unsafe {
         let s = (&raw mut (*node).storage) as *mut u8;
-        if fits::<T>() { s as *mut T } else { *(s as *mut *mut T) }
+        if fits::<T>() {
+            s as *mut T
+        } else {
+            *(s as *mut *mut T)
+        }
     }
 }
 
@@ -212,7 +228,11 @@ pub(crate) unsafe fn payload<T>(node: *mut JobNode) -> *mut T {
 pub(crate) unsafe fn take_payload<T>(node: *mut JobNode) -> T {
     unsafe {
         let s = (&raw mut (*node).storage) as *mut u8;
-        if fits::<T>() { (s as *mut T).read() } else { *Box::from_raw(*(s as *mut *mut T)) }
+        if fits::<T>() {
+            (s as *mut T).read()
+        } else {
+            *Box::from_raw(*(s as *mut *mut T))
+        }
     }
 }
 

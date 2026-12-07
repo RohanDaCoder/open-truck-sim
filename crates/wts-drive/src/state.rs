@@ -67,7 +67,15 @@ impl TruckState {
             .chain(&self.wheel_speed)
             .chain(&self.suspension)
             .chain(&self.wheel_load)
-            .chain([&self.rpm, &self.speed, &self.throttle, &self.brake, &self.steer, &self.steer_angle, &self.clutch_torque]);
+            .chain([
+                &self.rpm,
+                &self.speed,
+                &self.throttle,
+                &self.brake,
+                &self.steer,
+                &self.steer_angle,
+                &self.clutch_torque,
+            ]);
         for v in f32s {
             put(&v.to_bits().to_le_bytes());
         }

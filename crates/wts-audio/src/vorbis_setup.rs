@@ -6,14 +6,38 @@
 
 /// (CRC32, setup header packet).
 static HEADERS: [(u32, &[u8]); 8] = [
-    (0x3552_95ca, include_bytes!("../data/vorbis_setup/355295ca.setup")),
-    (0x56e8_ad09, include_bytes!("../data/vorbis_setup/56e8ad09.setup")),
-    (0x571c_7954, include_bytes!("../data/vorbis_setup/571c7954.setup")),
-    (0x69ef_6302, include_bytes!("../data/vorbis_setup/69ef6302.setup")),
-    (0x6d39_bf3e, include_bytes!("../data/vorbis_setup/6d39bf3e.setup")),
-    (0xb62a_d8df, include_bytes!("../data/vorbis_setup/b62ad8df.setup")),
-    (0xbe82_e3b1, include_bytes!("../data/vorbis_setup/be82e3b1.setup")),
-    (0xc4c3_0a29, include_bytes!("../data/vorbis_setup/c4c30a29.setup")),
+    (
+        0x3552_95ca,
+        include_bytes!("../data/vorbis_setup/355295ca.setup"),
+    ),
+    (
+        0x56e8_ad09,
+        include_bytes!("../data/vorbis_setup/56e8ad09.setup"),
+    ),
+    (
+        0x571c_7954,
+        include_bytes!("../data/vorbis_setup/571c7954.setup"),
+    ),
+    (
+        0x69ef_6302,
+        include_bytes!("../data/vorbis_setup/69ef6302.setup"),
+    ),
+    (
+        0x6d39_bf3e,
+        include_bytes!("../data/vorbis_setup/6d39bf3e.setup"),
+    ),
+    (
+        0xb62a_d8df,
+        include_bytes!("../data/vorbis_setup/b62ad8df.setup"),
+    ),
+    (
+        0xbe82_e3b1,
+        include_bytes!("../data/vorbis_setup/be82e3b1.setup"),
+    ),
+    (
+        0xc4c3_0a29,
+        include_bytes!("../data/vorbis_setup/c4c30a29.setup"),
+    ),
 ];
 
 /// The setup header with this CRC32, when we have it.

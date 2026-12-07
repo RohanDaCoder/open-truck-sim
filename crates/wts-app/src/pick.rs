@@ -57,20 +57,46 @@ fn box_hit(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> bool {
 
 pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
-    let out = std::path::PathBuf::from(take(&mut args, "--out").context("--out DIR (the parity folder with <id>.game.json)")?);
+    let out = std::path::PathBuf::from(
+        take(&mut args, "--out").context("--out DIR (the parity folder with <id>.game.json)")?,
+    );
     let id = take(&mut args, "--id").context("--id SPOT")?;
     let px = take(&mut args, "--px").context("--px X,Y[;X,Y...]")?;
-    let want: usize = take(&mut args, "--hits").and_then(|n| n.parse().ok()).unwrap_or(3);
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?)?;
-    let (w, h) = file["size"].as_str().unwrap_or("1920x1080").split_once('x').context("size WxH")?;
+    let want: usize = take(&mut args, "--hits")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(3);
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?,
+    )?;
+    let (w, h) = file["size"]
+        .as_str()
+        .unwrap_or("1920x1080")
+        .split_once('x')
+        .context("size WxH")?;
     let (w, h): (f64, f64) = (w.parse()?, h.parse()?);
-    let spot = file["spots"].as_array().context("spots")?.iter().find(|s| s["id"].as_str() == Some(&id)).with_context(|| format!("no spot {id}"))?;
+    let spot = file["spots"]
+        .as_array()
+        .context("spots")?
+        .iter()
+        .find(|s| s["id"].as_str() == Some(&id))
+        .with_context(|| format!("no spot {id}"))?;
     let pose_path = out.join(format!("{id}.game.json"));
-    let pose: Value = serde_json::from_str(&std::fs::read_to_string(&pose_path).with_context(|| pose_path.display().to_string())?)?;
+    let pose: Value = serde_json::from_str(
+        &std::fs::read_to_string(&pose_path).with_context(|| pose_path.display().to_string())?,
+    )?;
     let cam = crate::parity::camera(&file, spot, &pose)?;
     let world = World::open(c)?;
-    let radius = spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0);
-    let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
+    let radius = spot["radius"]
+        .as_f64()
+        .or(file["radius"].as_f64())
+        .unwrap_or(1500.0);
+    let (scene, _) = world.scene(
+        &c.map,
+        Area {
+            center: cam.position,
+            radius,
+        },
+    )?;
 
     let fwd = cam.forward();
     let yaw = cam.yaw.to_radians();
@@ -84,7 +110,10 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
         let dir = (fwd + right * (nx * tan * w / h) + up * (ny * tan)).normalize();
         let mut hits: Vec<Hit> = Vec::new();
         for (di, d) in scene.draws.iter().enumerate() {
-            let (mesh, inst) = (&scene.meshes[d.mesh as usize], &scene.instances[d.instance as usize]);
+            let (mesh, inst) = (
+                &scene.meshes[d.mesh as usize],
+                &scene.instances[d.instance as usize],
+            );
             let basis = Mat3::from_cols_array_2d(&inst.basis);
             if basis.determinant().abs() < 1e-12 {
                 continue;
@@ -92,33 +121,65 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
             let inv = basis.inverse();
             let o = inv * (eye - DVec3::from_array(inst.position)).as_vec3();
             let dl = inv * dir.as_vec3();
-            if !box_hit(o, dl, Vec3::from(mesh.min) - 0.01, Vec3::from(mesh.max) + 0.01) {
+            if !box_hit(
+                o,
+                dl,
+                Vec3::from(mesh.min) - 0.01,
+                Vec3::from(mesh.max) + 0.01,
+            ) {
                 continue;
             }
             let s = &mesh.submeshes[d.submesh as usize];
             let lod = &s.lods[0];
-            let idx = &mesh.indices[lod.first_index as usize..(lod.first_index + lod.index_count) as usize];
+            let idx = &mesh.indices
+                [lod.first_index as usize..(lod.first_index + lod.index_count) as usize];
             for t in idx.chunks_exact(3) {
-                let tri = [t[0] + s.vertex_base, t[1] + s.vertex_base, t[2] + s.vertex_base];
+                let tri = [
+                    t[0] + s.vertex_base,
+                    t[1] + s.vertex_base,
+                    t[2] + s.vertex_base,
+                ];
                 let v = tri.map(|i| Vec3::from(mesh.vertices[i as usize].pos));
                 if let Some((t, w)) = tri_hit(o, dl, v[0], v[1], v[2]) {
-                    hits.push(Hit { t, draw: di, tri, w });
+                    hits.push(Hit {
+                        t,
+                        draw: di,
+                        tri,
+                        w,
+                    });
                 }
             }
         }
         hits.sort_by(|a, b| a.t.total_cmp(&b.t));
-        println!("pixel {},{}: {} surfaces on the ray", xy[0], xy[1], hits.len());
+        println!(
+            "pixel {},{}: {} surfaces on the ray",
+            xy[0],
+            xy[1],
+            hits.len()
+        );
         for hit in hits.iter().take(want) {
             let d = &scene.draws[hit.draw];
             let mesh = &scene.meshes[d.mesh as usize];
             let at = eye + dir * f64::from(hit.t);
             let name = &scene.materials[d.material as usize];
-            let kind = if d.mesh >= scene.first_generated_mesh { "generated" } else { "model" };
-            println!("  {:.1} m at {:.1} {:.1} {:.1} | {kind} mesh {} submesh {} | {name}", hit.t, at.x, at.y, at.z, d.mesh, d.submesh);
+            let kind = if d.mesh >= scene.first_generated_mesh {
+                "generated"
+            } else {
+                "model"
+            };
+            println!(
+                "  {:.1} m at {:.1} {:.1} {:.1} | {kind} mesh {} submesh {} | {name}",
+                hit.t, at.x, at.y, at.z, d.mesh, d.submesh
+            );
             let (path, _) = wts_world::terrain::split_tint(name);
             match Mat::load(&world.vfs, path) {
                 Ok(m) => {
-                    println!("    effect {} | diffuse {:?} | add_ambient {:?}", m.effect, m.diffuse(), m.attribute("add_ambient"));
+                    println!(
+                        "    effect {} | diffuse {:?} | add_ambient {:?}",
+                        m.effect,
+                        m.diffuse(),
+                        m.attribute("add_ambient")
+                    );
                     for (slot, tex) in &m.textures {
                         println!("    {slot}: {tex}");
                     }
@@ -133,7 +194,10 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
                         col[ch] += hit.w[k] * f32::from(b[ch]) / 255.0;
                     }
                 }
-                println!("    vertex colour {:.2} {:.2} {:.2} alpha {:.2} (0.5 leaves the texture as it is)", col[0], col[1], col[2], col[3]);
+                println!(
+                    "    vertex colour {:.2} {:.2} {:.2} alpha {:.2} (0.5 leaves the texture as it is)",
+                    col[0], col[1], col[2], col[3]
+                );
             } else {
                 println!("    no vertex colour or second UV set");
             }

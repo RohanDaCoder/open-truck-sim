@@ -74,7 +74,11 @@ fn angles(a: Quat, b: Quat) -> [(f32, Vec3); 3] {
     let yaw = (-f_b.dot(r_a)).atan2(f_b.dot(f_a));
     let pitch = f_b.dot(u_a).clamp(-1.0, 1.0).asin();
     let roll = (-r_b.dot(u_a)).atan2(u_b.dot(u_a));
-    [(yaw, u_a), (pitch, f_b.cross(u_a).normalize_or_zero()), (roll, f_b)]
+    [
+        (yaw, u_a),
+        (pitch, f_b.cross(u_a).normalize_or_zero()),
+        (roll, f_b),
+    ]
 }
 
 /// Yaw, pitch, roll of the trailer against the truck, radians.
@@ -88,7 +92,9 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
     let gap = (b.com_w + rb) - (a.com_w + ra);
     let bias = gap * (PIVOT_PULL / H);
     // The pivot's effective inverse mass, column by column.
-    let k = |e: Vec3| a.inv_m(e) + b.inv_m(e) +a.inv_i(ra.cross(e)).cross(ra) + b.inv_i(rb.cross(e)).cross(rb);
+    let k = |e: Vec3| {
+        a.inv_m(e) + b.inv_m(e) + a.inv_i(ra.cross(e)).cross(ra) + b.inv_i(rb.cross(e)).cross(rb)
+    };
     let (c0, c1, c2) = (k(Vec3::X), k(Vec3::Y), k(Vec3::Z));
     let det = c0.dot(c1.cross(c2));
     let turns = angles(a.rot, b.rot);
@@ -98,7 +104,11 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
         // Translations.
         let dv = (b.linvel + b.angvel.cross(rb)) - (a.linvel + a.angvel.cross(ra));
         let rhs = -(dv + bias);
-        let p = Vec3::new(rhs.dot(c1.cross(c2)), c0.dot(rhs.cross(c2)), c0.dot(c1.cross(rhs))) / det;
+        let p = Vec3::new(
+            rhs.dot(c1.cross(c2)),
+            c0.dot(rhs.cross(c2)),
+            c0.dot(c1.cross(rhs)),
+        ) / det;
         a.linvel -= a.inv_m(p);
         a.angvel -= a.inv_i(ra.cross(p));
         b.linvel += b.inv_m(p);
@@ -115,7 +125,11 @@ pub(crate) fn couple(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, limits: &Li
             let over = angle * s - stop;
             // Inside the stop the angle may close the rest of the way this
             // sub-step; past it, it is pulled back.
-            let most = if over <= 0.0 { -over / H } else { -LIMIT_PULL * over / H };
+            let most = if over <= 0.0 {
+                -over / H
+            } else {
+                -LIMIT_PULL * over / H
+            };
             let rate = (b.angvel - a.angvel).dot(n);
             let w = n.dot(a.inv_i(n) + b.inv_i(n));
             let was = held[i];
@@ -171,17 +185,35 @@ pub(crate) struct Setup<'a> {
 impl Trailer {
     /// A trailer carrying `cargo_kg`, level, with its coupling point at
     /// `pivot` (physics frame), turned like `rot`, moving at `linvel`.
-    pub fn new(spec: TrailerSpec, cargo_kg: f32, setup: &Setup<'_>, pivot: Vec3, rot: Quat, linvel: Vec3) -> Trailer {
+    pub fn new(
+        spec: TrailerSpec,
+        cargo_kg: f32,
+        setup: &Setup<'_>,
+        pivot: Vec3,
+        rot: Quat,
+        linvel: Vec3,
+    ) -> Trailer {
         let ph = setup.physics;
         let cargo_kg = cargo_kg.max(0.0);
         let mass = spec.mass_kg + cargo_kg;
 
         // Centre of mass, 8.4.
         let (lo, hi) = spec.cog_cargo_mass;
-        let k = if hi > lo { ((cargo_kg - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
-        let (o0, o1) = (Vec3::from(spec.cog_cargo_offset.0), Vec3::from(spec.cog_cargo_offset.1));
+        let k = if hi > lo {
+            ((cargo_kg - lo) / (hi - lo)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (o0, o1) = (
+            Vec3::from(spec.cog_cargo_offset.0),
+            Vec3::from(spec.cog_cargo_offset.1),
+        );
         let o = o0 + (o1 - o0) * k;
-        let com = Vec3::new(o.x, (o.y + spec.cog_height - setup.stability).max(0.05), o.z);
+        let com = Vec3::new(
+            o.x,
+            (o.y + spec.cog_height - setup.stability).max(0.05),
+            o.z,
+        );
 
         // Inertia, 6.7: the truck's box with a = |y_cg - H|. The spec did not
         // read the length and assumes 1.5 times the axle span (`[inferred]`,
@@ -194,7 +226,11 @@ impl Trailer {
         let a = (com.y - spec.cog_height).abs();
         let (first, last) = (spec.axles[0].z, spec.axles[spec.axles.len() - 1].z);
         let len = (spec.body_max[2] - spec.body_min[2]).max(1.5 * (last - first));
-        let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
+        let inertia = Vec3::new(
+            mass / 12.0 * (len * len + 1.0) + mass * a * a,
+            mass / 12.0 * (len * len + 6.25),
+            mass / 12.0 * 7.25 + mass * a * a,
+        );
 
         // Static loads, 6.7 (section 9 rows 26 and 27): the lever rule
         // between the coupling point and the middle of the axle group.
@@ -205,7 +241,14 @@ impl Trailer {
         let pin_load_kg = mass - on_axles;
 
         // Springs, dampers and brakes: the truck's rear-axle path (6.2, 5.7).
-        let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
+        let k_cls = if matches!(
+            spec.suspension_class,
+            SuspensionClass::Standard | SuspensionClass::Sport
+        ) {
+            0.3
+        } else {
+            1.0
+        };
         let w0 = (0.5 + 4.5e-9 * mass).min(0.68);
         let work = ((1.0 - setup.stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
         let f0 = on_axles * G / (axle_count as f32 * 2.0);
@@ -214,7 +257,10 @@ impl Trailer {
         for axle in &spec.axles[..axle_count] {
             let l_free = axle.residual_travel / (1.0 - work);
             let spring = f0 / spring_curve(work);
-            let f_ax = 0.8 * axle.damping_factor.unwrap_or(ph.damping_scaling_trailer_factor);
+            let f_ax = 0.8
+                * axle
+                    .damping_factor
+                    .unwrap_or(ph.damping_scaling_trailer_factor);
             let damper = f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt();
             for side in [-1.0f32, 1.0] {
                 wheels[n] = Wheel {
@@ -227,7 +273,11 @@ impl Trailer {
                     damper,
                     inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
                     // Base torque 21000 N m an axle, balance 1 (5.7).
-                    brake: ph.brake_torque_factor * 21000.0 * setup.brake_intensity * ph.inertia_scaling_const * setup.weather,
+                    brake: ph.brake_torque_factor
+                        * 21000.0
+                        * setup.brake_intensity
+                        * ph.inertia_scaling_const
+                        * setup.weather,
                     powered: false,
                     steered: false,
                     parking: true,
@@ -271,7 +321,12 @@ impl Trailer {
             mass,
             com,
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
-            wheel: WheelConsts { sway: 0.0, rebound, high_speed, ..setup.wheel },
+            wheel: WheelConsts {
+                sway: 0.0,
+                rebound,
+                high_speed,
+                ..setup.wheel
+            },
             pos: pivot - rot * kingpin,
             rot,
             linvel,
@@ -289,23 +344,70 @@ impl Trailer {
 
     /// Once a step, before the sub-steps: ABS gates and the ground under the body.
     pub fn begin_step(&mut self, frame_origin: &[f64; 3], view: &CollisionView, abs: bool) {
-        let pose = Pose::new(*frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.com);
+        let pose = Pose::new(
+            *frame_origin,
+            self.pos,
+            self.rot,
+            self.linvel,
+            self.angvel,
+            self.com,
+        );
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, abs);
-        self.ground = wheels::body_ground(&self.body_points, frame_origin, self.pos, self.rot, view);
+        self.ground =
+            wheels::body_ground(&self.body_points, frame_origin, self.pos, self.rot, view);
         self.body_touched = false;
     }
 
     /// The forces of a sub-step, taken into the velocities. The pose waits
     /// for the joint.
-    pub fn substep(&mut self, frame_origin: &[f64; 3], view: &CollisionView, pedal: f32, parking: bool) {
+    pub fn substep(
+        &mut self,
+        frame_origin: &[f64; 3],
+        view: &CollisionView,
+        pedal: f32,
+        parking: bool,
+    ) {
         let n = self.wheel_count;
-        let pose = Pose::new(*frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.com);
-        let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: pose.com_w };
+        let pose = Pose::new(
+            *frame_origin,
+            self.pos,
+            self.rot,
+            self.linvel,
+            self.angvel,
+            self.com,
+        );
+        let mut acc = Forces {
+            force: Vec3::ZERO,
+            torque: Vec3::ZERO,
+            com: pose.com_w,
+        };
         let normal = wheels::suspension(&mut self.wheels[..n], &pose, view, &self.wheel, &mut acc);
-        let input = WheelInput { pedal, parking, fade: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
-        wheels::tires(&mut self.wheels[..n], &pose, &self.wheel, &input, &normal, &mut acc);
+        let input = WheelInput {
+            pedal,
+            parking,
+            fade: 1.0,
+            drive: (0.0, 0.0, 0.0),
+            extra: [0.0; MAX_WHEELS],
+            rise: 1.0,
+        };
+        wheels::tires(
+            &mut self.wheels[..n],
+            &pose,
+            &self.wheel,
+            &input,
+            &normal,
+            &mut acc,
+        );
         acc.force += Vec3::new(0.0, -self.mass * G, 0.0);
-        if wheels::body_contacts(&self.body_points, &self.ground, &pose, self.mass, self.body.0, self.body.1, &mut acc) {
+        if wheels::body_contacts(
+            &self.body_points,
+            &self.ground,
+            &pose,
+            self.mass,
+            self.body.0,
+            self.body.1,
+            &mut acc,
+        ) {
             self.body_touched = true;
         }
         self.linvel += acc.force * (H / self.mass);
@@ -313,7 +415,15 @@ impl Trailer {
     }
 
     pub fn body(&self) -> Body {
-        Body { rot: self.rot, linvel: self.linvel, angvel: self.angvel, com_w: self.pos + self.rot * self.com, inv_mass: 1.0 / self.mass, inv_mass_up: 0.0, inv_inertia: self.inv_inertia }
+        Body {
+            rot: self.rot,
+            linvel: self.linvel,
+            angvel: self.angvel,
+            com_w: self.pos + self.rot * self.com,
+            inv_mass: 1.0 / self.mass,
+            inv_mass_up: 0.0,
+            inv_inertia: self.inv_inertia,
+        }
     }
 
     /// Moves the pose with the velocities the joint left (2.3).
@@ -323,7 +433,12 @@ impl Trailer {
         self.pos = com_new - self.rot * self.com;
     }
 
-    pub fn state(&self, frame_origin: &[f64; 3], truck_rot: Quat, truck_pivot: Vec3) -> TrailerState {
+    pub fn state(
+        &self,
+        frame_origin: &[f64; 3],
+        truck_rot: Quat,
+        truck_pivot: Vec3,
+    ) -> TrailerState {
         let mut s = TrailerState {
             position: [0, 1, 2].map(|k| frame_origin[k] + f64::from(self.pos.to_array()[k])),
             orientation: self.rot.to_array(),

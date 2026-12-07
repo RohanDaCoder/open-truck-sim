@@ -31,27 +31,49 @@ const TOOLS: &str = concat!(
 
 /// Runs one tool; `Ok` is the API's response line.
 fn call_tool(endpoint: &Endpoint, params: &Value) -> Result<String, String> {
-    let name = params.get("name").and_then(Value::as_str).ok_or("missing tool name")?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("missing tool name")?;
     let empty = Value::Obj(Vec::new());
     let args = params.get("arguments").unwrap_or(&empty);
     let hex = args.get("hex").and_then(Value::as_bool).unwrap_or(false);
     let channel = || -> Result<String, String> {
         let mut quoted = String::new();
-        json::write_str(&mut quoted, args.get("channel").and_then(Value::as_str).ok_or("missing argument \"channel\"")?);
+        json::write_str(
+            &mut quoted,
+            args.get("channel")
+                .and_then(Value::as_str)
+                .ok_or("missing argument \"channel\"")?,
+        );
         Ok(quoted)
     };
     let request = match name {
         "bus_list_channels" => "{\"op\":\"list\"}".to_string(),
-        "bus_read_channel" => format!("{{\"op\":\"get\",\"channel\":{},\"hex\":{hex}}}", channel()?),
+        "bus_read_channel" => format!(
+            "{{\"op\":\"get\",\"channel\":{},\"hex\":{hex}}}",
+            channel()?
+        ),
         "bus_read_history" => {
             let count = args.get("count").and_then(Value::as_u64).unwrap_or(16);
-            format!("{{\"op\":\"history\",\"channel\":{},\"count\":{count},\"hex\":{hex}}}", channel()?)
+            format!(
+                "{{\"op\":\"history\",\"channel\":{},\"count\":{count},\"hex\":{hex}}}",
+                channel()?
+            )
         }
         other => return Err(format!("unknown tool '{other}'")),
     };
-    let mut client = Client::connect(endpoint).map_err(|e| format!("cannot reach the engine's local API at {endpoint:?}: {e}. Is the engine running?"))?;
-    let reply = client.request(&request).map_err(|e| format!("the engine closed the connection: {e}"))?;
-    if reply.starts_with("{\"ok\":true") { Ok(reply) } else { Err(reply) }
+    let mut client = Client::connect(endpoint).map_err(|e| {
+        format!("cannot reach the engine's local API at {endpoint:?}: {e}. Is the engine running?")
+    })?;
+    let reply = client
+        .request(&request)
+        .map_err(|e| format!("the engine closed the connection: {e}"))?;
+    if reply.starts_with("{\"ok\":true") {
+        Ok(reply)
+    } else {
+        Err(reply)
+    }
 }
 
 fn main() {
@@ -86,8 +108,15 @@ fn main() {
                 let params = msg.get("params").unwrap_or(&empty);
                 match method {
                     "initialize" => {
-                        let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-                        let version = if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] };
+                        let asked = params
+                            .get("protocolVersion")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let version = if VERSIONS.contains(&asked) {
+                            asked
+                        } else {
+                            VERSIONS[0]
+                        };
                         out.push_str(&format!(
                             ",\"result\":{{\"protocolVersion\":\"{version}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"wts-mcp\",\"version\":\"{}\"}},\"instructions\":\"Read-only access to the running Open Truck Sim engine's data bus. Call bus_list_channels first; values carry the sim tick and sim time and are exact.\"}}",
                             env!("CARGO_PKG_VERSION")
@@ -116,7 +145,11 @@ fn main() {
             }
         }
         out.push_str("}\n");
-        if stdout.write_all(out.as_bytes()).and_then(|_| stdout.flush()).is_err() {
+        if stdout
+            .write_all(out.as_bytes())
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
             break;
         }
     }

@@ -42,8 +42,8 @@ use wts_render::overlay::{Overlay, TextBuf};
 use wts_render::{Renderer, SharedChunk};
 
 use super::freight::{self, Job, Loaded};
-use super::yard_way::{self, Shape, Stretch};
 use super::trailer_model::{self, Hitch, TrailerDraw};
+use super::yard_way::{self, Shape, Stretch};
 use super::{Autopilot, Sim, standing_height};
 use crate::Common;
 use crate::ui::route as shown;
@@ -76,8 +76,22 @@ const SCRIPT_YARD: f32 = 3.0;
 const SCRIPT_ROAD: f32 = 13.4;
 /// Picture names of the scripted run's first and second job.
 const SHOTS: [[&str; 6]; 2] = [
-    ["menu-list.png", "menu-to-trailer.png", "menu-back-under.png", "menu-drive.png", "menu-delivered.png", "menu-list-again.png"],
-    ["menu2-list.png", "menu2-to-trailer.png", "menu2-back-under.png", "menu2-drive.png", "menu2-delivered.png", "menu2-list-again.png"],
+    [
+        "menu-list.png",
+        "menu-to-trailer.png",
+        "menu-back-under.png",
+        "menu-drive.png",
+        "menu-delivered.png",
+        "menu-list-again.png",
+    ],
+    [
+        "menu2-list.png",
+        "menu2-to-trailer.png",
+        "menu2-back-under.png",
+        "menu2-drive.png",
+        "menu2-delivered.png",
+        "menu2-list-again.png",
+    ],
 ];
 
 // ---- keys ----------------------------------------------------------------------
@@ -92,7 +106,12 @@ struct Keys {
     queue: [Option<KeyCode>; 16],
 }
 
-static KEYS: Mutex<Keys> = Mutex::new(Keys { on: false, modal: false, list: false, queue: [None; 16] });
+static KEYS: Mutex<Keys> = Mutex::new(Keys {
+    on: false,
+    modal: false,
+    list: false,
+    queue: [None; 16],
+});
 
 /// A key the window got. True when it was the menu's (the caller then does nothing else with it).
 pub(super) fn key(code: KeyCode) -> bool {
@@ -120,8 +139,22 @@ impl Args {
 
     /// Takes `--menu-script N` and reads `--seed S` (left in place for `--job`).
     pub fn take(args: &mut Vec<String>) -> Result<Args> {
-        let script = crate::take(args, "--menu-script").map(|s| s.split(',').map(str::parse::<usize>).collect::<Result<Vec<_>, _>>()).transpose().context("--menu-script N[,M]")?;
-        let seed = args.iter().position(|a| a == "--seed").and_then(|i| args.get(i + 1)).map(|s| s.parse::<u64>()).transpose().context("--seed")?.unwrap_or(0);
+        let script = crate::take(args, "--menu-script")
+            .map(|s| {
+                s.split(',')
+                    .map(str::parse::<usize>)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+            .context("--menu-script N[,M]")?;
+        let seed = args
+            .iter()
+            .position(|a| a == "--seed")
+            .and_then(|i| args.get(i + 1))
+            .map(|s| s.parse::<u64>())
+            .transpose()
+            .context("--seed")?
+            .unwrap_or(0);
         Ok(Args { script, seed })
     }
 }
@@ -129,8 +162,21 @@ impl Args {
 impl Keys {
     /// Keys a panel takes for itself: Enter and Esc for either panel, the arrows and page keys for the list.
     fn wants(&self, code: KeyCode) -> bool {
-        (self.modal && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape))
-            || (self.list && matches!(code, KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::PageUp | KeyCode::PageDown))
+        (self.modal
+            && matches!(
+                code,
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape
+            ))
+            || (self.list
+                && matches!(
+                    code,
+                    KeyCode::ArrowUp
+                        | KeyCode::ArrowDown
+                        | KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::PageUp
+                        | KeyCode::PageDown
+                ))
     }
 }
 
@@ -296,7 +342,13 @@ fn cargo_names(vfs: &Vfs) -> HashMap<String, String> {
     let clean = |v: &str| v.trim().trim_matches('"').to_string();
     let mut text: HashMap<String, String> = HashMap::new();
     // The override file is read last: its texts win, and some keys are only there.
-    for u in ["/locale/en_us/local.sii", "/locale/en_us/local.override.sii"].into_iter().flat_map(|f| units(vfs, f)) {
+    for u in [
+        "/locale/en_us/local.sii",
+        "/locale/en_us/local.override.sii",
+    ]
+    .into_iter()
+    .flat_map(|f| units(vfs, f))
+    {
         let mut key = None;
         for (k, v) in &u.attributes {
             match k.as_str() {
@@ -315,7 +367,9 @@ fn cargo_names(vfs: &Vfs) -> HashMap<String, String> {
         .filter_map(|(token, u)| {
             let name = clean(u.get("name")?);
             let key = name.strip_prefix("@@")?.strip_suffix("@@")?;
-            text.get(key).filter(|t| !t.is_empty()).map(|t| (token, t.clone()))
+            text.get(key)
+                .filter(|t| !t.is_empty())
+                .map(|t| (token, t.clone()))
         })
         .collect()
 }
@@ -402,7 +456,33 @@ impl Menu {
             prompt: TextBuf::new(),
             result: [TextBuf::new(), TextBuf::new()],
             panel: false,
-            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, want_hitch: false, done: false, failed: None }),
+            script: a.script.map(|picks| Script {
+                picks,
+                job: 0,
+                leg: 0,
+                arrived: false,
+                planning: None,
+                way: Vec::new(),
+                seg: 0,
+                wp: 0,
+                in_reverse: false,
+                moved: 0.0,
+                give: None,
+                put: false,
+                put_at: 0.0,
+                puts: 0,
+                still: 0.0,
+                step: 0,
+                since: 0.0,
+                clock: 0.0,
+                start: 0.0,
+                presses: 0,
+                stopped: false,
+                next_pulse: 0.0,
+                want_hitch: false,
+                done: false,
+                failed: None,
+            }),
         })
     }
 
@@ -411,23 +491,58 @@ impl Menu {
         if self.loading.is_some() || self.loaded.is_some() || self.load_failed {
             return;
         }
-        let common = Common { game: c.common.game.clone(), cache: c.common.cache.clone(), map: c.common.map.clone(), jobs: c.common.jobs };
-        let (vfs, jobs, graph, city, seed) = (c.vfs.clone(), c.jobs.clone(), c.graph.clone(), self.city, self.seed);
-        self.loading = std::thread::Builder::new().name("job-list".into()).spawn(move || Ok((freight::load(&common, &vfs, &jobs, Some(graph), city, seed)?, cargo_names(&vfs)))).ok();
+        let common = Common {
+            game: c.common.game.clone(),
+            cache: c.common.cache.clone(),
+            map: c.common.map.clone(),
+            jobs: c.common.jobs,
+        };
+        let (vfs, jobs, graph, city, seed) = (
+            c.vfs.clone(),
+            c.jobs.clone(),
+            c.graph.clone(),
+            self.city,
+            self.seed,
+        );
+        self.loading = std::thread::Builder::new()
+            .name("job-list".into())
+            .spawn(move || {
+                Ok((
+                    freight::load(&common, &vfs, &jobs, Some(graph), city, seed)?,
+                    cargo_names(&vfs),
+                ))
+            })
+            .ok();
     }
 
     fn rows(&mut self) {
-        let Some(l) = self.loaded.as_ref() else { return };
+        let Some(l) = self.loaded.as_ref() else {
+            return;
+        };
         self.avg_kph = l.defs.economy.avg_speed_kph.max(1.0);
         // Nearest deliveries first; a delivered offer is not listed again.
-        let mut order: Vec<usize> = (0..l.offers.len()).filter(|n| !self.gone.contains(n)).collect();
+        let mut order: Vec<usize> = (0..l.offers.len())
+            .filter(|n| !self.gone.contains(n))
+            .collect();
         order.sort_by(|a, b| l.offers[*a].map_km.total_cmp(&l.offers[*b].map_km));
         self.rows = order
             .into_iter()
             .map(|n| {
                 let o = &l.offers[n];
                 let (from, to) = (&l.sites[o.source], &l.sites[o.dest]);
-                let mut r = Row { offer: n, short: o.map_km / 1.609_344 < SHORT_MI, cargo: TextBuf::new(), from: TextBuf::new(), to: TextBuf::new(), distance: TextBuf::new(), pay: TextBuf::new(), mass: TextBuf::new(), trailer: TextBuf::new(), time: TextBuf::new(), per: TextBuf::new() };
+                let mut r = Row {
+                    offer: n,
+                    short: o.map_km / 1.609_344 < SHORT_MI,
+                    cargo: TextBuf::new(),
+                    from: TextBuf::new(),
+                    to: TextBuf::new(),
+                    distance: TextBuf::new(),
+                    pay: TextBuf::new(),
+                    mass: TextBuf::new(),
+                    trailer: TextBuf::new(),
+                    time: TextBuf::new(),
+                    per: TextBuf::new(),
+                };
                 match self.names.get(&o.cargo) {
                     Some(name) => drop(r.cargo.write_str(name)),
                     None => pretty(&mut r.cargo, &o.cargo),
@@ -435,20 +550,37 @@ impl Menu {
                 let _ = r.from.write_str(freight::company_name(&l.defs, from));
                 let _ = write!(r.to, "{}, ", freight::company_name(&l.defs, to));
                 pretty(&mut r.to, &to.city);
-                let (dist, unit) = if self.metric { (o.map_km, "km") } else { (o.map_km / 1.609_344, "mi") };
+                let (dist, unit) = if self.metric {
+                    (o.map_km, "km")
+                } else {
+                    (o.map_km / 1.609_344, "mi")
+                };
                 let _ = write!(r.distance, "{dist:.1} {unit}");
                 let _ = r.pay.write_str("$ ");
                 grouped(&mut r.pay, o.pay);
                 if self.metric {
                     grouped(&mut r.mass, f64::from(o.cargo_kg));
-                    let _ = write!(r.mass, " kg, {} unit{}", o.units, if o.units == 1 { "" } else { "s" });
+                    let _ = write!(
+                        r.mass,
+                        " kg, {} unit{}",
+                        o.units,
+                        if o.units == 1 { "" } else { "s" }
+                    );
                 } else {
                     grouped(&mut r.mass, f64::from(o.cargo_kg) * 2.204_623);
-                    let _ = write!(r.mass, " lb, {} unit{}", o.units, if o.units == 1 { "" } else { "s" });
+                    let _ = write!(
+                        r.mass,
+                        " lb, {} unit{}",
+                        o.units,
+                        if o.units == 1 { "" } else { "s" }
+                    );
                 }
                 // "scs.dropdeck.single_48_3.dropdeck_alu" reads as "Dropdeck, single 48 3".
                 let mut parts = l.defs.trailers[o.trailer].name.split('.').skip(1);
-                pretty(&mut r.trailer, parts.next().unwrap_or(&l.defs.trailers[o.trailer].name));
+                pretty(
+                    &mut r.trailer,
+                    parts.next().unwrap_or(&l.defs.trailers[o.trailer].name),
+                );
                 if let Some(kind) = parts.next() {
                     let _ = write!(r.trailer, ", {}", kind.replace('_', " "));
                 }
@@ -456,7 +588,12 @@ impl Menu {
                     let _ = r.trailer.write_str(" (dry van stands in)");
                 }
                 let minutes = (o.map_km / self.avg_kph * 60.0).round().max(1.0);
-                let _ = write!(r.time, "{:.0} h {:02.0} min", (minutes / 60.0).floor(), minutes % 60.0);
+                let _ = write!(
+                    r.time,
+                    "{:.0} h {:02.0} min",
+                    (minutes / 60.0).floor(),
+                    minutes % 60.0
+                );
                 let _ = write!(r.per, "$ {:.2} / {unit}", o.pay / dist.max(0.01));
                 r
             })
@@ -465,18 +602,50 @@ impl Menu {
 
     /// Takes offer `n` (0-based): the job, its trailer's files on a thread, the way to the pick-up on a worker.
     fn take(&mut self, row: usize, c: &mut Ctx<'_>) -> Result<()> {
-        let Some(l) = self.loaded.as_ref() else { return Ok(()) };
-        let Some(n) = self.rows.get(row).map(|r| r.offer) else { return Ok(()) };
-        let Some(o) = l.offers.get(n) else { return Ok(()) };
-        let job = Job::from_loaded(l, freight::Args::from_save(self.city.into(), self.seed, n + 1), &c.common.map, c.vfs, c.jobs, c.graph, c.spec, self.play_script)?;
-        (self.from_name, self.to_name, self.cargo_name) = (TextBuf::new(), TextBuf::new(), TextBuf::new());
-        let _ = self.from_name.write_str(freight::company_name(&l.defs, &l.sites[o.source]));
-        let _ = self.to_name.write_str(freight::company_name(&l.defs, &l.sites[o.dest]));
+        let Some(l) = self.loaded.as_ref() else {
+            return Ok(());
+        };
+        let Some(n) = self.rows.get(row).map(|r| r.offer) else {
+            return Ok(());
+        };
+        let Some(o) = l.offers.get(n) else {
+            return Ok(());
+        };
+        let job = Job::from_loaded(
+            l,
+            freight::Args::from_save(self.city.into(), self.seed, n + 1),
+            &c.common.map,
+            c.vfs,
+            c.jobs,
+            c.graph,
+            c.spec,
+            self.play_script,
+        )?;
+        (self.from_name, self.to_name, self.cargo_name) =
+            (TextBuf::new(), TextBuf::new(), TextBuf::new());
+        let _ = self
+            .from_name
+            .write_str(freight::company_name(&l.defs, &l.sites[o.source]));
+        let _ = self
+            .to_name
+            .write_str(freight::company_name(&l.defs, &l.sites[o.dest]));
         let _ = self.cargo_name.write_str(self.rows[row].cargo.as_str());
         self.taken = Some(n);
         // The trailer's model and data: file reads, so on a thread of its own.
-        let files = job.trailer_choice().map(|t| (t.chassis.to_string(), t.definition.to_string(), t.body.to_string()));
-        let (vfs, jobs, spec, cargo_kg, start) = (c.vfs.clone(), c.jobs.clone(), c.spec.clone(), job.cargo_kg, job.start);
+        let files = job.trailer_choice().map(|t| {
+            (
+                t.chassis.to_string(),
+                t.definition.to_string(),
+                t.body.to_string(),
+            )
+        });
+        let (vfs, jobs, spec, cargo_kg, start) = (
+            c.vfs.clone(),
+            c.jobs.clone(),
+            c.spec.clone(),
+            job.cargo_kg,
+            job.start,
+        );
         self.building = Some(std::thread::Builder::new().name("job-trailer".into()).spawn(move || -> Built {
             let choice = files.as_ref().map(|f| TrailerChoice { chassis: &f.0, definition: &f.1, body: &f.2, tire: None });
             trailer_model::setup(&vfs, &jobs, &spec, cargo_kg, start.0, start.1, choice.as_ref()).or_else(|e| match choice {
@@ -488,21 +657,50 @@ impl Menu {
             })
         })?);
         // The way ends where a truck bound for the yard leaves the road (the offer's own start is the lane out of it).
-        let to = wts_freight::offers::arrive(c.graph, &l.sites[o.source]).map_or(o.from, |(hit, _)| hit);
+        let to =
+            wts_freight::offers::arrive(c.graph, &l.sites[o.source]).map_or(o.from, |(hit, _)| hit);
         let (graph, scratch, at) = (c.graph.clone(), self.scratch.clone(), c.truck.position);
         self.pending = Some(c.jobs.spawn(move || {
             let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
             wts_freight::route::search_from(&graph, at, to, &mut scratch)
         }));
-        println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
+        println!(
+            "job menu: took offer {} (row {} of {}): {} from {} to {}",
+            n + 1,
+            row + 1,
+            self.rows.len(),
+            self.cargo_name.as_str(),
+            self.from_name.as_str(),
+            self.to_name.as_str()
+        );
         *c.job = None; // the delivered one
-        (self.staged, self.built, self.placed, self.line, self.panel, self.open, self.phase, self.pickup) = (Some(job), None, false, None, false, false, Phase::ToTrailer, Some(to));
+        (
+            self.staged,
+            self.built,
+            self.placed,
+            self.line,
+            self.panel,
+            self.open,
+            self.phase,
+            self.pickup,
+        ) = (
+            Some(job),
+            None,
+            false,
+            None,
+            false,
+            false,
+            Phase::ToTrailer,
+            Some(to),
+        );
         Ok(())
     }
 
     /// The loaded trailer goes into the moving object and, uncoupled, into the simulation.
     fn place(&mut self, c: &mut Ctx<'_>) -> Result<()> {
-        let (Some(job), Some(truck_only)) = (self.staged.as_ref(), c.truck_only) else { return Ok(()) };
+        let (Some(job), Some(truck_only)) = (self.staged.as_ref(), c.truck_only) else {
+            return Ok(());
+        };
         self.body = (c.spec.body_min[2], c.spec.body_max[2]);
         let (stand, kingpin_y) = job.stand;
         let near = (c.truck.position[0] - stand[0]).hypot(c.truck.position[2] - stand[2]);
@@ -511,13 +709,22 @@ impl Menu {
         }
         let heading = job.start.1;
         let view = c.sim.state.lock().ok().and_then(|b| b.view.clone());
-        let ground = match view.as_ref().and_then(|v| standing_height(v, stand, heading)) {
+        let ground = match view
+            .as_ref()
+            .and_then(|v| standing_height(v, stand, heading))
+        {
             Some(y) => y,
             None if near < 60.0 => stand[1],
             None => return Ok(()),
         };
-        let Some((mut draw, mut hitch)) = self.built.take() else { return Ok(()) };
-        let at = [stand[0], ground + f64::from(c.spec.fifth_wheel[1] - kingpin_y), stand[2]];
+        let Some((mut draw, mut hitch)) = self.built.take() else {
+            return Ok(());
+        };
+        let at = [
+            stand[0],
+            ground + f64::from(c.spec.fifth_wheel[1] - kingpin_y),
+            stand[2],
+        ];
         let mut chunk = truck_only.duplicate();
         let first = chunk.append(draw.chunk.take().context("trailer chunk")?);
         draw.moved_to(first as usize);
@@ -530,7 +737,10 @@ impl Menu {
         c.sim.wake.notify_one();
         *c.trailer = Some(draw);
         self.placed = true;
-        println!("job menu: the trailer stands at {:.1}, {:.2}, {:.1} (ground {ground:.2} m), {near:.0} m from the truck", at[0], at[1], at[2]);
+        println!(
+            "job menu: the trailer stands at {:.1}, {:.2}, {:.1} (ground {ground:.2} m), {near:.0} m from the truck",
+            at[0], at[1], at[2]
+        );
         Ok(())
     }
 
@@ -547,11 +757,17 @@ impl Menu {
                     (self.open, self.panel) = (true, false);
                 }
                 KeyCode::KeyJ => crate::hud::notice("Deliver the job you have first"),
-                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter if !self.open => self.panel = false,
+                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter if !self.open => {
+                    self.panel = false
+                }
                 KeyCode::Escape => self.open = false,
-                KeyCode::ArrowDown => self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1)),
+                KeyCode::ArrowDown => {
+                    self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1))
+                }
                 KeyCode::ArrowUp => self.selected = self.selected.saturating_sub(1),
-                KeyCode::PageDown => self.selected = (self.selected + VISIBLE).min(self.rows.len().saturating_sub(1)),
+                KeyCode::PageDown => {
+                    self.selected = (self.selected + VISIBLE).min(self.rows.len().saturating_sub(1))
+                }
                 KeyCode::PageUp => self.selected = self.selected.saturating_sub(VISIBLE),
                 KeyCode::Enter | KeyCode::NumpadEnter if !self.rows.is_empty() => {
                     if c.coupled {
@@ -563,7 +779,10 @@ impl Menu {
                 _ => {}
             }
         }
-        self.top = self.top.min(self.selected).max((self.selected + 1).saturating_sub(VISIBLE));
+        self.top = self
+            .top
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(VISIBLE));
         Ok(())
     }
 
@@ -573,13 +792,22 @@ impl Menu {
         if self.loading.as_ref().is_some_and(JoinHandle::is_finished) {
             match self.loading.take().and_then(|h| h.join().ok()) {
                 Some(Ok((l, names))) => {
-                    println!("job menu: {} offers, {} cargo names from the game's English texts", l.offers.len(), names.len());
+                    println!(
+                        "job menu: {} offers, {} cargo names from the game's English texts",
+                        l.offers.len(),
+                        names.len()
+                    );
                     (self.loaded, self.names) = (Some(l), names);
                     self.rows();
                 }
                 other => {
                     self.load_failed = true;
-                    println!("job menu: the offers did not load{}", other.and_then(Result::err).map_or(String::new(), |e| format!(": {e:#}")));
+                    println!(
+                        "job menu: the offers did not load{}",
+                        other
+                            .and_then(Result::err)
+                            .map_or(String::new(), |e| format!(": {e:#}"))
+                    );
                 }
             }
         }
@@ -587,7 +815,12 @@ impl Menu {
             match self.building.take().and_then(|h| h.join().ok()) {
                 Some(Ok(b)) => self.built = Some(b),
                 other => {
-                    println!("job menu: no trailer for this job{}", other.and_then(Result::err).map_or(String::new(), |e| format!(": {e:#}")));
+                    println!(
+                        "job menu: no trailer for this job{}",
+                        other
+                            .and_then(Result::err)
+                            .map_or(String::new(), |e| format!(": {e:#}"))
+                    );
                     crate::hud::notice("This job's trailer did not load");
                     (self.staged, self.phase) = (None, Phase::Free);
                     shown::set(None, [0.0; 2]);
@@ -602,7 +835,11 @@ impl Menu {
             Phase::Hauling => {
                 if let Some((Stage::Delivered, driven_m, pay)) = c.job.as_ref().map(Job::progress) {
                     self.result = [TextBuf::new(), TextBuf::new()];
-                    let (d, unit) = if self.metric { (driven_m / 1000.0, "km") } else { (driven_m / 1609.344, "mi") };
+                    let (d, unit) = if self.metric {
+                        (driven_m / 1000.0, "km")
+                    } else {
+                        (driven_m / 1609.344, "mi")
+                    };
                     let _ = write!(self.result[0], "{d:.1} {unit}");
                     let _ = self.result[1].write_str("$ ");
                     grouped(&mut self.result[1], pay);
@@ -618,11 +855,14 @@ impl Menu {
             Phase::Delivered => {}
         }
         if self.phase != before {
-            println!("job menu: {before:?} -> {:?} at {:.1} s", self.phase, c.time_s);
+            println!(
+                "job menu: {before:?} -> {:?} at {:.1} s",
+                self.phase, c.time_s
+            );
         }
         self.prompt(c);
         if let Ok(mut k) = KEYS.lock() {
-(k.modal, k.list) = (self.open || self.panel, self.open);
+            (k.modal, k.list) = (self.open || self.panel, self.open);
         }
         crate::hud::covered(self.open);
         Ok(self.script(c))
@@ -633,7 +873,11 @@ impl Menu {
         if self.pending.as_ref().is_some_and(Handle::is_done) {
             match self.pending.take().and_then(Handle::join) {
                 Some(route) => {
-                    println!("job menu: the way to the trailer is {:.2} km over {} lanes", route.length / 1000.0, route.path.len());
+                    println!(
+                        "job menu: the way to the trailer is {:.2} km over {} lanes",
+                        route.length / 1000.0,
+                        route.path.len()
+                    );
                     let stand = self.staged.as_ref().map_or([0.0; 3], |j| j.stand.0);
                     let line = Arc::new(route.line.with_end([stand[0] as f32, stand[2] as f32]));
                     self.tail = line.length() - route.line.length();
@@ -648,17 +892,33 @@ impl Menu {
         }
         let mut again = false;
         if let Some(line) = self.line.as_deref() {
-            self.tracker.update(line, c.truck.position[0], c.truck.position[2]);
+            self.tracker
+                .update(line, c.truck.position[0], c.truck.position[2]);
             let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
-            let (distance, unit) = if self.metric { (left_km, "km") } else { (left_km / 1.609_344, "mi") };
-            shown::progress(self.tracker.segment, left_km / self.avg_kph, distance, unit, self.from_name.as_str());
-            self.off_s = if self.tracker.off > 60.0 { self.off_s + c.dt } else { 0.0 };
+            let (distance, unit) = if self.metric {
+                (left_km, "km")
+            } else {
+                (left_km / 1.609_344, "mi")
+            };
+            shown::progress(
+                self.tracker.segment,
+                left_km / self.avg_kph,
+                distance,
+                unit,
+                self.from_name.as_str(),
+            );
+            self.off_s = if self.tracker.off > 60.0 {
+                self.off_s + c.dt
+            } else {
+                0.0
+            };
             again = self.off_s > 3.0 && self.pending.is_none() && c.settle.is_none();
         }
         if again {
             self.off_s = 0.0;
             if let Some(to) = self.pickup {
-                let (graph, scratch, at) = (c.graph.clone(), self.scratch.clone(), c.truck.position);
+                let (graph, scratch, at) =
+                    (c.graph.clone(), self.scratch.clone(), c.truck.position);
                 self.pending = Some(c.jobs.spawn(move || {
                     let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
                     wts_freight::route::search_from(&graph, at, to, &mut scratch)
@@ -683,23 +943,47 @@ impl Menu {
         match self.phase {
             Phase::Free => drop(p.write_str("J: job list")),
             Phase::ToTrailer => {
-                let Some(job) = self.staged.as_ref() else { return };
-                let d = (c.truck.position[0] - job.start.0[0]).hypot(c.truck.position[2] - job.start.0[2]);
+                let Some(job) = self.staged.as_ref() else {
+                    return;
+                };
+                let d = (c.truck.position[0] - job.start.0[0])
+                    .hypot(c.truck.position[2] - job.start.0[2]);
                 if self.building.is_some() {
                     let _ = write!(p, "Loading the trailer at {} ...", self.from_name.as_str());
                 } else if d < 0.6 {
                     let _ = p.write_str("Couple the trailer: H");
                 } else if d < 40.0 {
-                    let _ = write!(p, "Back under the trailer, then couple it (T)   {:.0} ft", d * 3.280_84);
+                    let _ = write!(
+                        p,
+                        "Back under the trailer, then couple it (T)   {:.0} ft",
+                        d * 3.280_84
+                    );
                 } else {
-                    let left = self.line.as_deref().map_or(d, |l| self.tracker.remaining(l)) * self.scale / 1000.0;
-                    let (v, unit) = if self.metric { (left, "km") } else { (left / 1.609_344, "mi") };
-                    let _ = write!(p, "Drive to your trailer at {}   {v:.1} {unit}", self.from_name.as_str());
+                    let left = self
+                        .line
+                        .as_deref()
+                        .map_or(d, |l| self.tracker.remaining(l))
+                        * self.scale
+                        / 1000.0;
+                    let (v, unit) = if self.metric {
+                        (left, "km")
+                    } else {
+                        (left / 1.609_344, "mi")
+                    };
+                    let _ = write!(
+                        p,
+                        "Drive to your trailer at {}   {v:.1} {unit}",
+                        self.from_name.as_str()
+                    );
                 }
             }
             Phase::Hauling => match c.job.as_ref().map(|j| j.progress().0) {
                 Some(Stage::Driving) => drop(write!(p, "Drive to {}", self.to_name.as_str())),
-                Some(Stage::Arrived) => drop(write!(p, "{}: back the trailer into the unloading place", self.to_name.as_str())),
+                Some(Stage::Arrived) => drop(write!(
+                    p,
+                    "{}: back the trailer into the unloading place",
+                    self.to_name.as_str()
+                )),
                 Some(Stage::Parked) => drop(p.write_str("Parked. Uncouple the trailer: H")),
                 _ => {}
             },
@@ -715,7 +999,11 @@ impl Menu {
         }
         let u = h / 900.0;
         let px = |v: f32| (v * u).round();
-        let (small, medium, big) = (o.line_height(SMALL), o.line_height(MEDIUM), o.line_height(BIG));
+        let (small, medium, big) = (
+            o.line_height(SMALL),
+            o.line_height(MEDIUM),
+            o.line_height(BIG),
+        );
         // ---- the prompt, bottom centre
         if !self.open && !self.panel && !self.prompt.as_str().is_empty() {
             let tw = o.text_width(MEDIUM, self.prompt.as_str());
@@ -723,19 +1011,38 @@ impl Menu {
             let (bx, by) = (((w - bw) * 0.5).round(), h - px(72.0) - bh);
             o.rect(bx, by, bw, bh, PANEL);
             o.rect(bx, by, px(5.0), bh, AMBER);
-            o.text(MEDIUM, bx + px(22.0), by + px(8.0), TEXT, self.prompt.as_str());
+            o.text(
+                MEDIUM,
+                bx + px(22.0),
+                by + px(8.0),
+                TEXT,
+                self.prompt.as_str(),
+            );
         }
         // ---- the delivered panel, centre
         if self.panel && !self.open {
-            let (pw, ph) = (px(560.0), px(40.0) + big + px(14.0) + 3.0 * (medium + px(10.0)) + px(18.0) + small + px(22.0));
+            let (pw, ph) = (
+                px(560.0),
+                px(40.0) + big + px(14.0) + 3.0 * (medium + px(10.0)) + px(18.0) + small + px(22.0),
+            );
             let (x, y) = (((w - pw) * 0.5).round(), ((h - ph) * 0.4).round());
             o.rect(x, y, pw, ph, PANEL);
             o.rect(x, y, pw, px(5.0), AMBER);
             let tw = o.text_width(BIG, "Delivered");
-            o.text(BIG, x + ((pw - tw) * 0.5).round(), y + px(24.0), AMBER, "Delivered");
+            o.text(
+                BIG,
+                x + ((pw - tw) * 0.5).round(),
+                y + px(24.0),
+                AMBER,
+                "Delivered",
+            );
             let (left, right) = (x + px(36.0), x + pw - px(36.0));
             let mut ly = y + px(40.0) + big + px(14.0);
-            let lines: [(&str, &str); 3] = [(self.cargo_name.as_str(), self.to_name.as_str()), ("Distance driven", self.result[0].as_str()), ("Pay", self.result[1].as_str())];
+            let lines: [(&str, &str); 3] = [
+                (self.cargo_name.as_str(), self.to_name.as_str()),
+                ("Distance driven", self.result[0].as_str()),
+                ("Pay", self.result[1].as_str()),
+            ];
             for (i, (label, value)) in lines.into_iter().enumerate() {
                 o.text(MEDIUM, left, ly, if i == 0 { TEXT } else { DIM }, label);
                 o.text_right(MEDIUM, right, ly, TEXT, value);
@@ -743,7 +1050,13 @@ impl Menu {
             }
             let foot = "J: job list     Enter: close";
             let fw = o.text_width(SMALL, foot);
-            o.text(SMALL, x + ((pw - fw) * 0.5).round(), ly + px(12.0), DIM, foot);
+            o.text(
+                SMALL,
+                x + ((pw - fw) * 0.5).round(),
+                ly + px(12.0),
+                DIM,
+                foot,
+            );
         }
         if !self.open {
             return;
@@ -759,20 +1072,44 @@ impl Menu {
         o.rect(x, y, pw, ph, PANEL);
         o.rect(x, y, pw, px(5.0), AMBER);
         let tx = o.text(MEDIUM, x + m, y + px(18.0), TEXT, "Freight market");
-        o.text(SMALL, tx + px(16.0), y + px(18.0) + medium - small - px(2.0), DIM, "Barstow");
+        o.text(
+            SMALL,
+            tx + px(16.0),
+            y + px(18.0) + medium - small - px(2.0),
+            DIM,
+            "Barstow",
+        );
         let lx = x + m;
         // Column edges inside the list: cargo, from, to left-aligned; distance and pay right-aligned.
-        let cols = [lx + px(12.0), lx + px(290.0), lx + px(480.0), lx + px(850.0), lx + list_w - px(12.0)];
+        let cols = [
+            lx + px(12.0),
+            lx + px(290.0),
+            lx + px(480.0),
+            lx + px(850.0),
+            lx + list_w - px(12.0),
+        ];
         let hy = y + head_h;
         for (i, name) in ["Cargo", "From", "To"].into_iter().enumerate() {
             o.text(SMALL, cols[i], hy + px(7.0), DIM, name);
         }
         o.text_right(SMALL, cols[3], hy + px(7.0), DIM, "Distance");
         o.text_right(SMALL, cols[4], hy + px(7.0), DIM, "Pay");
-        o.rect(lx, hy + row_h - px(2.0), list_w, px(1.0).max(1.0), [70, 76, 88, 255]);
+        o.rect(
+            lx,
+            hy + row_h - px(2.0),
+            list_w,
+            px(1.0).max(1.0),
+            [70, 76, 88, 255],
+        );
         let ry0 = hy + row_h;
         if self.rows.is_empty() {
-            let note = if self.load_failed { "The offers did not load (see the console)" } else if self.loaded.is_some() { "No offers in this city" } else { "Reading the offers ..." };
+            let note = if self.load_failed {
+                "The offers did not load (see the console)"
+            } else if self.loaded.is_some() {
+                "No offers in this city"
+            } else {
+                "Reading the offers ..."
+            };
             o.text(MEDIUM, cols[0], ry0 + px(16.0), DIM, note);
         }
         for (i, r) in self.rows.iter().enumerate().skip(self.top).take(VISIBLE) {
@@ -790,15 +1127,30 @@ impl Menu {
             o.text(SMALL, cols[2], ty, soft, r.to.as_str());
             o.text_right(SMALL, cols[3], ty, ink, r.distance.as_str());
             if r.short {
-                o.text_right(SMALL, cols[3] - px(92.0), ty, if on { DARK } else { AMBER }, "SHORT");
+                o.text_right(
+                    SMALL,
+                    cols[3] - px(92.0),
+                    ty,
+                    if on { DARK } else { AMBER },
+                    "SHORT",
+                );
             }
             o.text_right(SMALL, cols[4], ty, ink, r.pay.as_str());
         }
         // The scroll mark, right of the rows.
         if self.rows.len() > VISIBLE {
             let track = VISIBLE as f32 * row_h;
-            let (len, at) = (track * VISIBLE as f32 / self.rows.len() as f32, track * self.top as f32 / self.rows.len() as f32);
-            o.rect(lx + list_w + px(4.0), ry0 + at, px(4.0), len, [110, 116, 128, 255]);
+            let (len, at) = (
+                track * VISIBLE as f32 / self.rows.len() as f32,
+                track * self.top as f32 / self.rows.len() as f32,
+            );
+            o.rect(
+                lx + list_w + px(4.0),
+                ry0 + at,
+                px(4.0),
+                len,
+                [110, 116, 128, 255],
+            );
         }
         // ---- the selected offer, right
         let dx = lx + list_w + m;
@@ -807,20 +1159,42 @@ impl Menu {
             let mut dy = hy + px(12.0);
             o.text(MEDIUM, dx + px(16.0), dy, TEXT, r.cargo.as_str());
             dy += medium + px(12.0);
-            let lines: [(&str, &str); 8] = [("Weight", r.mass.as_str()), ("Trailer", r.trailer.as_str()), ("From", r.from.as_str()), ("To", r.to.as_str()), ("Distance", r.distance.as_str()), ("Estimated time", r.time.as_str()), ("Rate", r.per.as_str()), ("Pay", r.pay.as_str())];
+            let lines: [(&str, &str); 8] = [
+                ("Weight", r.mass.as_str()),
+                ("Trailer", r.trailer.as_str()),
+                ("From", r.from.as_str()),
+                ("To", r.to.as_str()),
+                ("Distance", r.distance.as_str()),
+                ("Estimated time", r.time.as_str()),
+                ("Rate", r.per.as_str()),
+                ("Pay", r.pay.as_str()),
+            ];
             for (label, value) in lines {
                 o.text(SMALL, dx + px(16.0), dy, DIM, label);
                 dy += small + px(2.0);
-                o.text(SMALL, dx + px(16.0), dy, if label == "Pay" { AMBER } else { TEXT }, value);
+                o.text(
+                    SMALL,
+                    dx + px(16.0),
+                    dy,
+                    if label == "Pay" { AMBER } else { TEXT },
+                    value,
+                );
                 dy += small + px(10.0);
             }
         }
-        let foot = "Up / Down: choose     Enter: take the job     Esc or J: close     SHORT: under 30 mi";
+        let foot =
+            "Up / Down: choose     Enter: take the job     Esc or J: close     SHORT: under 30 mi";
         o.text(SMALL, x + m, y + ph - small - px(12.0), DIM, foot);
         if !self.rows.is_empty() {
             let mut count: TextBuf<24> = TextBuf::new();
             let _ = write!(count, "{} of {}", self.selected + 1, self.rows.len());
-            o.text_right(SMALL, x + pw - m, y + ph - small - px(12.0), DIM, count.as_str());
+            o.text_right(
+                SMALL,
+                x + pw - m,
+                y + ph - small - px(12.0),
+                DIM,
+                count.as_str(),
+            );
         }
     }
 
@@ -829,11 +1203,16 @@ impl Menu {
     /// The scripted run's controls while the menu has the truck: standing, or backing under the trailer.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         let sc = self.script.as_mut()?;
-        let stand = Controls { brake: 1.0, ..Controls::default() };
+        let stand = Controls {
+            brake: 1.0,
+            ..Controls::default()
+        };
         if sc.step != 4 && sc.step != 5 {
             return (self.phase != Phase::Hauling).then_some(stand);
         }
-        let Some(job) = self.staged.as_ref() else { return Some(stand) };
+        let Some(job) = self.staged.as_ref() else {
+            return Some(stand);
+        };
         let (at, f) = job.start;
         let d = (s.position[0] - at[0]) * f[0] + (s.position[2] - at[2]) * f[1];
         // Pure pursuit of a point on the ground; the same steering holds forwards and backwards.
@@ -841,9 +1220,17 @@ impl Menu {
         let (fwd, right) = (rot * Vec3::NEG_Z, rot * Vec3::X);
         let (wheelbase, max_steer) = (ap.wheelbase, ap.max_steer);
         let steer_to = |p: [f64; 2]| {
-            let to = Vec3::new((p[0] - s.position[0]) as f32, 0.0, (p[1] - s.position[2]) as f32);
+            let to = Vec3::new(
+                (p[0] - s.position[0]) as f32,
+                0.0,
+                (p[1] - s.position[2]) as f32,
+            );
             let (x, z) = (to.dot(right), to.dot(fwd));
-            let angle = if z.abs() <= 0.5 { max_steer.copysign(x) } else { (wheelbase * 2.0 * x / (x * x + z * z).max(1.0)).atan() };
+            let angle = if z.abs() <= 0.5 {
+                max_steer.copysign(x)
+            } else {
+                (wheelbase * 2.0 * x / (x * x + z * z).max(1.0)).atan()
+            };
             (angle / max_steer).clamp(-1.0, 1.0)
         };
         let on_axis = |m: f64| [at[0] + f[0] * m, at[2] + f[1] * m];
@@ -857,10 +1244,13 @@ impl Menu {
                 // The road, to the end of its last lane.
                 0 => {
                     if let Some(path) = self.path.take() {
-                        (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) = (path, 0, wts_nav::NONE, true, SCRIPT_ROAD);
+                        (ap.route, ap.at, ap.edge, ap.by_curve, ap.cruise) =
+                            (path, 0, wts_nav::NONE, true, SCRIPT_ROAD);
                         sc.moved = sc.clock;
                     }
-                    let Some(line) = self.line.as_deref() else { return Some(stand) };
+                    let Some(line) = self.line.as_deref() else {
+                        return Some(stand);
+                    };
                     if s.speed.abs() > 0.3 {
                         sc.moved = sc.clock;
                     }
@@ -869,13 +1259,29 @@ impl Menu {
                     if left >= 4.0 && sc.clock - sc.moved <= 4.0 && away(on_axis(0.0)) > 60.0 {
                         return Some(ap.drive(graph, s, false));
                     }
-                    println!("job menu: the scripted run leaves the road {left:.0} m before its last lane's end, {:.0} m from the trailer ({d:.0} m in front of it, {side:.0} m to its side)", away(on_axis(0.0)));
+                    println!(
+                        "job menu: the scripted run leaves the road {left:.0} m before its last lane's end, {:.0} m from the trailer ({d:.0} m in front of it, {side:.0} m to its side)",
+                        away(on_axis(0.0))
+                    );
                     // The way through the yard to a place in front of the trailer, facing away from it: searched on a thread of its own.
                     let ground = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
-                    let (from, to, center) = (([s.position[0], s.position[2]], [f64::from(ground.x), f64::from(ground.z)]), (on_axis(SCRIPT_GOAL_M), f), at);
+                    let (from, to, center) = (
+                        (
+                            [s.position[0], s.position[2]],
+                            [f64::from(ground.x), f64::from(ground.z)],
+                        ),
+                        (on_axis(SCRIPT_GOAL_M), f),
+                        at,
+                    );
                     // The body's ends from the model's box (forwards is -z), and a turn the steering makes with room to spare.
-                    let shape = Shape { body: (-f64::from(self.body.1) - 0.1, f64::from(-self.body.0) + 0.1), radius: f64::from(wheelbase / (max_steer * 0.9).tan()).max(8.0) };
-                    println!("job menu: the truck for the way through the yard: {:.1} m behind and {:.1} m ahead of its place, turns of {:.1} m", -shape.body.0, shape.body.1, shape.radius);
+                    let shape = Shape {
+                        body: (-f64::from(self.body.1) - 0.1, f64::from(-self.body.0) + 0.1),
+                        radius: f64::from(wheelbase / (max_steer * 0.9).tan()).max(8.0),
+                    };
+                    println!(
+                        "job menu: the truck for the way through the yard: {:.1} m behind and {:.1} m ahead of its place, turns of {:.1} m",
+                        -shape.body.0, shape.body.1, shape.radius
+                    );
                     sc.planning = std::thread::Builder::new()
                         .name("yard-way".into())
                         .spawn(move || {
@@ -903,12 +1309,31 @@ impl Menu {
                 }
                 1 => {
                     if sc.planning.as_ref().is_none_or(JoinHandle::is_finished) {
-                        match sc.planning.take().and_then(|h| h.join().ok()).and_then(Result::ok) {
+                        match sc
+                            .planning
+                            .take()
+                            .and_then(|h| h.join().ok())
+                            .and_then(Result::ok)
+                        {
                             Some(way) => {
                                 for (i, st) in way.iter().enumerate() {
                                     let (a, b) = (st.pts[0], st.pts[st.pts.len() - 1]);
-                                    let ax = |p: [f64; 2]| ((p[0] - at[0]) * f[0] + (p[1] - at[2]) * f[1], (p[0] - at[0]) * -f[1] + (p[1] - at[2]) * f[0]);
-                                    println!("job menu: stretch {} {}: {} m, from {:.0} m in front and {:.0} m beside the trailer's place to {:.0} and {:.0}", i + 1, if st.reverse { "backwards" } else { "forwards" }, (st.pts.len() - 1) as f64 * 2.5, ax(a).0, ax(a).1, ax(b).0, ax(b).1);
+                                    let ax = |p: [f64; 2]| {
+                                        (
+                                            (p[0] - at[0]) * f[0] + (p[1] - at[2]) * f[1],
+                                            (p[0] - at[0]) * -f[1] + (p[1] - at[2]) * f[0],
+                                        )
+                                    };
+                                    println!(
+                                        "job menu: stretch {} {}: {} m, from {:.0} m in front and {:.0} m beside the trailer's place to {:.0} and {:.0}",
+                                        i + 1,
+                                        if st.reverse { "backwards" } else { "forwards" },
+                                        (st.pts.len() - 1) as f64 * 2.5,
+                                        ax(a).0,
+                                        ax(a).1,
+                                        ax(b).0,
+                                        ax(b).1
+                                    );
                                 }
                                 (sc.way, sc.seg, sc.wp, sc.leg, sc.presses) = (way, 0, 0, 2, 0);
                             }
@@ -924,7 +1349,10 @@ impl Menu {
                     };
                     // The range for this stretch: two steps between drive and reverse, at a standstill.
                     if sc.in_reverse != st.reverse {
-                        let mut c = Controls { brake: 0.7, ..Controls::default() };
+                        let mut c = Controls {
+                            brake: 0.7,
+                            ..Controls::default()
+                        };
                         if s.speed.abs() < 0.3 && sc.clock >= sc.next_pulse {
                             sc.next_pulse = sc.clock + 0.7;
                             if sc.presses < 2 {
@@ -941,7 +1369,13 @@ impl Menu {
                         sc.wp += 1;
                     }
                     let last = st.pts[st.pts.len() - 1];
-                    let ahead = Vec3::new((last[0] - s.position[0]) as f32, 0.0, (last[1] - s.position[2]) as f32).dot(fwd) * if st.reverse { -1.0 } else { 1.0 };
+                    let ahead = Vec3::new(
+                        (last[0] - s.position[0]) as f32,
+                        0.0,
+                        (last[1] - s.position[2]) as f32,
+                    )
+                    .dot(fwd)
+                        * if st.reverse { -1.0 } else { 1.0 };
                     if sc.wp + 1 >= st.pts.len() && (away(last) < 1.0 || ahead < -0.3) {
                         if s.speed.abs() < 0.1 {
                             (sc.seg, sc.wp) = (sc.seg + 1, 0);
@@ -949,19 +1383,30 @@ impl Menu {
                         sc.still = sc.clock;
                         return Some(stand);
                     }
-                    let want = (if st.reverse { 1.6 } else { SCRIPT_YARD }).min(0.6 + 0.4 * away(last) as f32);
+                    let want = (if st.reverse { 1.6 } else { SCRIPT_YARD })
+                        .min(0.6 + 0.4 * away(last) as f32);
                     let v = s.speed.abs();
-                    let mut c = Controls { steer: steer_to(st.pts[sc.wp]), ..Controls::default() };
+                    let mut c = Controls {
+                        steer: steer_to(st.pts[sc.wp]),
+                        ..Controls::default()
+                    };
                     if v > want + 0.4 {
                         c.brake = ((v - want) * 0.4).clamp(0.2, 0.8);
                     } else {
-                        c.throttle = ((want - v) * 0.4).clamp(0.0, if st.reverse { 0.3 } else { 0.5 });
+                        c.throttle =
+                            ((want - v) * 0.4).clamp(0.0, if st.reverse { 0.3 } else { 0.5 });
                     }
                     c
                 }
                 3 => {
                     if s.speed.abs() < 0.05 && !sc.arrived {
-                        println!("job menu: the scripted run stands {d:.1} m in front of the trailer's place, {side:.1} m beside its axis, {:.0} degrees off it", (fwd.x * f[0] as f32 + fwd.z * f[1] as f32).clamp(-1.0, 1.0).acos().to_degrees());
+                        println!(
+                            "job menu: the scripted run stands {d:.1} m in front of the trailer's place, {side:.1} m beside its axis, {:.0} degrees off it",
+                            (fwd.x * f[0] as f32 + fwd.z * f[1] as f32)
+                                .clamp(-1.0, 1.0)
+                                .acos()
+                                .to_degrees()
+                        );
                         sc.arrived = true;
                     }
                     stand
@@ -971,7 +1416,10 @@ impl Menu {
             });
         }
         // Backing: steered at a place on the trailer's axis a few metres behind the truck.
-        let mut c = Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
+        let mut c = Controls {
+            steer: steer_to(on_axis((d - 7.0).max(-3.0))),
+            ..Controls::default()
+        };
         // One range step at a time, with time for the box to take it.
         let pulse = |now: f64, next: &mut f64| {
             let due = now >= *next;
@@ -993,7 +1441,13 @@ impl Menu {
                     sc.presses += 1;
                 }
             } else if now >= sc.next_pulse {
-                let limit = if d < 1.5 { 0.4 } else if d < 6.0 { 1.2 } else { 2.5 };
+                let limit = if d < 1.5 {
+                    0.4
+                } else if d < 6.0 {
+                    1.2
+                } else {
+                    2.5
+                };
                 if s.speed.abs() < limit {
                     c.throttle = 0.3;
                 } else {
@@ -1015,7 +1469,9 @@ impl Menu {
     }
 
     fn script(&mut self, c: &mut Ctx<'_>) -> Act {
-        let Some(sc) = self.script.as_mut() else { return Act::None };
+        let Some(sc) = self.script.as_mut() else {
+            return Act::None;
+        };
         if sc.done || sc.failed.is_some() {
             return Act::None;
         }
@@ -1027,7 +1483,10 @@ impl Menu {
             sc.since = now;
         };
         let fail = |sc: &mut Script, why: &'static str| {
-            println!("job menu: the scripted run gives up in step {}: {why}", sc.step);
+            println!(
+                "job menu: the scripted run gives up in step {}: {why}",
+                sc.step
+            );
             sc.failed = Some(why);
             Act::End
         };
@@ -1058,7 +1517,11 @@ impl Menu {
                 next(sc);
             }
             // The prompt and the line to the trailer, then to the pick-up place.
-            3 if self.phase == Phase::ToTrailer && (self.built.is_some() || self.placed) && (self.line.is_some() || t > 5.0) && t >= 1.0 => {
+            3 if self.phase == Phase::ToTrailer
+                && (self.built.is_some() || self.placed)
+                && (self.line.is_some() || t > 5.0)
+                && t >= 1.0 =>
+            {
                 if self.staged.is_none() {
                     return fail(sc, "no job was taken");
                 }
@@ -1069,7 +1532,8 @@ impl Menu {
             3 if t > 60.0 => return fail(sc, "the job's trailer did not load"),
             // The road and the yard to the trailer (drive()).
             4 if self.placed && sc.arrived => {
-                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false);
+                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch) =
+                    (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false);
                 sc.in_reverse = false; // the backing ends in drive
                 sc.start = c.time_s;
                 next(sc);
@@ -1080,13 +1544,41 @@ impl Menu {
                     sc.arrived = true;
                 }
             }
-            4 if !sc.put && (sc.give.is_some() || (sc.leg == 2 && now - sc.still > 2.5) || t > 200.0) => {
-                let Some(job) = self.staged.as_ref() else { return fail(sc, "no job was taken") };
+            4 if !sc.put
+                && (sc.give.is_some() || (sc.leg == 2 && now - sc.still > 2.5) || t > 200.0) =>
+            {
+                let Some(job) = self.staged.as_ref() else {
+                    return fail(sc, "no job was taken");
+                };
                 let (at, f) = job.start;
-                let why = sc.give.take().unwrap_or(if t > 200.0 { "the truck did not get in front of the trailer in time" } else { "the truck stood still in the yard" });
-                println!("job menu: in stretch {} of {} at its point {}, {} range, {:.1} m/s, {:.1} s without moving", sc.seg + 1, sc.way.len(), sc.wp, if sc.in_reverse { "reverse" } else { "drive" }, c.truck.speed, now - sc.still);
-                println!("job menu: {why} (at {:.1}, {:.1}, {:.1}): the truck is put {SCRIPT_AHEAD_M} m in front of the trailer's place instead", c.truck.position[0], c.truck.position[1], c.truck.position[2]);
-                *c.settle = Some(([at[0] + f[0] * SCRIPT_AHEAD_M, at[1], at[2] + f[1] * SCRIPT_AHEAD_M], f, false, Instant::now()));
+                let why = sc.give.take().unwrap_or(if t > 200.0 {
+                    "the truck did not get in front of the trailer in time"
+                } else {
+                    "the truck stood still in the yard"
+                });
+                println!(
+                    "job menu: in stretch {} of {} at its point {}, {} range, {:.1} m/s, {:.1} s without moving",
+                    sc.seg + 1,
+                    sc.way.len(),
+                    sc.wp,
+                    if sc.in_reverse { "reverse" } else { "drive" },
+                    c.truck.speed,
+                    now - sc.still
+                );
+                println!(
+                    "job menu: {why} (at {:.1}, {:.1}, {:.1}): the truck is put {SCRIPT_AHEAD_M} m in front of the trailer's place instead",
+                    c.truck.position[0], c.truck.position[1], c.truck.position[2]
+                );
+                *c.settle = Some((
+                    [
+                        at[0] + f[0] * SCRIPT_AHEAD_M,
+                        at[1],
+                        at[2] + f[1] * SCRIPT_AHEAD_M,
+                    ],
+                    f,
+                    false,
+                    Instant::now(),
+                ));
                 (sc.put, sc.put_at, sc.puts, sc.leg) = (true, now, sc.puts + 1, 4);
                 return Act::Shot("menu-stuck.png");
             }
@@ -1114,7 +1606,12 @@ impl Menu {
                 if !self.open || self.rows.is_empty() {
                     return fail(sc, "the list did not open again after the delivery");
                 }
-                println!("job menu: job {} of the scripted run is delivered at {:.1} s and the list is open again with {} offers", sc.job + 1, c.time_s, self.rows.len());
+                println!(
+                    "job menu: job {} of the scripted run is delivered at {:.1} s and the list is open again with {} offers",
+                    sc.job + 1,
+                    c.time_s,
+                    self.rows.len()
+                );
                 let shot = SHOTS[sc.job.min(1)][5];
                 if sc.job + 1 < sc.picks.len() {
                     // The next job, from the list that is up.
@@ -1125,14 +1622,23 @@ impl Menu {
                 return Act::Shot(shot);
             }
             11 if t >= 0.5 => {
-                println!("job menu: scripted flow complete: list, jobs {:?}, each coupled and delivered ({} of {} trailers reached by driving through the yard), list open again with {} offers", sc.picks, sc.picks.len() - sc.puts as usize, sc.picks.len(), self.rows.len());
+                println!(
+                    "job menu: scripted flow complete: list, jobs {:?}, each coupled and delivered ({} of {} trailers reached by driving through the yard), list open again with {} offers",
+                    sc.picks,
+                    sc.picks.len() - sc.puts as usize,
+                    sc.picks.len(),
+                    self.rows.len()
+                );
                 sc.done = true;
                 return Act::End;
             }
             _ => {}
         }
         // A job that ended without a delivery ends the run.
-        if sc.step == 7 && c.job.as_ref().is_some_and(|j| j.over(c.time_s)) && self.phase != Phase::Delivered {
+        if sc.step == 7
+            && c.job.as_ref().is_some_and(|j| j.over(c.time_s))
+            && self.phase != Phase::Delivered
+        {
             return fail(sc, "the job ended without a delivery");
         }
         Act::None
@@ -1140,18 +1646,33 @@ impl Menu {
 
     /// The summary's line; a scripted run that did not get through fails.
     pub fn report(&self, failures: &mut Vec<String>) {
-        let Some(sc) = self.script.as_ref() else { return };
-        println!("job menu: scripted run {} (step {} of 11, phase {:?})", if sc.done { "complete" } else { "not complete" }, sc.step, self.phase);
+        let Some(sc) = self.script.as_ref() else {
+            return;
+        };
+        println!(
+            "job menu: scripted run {} (step {} of 11, phase {:?})",
+            if sc.done { "complete" } else { "not complete" },
+            sc.step,
+            self.phase
+        );
         // The road to each pick-up yard is driven; the way through the yard to the trailer is not yet reliable
         // (docs/jobs.md), so a truck put in front of its trailer fails the run only when `OTS_MENU_STRICT` is set.
         if sc.puts > 0 {
-            println!("job menu: NOT DRIVEN: the truck was put in front of {} of {} trailers after the road to the yard", sc.puts, sc.picks.len());
+            println!(
+                "job menu: NOT DRIVEN: the truck was put in front of {} of {} trailers after the road to the yard",
+                sc.puts,
+                sc.picks.len()
+            );
             if std::env::var_os("OTS_MENU_STRICT").is_some() {
                 failures.push(format!("the scripted job menu run did not drive to {} of its trailers: the truck was put in front of them", sc.puts));
             }
         }
         if !sc.done {
-            failures.push(format!("the scripted job menu run stopped in step {}: {}", sc.step, sc.failed.unwrap_or("the run's time was up")));
+            failures.push(format!(
+                "the scripted job menu run stopped in step {}: {}",
+                sc.step,
+                sc.failed.unwrap_or("the run's time was up")
+            ));
         }
     }
 }
@@ -1201,6 +1722,11 @@ mod tests {
         KEYS.lock().unwrap().list = true;
         assert!(takes(KeyCode::ArrowUp) && takes(KeyCode::ArrowLeft) && key(KeyCode::ArrowDown));
         assert!(!takes(KeyCode::KeyW) && !takes(KeyCode::KeyJ));
-        *KEYS.lock().unwrap() = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+        *KEYS.lock().unwrap() = Keys {
+            on: false,
+            modal: false,
+            list: false,
+            queue: [None; 16],
+        };
     }
 }

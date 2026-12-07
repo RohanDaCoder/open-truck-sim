@@ -74,7 +74,14 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         let a0 = 1.0 + alpha;
-        Biquad { b: [(1.0 - cos) * 0.5 / a0, (1.0 - cos) / a0, (1.0 - cos) * 0.5 / a0], a: [-2.0 * cos / a0, (1.0 - alpha) / a0] }
+        Biquad {
+            b: [
+                (1.0 - cos) * 0.5 / a0,
+                (1.0 - cos) / a0,
+                (1.0 - cos) * 0.5 / a0,
+            ],
+            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
+        }
     }
 
     fn highpass(hz: f32, q: f32) -> Biquad {
@@ -82,7 +89,14 @@ impl Biquad {
         let (sin, cos) = w.sin_cos();
         let alpha = sin / (2.0 * q);
         let a0 = 1.0 + alpha;
-        Biquad { b: [(1.0 + cos) * 0.5 / a0, -(1.0 + cos) / a0, (1.0 + cos) * 0.5 / a0], a: [-2.0 * cos / a0, (1.0 - alpha) / a0] }
+        Biquad {
+            b: [
+                (1.0 + cos) * 0.5 / a0,
+                -(1.0 + cos) / a0,
+                (1.0 + cos) * 0.5 / a0,
+            ],
+            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
+        }
     }
 
     /// Filters `x` in place. With `looped` the filter first runs once over the
@@ -191,12 +205,30 @@ impl SynthBank {
         let fire = 10 * cylinders;
 
         // Light load: the firing note and soft overtones.
-        let low: Vec<_> = (1..=10u32).map(|n| (fire * n, 1.0 / (n * n) as f32, rng.next())).collect();
+        let low: Vec<_> = (1..=10u32)
+            .map(|n| (fire * n, 1.0 / (n * n) as f32, rng.next()))
+            .collect();
         // Full load: many strong overtones, and a little between them.
-        let mut high: Vec<_> = (1..=40u32).map(|n| (fire * n, 1.0 / (n as f32).powf(1.1) * if n == 1 { 1.6 } else { 1.0 }, rng.next())).collect();
+        let mut high: Vec<_> = (1..=40u32)
+            .map(|n| {
+                (
+                    fire * n,
+                    1.0 / (n as f32).powf(1.1) * if n == 1 { 1.6 } else { 1.0 },
+                    rng.next(),
+                )
+            })
+            .collect();
         high.extend((1..=5u32).map(|n| (fire * n + fire / 2, 0.05, rng.next())));
         // Exhaust brake: a flat, harsh row of overtones.
-        let jake: Vec<_> = (1..=30u32).map(|n| (fire * n, 1.0 / (n as f32).powf(0.6) * if n == 1 { 1.5 } else { 1.0 }, rng.next())).collect();
+        let jake: Vec<_> = (1..=30u32)
+            .map(|n| {
+                (
+                    fire * n,
+                    1.0 / (n as f32).powf(0.6) * if n == 1 { 1.5 } else { 1.0 },
+                    rng.next(),
+                )
+            })
+            .collect();
         let mut low = sines(&low, 1);
         let mut high = sines(&high, 1);
         let mut jake = sines(&jake, 1);
@@ -211,7 +243,8 @@ impl SynthBank {
             let seconds = 4u32;
             let len = (RATE * seconds) as usize;
             let mut data = vec![0.0f32; len];
-            let per_cylinder: Vec<f32> = (0..cylinders).map(|_| 1.0 + 0.22 * rng.signed()).collect();
+            let per_cylinder: Vec<f32> =
+                (0..cylinders).map(|_| 1.0 + 0.22 * rng.signed()).collect();
             let ring = std::f32::consts::TAU * (fire * 2) as f32 / RATE as f32;
             let pulse = RATE as usize * 3 / 100;
             for k in 0..fire * seconds {
@@ -219,7 +252,8 @@ impl SynthBank {
                 let at = (u64::from(k) * u64::from(RATE) / u64::from(fire)) as usize;
                 for j in 0..pulse {
                     let t = j as f32;
-                    data[(at + j) % len] += amp * (-t / (0.006 * RATE as f32)).exp() * (ring * t).sin();
+                    data[(at + j) % len] +=
+                        amp * (-t / (0.006 * RATE as f32)).exp() * (ring * t).sin();
                 }
             }
             normalize(&mut data, 0.5);
@@ -236,12 +270,31 @@ impl SynthBank {
             normalize(&mut data, 0.5);
             data
         };
-        let mut tire = noise_loop(&mut rng, 3.0, &[Biquad::highpass(120.0, 0.7), Biquad::lowpass(1800.0, 0.7)]);
+        let mut tire = noise_loop(
+            &mut rng,
+            3.0,
+            &[Biquad::highpass(120.0, 0.7), Biquad::lowpass(1800.0, 0.7)],
+        );
         normalize(&mut tire, 0.5);
-        let mut wind = noise_loop(&mut rng, 4.0, &[Biquad::highpass(60.0, 0.7), Biquad::lowpass(900.0, 0.5), Biquad::lowpass(2500.0, 0.7)]);
+        let mut wind = noise_loop(
+            &mut rng,
+            4.0,
+            &[
+                Biquad::highpass(60.0, 0.7),
+                Biquad::lowpass(900.0, 0.5),
+                Biquad::lowpass(2500.0, 0.7),
+            ],
+        );
         normalize(&mut wind, 0.5);
 
-        let (low, high, rough, jake, tire, wind) = (sound(low), sound(high), sound(rough), sound(jake), sound(tire), sound(wind));
+        let (low, high, rough, jake, tire, wind) = (
+            sound(low),
+            sound(high),
+            sound(rough),
+            sound(jake),
+            sound(tire),
+            sound(wind),
+        );
         let loops = [
             low.clone(),
             muffled(&low, 500.0),
@@ -260,11 +313,15 @@ impl SynthBank {
 
         // One-shots.
         let burst = |rng: &mut Rng, seconds: f32, decay: f32, hz: f32| -> Vec<f32> {
-            let mut x: Vec<f32> = (0..(RATE as f32 * seconds) as usize).map(|_| rng.signed()).collect();
+            let mut x: Vec<f32> = (0..(RATE as f32 * seconds) as usize)
+                .map(|_| rng.signed())
+                .collect();
             Biquad::highpass(hz, 0.7).run(&mut x, false);
             for (i, s) in x.iter_mut().enumerate() {
                 let t = i as f32 / RATE as f32;
-                *s *= (t / 0.004).min(1.0) * (-t / decay).exp() * ((seconds - t) / 0.02).clamp(0.0, 1.0);
+                *s *= (t / 0.004).min(1.0)
+                    * (-t / decay).exp()
+                    * ((seconds - t) / 0.02).clamp(0.0, 1.0);
             }
             x
         };
@@ -272,7 +329,8 @@ impl SynthBank {
             let mut x: Vec<f32> = (0..(RATE as f32 * seconds) as usize)
                 .map(|i| {
                     let t = i as f32 / RATE as f32;
-                    (std::f32::consts::TAU * 95.0 * t).sin() * (-t / 0.03).exp() + 0.4 * rng.signed() * (-t / 0.004).exp()
+                    (std::f32::consts::TAU * 95.0 * t).sin() * (-t / 0.03).exp()
+                        + 0.4 * rng.signed() * (-t / 0.004).exp()
                 })
                 .collect();
             Biquad::lowpass(1800.0, 0.7).run(&mut x, false);
@@ -305,13 +363,23 @@ impl SynthBank {
         let horn = {
             let mut partials = Vec::new();
             for base in [311u32, 392] {
-                partials.extend((1..=12u32).map(|n| (base * n, 1.0 / (n as f32).powf(0.8), rng.next())));
+                partials.extend(
+                    (1..=12u32).map(|n| (base * n, 1.0 / (n as f32).powf(0.8), rng.next())),
+                );
             }
             let mut data = sines(&partials, 1);
             normalize(&mut data, 0.5);
             data
         };
-        SynthBank { cylinders, loops, clunk: sound(clunk), hiss: sound(hiss), parking: sound(parking), blinker: sound(blinker), horn: sound(horn) }
+        SynthBank {
+            cylinders,
+            loops,
+            clunk: sound(clunk),
+            hiss: sound(hiss),
+            parking: sound(parking),
+            blinker: sound(blinker),
+            horn: sound(horn),
+        }
     }
 }
 
@@ -352,9 +420,13 @@ fn bank_samples(bank: &[u8], want: &dyn Fn(&str) -> bool) -> Vec<(String, Sound)
     let mut out = Vec::new();
     for range in bank_fsb5(bank).unwrap_or_default() {
         let image = &bank[range];
-        let Ok(fsb) = Fsb5::parse(image) else { continue };
+        let Ok(fsb) = Fsb5::parse(image) else {
+            continue;
+        };
         for (k, s) in fsb.samples.iter().enumerate() {
-            let Some(name) = s.name.as_deref() else { continue };
+            let Some(name) = s.name.as_deref() else {
+                continue;
+            };
             if want(name) {
                 if let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
                     out.push((name.to_string(), sound));
@@ -368,7 +440,11 @@ fn bank_samples(bank: &[u8], want: &dyn Fn(&str) -> bool) -> Vec<(String, Sound)
 
 /// The first channel of a sound.
 fn mono(s: &Sound) -> Vec<f32> {
-    s.data.iter().step_by(s.channels as usize).copied().collect()
+    s.data
+        .iter()
+        .step_by(s.channels as usize)
+        .copied()
+        .collect()
 }
 
 fn leveled(s: Sound, peak: f32) -> Sample {
@@ -386,11 +462,26 @@ impl RealSamples {
         let mut found: Vec<String> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         if let Some(bank) = read("sound/truck/effects.bank") {
-            let numbered = |name: &str, stem: &str, max: u32| name.strip_prefix(stem).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=max).contains(&n));
-            r.air = bank_samples(&bank, &|n| numbered(n, "air_brake_", 7)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
-            r.gear = bank_samples(&bank, &|n| numbered(n, "gear_air_", 3)).into_iter().map(|(_, s)| leveled(s, 0.5)).collect();
+            let numbered = |name: &str, stem: &str, max: u32| {
+                name.strip_prefix(stem)
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| (1..=max).contains(&n))
+            };
+            r.air = bank_samples(&bank, &|n| numbered(n, "air_brake_", 7))
+                .into_iter()
+                .map(|(_, s)| leveled(s, 0.5))
+                .collect();
+            r.gear = bank_samples(&bank, &|n| numbered(n, "gear_air_", 3))
+                .into_iter()
+                .map(|(_, s)| leveled(s, 0.5))
+                .collect();
             // No synthesized stand-in for these four: silent when the bank lacks them.
-            for (slot, sample, name) in [(&mut r.reverse, "reverse", "reverse beeper"), (&mut r.hook_attach, "clunk", "trailer couple"), (&mut r.hook_detach, "clunk_off", "trailer uncouple"), (&mut r.cables, "trailer_cables_connecting", "trailer cables")] {
+            for (slot, sample, name) in [
+                (&mut r.reverse, "reverse", "reverse beeper"),
+                (&mut r.hook_attach, "clunk", "trailer couple"),
+                (&mut r.hook_detach, "clunk_off", "trailer uncouple"),
+                (&mut r.cables, "trailer_cables_connecting", "trailer cables"),
+            ] {
                 if let Some((_, s)) = bank_samples(&bank, &|n| n == sample).pop() {
                     *slot = Some(leveled(s, 0.5));
                     found.push(format!("{name} ({sample}, effects.bank)"));
@@ -407,18 +498,34 @@ impl RealSamples {
         match read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == "handbrake_1").pop()) {
             Some((_, s)) => {
                 r.parking = Some(leveled(s, 0.5));
-                found.push(format!("parking brake (handbrake_1, {})", truck_bank.rsplit('/').next().unwrap_or(truck_bank)));
+                found.push(format!(
+                    "parking brake (handbrake_1, {})",
+                    truck_bank.rsplit('/').next().unwrap_or(truck_bank)
+                ));
             }
             None => missing.push("parking brake"),
         }
-        for (slot, sample, name) in [(&mut r.engine_start, "start", "engine start"), (&mut r.engine_stop, "stop", "engine stop")] {
-            if let Some((_, s)) = read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == sample).pop()) {
+        for (slot, sample, name) in [
+            (&mut r.engine_start, "start", "engine start"),
+            (&mut r.engine_stop, "stop", "engine stop"),
+        ] {
+            if let Some((_, s)) =
+                read(truck_bank).and_then(|b| bank_samples(&b, &|n| n == sample).pop())
+            {
                 *slot = Some(leveled(s, 0.5));
-                found.push(format!("{name} ({sample}, {})", truck_bank.rsplit('/').next().unwrap_or(truck_bank)));
+                found.push(format!(
+                    "{name} ({sample}, {})",
+                    truck_bank.rsplit('/').next().unwrap_or(truck_bank)
+                ));
             }
         }
-        let ticks = read("sound/truck/interior_blinkers.bank").map(|b| bank_samples(&b, &|n| n == "blinker_on" || n == "blinker_off")).unwrap_or_default();
-        match (ticks.iter().find(|t| t.0 == "blinker_on"), ticks.iter().find(|t| t.0 == "blinker_off")) {
+        let ticks = read("sound/truck/interior_blinkers.bank")
+            .map(|b| bank_samples(&b, &|n| n == "blinker_on" || n == "blinker_off"))
+            .unwrap_or_default();
+        match (
+            ticks.iter().find(|t| t.0 == "blinker_on"),
+            ticks.iter().find(|t| t.0 == "blinker_off"),
+        ) {
             (Some((_, on)), Some((_, off))) if on.rate == off.rate => {
                 let mut data = vec![0.0f32; (on.rate as f32 * BLINK_SECONDS) as usize];
                 let half = data.len() / 2;
@@ -436,16 +543,46 @@ impl RealSamples {
         let horn_bank = read("sound/truck/default/horn_default.soundref").and_then(|b| {
             let text = String::from_utf8_lossy(&b).into_owned();
             let rest = text.split("source=\"").nth(1)?;
-            Some(rest.split(['#', '"']).next()?.trim_start_matches('/').to_string())
+            Some(
+                rest.split(['#', '"'])
+                    .next()?
+                    .trim_start_matches('/')
+                    .to_string(),
+            )
         });
-        match horn_bank.as_deref().and_then(|p| Some((p, read(p)?))).and_then(|(p, b)| Some((p, bank_samples(&b, &|n| n.contains("horn")).into_iter().next()?))) {
+        match horn_bank
+            .as_deref()
+            .and_then(|p| Some((p, read(p)?)))
+            .and_then(|(p, b)| {
+                Some((
+                    p,
+                    bank_samples(&b, &|n| n.contains("horn"))
+                        .into_iter()
+                        .next()?,
+                ))
+            }) {
             Some((path, (name, s))) => {
                 r.horn = Some(leveled(s, 0.5));
-                found.push(format!("horn ({name}, {})", path.rsplit('/').next().unwrap_or(path)));
+                found.push(format!(
+                    "horn ({name}, {})",
+                    path.rsplit('/').next().unwrap_or(path)
+                ));
             }
             None => missing.push("horn"),
         }
-        r.summary = format!("real samples: {}; synthesized instead: {}", if found.is_empty() { "none".into() } else { found.join(", ") }, if missing.is_empty() { "nothing".into() } else { missing.join(", ") });
+        r.summary = format!(
+            "real samples: {}; synthesized instead: {}",
+            if found.is_empty() {
+                "none".into()
+            } else {
+                found.join(", ")
+            },
+            if missing.is_empty() {
+                "nothing".into()
+            } else {
+                missing.join(", ")
+            }
+        );
         r
     }
 }
@@ -518,20 +655,45 @@ impl OneShots {
                 (synth, 1.0)
             }
         };
-        audio.play(sound, VoiceParams { gain: gain * level, ..VoiceParams::default() }, false);
+        audio.play(
+            sound,
+            VoiceParams {
+                gain: gain * level,
+                ..VoiceParams::default()
+            },
+            false,
+        );
     }
 
     pub fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32, cab: f32) {
         let seat = |out: f32, ins: f32| out + (ins - out) * cab;
         if !self.started {
             self.started = true;
-            (self.last_gear, self.last_parking, self.last_coupled, self.last_engine, self.last_cranking) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on, s.cranking);
+            (
+                self.last_gear,
+                self.last_parking,
+                self.last_coupled,
+                self.last_engine,
+                self.last_cranking,
+            ) = (
+                s.gear,
+                s.parking_brake,
+                s.trailer_coupled,
+                s.engine_on,
+                s.cranking,
+            );
         }
         self.since_hiss += dt;
         if s.gear != self.last_gear {
             self.last_gear = s.gear;
             self.variant = self.variant.wrapping_add(1);
-            let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
+            let real = self.real.get().and_then(|r| {
+                if r.gear.is_empty() {
+                    None
+                } else {
+                    Some(r.gear[self.variant % r.gear.len()].clone())
+                }
+            });
             let clunk = self.bank.clunk.clone();
             self.shot(audio, real, &clunk, 0.5 * seat(0.6, 1.0));
         }
@@ -542,14 +704,33 @@ impl OneShots {
             self.shot(audio, real, &parking, 0.7 * seat(0.5, 1.0));
         }
         let brake = s.brake.clamp(0.0, 1.0);
-        self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
+        self.brake_peak = if brake > 0.05 {
+            self.brake_peak.max(brake)
+        } else {
+            self.brake_peak
+        };
         let released = brake <= 0.05 && self.brake_peak >= 0.25;
         if (released || s.air_release) && self.since_hiss > 0.4 {
-            let gain = if s.air_release { 0.8 } else { 0.35 + 0.45 * self.brake_peak };
+            let gain = if s.air_release {
+                0.8
+            } else {
+                0.35 + 0.45 * self.brake_peak
+            };
             self.variant = self.variant.wrapping_add(1);
-            let real = self.real.get().and_then(|r| if r.air.is_empty() { None } else { Some(r.air[self.variant % r.air.len()].clone()) });
+            let real = self.real.get().and_then(|r| {
+                if r.air.is_empty() {
+                    None
+                } else {
+                    Some(r.air[self.variant % r.air.len()].clone())
+                }
+            });
             let hiss = self.bank.hiss.clone();
-            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * seat(1.0, 0.45));
+            self.shot(
+                audio,
+                real,
+                &hiss,
+                gain * s.air_pressure.clamp(0.0, 1.0) * seat(1.0, 0.45),
+            );
             self.since_hiss = 0.0;
         }
         if brake <= 0.05 {
@@ -558,8 +739,19 @@ impl OneShots {
         let blink_gain = seat(0.05, 0.5);
         match (s.turn_signal != TurnSignal::Off, self.blinker) {
             (true, None) => {
-                let (sound, level) = self.real.get().and_then(|r| r.blinker.clone()).unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
-                self.blinker = audio.play(&sound, VoiceParams { gain: blink_gain * level, ..VoiceParams::default() }, true);
+                let (sound, level) = self
+                    .real
+                    .get()
+                    .and_then(|r| r.blinker.clone())
+                    .unwrap_or_else(|| (self.bank.blinker.clone(), 1.0));
+                self.blinker = audio.play(
+                    &sound,
+                    VoiceParams {
+                        gain: blink_gain * level,
+                        ..VoiceParams::default()
+                    },
+                    true,
+                );
             }
             (false, Some(id)) => {
                 audio.stop(id, 0.01).ok();
@@ -573,17 +765,37 @@ impl OneShots {
         let stopping = self.last_engine && !s.engine_on && !s.cranking;
         (self.last_cranking, self.last_engine) = (s.cranking, s.engine_on);
         if starting || stopping {
-            let pick = self.real.get().and_then(|r| if starting { r.engine_start.clone() } else { r.engine_stop.clone() });
+            let pick = self.real.get().and_then(|r| {
+                if starting {
+                    r.engine_start.clone()
+                } else {
+                    r.engine_stop.clone()
+                }
+            });
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.7), ..VoiceParams::default() }, false);
+                audio.play(
+                    &sound,
+                    VoiceParams {
+                        gain: 0.8 * level * seat(1.0, 0.7),
+                        ..VoiceParams::default()
+                    },
+                    false,
+                );
             }
         }
         // Backing-up beeper: loops while reverse is selected and the engine runs. Outside the cab; quieter inside.
         match (s.gear < 0 && s.engine_on, self.reverse) {
             (true, None) => {
                 if let Some((sound, level)) = self.real.get().and_then(|r| r.reverse.clone()) {
-                    self.reverse = audio.play(&sound, VoiceParams { gain: 0.6 * level * seat(1.0, 0.35), ..VoiceParams::default() }, true);
+                    self.reverse = audio.play(
+                        &sound,
+                        VoiceParams {
+                            gain: 0.6 * level * seat(1.0, 0.35),
+                            ..VoiceParams::default()
+                        },
+                        true,
+                    );
                 }
             }
             (false, Some(id)) => {
@@ -595,16 +807,40 @@ impl OneShots {
         // Trailer: the fifth wheel's clunk and the cables on coupling, the release clunk on uncoupling.
         if s.trailer_coupled != self.last_coupled {
             self.last_coupled = s.trailer_coupled;
-            let picks = self.real.get().map(|r| if s.trailer_coupled { [r.hook_attach.clone(), r.cables.clone()] } else { [r.hook_detach.clone(), None] });
+            let picks = self.real.get().map(|r| {
+                if s.trailer_coupled {
+                    [r.hook_attach.clone(), r.cables.clone()]
+                } else {
+                    [r.hook_detach.clone(), None]
+                }
+            });
             for (sound, level) in picks.into_iter().flatten().flatten() {
                 self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: 0.9 * level * seat(1.0, 0.45), ..VoiceParams::default() }, false);
+                audio.play(
+                    &sound,
+                    VoiceParams {
+                        gain: 0.9 * level * seat(1.0, 0.45),
+                        ..VoiceParams::default()
+                    },
+                    false,
+                );
             }
         }
         match (s.horn, self.horn) {
             (true, None) => {
-                let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
-                self.horn = audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.5), ..VoiceParams::default() }, true);
+                let (sound, level) = self
+                    .real
+                    .get()
+                    .and_then(|r| r.horn.clone())
+                    .unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
+                self.horn = audio.play(
+                    &sound,
+                    VoiceParams {
+                        gain: 0.8 * level * seat(1.0, 0.5),
+                        ..VoiceParams::default()
+                    },
+                    true,
+                );
             }
             (false, Some(id)) => {
                 audio.stop(id, 0.06).ok();
@@ -615,13 +851,22 @@ impl OneShots {
     }
 
     pub fn stop(&mut self, audio: &mut Handle) {
-        for id in self.blinker.take().into_iter().chain(self.horn.take()).chain(self.reverse.take()) {
+        for id in self
+            .blinker
+            .take()
+            .into_iter()
+            .chain(self.horn.take())
+            .chain(self.reverse.take())
+        {
             audio.stop(id, 0.05).ok();
         }
     }
 
     pub fn report(&self) -> String {
-        format!("one-shots played: {} from real samples, {} synthesized", self.shots.real, self.shots.synth)
+        format!(
+            "one-shots played: {} from real samples, {} synthesized",
+            self.shots.real, self.shots.synth
+        )
     }
 }
 
@@ -674,9 +919,17 @@ impl TruckSound for SynthTruck {
     }
 
     fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32) {
-        let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, 0.25)
+        } else {
+            0.0
+        };
         let toward = |tau: f32| 1.0 - (-dt / tau).exp();
-        let rpm = if s.rpm.is_finite() { s.rpm.clamp(0.0, 4000.0) } else { 0.0 };
+        let rpm = if s.rpm.is_finite() {
+            s.rpm.clamp(0.0, 4000.0)
+        } else {
+            0.0
+        };
         let load_now = s.engine_load.clamp(0.0, 1.0);
         let cab_now = f32::from(u8::from(s.in_cab));
         if !self.started {
@@ -686,11 +939,19 @@ impl TruckSound for SynthTruck {
         // The pedal moves faster than an engine's sound does.
         self.load += (load_now - self.load) * toward(0.15);
         self.cab += (cab_now - self.cab) * toward(0.12);
-        let boost = if s.turbo >= 0.0 { s.turbo.min(1.0) } else { self.load * ((rpm - 900.0) / 800.0).clamp(0.0, 1.0) };
+        let boost = if s.turbo >= 0.0 {
+            s.turbo.min(1.0)
+        } else {
+            self.load * ((rpm - 900.0) / 800.0).clamp(0.0, 1.0)
+        };
         self.spool += (boost - self.spool) * toward(if boost > self.spool { 0.7 } else { 0.35 });
 
         // ---- the loops
-        let running = if s.engine_on { (rpm / 300.0).min(1.0) } else { 0.0 };
+        let running = if s.engine_on {
+            (rpm / 300.0).min(1.0)
+        } else {
+            0.0
+        };
         let pitch = (rpm / REF_RPM).max(0.05);
         // Louder as it turns faster.
         let level = (0.35 + 0.65 * rpm / 2000.0).min(1.2) * running;
@@ -701,23 +962,44 @@ impl TruckSound for SynthTruck {
             Surface::Grass => (0.7, 0.6),
             Surface::Rumble => (2.2, 0.5),
         };
-        let jake = s.engine_brake.clamp(0.0, 1.0) * ((rpm - 800.0) / 400.0).clamp(0.0, 1.0) * running;
+        let jake =
+            s.engine_brake.clamp(0.0, 1.0) * ((rpm - 800.0) / 400.0).clamp(0.0, 1.0) * running;
         // (gain outside, cab attenuation factor, pitch) per layer.
         // Calibrated against ATS FMOD banks (`level_compare`) and `interior_sound_volume = 0.25`.
         let layers = [
             (LOW, 1.57 * level * (1.0 - 0.6 * self.load), 0.28, pitch),
             (HIGH, 2.14 * level * self.load, 0.28, pitch),
-            (ROUGH, 0.85 * running * ((1100.0 - rpm) / 450.0).clamp(0.12, 1.0) * (1.0 - 0.5 * self.load), 0.28, pitch),
+            (
+                ROUGH,
+                0.85 * running
+                    * ((1100.0 - rpm) / 450.0).clamp(0.12, 1.0)
+                    * (1.0 - 0.5 * self.load),
+                0.28,
+                pitch,
+            ),
             (JAKE, 0.7 * jake, 0.30, pitch),
-            (TIRE, 0.235 * (mph / 60.0).clamp(0.0, 2.0).sqrt() * tire_level, 0.60, (0.6 + mph / 100.0) * tire_pitch),
-            (WIND, 0.312 * (mph / 60.0).clamp(0.0, 2.0).powf(0.90), 0.30, 0.8 + mph / 150.0),
+            (
+                TIRE,
+                0.235 * (mph / 60.0).clamp(0.0, 2.0).sqrt() * tire_level,
+                0.60,
+                (0.6 + mph / 100.0) * tire_pitch,
+            ),
+            (
+                WIND,
+                0.312 * (mph / 60.0).clamp(0.0, 2.0).powf(0.90),
+                0.30,
+                0.8 + mph / 150.0,
+            ),
         ];
         let mut want = [(0.0f32, 1.0f32); LOOPS];
         for (at, gain, cab_level, pitch) in layers {
             want[at] = (gain * (1.0 - self.cab), pitch);
             want[at + 1] = (gain * cab_level * self.cab, pitch);
         }
-        want[TURBO] = (0.10 * self.spool * self.spool * running * self.seat(1.0, 0.35), 0.5 + 1.5 * self.spool * (rpm / 1800.0).min(1.3));
+        want[TURBO] = (
+            0.10 * self.spool * self.spool * running * self.seat(1.0, 0.35),
+            0.5 + 1.5 * self.spool * (rpm / 1800.0).min(1.3),
+        );
         if let Some(solo) = self.solo {
             let keep = |idx: usize| match solo {
                 SynthLayer::Engine => matches!(idx, LOW | 1 | HIGH | 3 | ROUGH | 5),
@@ -732,7 +1014,11 @@ impl TruckSound for SynthTruck {
                 }
             }
         }
-        let params = |(gain, pitch): (f32, f32)| VoiceParams { gain, pitch, ..VoiceParams::default() };
+        let params = |(gain, pitch): (f32, f32)| VoiceParams {
+            gain,
+            pitch,
+            ..VoiceParams::default()
+        };
         match self.voices {
             None => {
                 // All or nothing: the loops start together or the next update tries again.
@@ -790,7 +1076,10 @@ mod tests {
         let real = Arc::new(OnceLock::new());
         let mut truck = SynthTruck::new(bank, real);
         truck.set_solo(solo);
-        let (mut audio, mut mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+        let (mut audio, mut mix) = mixer::new(Config {
+            rate: RATE,
+            ..Config::default()
+        });
         let speed = mph / MPH;
         let state = TruckSoundState {
             engine_on: true,
@@ -825,13 +1114,27 @@ mod tests {
 
     #[test]
     fn calibrated_layers_scale_and_attenuate_without_clipping() {
-        for solo in [None, Some(SynthLayer::Engine), Some(SynthLayer::Tire), Some(SynthLayer::Wind)] {
+        for solo in [
+            None,
+            Some(SynthLayer::Engine),
+            Some(SynthLayer::Tire),
+            Some(SynthLayer::Wind),
+        ] {
             let (ext_30, pk_30) = render_rms_and_peak(30.0, false, solo);
             let (ext_60, pk_60) = render_rms_and_peak(60.0, false, solo);
             let (cab_60, _) = render_rms_and_peak(60.0, true, solo);
-            assert!(pk_30 < 0.99 && pk_60 < 0.99, "clipped at solo={solo:?}: pk_30={pk_30} pk_60={pk_60}");
-            assert!(ext_60 > ext_30, "60 mph must exceed 30 mph for solo={solo:?}: {ext_60} vs {ext_30}");
-            assert!(ext_60 - cab_60 >= 8.0, "cab attenuation < 8 dB for solo={solo:?}: ext={ext_60} cab={cab_60}");
+            assert!(
+                pk_30 < 0.99 && pk_60 < 0.99,
+                "clipped at solo={solo:?}: pk_30={pk_30} pk_60={pk_60}"
+            );
+            assert!(
+                ext_60 > ext_30,
+                "60 mph must exceed 30 mph for solo={solo:?}: {ext_60} vs {ext_30}"
+            );
+            assert!(
+                ext_60 - cab_60 >= 8.0,
+                "cab attenuation < 8 dB for solo={solo:?}: ext={ext_60} cab={cab_60}"
+            );
         }
     }
 }

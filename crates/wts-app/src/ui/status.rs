@@ -47,7 +47,11 @@ pub fn money(out: &mut TextBuf<24>, metric: bool) {
         }
     }
     for i in (0..count).rev() {
-        let _ = if i == count - 1 { write!(out, "{}", groups[i]) } else { write!(out, ",{:03}", groups[i]) };
+        let _ = if i == count - 1 {
+            write!(out, "{}", groups[i])
+        } else {
+            write!(out, ",{:03}", groups[i])
+        };
     }
 }
 
@@ -65,10 +69,17 @@ impl Rest {
     pub fn load(vfs: &Vfs) -> Rest {
         let limit_min = wts_formats::defs::units(vfs, "/def/economy_data.sii")
             .iter()
-            .find_map(|u| u.get("maximum_driving_time").and_then(|v| v.trim().parse::<f32>().ok()))
+            .find_map(|u| {
+                u.get("maximum_driving_time")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+            })
             .filter(|m| *m >= 1.0)
             .unwrap_or(840.0);
-        Rest { limit_min, used_min: 0.0, last: None }
+        Rest {
+            limit_min,
+            used_min: 0.0,
+            last: None,
+        }
     }
 
     /// Once a frame, with the advisor clock's day and hour. A step of an hour or more, or
@@ -102,7 +113,11 @@ impl Rest {
     /// The time left as the advisor writes it: whole hours from an hour up, minutes under it.
     pub fn text(&self, out: &mut TextBuf<12>) {
         let left = self.left_min();
-        let _ = if left >= 59.5 { write!(out, "{:.0} h", left / 60.0) } else { write!(out, "{:.0} min", left) };
+        let _ = if left >= 59.5 {
+            write!(out, "{:.0} h", left / 60.0)
+        } else {
+            write!(out, "{:.0} min", left)
+        };
     }
 }
 
@@ -111,7 +126,11 @@ mod tests {
     use super::*;
 
     fn rest() -> Rest {
-        Rest { limit_min: 840.0, used_min: 0.0, last: None }
+        Rest {
+            limit_min: 840.0,
+            used_min: 0.0,
+            last: None,
+        }
     }
 
     #[test]

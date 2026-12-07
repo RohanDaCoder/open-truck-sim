@@ -64,7 +64,11 @@ fn mix(mut x: u64) -> u64 {
 }
 
 fn before(s: &Spot, m: f64) -> [f64; 3] {
-    [s.position[0] - s.heading[0] * m, s.position[1], s.position[2] - s.heading[1] * m]
+    [
+        s.position[0] - s.heading[0] * m,
+        s.position[1],
+        s.position[2] - s.heading[1] * m,
+    ]
 }
 
 /// Where a truck leaving `site` with a trailer joins the road: the lane of
@@ -77,7 +81,10 @@ pub fn leave(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
 
 /// True for the places a trailer is delivered to.
 pub fn is_unload(s: &Spot) -> bool {
-    matches!(s.kind(), spot::UNLOAD_EASY | spot::UNLOAD_MEDIUM | spot::UNLOAD_HARD)
+    matches!(
+        s.kind(),
+        spot::UNLOAD_EASY | spot::UNLOAD_MEDIUM | spot::UNLOAD_HARD
+    )
 }
 
 /// Where a truck bound for `site` leaves the road: of the yard's unloading
@@ -91,9 +98,20 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     // another street), and taking them by lane distance sent every job to
     // such a yard to the wrong place. So the places with the lowest number
     // (0: none) are the ones a route leads to.
-    let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
+    let group = site
+        .spots
+        .iter()
+        .filter(|s| is_unload(s))
+        .map(Spot::group)
+        .min()
+        .unwrap_or(0);
     let mut best: Option<(Hit, Option<usize>)> = None;
-    for (i, s) in site.spots.iter().enumerate().filter(|(_, s)| is_unload(s) && s.group() == group) {
+    for (i, s) in site
+        .spots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_unload(s) && s.group() == group)
+    {
         // Both sides: the open side is where a trailer is backed in from, but the road to it may be closed by something the lane graph does not know (Barstow's American Lines has a construction fence across the road to its open side).
         // The place itself as well: where a yard's gate lane passes nearer to the place than to either end of its axis (Barstow's Bitumen: 46 m against 54 m to a street behind the fence), the gate lane is the way in.
         for m in [-APPROACH_M, 0.0, APPROACH_M] {
@@ -122,33 +140,70 @@ pub fn road_m(graph: &Graph, from: Hit, to: Hit) -> Option<f64> {
 /// The offers of every yard of `city`, sorted by source company and road
 /// distance. `scale` is the map's scale (metres of the real world per metre
 /// of map: 20 for ATS, 19 for ETS2, as SCS states them).
-pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &str, seed: u64, scale: f64) -> Vec<Offer> {
+pub fn offers(
+    defs: &Defs,
+    sites: &[Site],
+    graph: &Graph,
+    jobs: &Jobs,
+    city: &str,
+    seed: u64,
+    scale: f64,
+) -> Vec<Offer> {
     struct Pick {
         cargo: String,
         source: usize,
         dest: usize,
     }
-    let takes = |site: &Site, cargo: &str| defs.companies.get(&site.company).is_some_and(|c| c.cargo_in.iter().any(|x| x == cargo));
+    let takes = |site: &Site, cargo: &str| {
+        defs.companies
+            .get(&site.company)
+            .is_some_and(|c| c.cargo_in.iter().any(|x| x == cargo))
+    };
     let mut picks: Vec<Pick> = Vec::new();
     for (si, site) in sites.iter().enumerate().filter(|(_, s)| s.city == city) {
-        let Some(company) = defs.companies.get(&site.company) else { continue };
+        let Some(company) = defs.companies.get(&site.company) else {
+            continue;
+        };
         // The yard's cargoes in an order the seed decides.
-        let mut cargoes: Vec<&String> = company.cargo_out.iter().filter(|c| defs.cargoes.get(*c).is_some_and(|c| defs.trailer_for(c).is_some())).collect();
-        cargoes.sort_by_key(|c| mix(seed ^ mix(si as u64) ^ c.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b)))));
+        let mut cargoes: Vec<&String> = company
+            .cargo_out
+            .iter()
+            .filter(|c| {
+                defs.cargoes
+                    .get(*c)
+                    .is_some_and(|c| defs.trailer_for(c).is_some())
+            })
+            .collect();
+        cargoes.sort_by_key(|c| {
+            mix(seed ^ mix(si as u64) ^ c.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b))))
+        });
         let mut made = 0;
         for cargo in cargoes {
             if made == PER_YARD {
                 break;
             }
-            let away = |i: usize| (sites[i].position[0] - site.position[0]).hypot(sites[i].position[2] - site.position[2]);
-            let mut to: Vec<usize> = (0..sites.len()).filter(|&i| i != si && takes(&sites[i], cargo)).collect();
+            let away = |i: usize| {
+                (sites[i].position[0] - site.position[0])
+                    .hypot(sites[i].position[2] - site.position[2])
+            };
+            let mut to: Vec<usize> = (0..sites.len())
+                .filter(|&i| i != si && takes(&sites[i], cargo))
+                .collect();
             if to.is_empty() {
                 continue;
             }
             to.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
-            let among = if made < PER_YARD / 2 { to.len().min(NEAR) } else { to.len() };
+            let among = if made < PER_YARD / 2 {
+                to.len().min(NEAR)
+            } else {
+                to.len()
+            };
             let dest = to[(mix(seed ^ mix(si as u64 + 1) ^ made as u64) % among as u64) as usize];
-            picks.push(Pick { cargo: cargo.clone(), source: si, dest });
+            picks.push(Pick {
+                cargo: cargo.clone(),
+                source: si,
+                dest,
+            });
             made += 1;
         }
     }
@@ -160,9 +215,29 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
         let (to, unload) = arrive(graph, &sites[p.dest])?;
         let road_m = road_m(graph, from, to)?;
         let map_km = road_m * scale / 1000.0;
-        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.drawable(trailer), from, to, pickup, unload })
+        Some(Offer {
+            cargo: p.cargo.clone(),
+            source: p.source,
+            dest: p.dest,
+            trailer,
+            units,
+            cargo_kg,
+            road_m,
+            map_km,
+            pay: defs.pay(cargo, units, map_km),
+            drawn: defs.drawable(trailer),
+            from,
+            to,
+            pickup,
+            unload,
+        })
     });
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
-    out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));
+    out.sort_by(|a, b| {
+        (&sites[a.source].company, a.source)
+            .cmp(&(&sites[b.source].company, b.source))
+            .then(a.road_m.total_cmp(&b.road_m))
+            .then(a.cargo.cmp(&b.cargo))
+    });
     out
 }

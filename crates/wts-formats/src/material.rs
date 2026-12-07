@@ -51,14 +51,19 @@ fn lex(text: &str) -> Vec<Tok> {
             while i < b.len() && b[i] != b'"' {
                 i += 1;
             }
-            out.push(Tok::Str(String::from_utf8_lossy(&b[s..i.min(b.len())]).into_owned()));
+            out.push(Tok::Str(
+                String::from_utf8_lossy(&b[s..i.min(b.len())]).into_owned(),
+            ));
             i += 1;
         } else if "{}:,()".contains(c) {
             out.push(Tok::Punct(c));
             i += 1;
         } else {
             let s = i;
-            while i < b.len() && !(b[i] as char).is_whitespace() && !"{}:,()\"".contains(b[i] as char) {
+            while i < b.len()
+                && !(b[i] as char).is_whitespace()
+                && !"{}:,()\"".contains(b[i] as char)
+            {
                 i += 1;
             }
             let w = &text[s..i];
@@ -84,11 +89,23 @@ pub struct Material {
 impl Material {
     pub fn parse(text: &str, path: &str) -> Result<Self> {
         let t = lex(text);
-        let mut m = Material { path: path.to_string(), ..Default::default() };
+        let mut m = Material {
+            path: path.to_string(),
+            ..Default::default()
+        };
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-        let resolve = |p: &str| if p.starts_with('/') { p.to_string() } else { format!("{dir}/{p}") };
+        let resolve = |p: &str| {
+            if p.starts_with('/') {
+                p.to_string()
+            } else {
+                format!("{dir}/{p}")
+            }
+        };
         // Header: (effect|material) : "name" {
-        let head = t.iter().position(|x| matches!(x, Tok::Str(_))).ok_or_else(|| anyhow!("{path}: no effect name"))?;
+        let head = t
+            .iter()
+            .position(|x| matches!(x, Tok::Str(_)))
+            .ok_or_else(|| anyhow!("{path}: no effect name"))?;
         if let Tok::Str(s) = &t[head] {
             m.effect = s.clone();
         }
@@ -107,7 +124,10 @@ impl Material {
             }
             let key = key.clone();
             let base = key.split('[').next().unwrap_or("").to_string();
-            let index = key.split_once('[').map(|(_, r)| r.trim_end_matches(']').to_string()).unwrap_or_else(|| "0".into());
+            let index = key
+                .split_once('[')
+                .map(|(_, r)| r.trim_end_matches(']').to_string())
+                .unwrap_or_else(|| "0".into());
             i += 2;
             match t.get(i) {
                 Some(Tok::Str(s)) => {
@@ -165,7 +185,11 @@ impl Material {
             }
         }
         for (idx, p) in flat_paths {
-            let name = flat_names.iter().find(|(k, _)| *k == idx).map(|(_, n)| n.clone()).unwrap_or_else(|| format!("texture_{idx}"));
+            let name = flat_names
+                .iter()
+                .find(|(k, _)| *k == idx)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| format!("texture_{idx}"));
             m.textures.push((name, p));
         }
         Ok(m)
@@ -176,16 +200,23 @@ impl Material {
     }
 
     pub fn texture(&self, slot: &str) -> Option<&str> {
-        self.textures.iter().find(|(n, _)| n == slot).map(|(_, p)| p.as_str())
+        self.textures
+            .iter()
+            .find(|(n, _)| n == slot)
+            .map(|(_, p)| p.as_str())
     }
 
     /// The colour texture: `texture_base`, else the first texture.
     pub fn base_texture(&self) -> Option<&str> {
-        self.texture("texture_base").or_else(|| self.textures.first().map(|(_, p)| p.as_str()))
+        self.texture("texture_base")
+            .or_else(|| self.textures.first().map(|(_, p)| p.as_str()))
     }
 
     pub fn attribute(&self, key: &str) -> Option<&[f32]> {
-        self.attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
+        self.attributes
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_slice())
     }
 
     pub fn diffuse(&self) -> [f32; 3] {
@@ -214,7 +245,9 @@ impl Material {
         if hidden {
             return MaterialClass::Hidden;
         }
-        let alpha_test = parts.iter().any(|p| matches!(*p, "a" | "test" | "alphatest" | "alpha_test"))
+        let alpha_test = parts
+            .iter()
+            .any(|p| matches!(*p, "a" | "test" | "alphatest" | "alpha_test"))
             || e.contains("grass")
             || e.contains("foliage")
             || e.contains(".veg")

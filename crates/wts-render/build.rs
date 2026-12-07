@@ -69,7 +69,9 @@ fn main() {
             .arg(out.join(format!("{name}.spv")))
             .arg(&src)
             .status()
-            .unwrap_or_else(|e| panic!("running {} ({e}); set GLSLC or VULKAN_SDK", glslc.display()));
+            .unwrap_or_else(|e| {
+                panic!("running {} ({e}); set GLSLC or VULKAN_SDK", glslc.display())
+            });
         assert!(status.success(), "glslc failed on {name}");
     }
 }

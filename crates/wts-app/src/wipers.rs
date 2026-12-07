@@ -28,9 +28,18 @@ use super::truck_model::{Finished, Materials};
 
 /// Default wiper timings when the interior unit omits `wiper_duration_and_delay[]`.
 const DEFAULT_TIMINGS: [WiperTiming; 3] = [
-    WiperTiming { duration: 2.0, delay: 2.0 },
-    WiperTiming { duration: 2.0, delay: 0.0 },
-    WiperTiming { duration: 1.0, delay: 0.0 },
+    WiperTiming {
+        duration: 2.0,
+        delay: 2.0,
+    },
+    WiperTiming {
+        duration: 2.0,
+        delay: 0.0,
+    },
+    WiperTiming {
+        duration: 1.0,
+        delay: 0.0,
+    },
 ];
 
 /// Minimum movement to treat a wiper blade as sweeping droplets this frame.
@@ -131,7 +140,10 @@ fn parse_pair(s: &str) -> Option<[f32; 2]> {
 pub fn parse_wiper_timings(unit: &Unit) -> Vec<WiperTiming> {
     unit.all("wiper_duration_and_delay")
         .filter_map(parse_pair)
-        .map(|[duration, delay]| WiperTiming { duration: duration.max(0.2), delay: delay.max(0.0) })
+        .map(|[duration, delay]| WiperTiming {
+            duration: duration.max(0.2),
+            delay: delay.max(0.0),
+        })
         .collect()
 }
 
@@ -142,8 +154,17 @@ pub fn parse_glass_panes(units: &[Unit]) -> Vec<GlassPaneSpec> {
         .filter(|u| u.kind == "wiper_data")
         .filter_map(|u| {
             let bone = u.get("center_bone").map(clean)?.to_string();
-            let length = u.get("length").and_then(|v| clean(v).parse().ok()).unwrap_or(0.45);
-            Some((u.name.as_str(), WiperSpec { center_bone: bone, length }))
+            let length = u
+                .get("length")
+                .and_then(|v| clean(v).parse().ok())
+                .unwrap_or(0.45);
+            Some((
+                u.name.as_str(),
+                WiperSpec {
+                    center_bone: bone,
+                    length,
+                },
+            ))
         })
         .collect();
 
@@ -153,9 +174,20 @@ pub fn parse_glass_panes(units: &[Unit]) -> Vec<GlassPaneSpec> {
         .filter_map(|u| {
             let locator = u.get("locator").map(clean)?.to_string();
             let size = u.get("size").and_then(parse_pair)?;
-            let edge_angle_deg = u.get("edge_angle").and_then(|v| clean(v).parse().ok()).unwrap_or(0.0);
-            let wipers = u.all("wipers").filter_map(|v| wipers_by_name.get(clean(v)).cloned()).collect();
-            Some(GlassPaneSpec { locator, size, edge_angle_deg, wipers })
+            let edge_angle_deg = u
+                .get("edge_angle")
+                .and_then(|v| clean(v).parse().ok())
+                .unwrap_or(0.0);
+            let wipers = u
+                .all("wipers")
+                .filter_map(|v| wipers_by_name.get(clean(v)).cloned())
+                .collect();
+            Some(GlassPaneSpec {
+                locator,
+                size,
+                edge_angle_deg,
+                wipers,
+            })
         })
         .collect()
 }
@@ -164,7 +196,10 @@ pub fn parse_glass_panes(units: &[Unit]) -> Vec<GlassPaneSpec> {
 pub fn load_glass_rain_config(vfs: &Vfs) -> GlassRainConfig {
     let mut cfg = GlassRainConfig::default();
     let units = wts_formats::defs::units(vfs, "def/vehicle/interior_glass_config_rain.sii");
-    let Some(u) = units.into_iter().find(|u| u.kind == "core_interior_glass_config") else {
+    let Some(u) = units
+        .into_iter()
+        .find(|u| u.kind == "core_interior_glass_config")
+    else {
         return cfg;
     };
     let num = |k: &str, def: f32| u.get(k).and_then(|v| clean(v).parse().ok()).unwrap_or(def);
@@ -185,8 +220,14 @@ pub fn load_glass_rain_config(vfs: &Vfs) -> GlassRainConfig {
     cfg.deformation_duration = num("deformation_duration", cfg.deformation_duration);
     cfg.maximal_deformation = num("maximal_deformation", cfg.maximal_deformation);
     cfg.moving_size_threshold = num("moving_size_threshold", cfg.moving_size_threshold);
-    cfg.vertical_acceleration_factor = num("vertical_acceleration_factor", cfg.vertical_acceleration_factor);
-    cfg.movement_acceleration_factor = num("movement_acceleration_factor", cfg.movement_acceleration_factor);
+    cfg.vertical_acceleration_factor = num(
+        "vertical_acceleration_factor",
+        cfg.vertical_acceleration_factor,
+    );
+    cfg.movement_acceleration_factor = num(
+        "movement_acceleration_factor",
+        cfg.movement_acceleration_factor,
+    );
     cfg.min_adhesion_factor = num("min_adhesion_factor", cfg.min_adhesion_factor);
     cfg.max_adhesion_factor = num("max_adhesion_factor", cfg.max_adhesion_factor);
     cfg.min_speed_effect_mps = num("min_speed_effect_mps", cfg.min_speed_effect_mps);
@@ -210,8 +251,17 @@ impl WiperState {
         if timings.is_empty() {
             timings = DEFAULT_TIMINGS.to_vec();
         }
-        let mode = if rain_default { 2.min(timings.len()) } else { 0 };
-        Self { timings, mode, phase: 0.0, wait: 0.0 }
+        let mode = if rain_default {
+            2.min(timings.len())
+        } else {
+            0
+        };
+        Self {
+            timings,
+            mode,
+            phase: 0.0,
+            wait: 0.0,
+        }
     }
 
     /// Cycles `0 (off) -> 1 -> ... -> N -> 0`.
@@ -228,7 +278,11 @@ impl WiperState {
     }
 
     pub fn stick(&self) -> f32 {
-        if self.timings.is_empty() { 0.0 } else { self.mode as f32 / self.timings.len() as f32 }
+        if self.timings.is_empty() {
+            0.0
+        } else {
+            self.mode as f32 / self.timings.len() as f32
+        }
     }
 
     /// Advances the sweep and returns whether the wipers moved this step.
@@ -276,42 +330,101 @@ pub(super) struct ExteriorWipers {
 }
 
 impl ExteriorWipers {
-    fn load(vfs: &Vfs, jobs: &Jobs, cabin: &Unit, paint: Vec3, chunk: &mut SharedChunk, notes: &mut Vec<String>) -> Option<Self> {
-        let pmd = cabin.get("wiper_model").map(clean).filter(|s| !s.is_empty())?.trim_start_matches('/');
-        let pma = cabin.get("wiper_anim").map(clean).filter(|s| !s.is_empty())?.trim_start_matches('/');
+    fn load(
+        vfs: &Vfs,
+        jobs: &Jobs,
+        cabin: &Unit,
+        paint: Vec3,
+        chunk: &mut SharedChunk,
+        notes: &mut Vec<String>,
+    ) -> Option<Self> {
+        let pmd = cabin
+            .get("wiper_model")
+            .map(clean)
+            .filter(|s| !s.is_empty())?
+            .trim_start_matches('/');
+        let pma = cabin
+            .get("wiper_anim")
+            .map(clean)
+            .filter(|s| !s.is_empty())?
+            .trim_start_matches('/');
         let model = Model::load(vfs, pmd).ok()?;
         let clip = Clip::load(vfs, pma).ok()?;
-        if model.bones.is_empty() || clip.frames() == 0 || !clip.bones.iter().all(|&b| (b as usize) < model.bones.len()) {
+        if model.bones.is_empty()
+            || clip.frames() == 0
+            || !clip.bones.iter().all(|&b| (b as usize) < model.bones.len())
+        {
             notes.push(format!("{pmd}: wiper skeleton/clip mismatch"));
             return None;
         }
         let (cuts, _) = cut(&model);
-        let look = model.look_index(wts_formats::token(cabin.get("look").map_or("default", clean)));
+        let look = model.look_index(wts_formats::token(
+            cabin.get("look").map_or("default", clean),
+        ));
         let abs = format!("/{pmd}");
         let mut mats = Materials::new(paint);
         let mut meshes = Vec::new();
         let mut placed = Vec::new();
         for (&bone, list) in &cuts {
-            let inputs: Vec<MeshInput<'_>> = list.iter().map(|c| MeshInput { material: c.material, part: 0, positions: &c.positions, normals: &c.normals, uvs: &c.uvs, indices: &c.indices }).collect();
-            let extras: Vec<PieceExtra<'_>> = list.iter().map(|c| PieceExtra { colors: &c.colors, uv1: &c.uv1, uv2: &c.uv2 }).collect();
+            let inputs: Vec<MeshInput<'_>> = list
+                .iter()
+                .map(|c| MeshInput {
+                    material: c.material,
+                    part: 0,
+                    positions: &c.positions,
+                    normals: &c.normals,
+                    uvs: &c.uvs,
+                    indices: &c.indices,
+                })
+                .collect();
+            let extras: Vec<PieceExtra<'_>> = list
+                .iter()
+                .map(|c| PieceExtra {
+                    colors: &c.colors,
+                    uv1: &c.uv1,
+                    uv2: &c.uv2,
+                })
+                .collect();
             let mut mesh = cook_mesh_ex(&inputs, &extras);
             let mut extra_offset = 0;
             if !mesh.vertices.is_empty() && mesh.extras.len() == mesh.vertices.len() {
                 extra_offset = mesh.vertices.len() as u32;
                 let e = std::mem::take(&mut mesh.extras);
-                mesh.vertices.extend(e.iter().map(|x| Vertex { pos: [f32::from_bits(u32::from_le_bytes(x.color)), x.uv1[0], x.uv1[1]], normal: x.uv2[0].to_bits(), uv: [x.uv2[1], f32::from_bits(x.spare)] }));
+                mesh.vertices.extend(e.iter().map(|x| Vertex {
+                    pos: [
+                        f32::from_bits(u32::from_le_bytes(x.color)),
+                        x.uv1[0],
+                        x.uv1[1],
+                    ],
+                    normal: x.uv2[0].to_bits(),
+                    uv: [x.uv2[1], f32::from_bits(x.spare)],
+                }));
             }
             let mut draws = Vec::new();
             for (si, s) in mesh.submeshes.iter().enumerate() {
-                if let Some(path) = model.desc.materials.get(look).and_then(|r| r.get(s.material as usize)).filter(|p| !p.is_empty()) {
+                if let Some(path) = model
+                    .desc
+                    .materials
+                    .get(look)
+                    .and_then(|r| r.get(s.material as usize))
+                    .filter(|p| !p.is_empty())
+                {
                     draws.push((si as u32, mats.index(vfs, &resolve_material(&abs, path))));
                 }
             }
-            meshes.push(SharedMesh { key: path_hash(&format!("/play/wipers/{pmd}#bone{bone}")), data: Arc::new(mesh) });
+            meshes.push(SharedMesh {
+                key: path_hash(&format!("/play/wipers/{pmd}#bone{bone}")),
+                data: Arc::new(mesh),
+            });
             placed.push((bone, extra_offset, draws));
         }
         let Finished { materials, .. } = mats.finish(vfs, jobs, notes);
-        let mut own = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.2.len()).sum());
+        let mut own = SharedChunk::new(
+            meshes,
+            materials,
+            placed.len(),
+            placed.iter().map(|p| p.2.len()).sum(),
+        );
         let mut parts = Vec::new();
         for (mesh, (bone, extras, draws)) in placed.iter().enumerate() {
             let i = own.instance([0.0; 3], Mat3::IDENTITY.to_cols_array_2d());
@@ -322,16 +435,40 @@ impl ExteriorWipers {
         }
         let first = chunk.append(own) as usize;
         parts.iter_mut().for_each(|p| p.0 += first);
-        let bind_local: Vec<Affine3A> = model.bones.iter().map(|b| Affine3A::from_scale_rotation_translation(Vec3::from_array(b.scale) * b.sign, Quat::from_array(b.rotation).normalize(), Vec3::from_array(b.translation))).collect();
+        let bind_local: Vec<Affine3A> = model
+            .bones
+            .iter()
+            .map(|b| {
+                Affine3A::from_scale_rotation_translation(
+                    Vec3::from_array(b.scale) * b.sign,
+                    Quat::from_array(b.rotation).normalize(),
+                    Vec3::from_array(b.translation),
+                )
+            })
+            .collect();
         Some(Self {
             parent: model.bones.iter().map(|b| b.parent).collect(),
-            bind_inverse: model.bones.iter().map(|b| affine(&b.matrix_inverse)).collect(),
+            bind_inverse: model
+                .bones
+                .iter()
+                .map(|b| affine(&b.matrix_inverse))
+                .collect(),
             local: bind_local.clone(),
             world: bind_local.clone(),
             bind_local,
             frames: clip.frames(),
             bones: clip.bones.iter().map(|&b| b as usize).collect(),
-            poses: clip.keys.iter().map(|k| (Quat::from_array(k.rotation).normalize(), Vec3::from_array(k.translation), Vec3::from_array(k.scale))).collect(),
+            poses: clip
+                .keys
+                .iter()
+                .map(|k| {
+                    (
+                        Quat::from_array(k.rotation).normalize(),
+                        Vec3::from_array(k.translation),
+                        Vec3::from_array(k.scale),
+                    )
+                })
+                .collect(),
             parts,
         })
     }
@@ -343,8 +480,15 @@ impl ExteriorWipers {
             let a = (at as usize).min(self.frames.saturating_sub(2));
             let (b, f) = ((a + 1).min(self.frames - 1), at - a as f32);
             for (k, &bone) in self.bones.iter().enumerate() {
-                let (p, q) = (self.poses[a * self.bones.len() + k], self.poses[b * self.bones.len() + k]);
-                self.local[bone] = Affine3A::from_scale_rotation_translation(p.2.lerp(q.2, f), p.0.slerp(q.0, f), p.1.lerp(q.1, f));
+                let (p, q) = (
+                    self.poses[a * self.bones.len() + k],
+                    self.poses[b * self.bones.len() + k],
+                );
+                self.local[bone] = Affine3A::from_scale_rotation_translation(
+                    p.2.lerp(q.2, f),
+                    p.0.slerp(q.0, f),
+                    p.1.lerp(q.1, f),
+                );
             }
             for i in 0..self.local.len() {
                 self.world[i] = match self.parent[i] {
@@ -355,8 +499,16 @@ impl ExteriorWipers {
         }
         for &(instance, bone) in &self.parts {
             let skin = self.world[bone] * self.bind_inverse[bone];
-            let m = if show { Mat3::from(skin.matrix3) } else { Mat3::ZERO };
-            r.set_dynamic_instance(instance, Vec3::from(skin.translation).to_array(), m.to_cols_array_2d());
+            let m = if show {
+                Mat3::from(skin.matrix3)
+            } else {
+                Mat3::ZERO
+            };
+            r.set_dynamic_instance(
+                instance,
+                Vec3::from(skin.translation).to_array(),
+                m.to_cols_array_2d(),
+            );
         }
     }
 }
@@ -395,7 +547,11 @@ struct BladeTrack {
 /// True for front windshield panes across ATS and ETS2 (`front_glass`, `f_glasspane`,
 /// `frnt_glass_0`/`1`, or any pane with attached `wiper_data`).
 pub(crate) fn is_front_windshield(spec: &GlassPaneSpec) -> bool {
-    !spec.wipers.is_empty() || matches!(spec.locator.as_str(), "front_glass" | "f_glasspane" | "frnt_glass_0" | "frnt_glass_1")
+    !spec.wipers.is_empty()
+        || matches!(
+            spec.locator.as_str(),
+            "front_glass" | "f_glasspane" | "frnt_glass_0" | "frnt_glass_1"
+        )
 }
 
 /// Fixed-pool raindrop simulation across one or more front windshield panes.
@@ -420,14 +576,23 @@ impl DropSim {
         (x as f32) * (1.0 / u32::MAX as f32)
     }
 
-    fn step(&mut self, rain_intensity: f32, truck_speed_mps: f32, dt: f32, blade_poses: &[(Vec3, Vec3)], wiping: bool) {
+    fn step(
+        &mut self,
+        rain_intensity: f32,
+        truck_speed_mps: f32,
+        dt: f32,
+        blade_poses: &[(Vec3, Vec3)],
+        wiping: bool,
+    ) {
         let dt = dt.clamp(0.0, 0.25);
         if self.panes.is_empty() {
             return;
         }
         // 1. Update age, splash/slide/deformation, fadeout.
         let speed = truck_speed_mps.abs();
-        let speed_t = ((speed - self.cfg.min_speed_effect_mps) / (self.cfg.max_speed_effect_mps - self.cfg.min_speed_effect_mps).max(0.1)).clamp(0.0, 1.0);
+        let speed_t = ((speed - self.cfg.min_speed_effect_mps)
+            / (self.cfg.max_speed_effect_mps - self.cfg.min_speed_effect_mps).max(0.1))
+        .clamp(0.0, 1.0);
         for d in self.drops.iter_mut() {
             if !d.alive {
                 continue;
@@ -448,7 +613,8 @@ impl DropSim {
                 let slip = (up_flow * d.adhesion * (1.0 + speed_t) * 0.08).clamp(-0.07, 0.14);
                 d.v += slip * dt;
                 let deform_t = (d.age / self.cfg.deformation_duration.max(0.05)).clamp(0.0, 1.0);
-                let target_stretch = 1.0 + (self.cfg.maximal_deformation - 1.0) * deform_t * (0.25 + 0.75 * speed_t);
+                let target_stretch =
+                    1.0 + (self.cfg.maximal_deformation - 1.0) * deform_t * (0.25 + 0.75 * speed_t);
                 d.stretch = d.stretch.max(target_stretch);
                 if d.v.abs() > lim_v {
                     d.alive = false;
@@ -458,8 +624,12 @@ impl DropSim {
 
         // 2. Clear droplets under any swept wiper segment (0 allocation).
         for (i, b) in self.blades.iter_mut().enumerate() {
-            let Some(&(c_truck, axis_truck)) = blade_poses.get(i) else { continue };
-            let Some(pane) = self.panes.get(b.pane as usize) else { continue };
+            let Some(&(c_truck, axis_truck)) = blade_poses.get(i) else {
+                continue;
+            };
+            let Some(pane) = self.panes.get(b.pane as usize) else {
+                continue;
+            };
             let fg_inv = pane.rot.conjugate();
             let to_uv = |p: Vec3| -> Vec2 {
                 let rel = fg_inv * (p - pane.pos);
@@ -468,9 +638,19 @@ impl DropSim {
             let tip_a = to_uv(c_truck - axis_truck * (0.5 * b.length));
             let tip_b = to_uv(c_truck + axis_truck * (0.5 * b.length));
             if let Some((prev_a, prev_b)) = b.prev {
-                let moved = (tip_a - prev_a).length_squared().max((tip_b - prev_b).length_squared());
+                let moved = (tip_a - prev_a)
+                    .length_squared()
+                    .max((tip_b - prev_b).length_squared());
                 if wiping && moved > 1e-7 {
-                    clear_swept_quad(&mut *self.drops, b.pane, prev_a, prev_b, tip_a, tip_b, BLADE_HALF_WIDTH_M);
+                    clear_swept_quad(
+                        &mut *self.drops,
+                        b.pane,
+                        prev_a,
+                        prev_b,
+                        tip_a,
+                        tip_b,
+                        BLADE_HALF_WIDTH_M,
+                    );
                 }
             }
             b.prev = Some((tip_a, tip_b));
@@ -496,7 +676,11 @@ impl DropSim {
                 let rf = self.rand_f32();
                 let ra = self.rand_f32();
                 let rt = (self.rng >> 4) & 15;
-                let pane_idx = if self.panes.len() == 1 { 0 } else { (self.rng as usize % self.panes.len()) as u8 };
+                let pane_idx = if self.panes.len() == 1 {
+                    0
+                } else {
+                    (self.rng as usize % self.panes.len()) as u8
+                };
                 let pane = self.panes[pane_idx as usize];
                 let lim_u = pane.half_w * 0.84;
                 let lim_v = pane.half_h * 0.82;
@@ -507,9 +691,12 @@ impl DropSim {
                     v: rv * lim_v,
                     radius: 0.0048 + rr * 0.0076,
                     age: 0.0,
-                    life: self.cfg.minimal_lifetime + rl * (self.cfg.maximal_lifetime - self.cfg.minimal_lifetime),
-                    fade: self.cfg.minimal_fadeout + rf * (self.cfg.maximal_fadeout - self.cfg.minimal_fadeout),
-                    adhesion: self.cfg.min_adhesion_factor + ra * (self.cfg.max_adhesion_factor - self.cfg.min_adhesion_factor),
+                    life: self.cfg.minimal_lifetime
+                        + rl * (self.cfg.maximal_lifetime - self.cfg.minimal_lifetime),
+                    fade: self.cfg.minimal_fadeout
+                        + rf * (self.cfg.maximal_fadeout - self.cfg.minimal_fadeout),
+                    adhesion: self.cfg.min_adhesion_factor
+                        + ra * (self.cfg.max_adhesion_factor - self.cfg.min_adhesion_factor),
                     tile: rt,
                     stretch: 1.0,
                 };
@@ -518,7 +705,13 @@ impl DropSim {
         }
     }
 
-    fn build_gpu(&mut self, truck_pos: DVec3, truck_rot: Quat, cam_pos: DVec3, tex_slot: u32) -> &[GlassDrop] {
+    fn build_gpu(
+        &mut self,
+        truck_pos: DVec3,
+        truck_rot: Quat,
+        cam_pos: DVec3,
+        tex_slot: u32,
+    ) -> &[GlassDrop] {
         self.out_gpu.clear();
         if tex_slot == NO_TEXTURE {
             return &self.out_gpu;
@@ -530,7 +723,9 @@ impl DropSim {
             if !d.alive {
                 continue;
             }
-            let Some(pane) = self.panes.get(d.pane as usize) else { continue };
+            let Some(pane) = self.panes.get(d.pane as usize) else {
+                continue;
+            };
             let xn = d.u / pane.half_w.max(0.1);
             // Curved windshield sits ~2.5 cm out in -Z at center and angles gently back (+Z) near edges.
             let z_local = -0.024 + 0.032 * xn * xn;
@@ -548,7 +743,11 @@ impl DropSim {
 
             let splash_t = (d.age / splash_dur).clamp(0.0, 1.0);
             let scale = 1.0 + (splash_scale - 1.0) * 0.25 * (1.0 - splash_t);
-            let fade_t = if d.age > d.life { 1.0 - ((d.age - d.life) / d.fade.max(0.05)).clamp(0.0, 1.0) } else { 1.0 };
+            let fade_t = if d.age > d.life {
+                1.0 - ((d.age - d.life) / d.fade.max(0.05)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let alpha = (0.85 * fade_t).clamp(0.0, 1.0);
             if alpha < 0.01 {
                 continue;
@@ -575,7 +774,15 @@ fn dist_sq_point_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 }
 
 /// Deactivates droplets on `pane` swept between segment `prev_a..prev_b` and `curr_a..curr_b`.
-fn clear_swept_quad(drops: &mut [Drop], pane: u8, prev_a: Vec2, prev_b: Vec2, curr_a: Vec2, curr_b: Vec2, half_width: f32) {
+fn clear_swept_quad(
+    drops: &mut [Drop],
+    pane: u8,
+    prev_a: Vec2,
+    prev_b: Vec2,
+    curr_a: Vec2,
+    curr_b: Vec2,
+    half_width: f32,
+) {
     let r2 = half_width * half_width;
     let steps = 4;
     for d in drops.iter_mut() {
@@ -631,18 +838,29 @@ impl Wipers {
         let mat_path = cfg.drop_material.trim_start_matches('/');
         let (mat_distortion, drop_mat_tex) = match Material::load(vfs, mat_path) {
             Ok(m) => {
-                let d = m.attribute("distortion_strength").and_then(|v| v.first()).copied().unwrap_or(0.1);
-                let t = m.texture("texture_base").map(|s| s.trim_start_matches('/').to_string()).unwrap_or_else(|| "material/environment/blobs_rain.tobj".into());
+                let d = m
+                    .attribute("distortion_strength")
+                    .and_then(|v| v.first())
+                    .copied()
+                    .unwrap_or(0.1);
+                let t = m
+                    .texture("texture_base")
+                    .map(|s| s.trim_start_matches('/').to_string())
+                    .unwrap_or_else(|| "material/environment/blobs_rain.tobj".into());
                 (d, t)
             }
             Err(_) => (0.1, "material/environment/blobs_rain.tobj".into()),
         };
 
-        let raw_panes = interior_source.map(|s| parse_glass_panes(&wts_formats::defs::units(vfs, s))).unwrap_or_default();
+        let raw_panes = interior_source
+            .map(|s| parse_glass_panes(&wts_formats::defs::units(vfs, s)))
+            .unwrap_or_default();
         let mut panes = Vec::new();
         let mut blades = Vec::new();
         for spec in raw_panes.iter().filter(|p| is_front_windshield(p)) {
-            let Some(&(pos, rot)) = locators.get(&spec.locator) else { continue };
+            let Some(&(pos, rot)) = locators.get(&spec.locator) else {
+                continue;
+            };
             let pane_idx = panes.len() as u8;
             panes.push(GlassPane {
                 pos,
@@ -653,7 +871,12 @@ impl Wipers {
             if let Some(c) = cab {
                 for w in &spec.wipers {
                     if let Some(bone) = c.bone_index(&w.center_bone) {
-                        blades.push(BladeTrack { pane: pane_idx, bone, length: w.length, prev: None });
+                        blades.push(BladeTrack {
+                            pane: pane_idx,
+                            bone,
+                            length: w.length,
+                            prev: None,
+                        });
                     }
                 }
             }
@@ -670,7 +893,14 @@ impl Wipers {
         });
 
         let blade_cap = sim.as_ref().map_or(0, |s| s.blades.len());
-        Self { state, ext, sim, drop_mat_tex, drop_tex: NO_TEXTURE, blade_scratch: Vec::with_capacity(blade_cap) }
+        Self {
+            state,
+            ext,
+            sim,
+            drop_mat_tex,
+            drop_tex: NO_TEXTURE,
+            blade_scratch: Vec::with_capacity(blade_cap),
+        }
     }
 
     pub fn init_gpu(&mut self, vfs: &Vfs, r: &mut Renderer, rain_on: bool) {
@@ -698,7 +928,15 @@ impl Wipers {
     }
 
     /// Updates wiper sweep, exterior blades, cab wiper bones, and droplet physics (zero allocation).
-    pub(super) fn frame(&mut self, r: &mut Renderer, cab: Option<&mut Cab>, rain_intensity: f32, speed_mps: f32, dt: f32, seated: bool) {
+    pub(super) fn frame(
+        &mut self,
+        r: &mut Renderer,
+        cab: Option<&mut Cab>,
+        rain_intensity: f32,
+        speed_mps: f32,
+        dt: f32,
+        seated: bool,
+    ) {
         let wiping = self.state.step(dt);
         let (phase, stick) = (self.state.phase(), self.state.stick());
         if let Some(ext) = &mut self.ext {
@@ -710,7 +948,8 @@ impl Wipers {
             if let Some(sim) = &self.sim {
                 for b in &sim.blades {
                     let (pos, mat) = c.bone_truck_pose(b.bone);
-                    self.blade_scratch.push((pos, mat.x_axis.normalize_or_zero()));
+                    self.blade_scratch
+                        .push((pos, mat.x_axis.normalize_or_zero()));
                 }
             }
         }
@@ -720,7 +959,15 @@ impl Wipers {
     }
 
     /// Uploads active droplets when seated in rain, else clears GPU draw count.
-    pub fn emit_drops(&mut self, r: &mut Renderer, truck_pos: DVec3, truck_rot: Quat, cam_pos: DVec3, seated: bool, rain_on: bool) {
+    pub fn emit_drops(
+        &mut self,
+        r: &mut Renderer,
+        truck_pos: DVec3,
+        truck_rot: Quat,
+        cam_pos: DVec3,
+        seated: bool,
+        rain_on: bool,
+    ) {
         if !seated || !rain_on || self.drop_tex == NO_TEXTURE {
             r.set_glass_drops(NO_TEXTURE, &[]);
             return;
@@ -767,9 +1014,33 @@ mod tests {
     #[test]
     fn swept_blade_clears_only_drops_under_arc() {
         let mut drops = vec![
-            Drop { alive: true, u: 0.0, v: 0.0, radius: 0.006, life: 5.0, fade: 1.0, ..Default::default() },
-            Drop { alive: true, u: 0.10, v: 0.10, radius: 0.006, life: 5.0, fade: 1.0, ..Default::default() },
-            Drop { alive: true, u: -0.75, v: 0.30, radius: 0.006, life: 5.0, fade: 1.0, ..Default::default() },
+            Drop {
+                alive: true,
+                u: 0.0,
+                v: 0.0,
+                radius: 0.006,
+                life: 5.0,
+                fade: 1.0,
+                ..Default::default()
+            },
+            Drop {
+                alive: true,
+                u: 0.10,
+                v: 0.10,
+                radius: 0.006,
+                life: 5.0,
+                fade: 1.0,
+                ..Default::default()
+            },
+            Drop {
+                alive: true,
+                u: -0.75,
+                v: 0.30,
+                radius: 0.006,
+                life: 5.0,
+                fade: 1.0,
+                ..Default::default()
+            },
         ];
         clear_swept_quad(
             &mut drops,
@@ -781,7 +1052,10 @@ mod tests {
             BLADE_HALF_WIDTH_M,
         );
         assert!(!drops[0].alive, "drop in swept path must be cleared");
-        assert!(!drops[1].alive, "drop near edge of swept path must be cleared");
+        assert!(
+            !drops[1].alive,
+            "drop near edge of swept path must be cleared"
+        );
         assert!(drops[2].alive, "drop far outside swept arc must remain");
     }
 
@@ -791,7 +1065,12 @@ mod tests {
             locator: loc.into(),
             size: [1.0, 0.5],
             edge_angle_deg: 20.0,
-            wipers: (0..wipers).map(|i| WiperSpec { center_bone: format!("w{i}"), length: 0.4 }).collect(),
+            wipers: (0..wipers)
+                .map(|i| WiperSpec {
+                    center_bone: format!("w{i}"),
+                    length: 0.4,
+                })
+                .collect(),
         };
         assert!(is_front_windshield(&mk("front_glass", 0)));
         assert!(is_front_windshield(&mk("f_glasspane", 0)));
@@ -805,29 +1084,81 @@ mod tests {
     #[test]
     fn multi_pane_clears_only_matching_pane() {
         let mut drops = vec![
-            Drop { alive: true, pane: 0, u: 0.0, v: 0.0, radius: 0.006, life: 5.0, fade: 1.0, ..Default::default() },
-            Drop { alive: true, pane: 1, u: 0.0, v: 0.0, radius: 0.006, life: 5.0, fade: 1.0, ..Default::default() },
+            Drop {
+                alive: true,
+                pane: 0,
+                u: 0.0,
+                v: 0.0,
+                radius: 0.006,
+                life: 5.0,
+                fade: 1.0,
+                ..Default::default()
+            },
+            Drop {
+                alive: true,
+                pane: 1,
+                u: 0.0,
+                v: 0.0,
+                radius: 0.006,
+                life: 5.0,
+                fade: 1.0,
+                ..Default::default()
+            },
         ];
-        clear_swept_quad(&mut drops, 1, Vec2::new(-0.2, -0.2), Vec2::new(0.2, -0.2), Vec2::new(-0.2, 0.2), Vec2::new(0.2, 0.2), BLADE_HALF_WIDTH_M);
+        clear_swept_quad(
+            &mut drops,
+            1,
+            Vec2::new(-0.2, -0.2),
+            Vec2::new(0.2, -0.2),
+            Vec2::new(-0.2, 0.2),
+            Vec2::new(0.2, 0.2),
+            BLADE_HALF_WIDTH_M,
+        );
         assert!(drops[0].alive, "pane 0 drop must remain when wiping pane 1");
         assert!(!drops[1].alive, "pane 1 drop must be cleared");
     }
 
     #[test]
     fn parses_sii_timings_and_glass_panes() {
-        let mut int_u = Unit { kind: "accessory_interior_data".into(), name: "int".into(), attributes: Vec::new() };
-        int_u.attributes.push(("wiper_duration_and_delay".into(), "(2.0, 2.0)".into()));
-        int_u.attributes.push(("wiper_duration_and_delay".into(), "(2.0, 0.0)".into()));
-        int_u.attributes.push(("wiper_duration_and_delay".into(), "(1.0, 0.0)".into()));
+        let mut int_u = Unit {
+            kind: "accessory_interior_data".into(),
+            name: "int".into(),
+            attributes: Vec::new(),
+        };
+        int_u
+            .attributes
+            .push(("wiper_duration_and_delay".into(), "(2.0, 2.0)".into()));
+        int_u
+            .attributes
+            .push(("wiper_duration_and_delay".into(), "(2.0, 0.0)".into()));
+        int_u
+            .attributes
+            .push(("wiper_duration_and_delay".into(), "(1.0, 0.0)".into()));
         let t = parse_wiper_timings(&int_u);
         assert_eq!(t.len(), 3);
-        assert_eq!(t[0], WiperTiming { duration: 2.0, delay: 2.0 });
+        assert_eq!(
+            t[0],
+            WiperTiming {
+                duration: 2.0,
+                delay: 2.0
+            }
+        );
 
-        let mut w1 = Unit { kind: "wiper_data".into(), name: ".w1".into(), attributes: Vec::new() };
-        w1.attributes.push(("center_bone".into(), "wiper_l_tip".into()));
+        let mut w1 = Unit {
+            kind: "wiper_data".into(),
+            name: ".w1".into(),
+            attributes: Vec::new(),
+        };
+        w1.attributes
+            .push(("center_bone".into(), "wiper_l_tip".into()));
         w1.attributes.push(("length".into(), "0.45".into()));
-        let mut pane = Unit { kind: "glass_pane_data".into(), name: ".p".into(), attributes: Vec::new() };
-        pane.attributes.push(("locator".into(), "front_glass".into()));
+        let mut pane = Unit {
+            kind: "glass_pane_data".into(),
+            name: ".p".into(),
+            attributes: Vec::new(),
+        };
+        pane.attributes
+            .push(("locator".into(), "front_glass".into()));
         pane.attributes.push(("size".into(), "(1.9, 0.75)".into()));
         pane.attributes.push(("edge_angle".into(), "30".into()));
         pane.attributes.push(("wipers".into(), ".w1".into()));
@@ -835,14 +1166,25 @@ mod tests {
         let parsed = parse_glass_panes(&[w1, pane]);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].locator, "front_glass");
-        assert_eq!(parsed[0].wipers, vec![WiperSpec { center_bone: "wiper_l_tip".into(), length: 0.45 }]);
+        assert_eq!(
+            parsed[0].wipers,
+            vec![WiperSpec {
+                center_bone: "wiper_l_tip".into(),
+                length: 0.45
+            }]
+        );
     }
 
     #[test]
     #[ignore]
     fn scan_all_trucks_wipers() {
-        for (label, dir) in [("ATS", "F:/Steam/steamapps/common/American Truck Simulator"), ("ETS2", "F:/Steam/steamapps/common/Euro Truck Simulator 2")] {
-            let Ok(vfs) = Vfs::open(std::path::Path::new(dir)) else { continue };
+        for (label, dir) in [
+            ("ATS", "F:/Steam/steamapps/common/American Truck Simulator"),
+            ("ETS2", "F:/Steam/steamapps/common/Euro Truck Simulator 2"),
+        ] {
+            let Ok(vfs) = Vfs::open(std::path::Path::new(dir)) else {
+                continue;
+            };
             let (_, mut trucks) = vfs.list("def/vehicle/truck");
             trucks.sort();
             println!("\n=== {label} TRUCKS ({}) ===", trucks.len());
@@ -858,12 +1200,20 @@ mod tests {
                 }
                 let mut ext_ok = false;
                 if let Some(cf) = cabs.first() {
-                    let us = wts_formats::defs::units(&vfs, &format!("def/vehicle/truck/{tr}/cabin/{cf}"));
+                    let us = wts_formats::defs::units(
+                        &vfs,
+                        &format!("def/vehicle/truck/{tr}/cabin/{cf}"),
+                    );
                     if let Some(u) = us.first() {
                         let wm = u.get("wiper_model").map(clean).unwrap_or("");
                         let wa = u.get("wiper_anim").map(clean).unwrap_or("");
-                        if let (Ok(m), Ok(c)) = (Model::load(&vfs, wm.trim_start_matches('/')), Clip::load(&vfs, wa.trim_start_matches('/'))) {
-                            ext_ok = !m.bones.is_empty() && c.frames() > 0 && c.bones.iter().all(|&b| (b as usize) < m.bones.len());
+                        if let (Ok(m), Ok(c)) = (
+                            Model::load(&vfs, wm.trim_start_matches('/')),
+                            Clip::load(&vfs, wa.trim_start_matches('/')),
+                        ) {
+                            ext_ok = !m.bones.is_empty()
+                                && c.frames() > 0
+                                && c.bones.iter().all(|&b| (b as usize) < m.bones.len());
                         }
                     }
                 }
@@ -873,10 +1223,20 @@ mod tests {
                 if let Some(inf) = ints.first() {
                     let ipath = format!("def/vehicle/truck/{tr}/interior/{inf}");
                     let us = wts_formats::defs::units(&vfs, &ipath);
-                    timings = us.first().map(parse_wiper_timings).unwrap_or_default().len();
+                    timings = us
+                        .first()
+                        .map(parse_wiper_timings)
+                        .unwrap_or_default()
+                        .len();
                     let panes = parse_glass_panes(&us);
-                    let anim_pmd = us.first().and_then(|u| u.get("anim_model")).map(clean).unwrap_or("");
-                    let anim_model = (!anim_pmd.is_empty()).then(|| Model::load(&vfs, anim_pmd.trim_start_matches('/')).ok()).flatten();
+                    let anim_pmd = us
+                        .first()
+                        .and_then(|u| u.get("anim_model"))
+                        .map(clean)
+                        .unwrap_or("");
+                    let anim_model = (!anim_pmd.is_empty())
+                        .then(|| Model::load(&vfs, anim_pmd.trim_start_matches('/')).ok())
+                        .flatten();
                     for p in panes.iter().filter(|p| is_front_windshield(p)) {
                         front_cnt += 1;
                         if let Some(pmd) = &anim_model {
@@ -888,10 +1248,15 @@ mod tests {
                         }
                     }
                 }
-                println!("  {tr:24} | ext_ok={ext_ok} | front_panes={front_cnt} timings={timings} miss_bones={missing_bones:?}");
+                println!(
+                    "  {tr:24} | ext_ok={ext_ok} | front_panes={front_cnt} timings={timings} miss_bones={missing_bones:?}"
+                );
                 assert!(ext_ok, "{tr}: exterior wipers failed to load/validate");
                 assert!(front_cnt >= 1, "{tr}: no front windshield pane found");
-                assert!(missing_bones.is_empty(), "{tr}: missing wiper bones {missing_bones:?}");
+                assert!(
+                    missing_bones.is_empty(),
+                    "{tr}: missing wiper bones {missing_bones:?}"
+                );
             }
         }
     }

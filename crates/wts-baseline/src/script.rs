@@ -65,8 +65,17 @@ pub enum Script {
 }
 
 impl Script {
-    pub const ALL: [Script; 9] =
-        [Script::Accel, Script::BrakeFull, Script::BrakeHalf, Script::CoastGear, Script::Turn, Script::Turn45, Script::SteerStep, Script::CoastNeutral, Script::CoastNeutral30];
+    pub const ALL: [Script; 9] = [
+        Script::Accel,
+        Script::BrakeFull,
+        Script::BrakeHalf,
+        Script::CoastGear,
+        Script::Turn,
+        Script::Turn45,
+        Script::SteerStep,
+        Script::CoastNeutral,
+        Script::CoastNeutral30,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -84,21 +93,44 @@ impl Script {
     }
 
     pub fn parse(name: &str) -> Option<Script> {
-        Script::ALL.into_iter().chain([Script::Cruise]).find(|s| s.name() == name)
+        Script::ALL
+            .into_iter()
+            .chain([Script::Cruise])
+            .find(|s| s.name() == name)
     }
 
     pub fn inputs(self) -> &'static str {
         match self {
-            Script::Accel => "no pedals for 3 s; throttle 1 until the end of the strip; brake 1 until the speed is under 0.05 m/s",
-            Script::BrakeFull => "no pedals for 3 s; throttle 1 until 60 mph; brake 1 until the speed is under 0.05 m/s",
-            Script::BrakeHalf => "no pedals for 3 s; throttle 1 until 60 mph; brake 0.5 until the speed is under 0.05 m/s",
-            Script::CoastGear => "no pedals for 3 s; throttle 1 until 60 mph; no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
-            Script::Turn => "no pedals for 3 s; throttle = 0.3 x (20 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s",
-            Script::Turn45 => "no pedals for 3 s; throttle = 0.3 x (45 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s",
-            Script::SteerStep => "no pedals for 3 s; throttle = 0.3 x (40 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.2 right for 1.5 s, then 0.2 left for 1.5 s; brake 1 until the speed is under 0.05 m/s",
-            Script::CoastNeutral => "no pedals for 3 s; throttle 1 until 60 mph; neutral and no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
-            Script::Cruise => "no pedals for 3 s; throttle 1 until 45 mph; then no pedals and the cruise control button pressed once for 40 s; brake 1 until the speed is under 0.05 m/s",
-            Script::CoastNeutral30 => "no pedals for 3 s; throttle 1 until 30 mph; neutral and no pedals for 120 s, or until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s",
+            Script::Accel => {
+                "no pedals for 3 s; throttle 1 until the end of the strip; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::BrakeFull => {
+                "no pedals for 3 s; throttle 1 until 60 mph; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::BrakeHalf => {
+                "no pedals for 3 s; throttle 1 until 60 mph; brake 0.5 until the speed is under 0.05 m/s"
+            }
+            Script::CoastGear => {
+                "no pedals for 3 s; throttle 1 until 60 mph; no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::Turn => {
+                "no pedals for 3 s; throttle = 0.3 x (20 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::Turn45 => {
+                "no pedals for 3 s; throttle = 0.3 x (45 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.05 right for 4 s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::SteerStep => {
+                "no pedals for 3 s; throttle = 0.3 x (40 mph - speed in m/s), 0 to 1, for 25 s; the same with steering 0.2 right for 1.5 s, then 0.2 left for 1.5 s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::CoastNeutral => {
+                "no pedals for 3 s; throttle 1 until 60 mph; neutral and no pedals until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::Cruise => {
+                "no pedals for 3 s; throttle 1 until 45 mph; then no pedals and the cruise control button pressed once for 40 s; brake 1 until the speed is under 0.05 m/s"
+            }
+            Script::CoastNeutral30 => {
+                "no pedals for 3 s; throttle 1 until 30 mph; neutral and no pedals for 120 s, or until the end of the strip or 2 m/s; brake 1 until the speed is under 0.05 m/s"
+            }
         }
     }
 }
@@ -149,7 +181,13 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(script: Script, strip: f64) -> Runner {
-        Runner { script, strip, phase: phase::SETTLE, phase_start: 0.0, pressed: false }
+        Runner {
+            script,
+            strip,
+            phase: phase::SETTLE,
+            phase_start: 0.0,
+            pressed: false,
+        }
     }
 
     fn enter(&mut self, p: u8, t: f64) {
@@ -171,7 +209,10 @@ impl Runner {
             Script::Cruise => CRUISE_SPEED,
             _ => FROM_SPEED,
         };
-        let mut cmd = Cmd { phase: self.phase, ..Cmd::default() };
+        let mut cmd = Cmd {
+            phase: self.phase,
+            ..Cmd::default()
+        };
         match (self.phase, self.script) {
             (phase::SETTLE, _) => {
                 if in_phase >= SETTLE_S {
@@ -199,7 +240,11 @@ impl Runner {
                 }
             }
             (phase::ACT, Script::BrakeFull | Script::BrakeHalf) => {
-                cmd.brake = if self.script == Script::BrakeFull { 1.0 } else { 0.5 };
+                cmd.brake = if self.script == Script::BrakeFull {
+                    1.0
+                } else {
+                    0.5
+                };
                 if o.speed < 0.05 || in_phase >= 120.0 {
                     return None;
                 }
@@ -219,7 +264,11 @@ impl Runner {
             }
             (phase::ACT, Script::CoastNeutral | Script::CoastNeutral30) => {
                 cmd.neutral = true;
-                let limit = if self.script == Script::CoastNeutral30 { COAST_30_S } else { 400.0 };
+                let limit = if self.script == Script::CoastNeutral30 {
+                    COAST_30_S
+                } else {
+                    400.0
+                };
                 if out_of_strip || o.speed < 2.0 || in_phase >= limit {
                     self.enter(phase::STOP, o.t);
                 }
@@ -233,7 +282,11 @@ impl Runner {
             }
             (phase::ACT, Script::SteerStep) => {
                 cmd.throttle = hold_20;
-                cmd.steer_right = if in_phase < STEP_HALF_S { STEP_STEER } else { -STEP_STEER };
+                cmd.steer_right = if in_phase < STEP_HALF_S {
+                    STEP_STEER
+                } else {
+                    -STEP_STEER
+                };
                 if in_phase >= 2.0 * STEP_HALF_S {
                     self.enter(phase::STOP, o.t);
                 }
@@ -287,7 +340,10 @@ pub struct Curve {
 
 impl Curve {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.header.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.header
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Gzip of a text table: `# key: value` lines, the column names, one line of integers per tick.
@@ -295,7 +351,10 @@ impl Curve {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut out = flate2::write::GzEncoder::new(std::fs::File::create(path)?, flate2::Compression::best());
+        let mut out = flate2::write::GzEncoder::new(
+            std::fs::File::create(path)?,
+            flate2::Compression::best(),
+        );
         writeln!(out, "# wts drive curve v1")?;
         for (k, v) in &self.header {
             writeln!(out, "# {k}: {v}")?;
@@ -325,9 +384,15 @@ impl Curve {
     }
 
     pub fn read(path: &Path) -> std::io::Result<Curve> {
-        let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {what}", path.display()));
+        let bad = |what: &str| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: {what}", path.display()),
+            )
+        };
         let mut curve = Curve::default();
-        for line in BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(path)?)).lines() {
+        for line in BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(path)?)).lines()
+        {
             let line = line?;
             if let Some(rest) = line.strip_prefix("# ") {
                 if let Some((k, v)) = rest.split_once(": ") {
@@ -341,7 +406,11 @@ impl Curve {
                 }
                 continue;
             }
-            let v: Vec<f64> = line.split(',').map(|x| x.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad("a field is not a number"))?;
+            let v: Vec<f64> = line
+                .split(',')
+                .map(|x| x.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .map_err(|_| bad("a field is not a number"))?;
             if v.len() != 13 {
                 return Err(bad("a line does not have 13 fields"));
             }
@@ -378,7 +447,12 @@ pub struct Metric {
 }
 
 fn metric(name: &'static str, unit: &'static str, digits: usize, value: Option<f64>) -> Metric {
-    Metric { name, unit, value, digits }
+    Metric {
+        name,
+        unit,
+        value,
+        digits,
+    }
 }
 
 /// A gear change seen in the run phase.
@@ -398,7 +472,10 @@ fn crossing(s: &[Sample], f: impl Fn(&Sample) -> f64, level: f64) -> Option<(usi
     if s.first().is_some_and(|a| f(a) >= level) {
         return Some((0, 0.0));
     }
-    s.windows(2).enumerate().find(|(_, w)| f(&w[0]) < level && f(&w[1]) >= level).map(|(i, w)| (i, (level - f(&w[0])) / (f(&w[1]) - f(&w[0]))))
+    s.windows(2)
+        .enumerate()
+        .find(|(_, w)| f(&w[0]) < level && f(&w[1]) >= level)
+        .map(|(i, w)| (i, (level - f(&w[0])) / (f(&w[1]) - f(&w[0]))))
 }
 
 fn lerp(s: &[Sample], at: (usize, f64), f: impl Fn(&Sample) -> f64) -> f64 {
@@ -410,8 +487,14 @@ fn lerp(s: &[Sample], at: (usize, f64), f: impl Fn(&Sample) -> f64) -> f64 {
 }
 
 fn of_phase(samples: &[Sample], p: u8) -> &[Sample] {
-    let a = samples.iter().position(|s| s.phase == p).unwrap_or(samples.len());
-    let b = samples[a..].iter().position(|s| s.phase != p).map_or(samples.len(), |n| a + n);
+    let a = samples
+        .iter()
+        .position(|s| s.phase == p)
+        .unwrap_or(samples.len());
+    let b = samples[a..]
+        .iter()
+        .position(|s| s.phase != p)
+        .map_or(samples.len(), |n| a + n);
     &samples[a..b]
 }
 
@@ -425,13 +508,24 @@ fn speed_after(s: &[Sample], secs: f64) -> Option<f64> {
 /// Gear changes while the throttle is down. A pass through neutral counts as one change.
 pub fn shifts(samples: &[Sample]) -> Vec<Shift> {
     let run = of_phase(samples, phase::RUN);
-    let Some(first) = run.first() else { return Vec::new() };
+    let Some(first) = run.first() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    let mut held = run.iter().find(|s| s.gear > 0).map_or(first.gear, |s| s.gear);
+    let mut held = run
+        .iter()
+        .find(|s| s.gear > 0)
+        .map_or(first.gear, |s| s.gear);
     let mut last = *first;
     for s in run {
         if s.gear > 0 && s.gear != held {
-            out.push(Shift { t: s.t - first.t, from: held, to: s.gear, speed_mph: s.speed / MPH, rpm: last.rpm });
+            out.push(Shift {
+                t: s.t - first.t,
+                from: held,
+                to: s.gear,
+                speed_mph: s.speed / MPH,
+                rpm: last.rpm,
+            });
             held = s.gear;
         }
         if s.gear == held {
@@ -451,18 +545,68 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let t0 = run.first().map_or(0.0, |s| s.t);
             let a0 = run.first().map_or(0.0, |s| s.along);
             let to = |mph: f64| crossing(run, |s| s.speed, mph * MPH);
-            m.push(metric("0 to 30 mph", "s", 2, to(30.0).map(|c| lerp(run, c, |s| s.t) - t0)));
-            m.push(metric("0 to 60 mph", "s", 2, to(60.0).map(|c| lerp(run, c, |s| s.t) - t0)));
-            m.push(metric("0 to 60 mph distance", "ft", 0, to(60.0).map(|c| (lerp(run, c, |s| s.along) - a0) * FT)));
-            for (name, secs) in [("speed at 10 s", 10.0), ("speed at 20 s", 20.0), ("speed at 30 s", 30.0), ("speed at 45 s", 45.0)] {
+            m.push(metric(
+                "0 to 30 mph",
+                "s",
+                2,
+                to(30.0).map(|c| lerp(run, c, |s| s.t) - t0),
+            ));
+            m.push(metric(
+                "0 to 60 mph",
+                "s",
+                2,
+                to(60.0).map(|c| lerp(run, c, |s| s.t) - t0),
+            ));
+            m.push(metric(
+                "0 to 60 mph distance",
+                "ft",
+                0,
+                to(60.0).map(|c| (lerp(run, c, |s| s.along) - a0) * FT),
+            ));
+            for (name, secs) in [
+                ("speed at 10 s", 10.0),
+                ("speed at 20 s", 20.0),
+                ("speed at 30 s", 30.0),
+                ("speed at 45 s", 45.0),
+            ] {
                 m.push(metric(name, "mph", 2, speed_after(run, secs)));
             }
-            for (name, metres) in [("speed at 500 m", 500.0), ("speed at 1000 m", 1000.0), ("speed at 1500 m", 1500.0)] {
-                m.push(metric(name, "mph", 2, crossing(run, |s| s.along - a0, metres).map(|c| lerp(run, c, |s| s.speed) / MPH)));
+            for (name, metres) in [
+                ("speed at 500 m", 500.0),
+                ("speed at 1000 m", 1000.0),
+                ("speed at 1500 m", 1500.0),
+            ] {
+                m.push(metric(
+                    name,
+                    "mph",
+                    2,
+                    crossing(run, |s| s.along - a0, metres)
+                        .map(|c| lerp(run, c, |s| s.speed) / MPH),
+                ));
             }
-            m.push(metric("speed at the end of the strip", "mph", 2, run.last().map(|s| s.speed / MPH)));
-            m.push(metric("time to the end of the strip", "s", 2, run.last().map(|s| s.t - t0)));
-            m.push(metric("gear changes to 60 mph", "", 0, to(60.0).map(|c| shifts(samples).iter().filter(|x| x.t <= lerp(run, c, |s| s.t) - t0).count() as f64)));
+            m.push(metric(
+                "speed at the end of the strip",
+                "mph",
+                2,
+                run.last().map(|s| s.speed / MPH),
+            ));
+            m.push(metric(
+                "time to the end of the strip",
+                "s",
+                2,
+                run.last().map(|s| s.t - t0),
+            ));
+            m.push(metric(
+                "gear changes to 60 mph",
+                "",
+                0,
+                to(60.0).map(|c| {
+                    shifts(samples)
+                        .iter()
+                        .filter(|x| x.t <= lerp(run, c, |s| s.t) - t0)
+                        .count() as f64
+                }),
+            ));
         }
         Script::Cruise => {
             // Speed when the button goes on; how far over it the truck goes; where it ends up (mean of the last 5 s);
@@ -470,36 +614,103 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             let t0 = act.first().map_or(0.0, |s| s.t);
             let v0 = act.first().map(|s| s.speed / MPH);
             m.push(metric("speed when cruise control is taken", "mph", 2, v0));
-            m.push(metric("highest speed after the press", "mph", 2, act.iter().map(|s| s.speed / MPH).fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))))));
-            m.push(metric("overshoot", "mph", 2, v0.and_then(|v0| act.iter().map(|s| s.speed / MPH - v0).fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v)))))));
-            let tail: Vec<f64> = act.iter().filter(|s| s.t >= t0 + CRUISE_S - 5.0).map(|s| s.speed / MPH).collect();
+            m.push(metric(
+                "highest speed after the press",
+                "mph",
+                2,
+                act.iter()
+                    .map(|s| s.speed / MPH)
+                    .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v)))),
+            ));
+            m.push(metric(
+                "overshoot",
+                "mph",
+                2,
+                v0.and_then(|v0| {
+                    act.iter()
+                        .map(|s| s.speed / MPH - v0)
+                        .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))))
+                }),
+            ));
+            let tail: Vec<f64> = act
+                .iter()
+                .filter(|s| s.t >= t0 + CRUISE_S - 5.0)
+                .map(|s| s.speed / MPH)
+                .collect();
             let end = (!tail.is_empty()).then(|| tail.iter().sum::<f64>() / tail.len() as f64);
             m.push(metric("speed held at the end", "mph", 2, end));
-            m.push(metric("settle to 0.3 mph", "s", 2, end.map(|e| act.iter().rev().find(|s| (s.speed / MPH - e).abs() > 0.3).map_or(0.0, |s| s.t - t0))));
-            m.push(metric("speed at 10 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 10.0).map(|s| s.speed / MPH)));
-            m.push(metric("speed at 30 s", "mph", 2, act.iter().find(|s| s.t >= t0 + 30.0).map(|s| s.speed / MPH)));
+            m.push(metric(
+                "settle to 0.3 mph",
+                "s",
+                2,
+                end.map(|e| {
+                    act.iter()
+                        .rev()
+                        .find(|s| (s.speed / MPH - e).abs() > 0.3)
+                        .map_or(0.0, |s| s.t - t0)
+                }),
+            ));
+            m.push(metric(
+                "speed at 10 s",
+                "mph",
+                2,
+                act.iter().find(|s| s.t >= t0 + 10.0).map(|s| s.speed / MPH),
+            ));
+            m.push(metric(
+                "speed at 30 s",
+                "mph",
+                2,
+                act.iter().find(|s| s.t >= t0 + 30.0).map(|s| s.speed / MPH),
+            ));
         }
         Script::BrakeFull | Script::BrakeHalf => {
-            m.push(metric("0 to 60 mph", "s", 2, (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t)));
+            m.push(metric(
+                "0 to 60 mph",
+                "s",
+                2,
+                (run.len() > 1 && !act.is_empty()).then(|| run[run.len() - 1].t - run[0].t),
+            ));
             let v0 = act.first().map(|s| s.speed);
-            m.push(metric("speed when the brake goes on", "mph", 2, v0.map(|v| v / MPH)));
+            m.push(metric(
+                "speed when the brake goes on",
+                "mph",
+                2,
+                v0.map(|v| v / MPH),
+            ));
             // The stop: where the speed reaches zero, on the line through the last tick of the braking and
             // the tick 0.05 s before it (a recorder may or may not have written the tick that ended it).
             // Not the last two ticks: when the last one is written at a crawl just under the 0.05 m/s that
             // ends the script (51 then 43 mm/s in one of our runs), their slope is near zero and the line
             // reaches zero 0.09 s late, 4 % of a full stop.
-            let stop: Option<(f64, f64)> = (act.len() > 2).then(|| {
-                let i = act.iter().position(|s| s.speed < 0.05).unwrap_or(act.len() - 1).max(1);
-                let back = act[..i].iter().rposition(|s| act[i].t - s.t >= 0.049).unwrap_or(0);
-                let (a, b) = (act[back], act[i]);
-                let decel = (a.speed - b.speed) / (b.t - a.t).max(1e-9);
-                let more = if decel > 1e-6 { b.speed / decel } else { 0.0 };
-                (b.along - act[0].along + b.speed * more / 2.0, b.t - act[0].t + more)
-            }).filter(|_| act[act.len() - 1].speed < 1.0);
+            let stop: Option<(f64, f64)> = (act.len() > 2)
+                .then(|| {
+                    let i = act
+                        .iter()
+                        .position(|s| s.speed < 0.05)
+                        .unwrap_or(act.len() - 1)
+                        .max(1);
+                    let back = act[..i]
+                        .iter()
+                        .rposition(|s| act[i].t - s.t >= 0.049)
+                        .unwrap_or(0);
+                    let (a, b) = (act[back], act[i]);
+                    let decel = (a.speed - b.speed) / (b.t - a.t).max(1e-9);
+                    let more = if decel > 1e-6 { b.speed / decel } else { 0.0 };
+                    (
+                        b.along - act[0].along + b.speed * more / 2.0,
+                        b.t - act[0].t + more,
+                    )
+                })
+                .filter(|_| act[act.len() - 1].speed < 1.0);
             let d = stop.map(|s| s.0);
             m.push(metric("stopping distance", "ft", 1, d.map(|d| d * FT)));
             m.push(metric("stopping time", "s", 2, stop.map(|s| s.1)));
-            m.push(metric("mean deceleration (v2 / 2d)", "g", 3, v0.zip(d).map(|(v, d)| v * v / (2.0 * d) / G)));
+            m.push(metric(
+                "mean deceleration (v2 / 2d)",
+                "g",
+                3,
+                v0.zip(d).map(|(v, d)| v * v / (2.0 * d) / G),
+            ));
             // Steepest speed loss over any 0.25 s.
             let peak = act
                 .iter()
@@ -508,8 +719,15 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
                     let b = act[i..].iter().find(|b| b.t - a.t >= 0.25)?;
                     Some((a.speed - b.speed) / (b.t - a.t))
                 })
-                .fold(None, |best: Option<f64>, x| Some(best.map_or(x, |b| b.max(x))));
-            m.push(metric("peak deceleration over 0.25 s", "g", 3, peak.map(|p| p / G)));
+                .fold(None, |best: Option<f64>, x| {
+                    Some(best.map_or(x, |b| b.max(x)))
+                });
+            m.push(metric(
+                "peak deceleration over 0.25 s",
+                "g",
+                3,
+                peak.map(|p| p / G),
+            ));
             m.push(metric("time from brake on to 0.5 g", "s", 2, {
                 act.iter().enumerate().find_map(|(i, a)| {
                     let b = act[i..].iter().find(|b| b.t - a.t >= 0.1)?;
@@ -518,31 +736,105 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
             }));
         }
         Script::CoastGear | Script::CoastNeutral => {
-            m.push(metric("speed when the pedals are let go", "mph", 2, act.first().map(|s| s.speed / MPH)));
-            for (name, secs) in [("speed 5 s later", 5.0), ("speed 10 s later", 10.0), ("speed 20 s later", 20.0), ("speed 30 s later", 30.0), ("speed 45 s later", 45.0)] {
+            m.push(metric(
+                "speed when the pedals are let go",
+                "mph",
+                2,
+                act.first().map(|s| s.speed / MPH),
+            ));
+            for (name, secs) in [
+                ("speed 5 s later", 5.0),
+                ("speed 10 s later", 10.0),
+                ("speed 20 s later", 20.0),
+                ("speed 30 s later", 30.0),
+                ("speed 45 s later", 45.0),
+            ] {
                 m.push(metric(name, "mph", 2, speed_after(act, secs)));
             }
-            let loss = |secs: f64| Some((act.first()?.speed - speed_after(act, secs)? * MPH) / secs);
-            m.push(metric("mean deceleration, first 10 s", "m/s2", 3, loss(10.0)));
-            m.push(metric("mean deceleration, first 30 s", "m/s2", 3, loss(30.0)));
-            m.push(metric("gear 10 s later", "", 0, act.first().and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0)).map(|s| f64::from(s.gear))));
+            let loss =
+                |secs: f64| Some((act.first()?.speed - speed_after(act, secs)? * MPH) / secs);
+            m.push(metric(
+                "mean deceleration, first 10 s",
+                "m/s2",
+                3,
+                loss(10.0),
+            ));
+            m.push(metric(
+                "mean deceleration, first 30 s",
+                "m/s2",
+                3,
+                loss(30.0),
+            ));
+            m.push(metric(
+                "gear 10 s later",
+                "",
+                0,
+                act.first()
+                    .and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0))
+                    .map(|s| f64::from(s.gear)),
+            ));
         }
         Script::CoastNeutral30 => {
-            m.push(metric("speed when the pedals are let go", "mph", 2, act.first().map(|s| s.speed / MPH)));
-            for (name, secs) in [("speed 10 s later", 10.0), ("speed 30 s later", 30.0), ("speed 60 s later", 60.0), ("speed 90 s later", 90.0), ("speed 115 s later", 115.0)] {
+            m.push(metric(
+                "speed when the pedals are let go",
+                "mph",
+                2,
+                act.first().map(|s| s.speed / MPH),
+            ));
+            for (name, secs) in [
+                ("speed 10 s later", 10.0),
+                ("speed 30 s later", 30.0),
+                ("speed 60 s later", 60.0),
+                ("speed 90 s later", 90.0),
+                ("speed 115 s later", 115.0),
+            ] {
                 m.push(metric(name, "mph", 2, speed_after(act, secs)));
             }
-            let loss = |secs: f64| Some((act.first()?.speed - speed_after(act, secs)? * MPH) / secs);
-            m.push(metric("mean deceleration, first 30 s", "m/s2", 3, loss(30.0)));
-            m.push(metric("mean deceleration, first 90 s", "m/s2", 3, loss(90.0)));
-            m.push(metric("gear 10 s later", "", 0, act.first().and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0)).map(|s| f64::from(s.gear))));
+            let loss =
+                |secs: f64| Some((act.first()?.speed - speed_after(act, secs)? * MPH) / secs);
+            m.push(metric(
+                "mean deceleration, first 30 s",
+                "m/s2",
+                3,
+                loss(30.0),
+            ));
+            m.push(metric(
+                "mean deceleration, first 90 s",
+                "m/s2",
+                3,
+                loss(90.0),
+            ));
+            m.push(metric(
+                "gear 10 s later",
+                "",
+                0,
+                act.first()
+                    .and_then(|a| act.iter().find(|s| s.t - a.t >= 10.0))
+                    .map(|s| f64::from(s.gear)),
+            ));
         }
         Script::SteerStep => {
             let t0 = act.first().map_or(0.0, |s| s.t);
             let at = |secs: f64| crossing(act, |x| x.t - t0, secs);
-            m.push(metric("speed before the steering input", "mph", 2, run.last().map(|s| s.speed / MPH)));
-            for (name, secs) in [("steering used 0.25 s in", 0.25), ("steering used 0.5 s in", 0.5), ("steering used 1 s in", 1.0), ("steering used 1.5 s in", 1.5), ("steering used 2.75 s in", 2.75)] {
-                m.push(metric(name, "", 3, at(secs).map(|c| lerp(act, c, |s| s.steer))));
+            m.push(metric(
+                "speed before the steering input",
+                "mph",
+                2,
+                run.last().map(|s| s.speed / MPH),
+            ));
+            for (name, secs) in [
+                ("steering used 0.25 s in", 0.25),
+                ("steering used 0.5 s in", 0.5),
+                ("steering used 1 s in", 1.0),
+                ("steering used 1.5 s in", 1.5),
+                ("steering used 2.75 s in", 2.75),
+            ] {
+                m.push(metric(
+                    name,
+                    "",
+                    3,
+                    at(secs).map(|c| lerp(act, c, |s| s.steer)),
+                ));
             }
             // Yaw rate over 0.25 s windows: the most to the right (first half) and to the left (second half).
             let rates: Vec<(f64, f64, f64)> = act
@@ -550,38 +842,145 @@ pub fn metrics(script: Script, samples: &[Sample]) -> Vec<Metric> {
                 .enumerate()
                 .filter_map(|(i, a)| {
                     let b = act[i..].iter().find(|b| b.t - a.t >= 0.25)?;
-                    Some((a.t - t0, (b.yaw - a.yaw) / (b.t - a.t), (a.speed + b.speed) / 2.0))
+                    Some((
+                        a.t - t0,
+                        (b.yaw - a.yaw) / (b.t - a.t),
+                        (a.speed + b.speed) / 2.0,
+                    ))
                 })
                 .collect();
-            let right = rates.iter().copied().fold(None, |best: Option<(f64, f64, f64)>, x| if best.is_none_or(|b| x.1 > b.1) { Some(x) } else { best });
-            let left = rates.iter().copied().fold(None, |best: Option<(f64, f64, f64)>, x| if best.is_none_or(|b| x.1 < b.1) { Some(x) } else { best });
-            m.push(metric("peak yaw rate to the right", "deg/s", 2, right.map(|x| x.1.to_degrees())));
-            m.push(metric("time of that peak", "s", 2, right.map(|x| x.0 + 0.125)));
-            m.push(metric("peak lateral acceleration to the right", "g", 3, right.map(|x| x.1 * x.2 / G)));
-            m.push(metric("peak yaw rate to the left", "deg/s", 2, left.map(|x| -x.1.to_degrees())));
+            let right = rates
+                .iter()
+                .copied()
+                .fold(None, |best: Option<(f64, f64, f64)>, x| {
+                    if best.is_none_or(|b| x.1 > b.1) {
+                        Some(x)
+                    } else {
+                        best
+                    }
+                });
+            let left = rates
+                .iter()
+                .copied()
+                .fold(None, |best: Option<(f64, f64, f64)>, x| {
+                    if best.is_none_or(|b| x.1 < b.1) {
+                        Some(x)
+                    } else {
+                        best
+                    }
+                });
+            m.push(metric(
+                "peak yaw rate to the right",
+                "deg/s",
+                2,
+                right.map(|x| x.1.to_degrees()),
+            ));
+            m.push(metric(
+                "time of that peak",
+                "s",
+                2,
+                right.map(|x| x.0 + 0.125),
+            ));
+            m.push(metric(
+                "peak lateral acceleration to the right",
+                "g",
+                3,
+                right.map(|x| x.1 * x.2 / G),
+            ));
+            m.push(metric(
+                "peak yaw rate to the left",
+                "deg/s",
+                2,
+                left.map(|x| -x.1.to_degrees()),
+            ));
             // Heading and sideways move are taken from the heading the truck had when the steering began.
-            let (y0, s0, a0) = act.first().map_or((0.0, 0.0, 0.0), |s| (s.yaw, s.side, s.along));
+            let (y0, s0, a0) = act
+                .first()
+                .map_or((0.0, 0.0, 0.0), |s| (s.yaw, s.side, s.along));
             let across = |s: &Sample| (s.side - s0) * y0.cos() - (s.along - a0) * y0.sin();
-            m.push(metric("heading change 1.5 s in", "deg", 2, at(1.5).map(|c| (lerp(act, c, |s| s.yaw) - y0).to_degrees())));
-            m.push(metric("sideways move 1.5 s in", "m", 2, at(1.5).map(|c| lerp(act, c, across))));
-            m.push(metric("sideways move at the end", "m", 2, act.last().map(across)));
+            m.push(metric(
+                "heading change 1.5 s in",
+                "deg",
+                2,
+                at(1.5).map(|c| (lerp(act, c, |s| s.yaw) - y0).to_degrees()),
+            ));
+            m.push(metric(
+                "sideways move 1.5 s in",
+                "m",
+                2,
+                at(1.5).map(|c| lerp(act, c, across)),
+            ));
+            m.push(metric(
+                "sideways move at the end",
+                "m",
+                2,
+                act.last().map(across),
+            ));
         }
         Script::Turn | Script::Turn45 => {
             // The last 2 s of the steering input.
             let end = act.last().map_or(0.0, |s| s.t);
             let tail: Vec<&Sample> = act.iter().filter(|s| end - s.t <= 2.0).collect();
-            let mean = |f: &dyn Fn(&Sample) -> f64| (!tail.is_empty()).then(|| tail.iter().map(|s| f(s)).sum::<f64>() / tail.len() as f64);
+            let mean = |f: &dyn Fn(&Sample) -> f64| {
+                (!tail.is_empty())
+                    .then(|| tail.iter().map(|s| f(s)).sum::<f64>() / tail.len() as f64)
+            };
             let speed = mean(&|s| s.speed);
-            let rate = (tail.len() > 1).then(|| (tail[tail.len() - 1].yaw - tail[0].yaw) / (tail[tail.len() - 1].t - tail[0].t));
-            m.push(metric("speed before the steering input", "mph", 2, run.last().map(|s| s.speed / MPH)));
-            m.push(metric("speed, last 2 s of steering", "mph", 2, speed.map(|v| v / MPH)));
-            m.push(metric("steering as the simulation used it", "", 3, mean(&|s| s.steer).map(f64::abs)));
-            m.push(metric("yaw rate, last 2 s", "deg/s", 2, rate.map(|r| r.abs().to_degrees())));
+            let rate = (tail.len() > 1).then(|| {
+                (tail[tail.len() - 1].yaw - tail[0].yaw) / (tail[tail.len() - 1].t - tail[0].t)
+            });
+            m.push(metric(
+                "speed before the steering input",
+                "mph",
+                2,
+                run.last().map(|s| s.speed / MPH),
+            ));
+            m.push(metric(
+                "speed, last 2 s of steering",
+                "mph",
+                2,
+                speed.map(|v| v / MPH),
+            ));
+            m.push(metric(
+                "steering as the simulation used it",
+                "",
+                3,
+                mean(&|s| s.steer).map(f64::abs),
+            ));
+            m.push(metric(
+                "yaw rate, last 2 s",
+                "deg/s",
+                2,
+                rate.map(|r| r.abs().to_degrees()),
+            ));
             let used = mean(&|s| s.steer).map(f64::abs).filter(|u| *u > 1e-4);
-            m.push(metric("yaw rate per unit of steering used", "deg/s", 1, rate.zip(used).map(|(r, u)| r.abs().to_degrees() / u)));
-            m.push(metric("turn radius (speed / yaw rate)", "m", 1, speed.zip(rate).filter(|(_, r)| r.abs() > 1e-4).map(|(v, r)| v / r.abs())));
-            m.push(metric("lateral acceleration (speed x yaw rate)", "g", 3, speed.zip(rate).map(|(v, r)| v * r.abs() / G)));
-            m.push(metric("sideways move over the 4 s", "m", 2, (act.len() > 1).then(|| (act[act.len() - 1].side - act[0].side).abs())));
+            m.push(metric(
+                "yaw rate per unit of steering used",
+                "deg/s",
+                1,
+                rate.zip(used).map(|(r, u)| r.abs().to_degrees() / u),
+            ));
+            m.push(metric(
+                "turn radius (speed / yaw rate)",
+                "m",
+                1,
+                speed
+                    .zip(rate)
+                    .filter(|(_, r)| r.abs() > 1e-4)
+                    .map(|(v, r)| v / r.abs()),
+            ));
+            m.push(metric(
+                "lateral acceleration (speed x yaw rate)",
+                "g",
+                3,
+                speed.zip(rate).map(|(v, r)| v * r.abs() / G),
+            ));
+            m.push(metric(
+                "sideways move over the 4 s",
+                "m",
+                2,
+                (act.len() > 1).then(|| (act[act.len() - 1].side - act[0].side).abs()),
+            ));
         }
     }
     m
@@ -596,19 +995,42 @@ mod tests {
         let mut r = Runner::new(script, strip);
         let (mut t, mut v, mut x) = (0.0f64, 0.0f64, 0.0f64);
         let mut out = Vec::new();
-        while let Some(c) = r.step(&Obs { t, speed: v, along: x }) {
-            let a = f64::from(c.throttle) * 2.0 - f64::from(c.brake) * 5.0 - if c.throttle == 0.0 && c.brake == 0.0 { 0.2 } else { 0.0 };
+        while let Some(c) = r.step(&Obs {
+            t,
+            speed: v,
+            along: x,
+        }) {
+            let a = f64::from(c.throttle) * 2.0
+                - f64::from(c.brake) * 5.0
+                - if c.throttle == 0.0 && c.brake == 0.0 {
+                    0.2
+                } else {
+                    0.0
+                };
             v = (v + a / 60.0).max(0.0);
             x += v / 60.0;
             t += 1.0 / 60.0;
-            out.push(Sample { t, phase: c.phase, speed: v, along: x, gear: 1 + (v / 5.0) as i32, rpm: 1000.0, throttle: f64::from(c.throttle), brake: f64::from(c.brake), ..Sample::default() });
+            out.push(Sample {
+                t,
+                phase: c.phase,
+                speed: v,
+                along: x,
+                gear: 1 + (v / 5.0) as i32,
+                rpm: 1000.0,
+                throttle: f64::from(c.throttle),
+                brake: f64::from(c.brake),
+                ..Sample::default()
+            });
             assert!(t < 900.0, "{script:?} never ends");
         }
         out
     }
 
     fn value(m: &[Metric], name: &str) -> f64 {
-        m.iter().find(|x| x.name == name).and_then(|x| x.value).unwrap_or_else(|| panic!("no {name}"))
+        m.iter()
+            .find(|x| x.name == name)
+            .and_then(|x| x.value)
+            .unwrap_or_else(|| panic!("no {name}"))
     }
 
     #[test]
@@ -637,15 +1059,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wts-drive-curve-{}", std::process::id()));
         for script in Script::ALL {
             let samples = fake(script, 1500.0);
-            assert!(metrics(script, &samples).iter().filter(|m| m.value.is_some()).count() >= 5, "{script:?}");
-            let c = Curve { header: vec![("script".into(), script.name().into())], samples };
+            assert!(
+                metrics(script, &samples)
+                    .iter()
+                    .filter(|m| m.value.is_some())
+                    .count()
+                    >= 5,
+                "{script:?}"
+            );
+            let c = Curve {
+                header: vec![("script".into(), script.name().into())],
+                samples,
+            };
             let p = dir.join(format!("{}.csv.gz", script.name()));
             c.write(&p).unwrap();
             let back = Curve::read(&p).unwrap();
             assert_eq!(back.get("script"), Some(script.name()));
             assert_eq!(back.samples.len(), c.samples.len());
-            let (a, b) = (c.samples[c.samples.len() / 2], back.samples[c.samples.len() / 2]);
-            assert!((a.speed - b.speed).abs() < 1e-3 && (a.t - b.t).abs() < 1e-6 && a.gear == b.gear);
+            let (a, b) = (
+                c.samples[c.samples.len() / 2],
+                back.samples[c.samples.len() / 2],
+            );
+            assert!(
+                (a.speed - b.speed).abs() < 1e-3 && (a.t - b.t).abs() < 1e-6 && a.gear == b.gear
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

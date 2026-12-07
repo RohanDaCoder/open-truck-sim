@@ -72,8 +72,8 @@
 //! - A missing profile gives height 0 (flat), as the game's default `profile0`
 //!   is flat.
 
-use wts_formats::sii::Unit;
 use wts_formats::map::common::QuadInfo;
+use wts_formats::sii::Unit;
 
 /// One terrain cross-section: column widths and the height at the inner edge
 /// of each column, before the per-item coefficient.
@@ -90,15 +90,25 @@ pub struct Profile {
 impl Profile {
     /// Reads a `terrain_profile` unit. `None` when it has no steps.
     pub fn parse(unit: &Unit) -> Option<Profile> {
-        let steps: Vec<f32> = unit.all("step").filter_map(|v| v.trim().parse().ok()).collect();
+        let steps: Vec<f32> = unit
+            .all("step")
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
         if steps.is_empty() {
             return None;
         }
-        let mut heights: Vec<f32> = unit.all("height").filter_map(|v| v.trim().parse().ok()).collect();
+        let mut heights: Vec<f32> = unit
+            .all("height")
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
         // Unpaired lists: hold the last height (or flat) for the missing ones.
         let last = heights.last().copied().unwrap_or(0.0);
         heights.resize(steps.len(), last);
-        Some(Profile { name: unit.get("name").unwrap_or_default().to_string(), steps, heights })
+        Some(Profile {
+            name: unit.get("name").unwrap_or_default().to_string(),
+            steps,
+            heights,
+        })
     }
 
     /// Cross-section vertices for a strip of `size_m`: `(distance from the
@@ -183,13 +193,21 @@ pub fn keyed(mats: &[String], colors: &[u32]) -> Vec<String> {
         return Vec::new();
     }
     let white = [0x00ff_ffff];
-    let colors = if colors.is_empty() { &white[..] } else { &colors[..colors.len().min(16)] };
+    let colors = if colors.is_empty() {
+        &white[..]
+    } else {
+        &colors[..colors.len().min(16)]
+    };
     let mut out = Vec::with_capacity(colors.len() * 16);
     for c in colors {
         let (r, g, b) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
         for m in 0..16 {
             let name = mats.get(m).unwrap_or(&mats[0]);
-            out.push(if (r, g, b) == (255, 255, 255) { name.clone() } else { format!("{name}#{r:02x}{g:02x}{b:02x}") });
+            out.push(if (r, g, b) == (255, 255, 255) {
+                name.clone()
+            } else {
+                format!("{name}#{r:02x}{g:02x}{b:02x}")
+            });
         }
     }
     out
@@ -221,7 +239,11 @@ pub fn quad_indices(quad: [glam::DVec3; 4]) -> [u32; 6] {
     let up = |a: usize, b: usize, c: usize| (quad[b] - quad[a]).cross(quad[c] - quad[a]).y;
     let (a, b) = (up(0, 1, 2), up(2, 1, 3));
     if a * b >= 0.0 {
-        if a + b >= 0.0 { [0, 1, 2, 2, 1, 3] } else { [0, 2, 1, 1, 2, 3] }
+        if a + b >= 0.0 {
+            [0, 1, 2, 2, 1, 3]
+        } else {
+            [0, 2, 1, 1, 2, 3]
+        }
     } else if up(0, 1, 3) + up(0, 3, 2) >= 0.0 {
         [0, 1, 3, 0, 3, 2]
     } else {
@@ -239,7 +261,10 @@ pub fn grid_cells(quads: &QuadInfo) -> Vec<usize> {
     } else if quads.quads.len() >= (qx + 1) * (qy + 1) {
         cell_materials(&quads.quads, qx, qy)
     } else if quads.quads.len() >= qx * qy {
-        quads.quads[..qx * qy].iter().map(|q| vertex_key(*q)).collect()
+        quads.quads[..qx * qy]
+            .iter()
+            .map(|q| vertex_key(*q))
+            .collect()
     } else {
         Vec::new()
     }
@@ -258,7 +283,11 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
         .map(|k| {
             let at = k / cols * (cols + 1) + k % cols;
             let corners = [at, at + 1, at + cols + 1, at + cols + 2].map(|i| vertex_key(quads[i]));
-            corners.into_iter().rev().max_by_key(|&m| corners.iter().filter(|&&o| o == m).count()).unwrap_or(0)
+            corners
+                .into_iter()
+                .rev()
+                .max_by_key(|&m| corners.iter().filter(|&&o| o == m).count())
+                .unwrap_or(0)
         })
         .collect()
 }
@@ -274,7 +303,12 @@ mod tests {
         // Sum of the two triangles' areas, and whether both face up.
         let cover = |q: [DVec3; 4]| {
             let i = quad_indices(q);
-            let tri = |k: usize| (q[i[k + 1] as usize] - q[i[k] as usize]).cross(q[i[k + 2] as usize] - q[i[k] as usize]).y * 0.5;
+            let tri = |k: usize| {
+                (q[i[k + 1] as usize] - q[i[k] as usize])
+                    .cross(q[i[k + 2] as usize] - q[i[k] as usize])
+                    .y
+                    * 0.5
+            };
             (tri(0) + tri(3), tri(0) > 0.0 && tri(3) > 0.0)
         };
         let square = [v(0.0, 0.0), v(0.0, 1.0), v(1.0, 0.0), v(1.0, 1.0)];
@@ -293,7 +327,10 @@ mod tests {
         // Colours are stored red-low: 0x00cacaec is r ec, g ca, b ca.
         let keys = keyed(&mats, &[0x00ff_ffff, 0x00ca_caec]);
         assert_eq!(split_tint(&keys[0]), ("/umatlib/a.mat", None));
-        assert_eq!(split_tint(&keys[17]), ("/umatlib/b.mat", Some([0xec, 0xca, 0xca])));
+        assert_eq!(
+            split_tint(&keys[17]),
+            ("/umatlib/b.mat", Some([0xec, 0xca, 0xca]))
+        );
         // Not a colour: left whole.
         assert_eq!(split_tint("/m/odd#name.mat"), ("/m/odd#name.mat", None));
         assert_eq!(split_tint("/m/a.mat#12345"), ("/m/a.mat#12345", None));
@@ -308,7 +345,10 @@ mod tests {
         // Tie goes to the first corner: cell 0 corners 3,4,5,6.
         assert_eq!(cell_materials(&[3, 4, 9, 5, 6, 9], 2, 1)[0], 3);
         // Only the low four bits count.
-        assert_eq!(cell_materials(&[0x10, 0x20, 0x31, 0x41, 0x50, 0x61], 2, 1), vec![0, 0]);
+        assert_eq!(
+            cell_materials(&[0x10, 0x20, 0x31, 0x41, 0x50, 0x61], 2, 1),
+            vec![0, 0]
+        );
         // Clear majority with high bits set: 0x13,0x23,0x33,0x42 -> 3.
         assert_eq!(cell_materials(&[0x13, 0x23, 0, 0x33, 0x42, 0], 2, 1)[0], 3);
         // Too few values: material 0.
@@ -317,8 +357,14 @@ mod tests {
         assert_eq!(vertex_key(0xa21), 2);
         assert_eq!(vertex_key(0x321), 1);
         assert_eq!(vertex_key(0x1111033), 3 | 1 << 4);
-        let k = keyed(&["a".to_string(), "b".to_string()], &[0x00ff_ffff, 0x00ca_caec]);
-        assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
+        let k = keyed(
+            &["a".to_string(), "b".to_string()],
+            &[0x00ff_ffff, 0x00ca_caec],
+        );
+        assert_eq!(
+            (k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()),
+            ("b", "b#eccaca", "a#eccaca")
+        );
     }
 
     use wts_formats::sii;
@@ -356,7 +402,9 @@ terrain_profile : terrain.profile12
 
     #[test]
     fn columns_match_the_stock_counts() {
-        let flat = unit("SiiNunit\n{\nterrain_profile : terrain.profile0\n{\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 2\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 27\n height[]: 0\n step[]: 40\n}\n}\n");
+        let flat = unit(
+            "SiiNunit\n{\nterrain_profile : terrain.profile0\n{\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 2\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 27\n height[]: 0\n step[]: 40\n}\n}\n",
+        );
         let p = Profile::parse(&flat).unwrap();
         assert_eq!(p.columns(6.0), 5);
         assert_eq!(p.columns(10.0), 5);
@@ -399,17 +447,35 @@ terrain_profile : terrain.profile12
         assert_eq!(p.columns(50.0), 3);
     }
 
-
     #[test]
     fn down_straight_is_straight() {
         // The shape of stock `profile80` ("down straight"), written out here: a steady fall of
         // 0.2 m per metre from 3 m out, which only holds with each height at its column's inner edge.
-        let pairs = [(0.0, 1), (0.0, 1), (0.0, 1), (-0.2, 2), (-0.6, 6), (-1.8, 6), (-3.0, 10), (-5.0, 10), (-7.0, 10), (-9.0, 20), (-13.0, 40)];
-        let body: String = pairs.iter().map(|(h, s)| format!(" height[]: {h}\n step[]: {s}\n")).collect();
+        let pairs = [
+            (0.0, 1),
+            (0.0, 1),
+            (0.0, 1),
+            (-0.2, 2),
+            (-0.6, 6),
+            (-1.8, 6),
+            (-3.0, 10),
+            (-5.0, 10),
+            (-7.0, 10),
+            (-9.0, 20),
+            (-13.0, 40),
+        ];
+        let body: String = pairs
+            .iter()
+            .map(|(h, s)| format!(" height[]: {h}\n step[]: {s}\n"))
+            .collect();
         let p = Profile::parse(&unit(&format!("SiiNunit\n{{\nterrain_profile : terrain.profile80\n{{\n name: \"down straight\"\n{body}}}\n}}\n"))).unwrap();
         for d in [5.0f32, 11.0, 20.0, 37.0, 60.0] {
             let want = -0.2 * (d - 2.0);
-            assert!((height(Some(&p), 1.0, d, 100.0) - want).abs() < 1e-4, "{d} m out: {} against {want}", height(Some(&p), 1.0, d, 100.0));
+            assert!(
+                (height(Some(&p), 1.0, d, 100.0) - want).abs() < 1e-4,
+                "{d} m out: {} against {want}",
+                height(Some(&p), 1.0, d, 100.0)
+            );
         }
     }
     #[test]
@@ -418,7 +484,15 @@ terrain_profile : terrain.profile12
         let q = QuadInfo {
             size_x: 6,
             size_y: 1,
-            offsets: vec![QuadVector { x: 1, y: 6, value: Float3 { x: 1.0, y: 2.0, z: 3.0 } }],
+            offsets: vec![QuadVector {
+                x: 1,
+                y: 6,
+                value: Float3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+            }],
             ..Default::default()
         };
         assert_eq!(quad_offset(&q, 1, 6), Some([1.0, 2.0, 3.0]));

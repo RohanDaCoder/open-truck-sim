@@ -53,7 +53,9 @@ pub struct Clip {
 }
 
 fn at<const N: usize>(b: &[u8], o: usize) -> Result<[u8; N]> {
-    Ok(b.get(o..o + N).with_context(|| format!("pma cut short at {o:#x}"))?.try_into()?)
+    Ok(b.get(o..o + N)
+        .with_context(|| format!("pma cut short at {o:#x}"))?
+        .try_into()?)
 }
 fn u32_at(b: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(at(b, o)?))
@@ -72,7 +74,10 @@ fn f32s<const N: usize>(b: &[u8], o: usize) -> Result<[f32; N]> {
 impl Clip {
     pub fn parse(b: &[u8]) -> Result<Self> {
         let version = u32_at(b, 0)?;
-        let mut c = Clip { version, ..Default::default() };
+        let mut c = Clip {
+            version,
+            ..Default::default()
+        };
         // Where the fields after the version sit: frames, flags, bone count, then the tail
         // (length and five offsets).
         let (counts, tail) = match version {
@@ -97,15 +102,26 @@ impl Clip {
         c.length = f32_at(b, tail)?;
         let off = |k: usize| u32_at(b, tail + 4 + 4 * k).map(|v| v as usize);
         let (times_at, bones_at, keys_at, move_at) = (off(0)?, off(1)?, off(2)?, off(3)?);
-        ensure!(keys_at + frames * bones * KEY <= b.len(), "pma keys out of range ({frames} frames, {bones} bones)");
+        ensure!(
+            keys_at + frames * bones * KEY <= b.len(),
+            "pma keys out of range ({frames} frames, {bones} bones)"
+        );
         for f in 0..frames {
             c.times.push(f32_at(b, times_at + 4 * f)?);
         }
-        c.bones = b.get(bones_at..bones_at + bones).context("pma bone list out of range")?.to_vec();
+        c.bones = b
+            .get(bones_at..bones_at + bones)
+            .context("pma bone list out of range")?
+            .to_vec();
         for k in 0..frames * bones {
             let o = keys_at + k * KEY;
             let (s, r): ([f32; 4], [f32; 4]) = (f32s(b, o)?, f32s(b, o + 16)?);
-            c.keys.push(Key { scale_orient: [s[1], s[2], s[3], s[0]], rotation: [r[1], r[2], r[3], r[0]], translation: f32s(b, o + 32)?, scale: f32s(b, o + 44)? });
+            c.keys.push(Key {
+                scale_orient: [s[1], s[2], s[3], s[0]],
+                rotation: [r[1], r[2], r[3], r[0]],
+                translation: f32s(b, o + 32)?,
+                scale: f32s(b, o + 44)?,
+            });
         }
         if c.flags & FLAG_MOVEMENT != 0 {
             for f in 0..frames {
@@ -117,7 +133,8 @@ impl Clip {
 
     pub fn load(vfs: &Vfs, path: &str) -> Result<Self> {
         let path = path.trim_start_matches('/');
-        Self::parse(&vfs.read(path).with_context(|| path.to_string())?).with_context(|| path.to_string())
+        Self::parse(&vfs.read(path).with_context(|| path.to_string())?)
+            .with_context(|| path.to_string())
     }
 
     pub fn frames(&self) -> usize {
@@ -165,18 +182,33 @@ impl Clip {
         let bones_at = times_at + 4 * self.times.len();
         let keys_at = bones_at + self.bones.len();
         let move_at = keys_at + self.keys.len() * KEY;
-        for o in [times_at, bones_at, keys_at, move_at, move_at + 12 * self.times.len()].map(|o| o as i32) {
+        for o in [
+            times_at,
+            bones_at,
+            keys_at,
+            move_at,
+            move_at + 12 * self.times.len(),
+        ]
+        .map(|o| o as i32)
+        {
             b.extend(o.to_le_bytes());
         }
         self.times.iter().for_each(|v| b.extend(v.to_le_bytes()));
         b.extend(&self.bones);
         for k in &self.keys {
             let (s, r) = (k.scale_orient, k.rotation);
-            for v in [s[3], s[0], s[1], s[2], r[3], r[0], r[1], r[2]].iter().chain(&k.translation).chain(&k.scale) {
+            for v in [s[3], s[0], s[1], s[2], r[3], r[0], r[1], r[2]]
+                .iter()
+                .chain(&k.translation)
+                .chain(&k.scale)
+            {
                 b.extend(v.to_le_bytes());
             }
         }
-        self.movement.iter().flatten().for_each(|v| b.extend(v.to_le_bytes()));
+        self.movement
+            .iter()
+            .flatten()
+            .for_each(|v| b.extend(v.to_le_bytes()));
         b
     }
 }
@@ -186,8 +218,23 @@ mod tests {
     use super::*;
 
     fn clip() -> Clip {
-        let key = |n: f32| Key { scale_orient: [0.0, 0.0, 0.0, 1.0], rotation: [0.0, n.sin(), 0.0, n.cos()], translation: [n, 2.0, 3.0], scale: [1.0; 3] };
-        Clip { version: 5, flags: FLAG_MOVEMENT, skeleton_hash: 77, length: 1.0, times: vec![0.0, 0.5, 1.0], bones: vec![4, 9, 2], keys: (0..9).map(|k| key(k as f32)).collect(), movement: vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], ..Default::default() }
+        let key = |n: f32| Key {
+            scale_orient: [0.0, 0.0, 0.0, 1.0],
+            rotation: [0.0, n.sin(), 0.0, n.cos()],
+            translation: [n, 2.0, 3.0],
+            scale: [1.0; 3],
+        };
+        Clip {
+            version: 5,
+            flags: FLAG_MOVEMENT,
+            skeleton_hash: 77,
+            length: 1.0,
+            times: vec![0.0, 0.5, 1.0],
+            bones: vec![4, 9, 2],
+            keys: (0..9).map(|k| key(k as f32)).collect(),
+            movement: vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]],
+            ..Default::default()
+        }
     }
 
     #[test]

@@ -60,8 +60,13 @@ use wts_formats::vfs::Vfs;
 use wts_jobs::io::Io;
 use wts_jobs::{Jobs, Priority};
 use wts_render::scene::{MaterialInfo, material_info_of};
-use wts_render::{ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance};
-use wts_stream::{SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos};
+use wts_render::{
+    ArenaReserve, BendCurve, BentDraw, Camera, ChunkId, Garbage, Options, RenderConfig, Renderer,
+    SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, ViewDistance,
+};
+use wts_stream::{
+    SECTOR_SIZE, SectorId, SectorIndex, SectorState, StreamConfig, Streamer, WorldPos,
+};
 use wts_world::bent_audit::{BendAudit, CullParams, GroupRecord, Pose};
 use wts_world::sector::SectorPackage;
 use wts_world::{SectorBuilder, WorldLoader};
@@ -84,7 +89,16 @@ const UNLOAD_RADIUS: [f64; 5] = [4500.0, 5500.0, 7500.0, 9500.0, 9500.0];
 /// Vertices stay under one page of the vertex array (178 M vertices, 4 GiB); the array
 /// itself holds two pages and grows past the reserve without a copy.
 /// About 8.2 GB.
-const RESERVE_BASE: ArenaReserve = ArenaReserve { vertices: 170 << 20, indices: 490 << 20, meshlets: 4200 << 10, meshlet_vertices: 256 << 20, meshlet_triangles: 164 << 20, draws: 2 << 20, instances: 1600 << 10, materials: 64 << 10 };
+const RESERVE_BASE: ArenaReserve = ArenaReserve {
+    vertices: 170 << 20,
+    indices: 490 << 20,
+    meshlets: 4200 << 10,
+    meshlet_vertices: 256 << 20,
+    meshlet_triangles: 164 << 20,
+    draws: 2 << 20,
+    instances: 1600 << 10,
+    materials: 64 << 10,
+};
 /// Reserve per view step, relative to [`RESERVE_BASE`]. Steps 3 and 4 would
 /// need about 1.9 and 2.4 by sector count; 1.3 is what a 24 GB card with
 /// 10 GB in use by other programs has room for.
@@ -93,7 +107,10 @@ const RESERVE_SCALE: [f64; 5] = [0.8, 0.9, 1.0, 1.3, 1.3];
 const LOG_FPS: f64 = 4000.0;
 
 pub(crate) fn flag(args: &mut Vec<String>, name: &str) -> bool {
-    args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some()
+    args.iter()
+        .position(|a| a == name)
+        .map(|i| args.remove(i))
+        .is_some()
 }
 
 #[cfg(windows)]
@@ -116,7 +133,13 @@ mod os {
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
         fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
-        fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
         fn GetSystemTimeAsFileTime(now: *mut u64);
         fn GetCurrentThread() -> *mut c_void;
         fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
@@ -124,10 +147,17 @@ mod os {
 
     /// Peak working set of this process, bytes.
     pub fn peak_memory_bytes() -> u64 {
-        let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+        let mut c = Counters {
+            cb: std::mem::size_of::<Counters>() as u32,
+            ..Default::default()
+        };
         // SAFETY: the pseudo-handle is always valid and `c` is a valid out-pointer of the stated size.
         let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-        if ok != 0 { c.peak_working_set as u64 } else { 0 }
+        if ok != 0 {
+            c.peak_working_set as u64
+        } else {
+            0
+        }
     }
 
     /// Raises the calling thread two steps inside the process's priority
@@ -145,9 +175,19 @@ mod os {
         // SAFETY: FILETIME is two u32 with the layout of a little-endian u64; every pointer is a valid out-pointer.
         let ok = unsafe {
             GetSystemTimeAsFileTime(&mut now);
-            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exit, &mut kernel, &mut user)
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
         };
-        if ok != 0 { now.saturating_sub(created) as f64 * 1e-7 } else { 0.0 }
+        if ok != 0 {
+            now.saturating_sub(created) as f64 * 1e-7
+        } else {
+            0.0
+        }
     }
 }
 
@@ -169,7 +209,11 @@ mod os {
 /// (tens of milliseconds for the largest), so this runs on a job only.
 fn generated_mesh(pkg: &SectorPackage, index: usize) -> Arc<CookedMesh> {
     wts_trace::span!("decode generated mesh");
-    let _load = wts_trace::load::scope("generated mesh").values(u64::from(pkg.mesh_is_recipe(index)), pkg.mesh_vertex_count(index) as u64, pkg.mesh_stored_bytes(index) as u64);
+    let _load = wts_trace::load::scope("generated mesh").values(
+        u64::from(pkg.mesh_is_recipe(index)),
+        pkg.mesh_vertex_count(index) as u64,
+        pkg.mesh_stored_bytes(index) as u64,
+    );
     // Shared with the ground build of the same sector: whoever comes second takes the first one's.
     pkg.shared_mesh(index)
 }
@@ -189,7 +233,18 @@ struct MatRec {
 
 impl MatRec {
     fn of(i: MaterialInfo) -> Self {
-        MatRec { flags: i.flags, tint: i.tint, hidden: i.hidden, texture: i.texture, kind: i.kind, layers: i.layers, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k }
+        MatRec {
+            flags: i.flags,
+            tint: i.tint,
+            hidden: i.hidden,
+            texture: i.texture,
+            kind: i.kind,
+            layers: i.layers,
+            add_ambient: i.add_ambient,
+            specular: i.specular,
+            shininess: i.shininess,
+            k: i.k,
+        }
     }
 }
 
@@ -209,7 +264,10 @@ enum Slot<T> {
 
 impl<T> Default for Shelf<T> {
     fn default() -> Self {
-        Shelf { slots: Mutex::new(HashMap::new()), done: Condvar::new() }
+        Shelf {
+            slots: Mutex::new(HashMap::new()),
+            done: Condvar::new(),
+        }
     }
 }
 
@@ -278,7 +336,11 @@ struct Generated {
 }
 
 fn mesh_bytes(m: &CookedMesh) -> u64 {
-    ((m.vertices.len() + m.extras.len()) * 24 + m.indices.len() * 4 + m.meshlets.len() * 48 + m.meshlet_vertices.len() * 4 + m.meshlet_triangles.len() * 4) as u64
+    ((m.vertices.len() + m.extras.len()) * 24
+        + m.indices.len() * 4
+        + m.meshlets.len() * 48
+        + m.meshlet_vertices.len() * 4
+        + m.meshlet_triangles.len() * 4) as u64
 }
 
 thread_local! {
@@ -302,17 +364,37 @@ struct Kind {
     decode: &'static str,
 }
 
-const MODELS: Kind = Kind { kind: KIND_MESH, used: "model use", decode: "model decode" };
-const TEXTURES: Kind = Kind { kind: KIND_TEXTURE, used: "texture use", decode: "texture decode" };
+const MODELS: Kind = Kind {
+    kind: KIND_MESH,
+    used: "model use",
+    decode: "model decode",
+};
+const TEXTURES: Kind = Kind {
+    kind: KIND_TEXTURE,
+    used: "texture use",
+    decode: "texture decode",
+};
 
 impl Assets {
     /// One asset per path, from memory or from the cooked cache. Everything
     /// the list needs from the cache comes in grouped reads
     /// (`Store::read_many`), each path once. `None` in: nothing asked for.
     /// `None` out: not in the cache, or its blob would not decode.
-    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync) -> Vec<Option<Arc<T>>> {
+    fn fetch<T: Send + Sync>(
+        &self,
+        k: &Kind,
+        paths: &[Option<&str>],
+        shelf: &Shelf<T>,
+        missing: &AtomicU32,
+        jobs: Option<&Jobs>,
+        make: impl Fn(&[u8]) -> Option<T> + Sync,
+    ) -> Vec<Option<Arc<T>>> {
         let out = self.load(k, paths, shelf, &make, true, jobs);
-        let lost = paths.iter().zip(&out).filter(|(p, v)| p.is_some() && v.is_none()).count();
+        let lost = paths
+            .iter()
+            .zip(&out)
+            .filter(|(p, v)| p.is_some() && v.is_none())
+            .count();
         missing.fetch_add(lost as u32, Ordering::Relaxed);
         out
     }
@@ -327,7 +409,15 @@ impl Assets {
     /// worker were the longest chain left in a sector's load (docs/threads.md).
     /// A claim is taken, read, decoded and handed over inside one piece of
     /// that loop, so nothing waits for a claim whose owner is not running.
-    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
+    fn load<T: Send + Sync>(
+        &self,
+        k: &Kind,
+        paths: &[Option<&str>],
+        shelf: &Shelf<T>,
+        make: &(dyn Fn(&[u8]) -> Option<T> + Sync),
+        first_try: bool,
+        jobs: Option<&Jobs>,
+    ) -> Vec<Option<Arc<T>>> {
         /// One claim: at most this many stored bytes and blobs.
         const CLAIM_BYTES: u64 = 4 << 20;
         const CLAIM_BLOBS: usize = 64;
@@ -376,7 +466,10 @@ impl Assets {
         type Got<T> = (Vec<(usize, Arc<T>)>, Vec<usize>);
         let run = |piece: std::ops::Range<usize>| -> Got<T> {
             let (mut got, mut wait): Got<T> = (Vec::new(), Vec::new());
-            let mut claims = Claims { shelf, keys: Vec::new() };
+            let mut claims = Claims {
+                shelf,
+                keys: Vec::new(),
+            };
             let mut batch = Vec::new();
             let mut entries = Vec::new();
             {
@@ -405,10 +498,21 @@ impl Assets {
                 let read = with_decoder(|dec, reader| {
                     self.store.read_many(&entries, reader, |n, stored| {
                         let i = batch[n];
-                        let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
+                        let _load = wts_trace::load::scope(k.decode)
+                            .text(|| paths[i].unwrap_or("").to_string());
                         // Handed over at once, for a job that waits for this one asset.
-                        if let Some(v) = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new) {
-                            shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(&v)));
+                        if let Some(v) = self
+                            .store
+                            .decode(&entries[n], stored, dec)
+                            .ok()
+                            .and_then(make)
+                            .map(Arc::new)
+                        {
+                            shelf
+                                .slots
+                                .lock()
+                                .unwrap()
+                                .insert(keys[i], Slot::Have(Arc::downgrade(&v)));
                             shelf.done.notify_all();
                             got.push((i, v));
                         }
@@ -424,13 +528,26 @@ impl Assets {
         };
         let results: Vec<Got<T>> = match jobs {
             Some(jobs) if pieces.len() > 1 => {
-                let slots: Vec<Mutex<Got<T>>> = pieces.iter().map(|_| Mutex::new((Vec::new(), Vec::new()))).collect();
-                jobs.par_for_at(Priority::Streaming, "asset reads", 0..pieces.len(), 1, |r| {
-                    for n in r {
-                        *slots[n].lock().unwrap_or_else(|e| e.into_inner()) = run(pieces[n].clone());
-                    }
-                });
-                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+                let slots: Vec<Mutex<Got<T>>> = pieces
+                    .iter()
+                    .map(|_| Mutex::new((Vec::new(), Vec::new())))
+                    .collect();
+                jobs.par_for_at(
+                    Priority::Streaming,
+                    "asset reads",
+                    0..pieces.len(),
+                    1,
+                    |r| {
+                        for n in r {
+                            *slots[n].lock().unwrap_or_else(|e| e.into_inner()) =
+                                run(pieces[n].clone());
+                        }
+                    },
+                );
+                slots
+                    .into_iter()
+                    .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                    .collect()
             }
             _ => pieces.iter().cloned().map(run).collect(),
         };
@@ -461,14 +578,20 @@ impl Assets {
             let again: Vec<usize> = wait.into_iter().filter(|i| out[*i].is_none()).collect();
             if !again.is_empty() && first_try {
                 let retry: Vec<Option<&str>> = again.iter().map(|i| paths[*i]).collect();
-                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false, jobs)) {
+                for (i, v) in again
+                    .iter()
+                    .zip(self.load(k, &retry, shelf, make, false, jobs))
+                {
                     out[*i] = v;
                 }
             }
         }
         for i in 0..paths.len() {
             if paths[i].is_some() && out[i].is_none() {
-                out[i] = first.get(&keys[i]).filter(|j| **j != i).and_then(|j| out[*j].clone());
+                out[i] = first
+                    .get(&keys[i])
+                    .filter(|j| **j != i)
+                    .and_then(|j| out[*j].clone());
             }
         }
         out
@@ -476,38 +599,58 @@ impl Assets {
 
     fn models(&self, pmds: &[String], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedMesh>>> {
         let paths: Vec<Option<&str>> = pmds.iter().map(|p| Some(p.as_str())).collect();
-        self.fetch(&MODELS, &paths, &self.models, &self.missing_models, jobs, |blob| {
-            wts_trace::span!("decode model");
-            let v = MeshView::new(blob)?;
-            Some(CookedMesh {
-                extras_subs: Vec::new(),
-                vertices: v.vertices().to_vec(),
-                indices: v.indices().to_vec(),
-                meshlet_vertices: v.meshlet_vertices().to_vec(),
-                meshlet_triangles: v.meshlet_triangles().to_vec(),
-                meshlets: v.meshlets().to_vec(),
-                submeshes: v.submeshes().to_vec(),
-                extras: v.extras().to_vec(),
-                min: v.header.min,
-                max: v.header.max,
-                ..Default::default()
-            })
-        })
+        self.fetch(
+            &MODELS,
+            &paths,
+            &self.models,
+            &self.missing_models,
+            jobs,
+            |blob| {
+                wts_trace::span!("decode model");
+                let v = MeshView::new(blob)?;
+                Some(CookedMesh {
+                    extras_subs: Vec::new(),
+                    vertices: v.vertices().to_vec(),
+                    indices: v.indices().to_vec(),
+                    meshlet_vertices: v.meshlet_vertices().to_vec(),
+                    meshlet_triangles: v.meshlet_triangles().to_vec(),
+                    meshlets: v.meshlets().to_vec(),
+                    submeshes: v.submeshes().to_vec(),
+                    extras: v.extras().to_vec(),
+                    min: v.header.min,
+                    max: v.header.max,
+                    ..Default::default()
+                })
+            },
+        )
     }
 
-    fn textures(&self, tobjs: &[Option<&str>], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedTexture>>> {
-        self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, jobs, |blob| {
-            wts_trace::span!("decode texture");
-            let v = TextureView::new(blob)?;
-            Some(CookedTexture {
-                width: v.header.width,
-                height: v.header.height,
-                format: v.format()?,
-                srgb: v.srgb(),
-                repeat: v.repeat(),
-                mips: (0..v.header.mip_count as usize).map(|l| v.mip(l).to_vec()).collect(),
-            })
-        })
+    fn textures(
+        &self,
+        tobjs: &[Option<&str>],
+        jobs: Option<&Jobs>,
+    ) -> Vec<Option<Arc<CookedTexture>>> {
+        self.fetch(
+            &TEXTURES,
+            tobjs,
+            &self.textures,
+            &self.missing_textures,
+            jobs,
+            |blob| {
+                wts_trace::span!("decode texture");
+                let v = TextureView::new(blob)?;
+                Some(CookedTexture {
+                    width: v.header.width,
+                    height: v.header.height,
+                    format: v.format()?,
+                    srgb: v.srgb(),
+                    repeat: v.repeat(),
+                    mips: (0..v.header.mip_count as usize)
+                        .map(|l| v.mip(l).to_vec())
+                        .collect(),
+                })
+            },
+        )
     }
 
     /// A sector's materials with their textures. Nothing here opens a game
@@ -515,7 +658,13 @@ impl Assets {
     /// may carry a `#rrggbb` suffix (a terrain colour), so several names can
     /// share one blob.
     fn materials(&self, names: &[String], jobs: Option<&Jobs>) -> Vec<SharedMaterial> {
-        let split: Vec<(&str, Option<&str>)> = names.iter().map(|n| n.rsplit_once('#').map_or((n.as_str(), None), |(p, h)| (p, Some(h)))).collect();
+        let split: Vec<(&str, Option<&str>)> = names
+            .iter()
+            .map(|n| {
+                n.rsplit_once('#')
+                    .map_or((n.as_str(), None), |(p, h)| (p, Some(h)))
+            })
+            .collect();
         let keys: Vec<u64> = names.iter().map(|n| path_hash(n)).collect();
         let mut recs: Vec<Option<Arc<MatRec>>> = {
             let known = self.materials.lock().unwrap();
@@ -532,14 +681,26 @@ impl Assets {
         }
         let unknown = recs.iter().filter(|r| r.is_none()).count();
         if unknown > 0 {
-            let _load = wts_trace::load::scope("material info").values(unknown as u64, want.len() as u64, 0);
+            let _load = wts_trace::load::scope("material info").values(
+                unknown as u64,
+                want.len() as u64,
+                0,
+            );
             let entries: Vec<_> = want.iter().map(|w| w.1).collect();
             let read = with_decoder(|dec, reader| {
                 self.store.read_many(&entries, reader, |n, stored| {
                     let (i, e) = &want[n];
                     let (file, hex) = split[*i];
-                    if let Some(v) = self.store.decode(e, stored, dec).ok().and_then(MaterialView::new) {
-                        recs[*i] = Some(Arc::new(MatRec::of(material_info_of(&v.to_material(file), hex))));
+                    if let Some(v) = self
+                        .store
+                        .decode(e, stored, dec)
+                        .ok()
+                        .and_then(MaterialView::new)
+                    {
+                        recs[*i] = Some(Arc::new(MatRec::of(material_info_of(
+                            &v.to_material(file),
+                            hex,
+                        ))));
                     }
                 })
             });
@@ -552,7 +713,10 @@ impl Assets {
                     // Not in the cache, or its `.mat` did not parse: hidden, as a
                     // material that would not load from the archives was.
                     self.missing_materials.fetch_add(1, Ordering::Relaxed);
-                    self.missing_material_names.lock().unwrap().insert(names[i_missing].clone());
+                    self.missing_material_names
+                        .lock()
+                        .unwrap()
+                        .insert(names[i_missing].clone());
                     *rec = Some(Arc::new(MatRec::of(MaterialInfo::hidden())));
                 }
                 known.entry(*key).or_insert_with(|| rec.clone().unwrap());
@@ -561,12 +725,23 @@ impl Assets {
         let recs: Vec<Arc<MatRec>> = recs.into_iter().flatten().collect();
         // Base textures, then each layer, fetched as one batch.
         let n = recs.len();
-        let mut tobjs: Vec<Option<&str>> = recs.iter().map(|r| r.texture.as_deref().filter(|_| !r.hidden)).collect();
+        let mut tobjs: Vec<Option<&str>> = recs
+            .iter()
+            .map(|r| r.texture.as_deref().filter(|_| !r.hidden))
+            .collect();
         for l in 0..2 {
-            tobjs.extend(recs.iter().map(|r| r.layers[l].as_deref().filter(|_| !r.hidden)));
+            tobjs.extend(
+                recs.iter()
+                    .map(|r| r.layers[l].as_deref().filter(|_| !r.hidden)),
+            );
         }
         let textures = self.textures(&tobjs, jobs);
-        let shared = |i: usize| textures[i].clone().map(|tex| SharedTexture { key: tobjs[i].map_or(0, path_hash), tex });
+        let shared = |i: usize| {
+            textures[i].clone().map(|tex| SharedTexture {
+                key: tobjs[i].map_or(0, path_hash),
+                tex,
+            })
+        };
         recs.iter()
             .zip(&keys)
             .enumerate()
@@ -574,8 +749,22 @@ impl Assets {
                 // The layers and the kind, by the rules the static scene uses (`MaterialInfo::settled`).
                 let layers = [shared(n + i), shared(2 * n + i)];
                 let kind = MaterialInfo::settled(rec.kind, layers[0].is_some());
-                let shading = SharedShading { kind, layers, add_ambient: rec.add_ambient, specular: rec.specular, shininess: rec.shininess, k: rec.k };
-                SharedMaterial { key: *key, flags: rec.flags, tint: rec.tint, texture: shared(i), hidden: rec.hidden, shading }
+                let shading = SharedShading {
+                    kind,
+                    layers,
+                    add_ambient: rec.add_ambient,
+                    specular: rec.specular,
+                    shininess: rec.shininess,
+                    k: rec.k,
+                };
+                SharedMaterial {
+                    key: *key,
+                    flags: rec.flags,
+                    tint: rec.tint,
+                    texture: shared(i),
+                    hidden: rec.hidden,
+                    shading,
+                }
             })
             .collect()
     }
@@ -585,11 +774,21 @@ impl Assets {
 fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChunk {
     wts_trace::span!("prepare chunk");
     let generated = pkg.mesh_count();
-    let _load = wts_trace::load::scope("prepare chunk").values(pkg.models.len() as u64, generated as u64, pkg.materials.len() as u64).text(|| format!("{},{}", pkg.id.x, pkg.id.z));
+    let _load = wts_trace::load::scope("prepare chunk")
+        .values(
+            pkg.models.len() as u64,
+            generated as u64,
+            pkg.materials.len() as u64,
+        )
+        .text(|| format!("{},{}", pkg.id.x, pkg.id.z));
     let mut meshes = Vec::with_capacity(pkg.models.len() + generated);
     // Package mesh number -> chunk mesh number.
     let mut map = Vec::with_capacity(pkg.models.len() + generated);
-    for (path, mesh) in pkg.models.iter().zip(assets.models(&pkg.models, Some(jobs))) {
+    for (path, mesh) in pkg
+        .models
+        .iter()
+        .zip(assets.models(&pkg.models, Some(jobs)))
+    {
         let key = path_hash(path);
         match mesh {
             Some(mesh) => {
@@ -600,7 +799,11 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
         }
     }
     if let Some(state) = &assets.generated.bend_audit {
-        let fresh = state.lock().unwrap_or_else(|e| e.into_inner()).0.insert((pkg.id.x, pkg.id.z));
+        let fresh = state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .insert((pkg.id.x, pkg.id.z));
         if fresh {
             let (audit, records) = pkg.audit_gpu_bent();
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -611,18 +814,35 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     let g = &assets.generated;
     let t = Instant::now();
     // With --gpu-bend the recipes are not decoded: their pieces go up straight, once.
-    let bent = assets.gpu_bend.then(|| pkg.gpu_bent()).filter(|b| !b.draws.is_empty());
+    let bent = assets
+        .gpu_bend
+        .then(|| pkg.gpu_bent())
+        .filter(|b| !b.draws.is_empty());
     let (mut bytes, mut recipe_bytes) = (0u64, 0u64);
     // The meshes are decoded side by side on the workers and taken in order below: one sector's
     // decode on one worker was the longest chain of the start-up (3 s at Barstow, docs/threads.md).
-    let wanted: Vec<usize> = (0..generated).filter(|&i| !bent.as_ref().is_some_and(|b| b.on_gpu[i])).collect();
-    let slots: Vec<Mutex<Option<Arc<CookedMesh>>>> = wanted.iter().map(|_| Mutex::new(None)).collect();
-    jobs.par_for_at(Priority::Streaming, "generated meshes", 0..wanted.len(), 1, |r| {
-        for k in r {
-            *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(generated_mesh(pkg, wanted[k]));
-        }
+    let wanted: Vec<usize> = (0..generated)
+        .filter(|&i| !bent.as_ref().is_some_and(|b| b.on_gpu[i]))
+        .collect();
+    let slots: Vec<Mutex<Option<Arc<CookedMesh>>>> =
+        wanted.iter().map(|_| Mutex::new(None)).collect();
+    jobs.par_for_at(
+        Priority::Streaming,
+        "generated meshes",
+        0..wanted.len(),
+        1,
+        |r| {
+            for k in r {
+                *slots[k].lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(generated_mesh(pkg, wanted[k]));
+            }
+        },
+    );
+    let mut decoded = slots.into_iter().map(|s| {
+        s.into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .expect("decoded above")
     });
-    let mut decoded = slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).expect("decoded above"));
     for index in 0..generated {
         if bent.as_ref().is_some_and(|b| b.on_gpu[index]) {
             map.push(u32::MAX);
@@ -635,7 +855,8 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
         bytes += mesh_bytes(&mesh);
         if pkg.mesh_is_recipe(index) {
             recipe_bytes += mesh_bytes(&mesh);
-            g.cpu_bent_vertices.fetch_add(mesh.vertices.len() as u64, Ordering::Relaxed);
+            g.cpu_bent_vertices
+                .fetch_add(mesh.vertices.len() as u64, Ordering::Relaxed);
             if assets.gpu_bend {
                 g.cpu_fallback.fetch_add(1, Ordering::Relaxed);
             }
@@ -650,12 +871,18 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
         let own = mesh_bytes(&b.pieces) + slots as u64 * 80 + b.draws.len() as u64 * 96;
         bytes += own;
         recipe_bytes += own;
-        g.gpu_bent_vertices.fetch_add(b.bent_vertices, Ordering::Relaxed);
+        g.gpu_bent_vertices
+            .fetch_add(b.bent_vertices, Ordering::Relaxed);
         g.gpu_copies.fetch_add(b.copies, Ordering::Relaxed);
-        g.gpu_draws.fetch_add(b.draws.len() as u64, Ordering::Relaxed);
-        g.gpu_curves.fetch_add(b.curves.len() as u64, Ordering::Relaxed);
+        g.gpu_draws
+            .fetch_add(b.draws.len() as u64, Ordering::Relaxed);
+        g.gpu_curves
+            .fetch_add(b.curves.len() as u64, Ordering::Relaxed);
         piece_mesh = meshes.len() as u32;
-        meshes.push(SharedMesh { key: path_hash(&format!("/pieces/{}/{}", pkg.id.x, pkg.id.z)), data: Arc::new(std::mem::take(&mut b.pieces)) });
+        meshes.push(SharedMesh {
+            key: path_hash(&format!("/pieces/{}/{}", pkg.id.x, pkg.id.z)),
+            data: Arc::new(std::mem::take(&mut b.pieces)),
+        });
         layout = Some((b, slots));
     }
     let ns = t.elapsed().as_nanos() as u64;
@@ -666,8 +893,15 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     g.worst_bytes.fetch_max(bytes, Ordering::Relaxed);
     g.recipe_bytes.fetch_add(recipe_bytes, Ordering::Relaxed);
     let materials = assets.materials(&pkg.materials, Some(jobs));
-    let (bent_slots, bent_draws) = layout.as_ref().map_or((0, 0), |(b, slots)| (*slots, b.draws.len()));
-    let mut chunk = SharedChunk::new(meshes, materials, pkg.instances.len() + bent_slots, pkg.draws.len() + bent_draws);
+    let (bent_slots, bent_draws) = layout
+        .as_ref()
+        .map_or((0, 0), |(b, slots)| (*slots, b.draws.len()));
+    let mut chunk = SharedChunk::new(
+        meshes,
+        materials,
+        pkg.instances.len() + bent_slots,
+        pkg.draws.len() + bent_draws,
+    );
     for i in &pkg.instances {
         chunk.instance(i.local, i.basis);
     }
@@ -712,19 +946,20 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
             if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {
                 chunk.draw(mesh, d.submesh, d.instance, d.material);
             }
-            while next < b.draws.len() && b.groups[b.draws[next].group as usize].draw as usize <= di {
+            while next < b.draws.len() && b.groups[b.draws[next].group as usize].draw as usize <= di
+            {
                 let d = &b.draws[next];
                 next += 1;
                 let group = &b.groups[d.group as usize];
                 chunk.draw_bent(&BentDraw {
-                mesh: piece_mesh,
-                submesh: d.piece,
-                bounds: bounds[d.group as usize],
-                material: group.material,
-                first_copy: d.first_copy,
-                copies: d.copies,
-                radius: group.radius,
-                batch: d.batch,
+                    mesh: piece_mesh,
+                    submesh: d.piece,
+                    bounds: bounds[d.group as usize],
+                    material: group.material,
+                    first_copy: d.first_copy,
+                    copies: d.copies,
+                    radius: group.radius,
+                    batch: d.batch,
                     lods: &d.lods[..d.lod_count as usize],
                 });
             }
@@ -745,7 +980,10 @@ struct Handoff<T> {
 
 impl<T> Handoff<T> {
     fn new(capacity: usize) -> Arc<Self> {
-        Arc::new(Handoff { list: Mutex::new(Vec::with_capacity(capacity)), signal: Condvar::new() })
+        Arc::new(Handoff {
+            list: Mutex::new(Vec::with_capacity(capacity)),
+            signal: Condvar::new(),
+        })
     }
 }
 
@@ -823,12 +1061,21 @@ impl Flight {
         let mut s = String::new();
         for id in &self.need {
             let state = match self.tracked.get(id) {
-                Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c) => continue,
+                Some(Tracked::Chunk(c))
+                    if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c) =>
+                {
+                    continue;
+                }
                 Some(Tracked::Chunk(_)) => "uploading",
                 Some(Tracked::Preparing(_)) => "preparing",
                 None => "not asked for",
             };
-            s += &format!(" ({}, {}) {state}, {:.0} m inside the radius;", id.x, id.z, self.cfg.load_radius - id.ground_distance(cam));
+            s += &format!(
+                " ({}, {}) {state}, {:.0} m inside the radius;",
+                id.x,
+                id.z,
+                self.cfg.load_radius - id.ground_distance(cam)
+            );
         }
         s
     }
@@ -842,8 +1089,13 @@ impl Flight {
     /// The line and the failure for sectors the renderer could not place; `lost_frames` counts
     /// the checked frames with a needed sector set aside.
     pub(crate) fn placement_report(&self, lost_frames: u64, failures: &mut Vec<String>) {
-        let (errors, waiting) = (self.renderer.stream_errors(), self.renderer.chunks_waiting());
-        println!("sectors the renderer could not place (a scene array was full): {errors} set aside in all, {waiting} still waiting at the end; {lost_frames} checked frames had a needed sector missing");
+        let (errors, waiting) = (
+            self.renderer.stream_errors(),
+            self.renderer.chunks_waiting(),
+        );
+        println!(
+            "sectors the renderer could not place (a scene array was full): {errors} set aside in all, {waiting} still waiting at the end; {lost_frames} checked frames had a needed sector missing"
+        );
         if lost_frames > 0 || waiting > 0 {
             failures.push(format!("{lost_frames} checked frames had a needed sector the renderer could not place ({errors} set aside, {waiting} still waiting)"));
         }
@@ -866,7 +1118,9 @@ impl Flight {
 
         self.fresh.extend(self.loader.take_fresh());
         for id in self.fresh.drain(..) {
-            let Some(pkg) = self.loader.package(id) else { continue };
+            let Some(pkg) = self.loader.package(id) else {
+                continue;
+            };
             // A sector that came back replaces what was there.
             if let Some(Tracked::Chunk(old)) = self.tracked.get(&id) {
                 self.renderer.remove_chunk(*old);
@@ -879,10 +1133,15 @@ impl Flight {
             }
             let (pkg, assets, out) = (pkg.clone(), self.assets.clone(), self.prepared.clone());
             let jobs = self.jobs.clone();
-            self.jobs.spawn_at(Priority::Streaming, "fly chunk", move || {
-                let chunk = prepare(&pkg, &assets, &jobs);
-                out.list.lock().unwrap().push(Prepared { id, generation, chunk });
-            });
+            self.jobs
+                .spawn_at(Priority::Streaming, "fly chunk", move || {
+                    let chunk = prepare(&pkg, &assets, &jobs);
+                    out.list.lock().unwrap().push(Prepared {
+                        id,
+                        generation,
+                        chunk,
+                    });
+                });
         }
 
         // Sectors the streamer no longer holds leave the renderer.
@@ -904,7 +1163,8 @@ impl Flight {
         }
         let mut stale = false;
         for p in self.arrived.drain(..) {
-            if matches!(self.tracked.get(&p.id), Some(Tracked::Preparing(g)) if *g == p.generation) {
+            if matches!(self.tracked.get(&p.id), Some(Tracked::Preparing(g)) if *g == p.generation)
+            {
                 let chunk = self.renderer.add_chunk_shared(p.id, p.chunk)?;
                 self.tracked.insert(p.id, Tracked::Chunk(chunk));
             } else if let Ok(mut t) = self.trash.list.lock() {
@@ -935,7 +1195,13 @@ impl Flight {
 }
 
 fn camera(position: [f64; 3], yaw_deg: f64, pitch_down_deg: f64, fov: f32) -> Camera {
-    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1 }
+    Camera {
+        position,
+        yaw: yaw_deg,
+        pitch: pitch_down_deg,
+        fov_y: fov,
+        near: 0.1,
+    }
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -948,9 +1214,11 @@ fn save_shot(jobs: &Jobs, renderer: &mut Renderer, path: PathBuf, wait: bool) ->
         write_png(&path, WIDTH, HEIGHT, &rgba)?;
         println!("shot {}", path.display());
     } else {
-        jobs.spawn_at(Priority::Background, "fly shot", move || match write_png(&path, WIDTH, HEIGHT, &rgba) {
-            Ok(()) => println!("shot {}", path.display()),
-            Err(e) => eprintln!("shot {}: {e:#}", path.display()),
+        jobs.spawn_at(Priority::Background, "fly shot", move || {
+            match write_png(&path, WIDTH, HEIGHT, &rgba) {
+                Ok(()) => println!("shot {}", path.display()),
+                Err(e) => eprintln!("shot {}: {e:#}", path.display()),
+            }
         });
     }
     Ok(())
@@ -962,39 +1230,100 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let started = Instant::now();
     let since_start = |now: Instant| main_entered + now.duration_since(started).as_secs_f64();
 
-    let route_path = PathBuf::from(take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into()));
-    let speed: Option<f64> = take(&mut args, "--speed").map(|s| s.parse()).transpose().context("--speed")?;
-    let view_step: u32 = take(&mut args, "--view").map(|s| s.parse()).transpose().context("--view")?.unwrap_or(2);
+    let route_path = PathBuf::from(
+        take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into()),
+    );
+    let speed: Option<f64> = take(&mut args, "--speed")
+        .map(|s| s.parse())
+        .transpose()
+        .context("--speed")?;
+    let view_step: u32 = take(&mut args, "--view")
+        .map(|s| s.parse())
+        .transpose()
+        .context("--view")?
+        .unwrap_or(2);
     if view_step > 4 {
         bail!("--view takes 0..4");
     }
-    let log_path = PathBuf::from(take(&mut args, "--log").unwrap_or_else(|| format!("out/fly/view{view_step}.json")));
-    let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| format!("out/fly/view{view_step}")));
+    let log_path = PathBuf::from(
+        take(&mut args, "--log").unwrap_or_else(|| format!("out/fly/view{view_step}.json")),
+    );
+    let shots = PathBuf::from(
+        take(&mut args, "--shots").unwrap_or_else(|| format!("out/fly/view{view_step}")),
+    );
     let no_shots = flag(&mut args, "--no-shots");
     let gpu_bend = flag(&mut args, "--gpu-bend");
     let bend_audit = flag(&mut args, "--bend-audit");
-    let spots: Vec<f64> = take(&mut args, "--spots").map(|a| a.split(',').map(|m| m.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--spots")?.unwrap_or_default();
+    let spots: Vec<f64> = take(&mut args, "--spots")
+        .map(|a| {
+            a.split(',')
+                .map(|m| m.trim().parse::<f64>())
+                .collect::<Result<_, _>>()
+        })
+        .transpose()
+        .context("--spots")?
+        .unwrap_or_default();
     let with_bus = flag(&mut args, "--bus");
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
-    let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
-    let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
-    let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let sector_cache = PathBuf::from(
+        take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()),
+    );
+    let budget_gib: f64 = take(&mut args, "--budget-gib")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
+    let lookahead: f64 = take(&mut args, "--lookahead")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(StreamConfig::default().lookahead_s);
+    let upload_mib: u64 = take(&mut args, "--upload-mib")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(4);
     // Measuring aid: the GPU budget of streamed textures, in place of the view step's own.
     let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok());
-    let reserve_scale: f64 = take(&mut args, "--reserve-scale").and_then(|a| a.parse().ok()).unwrap_or(RESERVE_SCALE[view_step as usize]);
-    let max_seconds: f64 = take(&mut args, "--max-seconds").and_then(|a| a.parse().ok()).unwrap_or(f64::INFINITY);
-    let deadline: u64 = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).unwrap_or(575);
+    let reserve_scale: f64 = take(&mut args, "--reserve-scale")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(RESERVE_SCALE[view_step as usize]);
+    let max_seconds: f64 = take(&mut args, "--max-seconds")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(f64::INFINITY);
+    let deadline: u64 = take(&mut args, "--deadline")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(575);
     // Longest wait for a parked spot to go calm, seconds (a loaded PC needs more than 30).
-    let settle: f64 = take(&mut args, "--settle").and_then(|a| a.parse().ok()).unwrap_or(30.0);
-    let shot_at = take(&mut args, "--at").map(|a| floats(&a, 3, "--at")).transpose()?.map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
-    let shot_look = take(&mut args, "--look").map(|a| floats(&a, 2, "--look")).transpose()?.map_or(VIEW_B.1, |v| [v[0], v[1]]);
-    let shot_fov: f32 = take(&mut args, "--fov").and_then(|a| a.parse().ok()).unwrap_or(FOV);
+    let settle: f64 = take(&mut args, "--settle")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(30.0);
+    let shot_at = take(&mut args, "--at")
+        .map(|a| floats(&a, 3, "--at"))
+        .transpose()?
+        .map_or(VIEW_B.0, |v| [v[0], v[1], v[2]]);
+    let shot_look = take(&mut args, "--look")
+        .map(|a| floats(&a, 2, "--look"))
+        .transpose()?
+        .map_or(VIEW_B.1, |v| [v[0], v[1]]);
+    let shot_fov: f32 = take(&mut args, "--fov")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(FOV);
     let gpu_times = take(&mut args, "--gpu-times").map(PathBuf::from);
-    let time_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
+    let time_args: Vec<String> = ["--time", "--time-rate"]
+        .iter()
+        .filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v]))
+        .flatten()
+        .collect();
     let gpu_bands = flag(&mut args, "--gpu-bands");
-    let gpu_spots: Vec<f64> = take(&mut args, "--gpu-spots").map(|a| a.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--gpu-spots")?.unwrap_or_default();
-    let gpu_frames: usize = take(&mut args, "--gpu-frames").and_then(|a| a.parse().ok()).unwrap_or(240);
+    let gpu_spots: Vec<f64> = take(&mut args, "--gpu-spots")
+        .map(|a| {
+            a.split(',')
+                .map(|x| x.trim().parse::<f64>())
+                .collect::<Result<_, _>>()
+        })
+        .transpose()
+        .context("--gpu-spots")?
+        .unwrap_or_default();
+    let gpu_frames: usize = take(&mut args, "--gpu-frames")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(240);
     let gpu_shots = take(&mut args, "--gpu-shots").map(PathBuf::from);
     if gpu_times.is_none() && (gpu_bands || !gpu_spots.is_empty()) {
         bail!("--gpu-bands and --gpu-spots need --gpu-times FILE");
@@ -1023,7 +1352,14 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let io = Io::new(&jobs, 0);
     wts_trace::load::mark("jobs + io started");
     let store_index = cook.join("index.wtsi");
-    let builder = SectorBuilder::new(vfs.clone(), defs, &store_index, &jobs, &route.map, &sector_cache)?;
+    let builder = SectorBuilder::new(
+        vfs.clone(),
+        defs,
+        &store_index,
+        &jobs,
+        &route.map,
+        &sector_cache,
+    )?;
     wts_trace::load::mark("sector builder opened");
     let index = SectorIndex::from_ids(builder.sectors());
     let cfg = StreamConfig {
@@ -1045,7 +1381,10 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         missing_materials: AtomicU32::new(0),
         missing_material_names: Default::default(),
         gpu_bend,
-        generated: Generated { bend_audit: bend_audit.then(Default::default), ..Default::default() },
+        generated: Generated {
+            bend_audit: bend_audit.then(Default::default),
+            ..Default::default()
+        },
     });
     let setup_s = since_start(Instant::now());
     wts_trace::load::mark("streamer + loader + store ready");
@@ -1063,8 +1402,24 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         instances: scale(d.instances),
         materials: d.materials,
     };
-    let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
-    let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
+    let config = RenderConfig {
+        view,
+        upload_bytes_per_frame: upload_mib << 20,
+        reserve: Some(reserve),
+        defer_drops: true,
+        texture_budget: texture_mib.map(|m| m << 20),
+        ..RenderConfig::default()
+    };
+    let renderer = Renderer::with_config(
+        Options {
+            width: WIDTH,
+            height: HEIGHT,
+            supersample: 1,
+            mesh_shaders: None,
+            lod_pixels: 1.0,
+        },
+        config,
+    )?;
     let renderer_s = since_start(Instant::now());
     wts_trace::load::mark("renderer ready");
     println!(
@@ -1078,7 +1433,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         WIDTH,
         HEIGHT,
         renderer.device_name(),
-        if renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+        if renderer.mesh_shaders() {
+            "mesh shaders"
+        } else {
+            "indexed draws"
+        },
         cfg.load_radius,
         cfg.unload_radius,
         cfg.lookahead_s,
@@ -1087,37 +1446,69 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         upload_mib,
         jobs.worker_count(),
     );
-    println!("curve models and road templates: {}", if gpu_bend { "bent in the vertex stage (--gpu-bend)" } else { "bent on the CPU when a sector's meshes are decoded" });
+    println!(
+        "curve models and road templates: {}",
+        if gpu_bend {
+            "bent in the vertex stage (--gpu-bend)"
+        } else {
+            "bent on the CPU when a sector's meshes are decoded"
+        }
+    );
 
     // Data bus: the channels are always published; the server only with --bus.
     let bus = wts_bus::Bus::new();
-    let mut pub_camera = bus.register::<wts_bus::Camera>(wts_bus::ChannelDesc::state(wts_bus::CAMERA.0, wts_bus::CAMERA.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
-    let mut pub_frame = bus.register::<wts_bus::FrameStats>(wts_bus::ChannelDesc::state(wts_bus::FRAME_STATS.0, wts_bus::FRAME_STATS.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
-    let mut pub_stream = bus.register::<wts_bus::StreamState>(wts_bus::ChannelDesc::state(wts_bus::STREAM_STATE.0, wts_bus::STREAM_STATE.1)).map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
-    let _server = if with_bus { Some(wts_bus::Server::start(&bus, wts_bus::ServerConfig::default()).context("bus server")?) } else { None };
+    let mut pub_camera = bus
+        .register::<wts_bus::Camera>(wts_bus::ChannelDesc::state(
+            wts_bus::CAMERA.0,
+            wts_bus::CAMERA.1,
+        ))
+        .map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let mut pub_frame = bus
+        .register::<wts_bus::FrameStats>(wts_bus::ChannelDesc::state(
+            wts_bus::FRAME_STATS.0,
+            wts_bus::FRAME_STATS.1,
+        ))
+        .map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let mut pub_stream = bus
+        .register::<wts_bus::StreamState>(wts_bus::ChannelDesc::state(
+            wts_bus::STREAM_STATE.0,
+            wts_bus::STREAM_STATE.1,
+        ))
+        .map_err(|e| anyhow::anyhow!("bus: {e:?}"))?;
+    let _server = if with_bus {
+        Some(wts_bus::Server::start(&bus, wts_bus::ServerConfig::default()).context("bus server")?)
+    } else {
+        None
+    };
 
     // The thread that frees spent payloads.
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
     {
         let trash = trash.clone();
-        std::thread::Builder::new().name("fly-free".into()).spawn(move || {
-            let mut mine: Vec<Trash> = Vec::with_capacity(1 << 16);
-            loop {
-                {
-                    let mut list = trash.list.lock().unwrap();
-                    while list.is_empty() {
-                        list = trash.signal.wait(list).unwrap();
+        std::thread::Builder::new()
+            .name("fly-free".into())
+            .spawn(move || {
+                let mut mine: Vec<Trash> = Vec::with_capacity(1 << 16);
+                loop {
+                    {
+                        let mut list = trash.list.lock().unwrap();
+                        while list.is_empty() {
+                            list = trash.signal.wait(list).unwrap();
+                        }
+                        std::mem::swap(&mut *list, &mut mine);
                     }
-                    std::mem::swap(&mut *list, &mut mine);
+                    mine.clear();
                 }
-                mine.clear();
-            }
-        })?;
+            })?;
     }
 
     // Time of day (--time HH:MM); without it the fixed 1:00 pm frame, as before.
     let mut renderer = renderer;
-    crate::daynight::DayNight::new(&vfs, &mut time_args.clone(), None)?.frame(&mut renderer, 0.0, None);
+    crate::daynight::DayNight::new(&vfs, &mut time_args.clone(), None)?.frame(
+        &mut renderer,
+        0.0,
+        None,
+    );
     let mut f = Flight {
         streamer,
         loader,
@@ -1155,9 +1546,16 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.empty_garbage();
         if wts_trace::load::enabled() {
             for (id, t) in f.tracked.iter() {
-                if matches!(t, Tracked::Chunk(c) if f.renderer.chunk_ready(*c)) && drawable.insert(*id) {
+                if matches!(t, Tracked::Chunk(c) if f.renderer.chunk_ready(*c))
+                    && drawable.insert(*id)
+                {
                     let d = id.ground_distance(start);
-                    wts_trace::load::span_since("chunk drawable", wts_trace::load::now(), [d as u64, 0, 0], || format!("{},{}", id.x, id.z));
+                    wts_trace::load::span_since(
+                        "chunk drawable",
+                        wts_trace::load::now(),
+                        [d as u64, 0, 0],
+                        || format!("{},{}", id.x, id.z),
+                    );
                 }
             }
         }
@@ -1171,9 +1569,24 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     if wts_trace::load::enabled() {
         let tex = f.renderer.texture_stats();
         let mem = f.renderer.gpu_memory();
-        wts_trace::load::span_since("texture stats", wts_trace::load::now(), [tex.resident_bytes, tex.full_bytes, u64::from(tex.textures)], String::new);
-        wts_trace::load::span_since("gpu memory", wts_trace::load::now(), [mem.arena_used, mem.arena_capacity, mem.allocated], String::new);
-        wts_trace::load::span_since("start", wts_trace::load::now(), [start_sectors as u64, cfg.load_radius as u64, 0], || format!("{},{}", start.sector().x, start.sector().z));
+        wts_trace::load::span_since(
+            "texture stats",
+            wts_trace::load::now(),
+            [tex.resident_bytes, tex.full_bytes, u64::from(tex.textures)],
+            String::new,
+        );
+        wts_trace::load::span_since(
+            "gpu memory",
+            wts_trace::load::now(),
+            [mem.arena_used, mem.arena_capacity, mem.allocated],
+            String::new,
+        );
+        wts_trace::load::span_since(
+            "start",
+            wts_trace::load::now(),
+            [start_sectors as u64, cfg.load_radius as u64, 0],
+            || format!("{},{}", start.sector().x, start.sector().z),
+        );
     }
     let cached_start = f.loader.log().iter().filter(|r| r.cached).count();
     let built_start = f.loader.log().len() - cached_start;
@@ -1185,7 +1598,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let mut out = format!(
             "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {gpu_frames} frames per config\n",
             f.renderer.device_name(),
-            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" }
+            if f.renderer.mesh_shaders() {
+                "mesh shaders"
+            } else {
+                "indexed draws"
+            }
         );
         for &at in &gpu_spots {
             let (mut c0, mut c1) = (0usize, 0usize);
@@ -1194,7 +1611,10 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
             let dv = DVec3::from(ahead) - DVec3::from(p);
             let fwd = dv.try_normalize().unwrap_or(DVec3::NEG_Z);
             let eye = [p[0], p[1] + route.camera_height_m, p[2]];
-            let (yaw, pitch) = (fwd.x.atan2(-fwd.z).to_degrees(), -fwd.y.clamp(-1.0, 1.0).asin().to_degrees());
+            let (yaw, pitch) = (
+                fwd.x.atan2(-fwd.z).to_degrees(),
+                -fwd.y.clamp(-1.0, 1.0).asin().to_degrees(),
+            );
             let cam = camera(eye, yaw, pitch, FOV);
             let pos = WorldPos::new(eye[0], eye[1], eye[2]);
             let t = Instant::now();
@@ -1204,13 +1624,38 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
                 f.renderer.render(&cam)?;
                 f.empty_garbage();
                 frames += 1;
-                calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+                calm = if f.not_drawn(pos) == 0
+                    && f.streamer.in_flight() == 0
+                    && f.renderer.streaming_idle()
+                {
+                    calm + 1
+                } else {
+                    0
+                };
             }
             let scope = format!("spot {at:.0} m");
-            out += &format!("info\t{scope}\tcamera\teye {eye:?} yaw {yaw:.2} pitch {pitch:.2} fov {FOV}\n");
-            out += &format!("info\t{scope}\tsettled\t{} after {frames} frames, {:.1} s; {} sectors in the load radius, {} not drawn\n", if calm >= 64 { "calm" } else { "NOT calm" }, t.elapsed().as_secs_f64(), f.need.len(), f.not_drawn(pos));
-            out += &gputimes::measure_spot(&mut f.renderer, &cam, &scope, gpu_frames, gpu_shots.as_deref(), (WIDTH, HEIGHT))?;
-            println!("measured {scope} ({:.1} s since start)", since_start(Instant::now()));
+            out += &format!(
+                "info\t{scope}\tcamera\teye {eye:?} yaw {yaw:.2} pitch {pitch:.2} fov {FOV}\n"
+            );
+            out += &format!(
+                "info\t{scope}\tsettled\t{} after {frames} frames, {:.1} s; {} sectors in the load radius, {} not drawn\n",
+                if calm >= 64 { "calm" } else { "NOT calm" },
+                t.elapsed().as_secs_f64(),
+                f.need.len(),
+                f.not_drawn(pos)
+            );
+            out += &gputimes::measure_spot(
+                &mut f.renderer,
+                &cam,
+                &scope,
+                gpu_frames,
+                gpu_shots.as_deref(),
+                (WIDTH, HEIGHT),
+            )?;
+            println!(
+                "measured {scope} ({:.1} s since start)",
+                since_start(Instant::now())
+            );
             gputimes::save(path, &out)?;
         }
         println!("gpu times: {}", path.display());
@@ -1227,11 +1672,23 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let capacity = ((seconds * LOG_FPS) as usize + 4096).min(8 << 20);
     let mut total_ms: Vec<f32> = Vec::with_capacity(capacity);
     let mut route_m: Vec<f32> = Vec::with_capacity(capacity);
-    const NAMES: [&str; 6] = ["cpu", "gpu", "stream", "upload", "sectors_loaded", "sectors_loading"];
+    const NAMES: [&str; 6] = [
+        "cpu",
+        "gpu",
+        "stream",
+        "upload",
+        "sectors_loaded",
+        "sectors_loading",
+    ];
     let mut columns: Vec<Vec<f32>> = NAMES.iter().map(|_| Vec::with_capacity(capacity)).collect();
     let mut dropped = 0u64;
     let mut recorder = match &gpu_times {
-        Some(path) => Some(gputimes::Recorder::new(&mut f.renderer, path.clone(), gpu_bands, capacity)?),
+        Some(path) => Some(gputimes::Recorder::new(
+            &mut f.renderer,
+            path.clone(),
+            gpu_bands,
+            capacity,
+        )?),
         None => None,
     };
 
@@ -1240,7 +1697,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut prev = p0;
     let mut n = 0u64;
     let mut next_shot = 60.0f64;
-    let (mut peak_gpu, mut late_frames, mut late_checks, mut lost_frames) = (0u64, 0u64, 0u64, 0u64);
+    let (mut peak_gpu, mut late_frames, mut late_checks, mut lost_frames) =
+        (0u64, 0u64, 0u64, 0u64);
     let mut peak_usage = [0u32; 8];
     let mut late: Vec<SectorId> = Vec::with_capacity(256);
     let mut first_frame_s = 0.0;
@@ -1262,7 +1720,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam_pos = WorldPos::new(eye[0], eye[1], eye[2]);
 
         let t_stream = Instant::now();
-        let dir = (DVec3::from(p) - DVec3::from(prev)).try_normalize().unwrap_or(DVec3::ZERO);
+        let dir = (DVec3::from(p) - DVec3::from(prev))
+            .try_normalize()
+            .unwrap_or(DVec3::ZERO);
         prev = p;
         f.stream(cam_pos, dir * speed, dt)?;
         let stream_ms = t_stream.elapsed().as_secs_f64() * 1e3;
@@ -1271,7 +1731,9 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
             r.before_frame(&mut f.renderer, n);
         }
         let t_render = Instant::now();
-        let times = f.renderer.render(&camera(eye, yaw.to_degrees(), -pitch.to_degrees(), FOV))?;
+        let times = f
+            .renderer
+            .render(&camera(eye, yaw.to_degrees(), -pitch.to_degrees(), FOV))?;
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
         if let Some(r) = &mut recorder {
             r.after_frame(&f.renderer, s);
@@ -1300,23 +1762,56 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
             }
         }
-        let stamp = wts_bus::Stamp { tick: n, time_ns: (time_s * 1e9) as u64 };
+        let stamp = wts_bus::Stamp {
+            tick: n,
+            time_ns: (time_s * 1e9) as u64,
+        };
         let q = Quat::from_rotation_y(-yaw as f32) * Quat::from_rotation_x(pitch as f32);
-        let _ = pub_camera.publish(stamp, &wts_bus::Camera { position: eye, orientation: q.to_array(), fov_y: FOV.to_radians(), aspect: WIDTH as f32 / HEIGHT as f32 });
-        let _ = pub_stream.publish(stamp, &wts_bus::StreamState { sectors_loaded: loaded as u32, sectors_loading: loading as u32, sectors_queued: 0, camera_sector: [cam_pos.sector().x, cam_pos.sector().z] });
+        let _ = pub_camera.publish(
+            stamp,
+            &wts_bus::Camera {
+                position: eye,
+                orientation: q.to_array(),
+                fov_y: FOV.to_radians(),
+                aspect: WIDTH as f32 / HEIGHT as f32,
+            },
+        );
+        let _ = pub_stream.publish(
+            stamp,
+            &wts_bus::StreamState {
+                sectors_loaded: loaded as u32,
+                sectors_loading: loading as u32,
+                sectors_queued: 0,
+                camera_sector: [cam_pos.sector().x, cam_pos.sector().z],
+            },
+        );
         drop(frame_zone);
         if let Some(client) = wts_trace::tracy_client::Client::running() {
             client.frame_mark();
         }
 
         let took = frame_start.elapsed().as_secs_f64();
-        let _ = pub_frame.publish(stamp, &wts_bus::FrameStats { frame: n, cpu_frame_ns: ((took * 1e3 - (render_ms - times.cpu_ms)).max(0.0) * 1e6) as u64, gpu_frame_ns: (times.total_ms * 1e6) as u64 });
+        let _ = pub_frame.publish(
+            stamp,
+            &wts_bus::FrameStats {
+                frame: n,
+                cpu_frame_ns: ((took * 1e3 - (render_ms - times.cpu_ms)).max(0.0) * 1e6) as u64,
+                gpu_frame_ns: (times.total_ms * 1e6) as u64,
+            },
+        );
         bus.end_tick();
         if total_ms.len() < capacity {
             total_ms.push((took * 1e3) as f32);
             route_m.push(s as f32);
             let cpu = (took * 1e3 - (render_ms - times.cpu_ms)).max(0.0);
-            for (column, v) in columns.iter_mut().zip([cpu, times.total_ms, stream_ms, times.upload_ms, loaded as f64, loading as f64]) {
+            for (column, v) in columns.iter_mut().zip([
+                cpu,
+                times.total_ms,
+                stream_ms,
+                times.upload_ms,
+                loaded as f64,
+                loading as f64,
+            ]) {
                 column.push(v as f32);
             }
         } else {
@@ -1337,7 +1832,12 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
 
         // Between frames, outside the flight clock: a shot every 60 s of flight.
         if !no_shots && time_s >= next_shot {
-            save_shot(&f.jobs, &mut f.renderer, shots.join(format!("shot-{:03.0}s.png", next_shot)), false)?;
+            save_shot(
+                &f.jobs,
+                &mut f.renderer,
+                shots.join(format!("shot-{:03.0}s.png", next_shot)),
+                false,
+            )?;
             next_shot += 60.0;
         }
     }
@@ -1347,8 +1847,16 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let head = format!(
             "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {n} frames in {flight_wall_s:.1} s{}\n",
             f.renderer.device_name(),
-            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
-            if gpu_bands { ", one band and class per frame in turn" } else { "" }
+            if f.renderer.mesh_shaders() {
+                "mesh shaders"
+            } else {
+                "indexed draws"
+            },
+            if gpu_bands {
+                ", one band and class per frame in turn"
+            } else {
+                ""
+            }
         );
         r.save(&(head + &rows))?;
         f.renderer.set_pass_timing(false)?;
@@ -1372,13 +1880,22 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_camera_hint(eye);
         let t = Instant::now();
         let (mut calm, mut frames) = (0u32, 0u32);
-        let cap = settle.min(deadline as f64 - 5.0 - os::seconds_since_process_start()).max(1.0);
+        let cap = settle
+            .min(deadline as f64 - 5.0 - os::seconds_since_process_start())
+            .max(1.0);
         while calm < 64 && t.elapsed().as_secs_f64() < cap {
             f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
             f.renderer.render(&cam)?;
             f.empty_garbage();
             frames += 1;
-            calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+            calm = if f.not_drawn(pos) == 0
+                && f.streamer.in_flight() == 0
+                && f.renderer.streaming_idle()
+            {
+                calm + 1
+            } else {
+                0
+            };
         }
         // The GPU time of a still frame at this spot: the mean of 64 more.
         let mut gpu_ms = 0.0;
@@ -1396,7 +1913,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
             f.renderer.texture_stats().resident_bytes >> 20
         ));
         // Whole metres keep the old name; a nudged spot (4930.0001) gets its own file.
-        let name = if m.fract() == 0.0 { format!("spot-{m:.0}m.png") } else { format!("spot-{m}m.png") };
+        let name = if m.fract() == 0.0 {
+            format!("spot-{m:.0}m.png")
+        } else {
+            format!("spot-{m}m.png")
+        };
         save_shot(&f.jobs, &mut f.renderer, shots.join(name), true)?;
     }
 
@@ -1409,14 +1930,23 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let (mut calm, mut frames) = (0u32, 0u32);
         // Calm for 64 frames: four texture evaluations found nothing to change.
         // At most 30 s, and never into the last 5 s before the hard deadline.
-        let cap = 30.0_f64.min(deadline as f64 - 5.0 - os::seconds_since_process_start()).max(1.0);
+        let cap = 30.0_f64
+            .min(deadline as f64 - 5.0 - os::seconds_since_process_start())
+            .max(1.0);
         while calm < 64 && t.elapsed().as_secs_f64() < cap {
             f.stream(pos, DVec3::ZERO, 1.0 / 60.0)?;
             f.renderer.render(&cam)?;
             f.empty_garbage();
             peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
             frames += 1;
-            calm = if f.not_drawn(pos) == 0 && f.streamer.in_flight() == 0 && f.renderer.streaming_idle() { calm + 1 } else { 0 };
+            calm = if f.not_drawn(pos) == 0
+                && f.streamer.in_flight() == 0
+                && f.renderer.streaming_idle()
+            {
+                calm + 1
+            } else {
+                0
+            };
         }
         let tex = f.renderer.texture_stats();
         shot_note = format!(
@@ -1424,7 +1954,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
             shot_at,
             shot_look,
             t.elapsed().as_secs_f64(),
-            if calm >= 64 { "calm" } else { "NOT calm, time ran out" },
+            if calm >= 64 {
+                "calm"
+            } else {
+                "NOT calm, time ran out"
+            },
             f.need.len(),
             f.not_drawn(pos),
             mib(tex.resident_bytes),
@@ -1447,22 +1981,43 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         dropped,
         total_ms,
         route_m,
-        systems: NAMES.iter().zip(columns).map(|(name, ms)| SystemLog { name: (*name).into(), ms }).collect(),
+        systems: NAMES
+            .iter()
+            .zip(columns)
+            .map(|(name, ms)| SystemLog {
+                name: (*name).into(),
+                ms,
+            })
+            .collect(),
     };
     log.save(&log_path)?;
     let mut verdict = gate::gate(&log, None);
     let mem = f.renderer.gpu_memory();
     let (shared_meshes, shared_mats) = f.renderer.shared_counts();
     println!();
-    println!("flight: {time_s:.1} s of flight, {:.1} km, {frames} frames in {flight_wall_s:.1} s of wall clock ({:.0} fps mean); log {}", s.min(length) / 1000.0, frames as f64 / flight_wall_s.max(1e-9), log_path.display());
+    println!(
+        "flight: {time_s:.1} s of flight, {:.1} km, {frames} frames in {flight_wall_s:.1} s of wall clock ({:.0} fps mean); log {}",
+        s.min(length) / 1000.0,
+        frames as f64 / flight_wall_s.max(1e-9),
+        log_path.display()
+    );
     print!("{}", verdict.table());
     println!("(sectors_loaded and sectors_loading are counts, not milliseconds)");
     println!();
     println!(
         "start-up: process start to first frame with all {start_sectors} sectors around the start drawn: {first_frame_s:.2} s  (main entered {main_entered:.2}, game files + store + loader {setup_s:.2}, renderer {renderer_s:.2}, sectors drawn {drawn_s:.2}; {built_start} packages built, {cached_start} read from the sector cache)"
     );
-    println!("peak GPU memory (buffers + images held by the renderer): {:.0} MiB; at the end: {:.0} MiB allocated, {:.0} MiB reserved from the driver, scene arrays {:.0} MiB capacity", mib(peak_gpu), mib(mem.allocated), mib(mem.reserved), mib(mem.arena_capacity));
-    println!("peak RAM (working set): {:.0} MiB", mib(os::peak_memory_bytes()));
+    println!(
+        "peak GPU memory (buffers + images held by the renderer): {:.0} MiB; at the end: {:.0} MiB allocated, {:.0} MiB reserved from the driver, scene arrays {:.0} MiB capacity",
+        mib(peak_gpu),
+        mib(mem.allocated),
+        mib(mem.reserved),
+        mib(mem.arena_capacity)
+    );
+    println!(
+        "peak RAM (working set): {:.0} MiB",
+        mib(os::peak_memory_bytes())
+    );
     println!(
         "streaming: {} sector loads, {} unloaded, {} failed, most at once {peak_loaded}; packages in RAM at peak {:.0} MiB; thrash {}, budget evictions {}, over-budget frames {}; worst streamer update {:.3} ms",
         stats.loaded,
@@ -1474,7 +2029,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         stats.over_budget_frames,
         f.worst_update_ms
     );
-    println!("needed sectors not drawn yet: {late_frames} of {late_checks} checked frames, {} sectors {:?}", late.len(), late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>());
+    println!(
+        "needed sectors not drawn yet: {late_frames} of {late_checks} checked frames, {} sectors {:?}",
+        late.len(),
+        late.iter().map(|i| (i.x, i.z)).collect::<Vec<_>>()
+    );
     println!(
         "renderer at the end of the flight: {shared_meshes} shared meshes, {shared_mats} shared materials, {} textures at {:.0} MiB of {:.0} MiB full (budget {:.0} MiB, bias {}, {} mip changes); scene array grows after the reserve: {}; chunks not placed: {}; models not in the store: {}, textures not in the store: {}, materials not in the store: {}",
         tex_flight.textures,
@@ -1489,10 +2048,33 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.assets.missing_textures.load(Ordering::Relaxed),
         f.assets.missing_materials.load(Ordering::Relaxed),
     );
-    let names = ["vertices", "indices", "meshlets", "meshlet vertices", "meshlet triangles", "draws", "instances", "materials"];
-    let reserved = [reserve.vertices.min(Renderer::arena_limit(0)), reserve.indices, reserve.meshlets, reserve.meshlet_vertices, reserve.meshlet_triangles, reserve.draws, reserve.instances, reserve.materials];
-    let line: Vec<String> = (0..8).map(|a| format!("{} {}/{}", names[a], usage[a], reserved[a])).collect();
-    println!("scene arrays (most elements in use during the flight / reserved): {}", line.join(", "));
+    let names = [
+        "vertices",
+        "indices",
+        "meshlets",
+        "meshlet vertices",
+        "meshlet triangles",
+        "draws",
+        "instances",
+        "materials",
+    ];
+    let reserved = [
+        reserve.vertices.min(Renderer::arena_limit(0)),
+        reserve.indices,
+        reserve.meshlets,
+        reserve.meshlet_vertices,
+        reserve.meshlet_triangles,
+        reserve.draws,
+        reserve.instances,
+        reserve.materials,
+    ];
+    let line: Vec<String> = (0..8)
+        .map(|a| format!("{} {}/{}", names[a], usage[a], reserved[a]))
+        .collect();
+    println!(
+        "scene arrays (most elements in use during the flight / reserved): {}",
+        line.join(", ")
+    );
     if !shot_note.is_empty() {
         println!("{shot_note}");
     }
@@ -1501,13 +2083,25 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let elem = [24u64, 4, 48, 4, 4, 96, 80, 32];
     let in_use: u64 = (0..8).map(|a| u64::from(usage[a]) * elem[a]).sum();
-    println!("scene arrays in use at their peaks: {:.0} MiB (vertices {:.0}, indices {:.0}, meshlet data {:.0}, draws {:.0}, instances {:.0})", mib(in_use), mib(u64::from(usage[0]) * 24), mib(u64::from(usage[1]) * 4), mib(u64::from(usage[2]) * 48 + u64::from(usage[3]) * 4 + u64::from(usage[4]) * 4), mib(u64::from(usage[5]) * 96), mib(u64::from(usage[6]) * 80));
+    println!(
+        "scene arrays in use at their peaks: {:.0} MiB (vertices {:.0}, indices {:.0}, meshlet data {:.0}, draws {:.0}, instances {:.0})",
+        mib(in_use),
+        mib(u64::from(usage[0]) * 24),
+        mib(u64::from(usage[1]) * 4),
+        mib(u64::from(usage[2]) * 48 + u64::from(usage[3]) * 4 + u64::from(usage[4]) * 4),
+        mib(u64::from(usage[5]) * 96),
+        mib(u64::from(usage[6]) * 80)
+    );
     let g = &f.assets.generated;
     let ld = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let chunks = ld(&g.chunks).max(1);
     println!(
         "generated meshes ({}): {} chunks prepared; decode {:.1} ms per sector (worst {:.1} ms, {:.1} s in all); mesh data made {:.1} MiB per sector (worst {:.0} MiB, {:.0} MiB in all, {:.0} MiB of it recipes); vertices bent on the CPU {}; on the GPU: {} vertices not built, {} copies in {} draws on {} curves; recipe meshes left to the CPU {}",
-        if f.assets.gpu_bend { "gpu bend" } else { "cpu bend" },
+        if f.assets.gpu_bend {
+            "gpu bend"
+        } else {
+            "cpu bend"
+        },
         ld(&g.chunks),
         ld(&g.ns) as f64 / 1e6 / chunks as f64,
         ld(&g.worst_ns) as f64 / 1e6,
@@ -1530,7 +2124,14 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     for failure in &verdict.failures {
         println!("FAIL: {failure}");
     }
-    println!("{}", if verdict.passed() { "GATE PASS" } else { "GATE FAIL" });
+    println!(
+        "{}",
+        if verdict.passed() {
+            "GATE PASS"
+        } else {
+            "GATE FAIL"
+        }
+    );
 
     let Flight { renderer, jobs, .. } = f;
     drop(renderer);
@@ -1551,7 +2152,11 @@ pub(crate) mod play;
 /// `--bend-audit`: what the chunk jobs counted (each sector once), printed after
 /// the flight, then the culling shader's choices replayed for both bend paths
 /// along the route, forwards and backwards, at view steps 0, 2 and 4.
-type BendAuditState = Mutex<(std::collections::HashSet<(i32, i32)>, BendAudit, Vec<GroupRecord>)>;
+type BendAuditState = Mutex<(
+    std::collections::HashSet<(i32, i32)>,
+    BendAudit,
+    Vec<GroupRecord>,
+)>;
 
 fn bend_audit_report(state: &BendAuditState, route: &Route) {
     let state = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1571,7 +2176,10 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
         a.pos_cpu_true * 1e3,
         a.pos_gpu_true * 1e3
     );
-    println!("bend audit normals: largest difference {:.6} ({} vertices over 1/255)", a.normal_worst, a.normal_over_step);
+    println!(
+        "bend audit normals: largest difference {:.6} ({} vertices over 1/255)",
+        a.normal_worst, a.normal_over_step
+    );
     println!(
         "bend audit draw spheres: {} differ from the CPU draw's; LOD tables that differ {}; GPU-bent vertices outside their sphere {} (worst {:.4} mm), outside by more than the shader's 1 mm {}",
         a.sphere_differs,
@@ -1592,12 +2200,23 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
     // reverse order, looking the other way.
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let planes = |fwd: DVec3| {
-        let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, fwd.as_vec3(), glam::Vec3::Y);
-        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(FOV.to_radians(), aspect, 0.1);
+        let view =
+            glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, fwd.as_vec3(), glam::Vec3::Y);
+        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(
+            FOV.to_radians(),
+            aspect,
+            0.1,
+        );
         let vp = proj * view;
         let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
         let plane = |p: glam::Vec4| (p / p.truncate().length()).to_array();
-        [plane(r3 + r0), plane(r3 - r0), plane(r3 + r1), plane(r3 - r1), plane(r3 - r2)]
+        [
+            plane(r3 + r0),
+            plane(r3 - r0),
+            plane(r3 + r1),
+            plane(r3 - r1),
+            plane(r3 - r2),
+        ]
     };
     let (mut forwards, mut backwards) = (Vec::new(), Vec::new());
     let (mut c0, mut c1) = (0usize, 0usize);
@@ -1605,10 +2224,18 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
     while m <= route.length_m {
         let (p, _) = route.at(m, &mut c0);
         let (ahead, _) = route.at(m + route.look_ahead_m, &mut c1);
-        let fwd = (DVec3::from(ahead) - DVec3::from(p)).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let fwd = (DVec3::from(ahead) - DVec3::from(p))
+            .try_normalize()
+            .unwrap_or(DVec3::NEG_Z);
         let eye = [p[0], p[1] + route.camera_height_m, p[2]];
-        forwards.push(Pose { eye, planes: planes(fwd) });
-        backwards.push(Pose { eye, planes: planes(-fwd) });
+        forwards.push(Pose {
+            eye,
+            planes: planes(fwd),
+        });
+        backwards.push(Pose {
+            eye,
+            planes: planes(-fwd),
+        });
         m += 2.0;
     }
     backwards.reverse();
@@ -1617,14 +2244,27 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
     let mut jobs = Vec::new();
     for step in [0usize, 2, 4] {
         let v = ViewDistance::ALL[step].params();
-        let p = CullParams { proj_scale, lod_pixels: 1.0, object_m: v.object_m, min_pixels: v.min_pixels };
+        let p = CullParams {
+            proj_scale,
+            lod_pixels: 1.0,
+            object_m: v.object_m,
+            min_pixels: v.min_pixels,
+        };
         for (name, poses) in [("forwards", &forwards), ("backwards", &backwards)] {
             jobs.push((step, name, poses, p));
         }
     }
     let results: Vec<_> = std::thread::scope(|s| {
-        let handles: Vec<_> = jobs.iter().map(|(_, _, poses, p)| s.spawn(move || wts_world::bent_audit::replay(records, poses, p, 0.001))).collect();
-        handles.into_iter().map(|h| h.join().expect("replay thread")).collect()
+        let handles: Vec<_> = jobs
+            .iter()
+            .map(|(_, _, poses, p)| {
+                s.spawn(move || wts_world::bent_audit::replay(records, poses, p, 0.001))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("replay thread"))
+            .collect()
     });
     {
         for ((step, name, poses, _), r) in jobs.iter().zip(&results) {

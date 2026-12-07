@@ -11,7 +11,9 @@ use rw_scsmap::{ItemData, Sector};
 fn stock_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("ROADWRIGHT_STOCK_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../refs/stock/ats/map"));
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../refs/stock/ats/map")
+        });
     dir.is_dir().then_some(dir)
 }
 
@@ -116,6 +118,9 @@ fn node_references_resolve() {
     }
     for (name, t) in &report {
         assert!(t.missing * 1000 <= t.refs, "{name}: too many absent nodes");
-        assert!(t.elsewhere * 50 <= t.refs, "{name}: too many nodes point elsewhere");
+        assert!(
+            t.elsewhere * 50 <= t.refs,
+            "{name}: too many nodes point elsewhere"
+        );
     }
 }
