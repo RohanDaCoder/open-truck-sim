@@ -556,6 +556,7 @@ impl App {
             Act::CruiseStep(up) => crate::cruise::step(up),
             Act::Retarder(up) => crate::brakes::retarder(up),
             Act::Engine => crate::brakes::engine_key(),
+            Act::Mute => crate::controls::request_mute(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -1710,6 +1711,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: sound state");
         let signal_lights = crate::truck_lights::frame(dt as f32, controls.steer, app.lights); // lights hook (truck_lights.rs): signals, hazards, high beam, horn
         // ---- sound hook 4 of 4: this frame's truck state to the sound (wait-free; M, H, [ and ] are read inside while the window is in front)
+        if crate::controls::take_mute() {
+            sound.toggle_mute(); // F11 (controls.rs)
+        }
         sound.frame(
             &wts_audio::truck_sound::TruckSoundState {
                 rpm: cur.rpm,
