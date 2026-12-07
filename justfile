@@ -68,6 +68,7 @@ land-self msg:
     M=A:/dev/world-truck-sim
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/${b//\//-}}"
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
     GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-check -t 580 -- cargo check --workspace --all-targets
