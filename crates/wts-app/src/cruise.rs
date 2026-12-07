@@ -17,19 +17,24 @@ const MIN_SPEED: f32 = 30.0 / 3.6;
 const BRAKE_CANCEL: f32 = 0.05;
 /// Throttle per m/s under the set speed.
 const GAIN: f32 = 0.6;
+/// One step of the set speed, km/h: the stock setting `g_cruise_control_grid` is 5 in a fresh
+/// profile. The set speed moves to the next multiple of it.
+const GRID: f32 = 5.0 / 3.6;
 /// Throttle per m/s under the set speed, per second (takes up the load of a hill).
 const GAIN_SLOW: f32 = 0.15;
 
 struct State {
     /// The key was pressed since the last frame.
     pressed: bool,
+    /// Steps asked for since the last frame: up positive.
+    step: i8,
     /// The speed held, m/s.
     set: Option<f32>,
     /// The slow part of the throttle, 0 to 1.
     hold: f32,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pressed: false, set: None, hold: 0.0 });
+static STATE: Mutex<State> = Mutex::new(State { pressed: false, step: 0, set: None, hold: 0.0 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -38,6 +43,11 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// The cruise control key.
 pub fn key() {
     state().pressed = true;
+}
+
+/// A set speed step key: up or down one [`GRID`] step. Nothing while cruise control is off.
+pub fn step(up: bool) {
+    state().step += if up { 1 } else { -1 };
 }
 
 /// The speed held, m/s, while it is on.
@@ -62,6 +72,13 @@ pub fn frame(dt: f32, speed: f32, throttle: f32, brake: f32) -> f32 {
             }
             None => println!("cruise control: not taken under {:.0} km/h (at {:.1} km/h)", MIN_SPEED * 3.6, speed * 3.6),
         }
+    }
+    let step = std::mem::take(&mut s.step);
+    if let (Some(set), true) = (s.set, step != 0) {
+        let cells = set / GRID;
+        let next = (if step > 0 { (cells + 0.01).floor() + f32::from(step) } else { (cells - 0.01).ceil() + f32::from(step) } * GRID).max(MIN_SPEED);
+        s.set = Some(next);
+        println!("cruise control: set speed {:.1} mph ({:.0} km/h)", next * 2.236_94, next * 3.6);
     }
     let Some(set) = s.set else { return throttle };
     if brake > BRAKE_CANCEL {
@@ -96,6 +113,18 @@ mod tests {
         // The brake cancels.
         frame(0.016, 20.0, 0.0, 0.5);
         assert_eq!(set_speed(), None);
+        // Steps go to the next multiple of 5 km/h, and not under the least speed.
+        key();
+        frame(0.016, 20.0, 0.0, 0.0);
+        step(true);
+        frame(0.016, 20.0, 0.0, 0.0);
+        assert!((set_speed().unwrap() * 3.6 - 75.0).abs() < 0.01);
+        step(false);
+        step(false);
+        frame(0.016, 20.0, 0.0, 0.0);
+        assert!((set_speed().unwrap() * 3.6 - 65.0).abs() < 0.01);
+        key();
+        frame(0.016, 20.0, 0.0, 0.0);
         // The key cancels.
         key();
         frame(0.016, 20.0, 0.0, 0.0);
