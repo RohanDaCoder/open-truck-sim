@@ -144,6 +144,9 @@ fn slot_of(path: &str, base: &str) -> String {
     }
 }
 
+/// The interior's dash backlight slot colours (`dashboard_color[]`), read by `play.rs` each frame.
+pub(super) static DASH_COLORS: std::sync::Mutex<[[f32; 4]; 8]> = std::sync::Mutex::new([[1.0, 1.0, 1.0, 0.0]; 8]);
+
 pub(super) fn triple(text: &str) -> Option<Vec3> {
     let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
     Some(Vec3::new(it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?))
@@ -306,6 +309,16 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
             && let Some(p) = u.get("dashboard_path")
         {
             super::dash::note(p, u.get("dashboard_drawable_size"));
+        }
+        if let Some((_, u)) = set.units.get("interior") {
+            // Dash backlight hook: `dashboard_color[]` fills slots 0..7, the rest white (docs/day-night.md).
+            let mut c = [[1.0f32, 1.0, 1.0, 0.0]; 8];
+            for (slot, v) in u.all("dashboard_color").take(8).enumerate() {
+                if let Some(t) = triple(v) {
+                    c[slot] = [t.x, t.y, t.z, 0.0];
+                }
+            }
+            *DASH_COLORS.lock().unwrap() = c;
         }
         if let Some((_, u)) = set.units.get("interior")
             && let Some(p) = u.get("gps_path")

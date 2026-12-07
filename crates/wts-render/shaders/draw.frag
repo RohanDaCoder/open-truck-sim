@@ -103,6 +103,9 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
 // and Bt come from the screen-space derivatives of the position and the map's UV (cotangent frame): T along +u,
 // Bt along +v. Returns z for the albedo darkening sat(0.4 z + 0.6) that every normal-map flavour applies.
 float normal_map(Material M, bool extras, inout vec3 n) {
+    // `tsnmapuv` needs its own UV set: a draw without those streams (world meshes keep them only for layered
+    // materials) cannot sample it, so it keeps the vertex normal.
+    if (M.n.y != 0u && !extras) return 1.0;
     vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
     vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
     vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
@@ -205,7 +208,7 @@ void main() {
         headlights(n, V, c, spec_c, spec_exp, body, shine);
         lamp_ground = map_lights(n, V, c, spec_c, spec_exp, dist, body, shine);
     }
-    night_glow(M, c, base_a, body);
+    night_glow(M, c, base_a, i_uv, body);
 #ifdef WTS_OLD
     if ((M.m.y & MAT_LIGHT) != 0u) {
         night_light_quad(c);

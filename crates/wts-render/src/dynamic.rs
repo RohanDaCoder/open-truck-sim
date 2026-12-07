@@ -86,6 +86,11 @@ impl Renderer {
         self.signals = [left, right, high_beam, self.signals[3]];
     }
 
+    /// The dash backlight's slot colours 0 to 7 (the interior's `dashboard_color[]`, padded with white).
+    pub fn set_dash_colors(&mut self, colors: [[f32; 4]; 8]) {
+        self.dash = colors;
+    }
+
     /// The engine is off: screens and gauges that glow without the light switch go dark.
     /// `OTS_ENGINE=off` in the environment forces it for stills.
     pub fn set_engine_off(&mut self, off: bool) {
