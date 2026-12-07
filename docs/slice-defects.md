@@ -742,6 +742,26 @@ Count and scale against section 18: scale `id_04` 0.8 to 1.2 (probe 0.85 to 1.19
 No new input option was needed: `OTS_KEYS` (`controls.rs`, docs/controls.md) already sends timed key presses through the keyboard path, so `OTS_KEYS="2:KeyW:6,9:KeyS:3,14:KeyT,16:KeyW:3,20:KeyS:9,31:KeyT" ots play --job 9 --seed 1 --city barstow --seconds 40 --hidden --mute` is a hand drive (no scripted driver). Result: coupled at the start; W drove 25 m out, T uncoupled at -95885.8, 13089.7, W pulled forward, S (brake, then reverse at standstill) backed up, T coupled again with the fifth wheel 0.00 m from the kingpin. No wall, drop or fall-through on that straight line.
 Not done: the whole route by hand (stages 5 to 7). `--job 9` starts the truck facing away from the route (south, the lane starts north at -95874.5, 13148.8), so a person must turn round first; with D held for 7 s (`2:KeyW:14,2:KeyD:7`) the truck ended at about -95877, 13114 facing the office building with the trailer folded across it, picture `A:/dev/world-truck-sim/run/hand/p0.jpg`. Finding the turn needs a closed loop (position and heading back from the run); the key list is open loop. The scripted driver from the same start (`--script`) fails at -95871.6, 13105.7 in its Leave leg ("stands against something"): defect 13's owner (yards).
 
+## Census regression bisect (2026-12-07, full 54-pose census per commit, clean worktree builds)
+
+Mean `.de` per commit: 3ae8ffc 8.43, f745424 8.50, 6eac015 8.75, a7603be 8.75, 342f9bd 8.52 (detail vegetation branch, no leaf commits),
+447e0a6 8.86, bf8cb18 8.85, 7dd0c46 8.69, bf2e814 8.73, 6fc531a 8.73, 96da54b 8.72. (7dd0c46 had 49 of 54 poses; the rest ran later.)
+- **Culprit: 6eac015** "leaves: forward-lit cards take the camera-facing normal" (+0.25 mean; 42 of 54 poses worse): b38 +2.1, b30 +1.1, b13 +0.9, b12 +0.8, b14 +0.7;
+  worst-five b28 +0.3, b16 +0.4, b29 +0.5, b31 +0.3. Picture `A:/dev/wts-parity/slice/bisect_pics/b38_before_after_stock.jpg` (left 3ae8ffc, middle 6eac015, right stock):
+  shrubs turn dark green, stock is pale yellow-green. a7603be changed nothing further (0.0).
+- f745424 (decal.over ignores vertex colour): a05 +3.7 only (a05 14.3), mean +0.07. 7dd0c46 (decal.over reads vertex rgb x2 and alpha) takes a05 back to 7.9: net good.
+- 342f9bd to 447e0a6 (detail vegetation merged with the leaf commits): +0.11 (b26 +0.8, b25 +0.6, b28 +0.4, b38 -0.7).
+- 447e0a6 to 96da54b (bf8cb18, 7dd0c46, bf2e814, 6fc531a, 96da54b): mean 8.86 to 8.72, all from a05 (14.3 to 7.9); no other pose moves more than 0.2. bf2e814, 6fc531a and 96da54b change nothing in the census.
+- The "8.5" baseline was the build before f745424 and 6eac015 (hmu 8.50). Nothing was reverted.
+
+## Vegetation against spec 18.4 (2026-12-07)
+1. Spheres: before, one global list of every item's spheres with local centres used as world positions, so none ever matched. Now per item (own list only, first match in list order, edge inclusive,
+   kind 1 removes, kinds 2/3 force low/hi), centre + node 0 position. The origin is not named by the spec: the one item with spheres near b28 (uid 5371f030eb1a0d81, 1 sphere r 5 kind 1) fits its bounds with node 0 (y and x inside, z 4.7 m past the max) and with the bounds' minimum corner (all inside); RE question below. Curve items grow plants without spheres (inclusion mode with flag bit 8 is not parsed, not checked).
+2. Cell side, 616 points, no thinning, scale byte x127.5 (max 2.0), hi/low fixed at build time from the edge-midpoint distance: already as the spec says.
+3. Leaves fade (240 m full, gone by 300 m) is in `fx_veg.glsl`; no plant past 300 m is drawn by us except through that fade.
+4. Road-side grid start: the plants started at the template reach only; the ground grid starts at the template's solid edge plus the road edge width (`sh` 1.0 m, terrain-edges 1). The plants now use the same start (`road_start`, same helper `edge_width_pair` as the ground build). Census 8.6 unchanged (no pose moves 0.1); b28 stays 12.0, so the missing plants at the b28 shoulder are not explained by the start or the spheres.
+5. Side-grid per-vertex `offsets`: applied (since 861657b) as the ground build does, with `MOVED_LIMIT`.
+RE question: which origin does an item's `vegetation_spheres` centre add (node 0 position, bounding-box minimum, other)?
 ## Renderer round 5 (2026-12-07, branch `claude/ots-renderer5`; census = `ots parity --cameras slice-cameras.json` on `hm.spots.json`, stills `slice/<id>.hms.png`, runs `A:/dev/wts-parity/slice/r5base`, `r5a` to `r5d`)
 | Change | Mean dE of 54 | Poses | Verdict |
 |---|---|---|---|

@@ -16,7 +16,7 @@
 use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 
 use crate::collision::CollisionView;
-use crate::data::{PhysicsSii, SuspensionClass, TrailerSpec};
+use crate::data::{AxleSpec, PhysicsSii, SuspensionClass, TrailerSpec};
 use crate::state::{MAX_WHEELS, TrailerState};
 use crate::wheels::{self, Forces, G, H, Pose, Wheel, WheelConsts, WheelInput, spring_curve};
 
@@ -170,6 +170,10 @@ pub(crate) struct Trailer {
     lift: [f32; MAX_WHEELS / 2],
     lift_goal: [bool; MAX_WHEELS / 2],
     lift_base: [[f32; 3]; MAX_WHEELS],
+    /// Spring sizing inputs kept for the load routine (spec paint-and-lift-axle 8.7): the working point, each axle's damper factor, and which axles carry no load (lift fraction above 0).
+    work: f32,
+    f_ax: [f32; MAX_WHEELS / 2],
+    unloaded: [bool; MAX_WHEELS / 2],
     body_points: [Vec3; 8],
     ground: [Option<(Vec3, Vec3)>; 8],
     /// Coupling point, trailer model frame.
@@ -224,26 +228,22 @@ impl Trailer {
         let len = (spec.body_max[2] - spec.body_min[2]).max(1.5 * (last - first));
         let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
 
-        // Static loads, 6.7 (section 9 rows 26 and 27): the lever rule
-        // between the coupling point and the middle of the axle group.
+        // Static loads, spec paint-and-lift-axle 8.7: a lever about the centre of mass, the kingpin a front support.
         let kingpin = Vec3::from(spec.kingpin);
         let axle_count = spec.axles.len().min(MAX_WHEELS / 2);
-        let group_z = spec.axles[..axle_count].iter().map(|x| x.z).sum::<f32>() / axle_count as f32;
-        let on_axles = (mass * (com.z - kingpin.z) / (group_z - kingpin.z)).clamp(0.0, mass);
-        let pin_load_kg = mass - on_axles;
+        let (loads_kg, pin_load_kg) = static_loads(&spec, axle_count, &[false; MAX_WHEELS / 2], com.z, mass);
 
         // Springs, dampers and brakes: the truck's rear-axle path (6.2, 5.7).
         let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
         let w0 = (0.5 + 4.5e-9 * mass).min(0.68);
         let work = ((1.0 - setup.stiffness) * k_cls * (w0 - 0.5) + 0.5).clamp(0.01, 0.99);
-        let f0 = on_axles * G / (axle_count as f32 * 2.0);
+        let mut f_axes = [0.0f32; MAX_WHEELS / 2];
         let mut wheels = [Wheel::default(); MAX_WHEELS];
         let mut n = 0;
-        for axle in &spec.axles[..axle_count] {
+        for (k, axle) in spec.axles[..axle_count].iter().enumerate() {
             let l_free = axle.residual_travel / (1.0 - work);
-            let spring = f0 / spring_curve(work);
-            let f_ax = 0.8 * axle.damping_factor.unwrap_or(ph.damping_scaling_trailer_factor);
-            let damper = f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt();
+            f_axes[k] = 0.8 * axle.damping_factor.unwrap_or(ph.damping_scaling_trailer_factor);
+            let (spring, damper) = size_axle(work, axle, f_axes[k], loads_kg[k]);
             for side in [-1.0f32, 1.0] {
                 wheels[n] = Wheel {
                     mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
@@ -307,6 +307,9 @@ impl Trailer {
             lift_base: std::array::from_fn(|i| [wheels[i].mount.y, wheels[i].spring, wheels[i].damper]),
             lift: [0.0; MAX_WHEELS / 2],
             lift_goal: [false; MAX_WHEELS / 2],
+            work,
+            f_ax: f_axes,
+            unloaded: [false; MAX_WHEELS / 2],
             wheels,
             wheel_count: n,
             body_points,
@@ -347,7 +350,7 @@ impl Trailer {
     /// `Some(false)` lower). A move takes 5 s (0.2 a second). The automatic rule only lowers: above 21,000 kg, or above
     /// 16,000 kg faster than 20 km/h, a raised axle goes down and a raise is refused (returned `true`). Above 0.9 raised an
     /// axle's spring and damper give no force. The raised height is the axle's `residual_travel` (spec 8.6).
-    /// PLACEHOLDER (trailer axle load, open question in run/lanes/re-questions.md): load moving to the other axles is not done: spec 8.6 gives the routine for the truck's axles only (the first axle never lifted), not the trailer's. Not called unless a lift axle exists, so a trailer without one is unchanged.
+    /// The load moves to the other axles by the lever routine of spec 8.7 (`static_loads`), re-run whenever an axle's lift fraction passes 0 or returns to it. Not called unless a lift axle exists, so a trailer without one is unchanged.
     pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
         let heavy = self.mass > 21000.0 || (self.mass > 16000.0 && speed > 20.0 / 3.6);
         let mut refused = false;
@@ -379,6 +382,27 @@ impl Trailer {
                     self.wheels[w].mount.y = b[0] + up;
                     self.wheels[w].spring = b[1] * live;
                     self.wheels[w].damper = b[2] * live;
+                }
+            }
+        }
+        // Load routine (spec 8.7): an axle with a lift fraction above 0 carries nothing; the routine re-runs while a lift moves, so the
+        // load changes in one jump at the start of a raise and at the end of a lowering. The truck re-sizes its own springs for the new pin load.
+        let count = self.spec.axles.len().min(MAX_WHEELS / 2);
+        let unloaded: [bool; MAX_WHEELS / 2] = std::array::from_fn(|k| k < count && self.lift[k] > 0.0);
+        if unloaded != self.unloaded {
+            self.unloaded = unloaded;
+            let (loads, pin) = static_loads(&self.spec, count, &unloaded, self.com.z, self.mass);
+            self.pin_load_kg = pin;
+            for k in 0..count {
+                let (spring, damper) = size_axle(self.work, &self.spec.axles[k], self.f_ax[k], loads[k]);
+                let live = if self.lift[k] > 0.9 { 0.0 } else { 1.0 };
+                for w in [2 * k, 2 * k + 1] {
+                    if w < self.wheel_count {
+                        self.lift_base[w][1] = spring;
+                        self.lift_base[w][2] = damper;
+                        self.wheels[w].spring = spring * live;
+                        self.wheels[w].damper = damper * live;
+                    }
                 }
             }
         }
@@ -425,5 +449,91 @@ impl Trailer {
     pub fn suspension_limits(&self, i: usize) -> (f32, f32) {
         let w = &self.wheels[i.min(self.wheel_count.saturating_sub(1))];
         (w.l_free - w.travel, w.l_free)
+    }
+}
+
+/// Spring and damper of one axle's wheels for a load of `load_kg` on the axle (6.7: the working point equals the load;
+/// 4.905 is half of g, one wheel's share).
+fn size_axle(work: f32, axle: &AxleSpec, f_ax: f32, load_kg: f32) -> (f32, f32) {
+    let f0 = load_kg * 4.905;
+    let l_free = axle.residual_travel / (1.0 - work);
+    let spring = f0 / spring_curve(work);
+    (spring, f_ax * (spring * f0 / (G * (l_free - axle.residual_travel))).sqrt())
+}
+
+/// The trailer's static axle loads (spec paint-and-lift-axle 8.7, steps 1 to 4 and 7): kg on each axle, and the load on
+/// the kingpin in kg. `unloaded[k]` is true for an axle whose lift fraction is above 0 (it carries nothing). The kingpin is a
+/// front support for a semitrailer, spreader and perimeter trailer (the rear coupling support of a perimeter trailer and the
+/// load of a trailer coupled behind, steps 3 and 5, are not read from our data: none here).
+fn static_loads(spec: &TrailerSpec, count: usize, unloaded: &[bool], z_com: f32, mass: f32) -> ([f32; MAX_WHEELS / 2], f32) {
+    let zs: Vec<f32> = spec.axles[..count].iter().map(|a| a.z).collect();
+    lever_loads(&zs, unloaded, spec.kingpin[2], spec.weight_distribution, z_com, mass)
+}
+
+fn lever_loads(zs: &[f32], unloaded: &[bool], z_k: f32, wd: u8, z_com: f32, mass: f32) -> ([f32; MAX_WHEELS / 2], f32) {
+    let count = zs.len();
+
+    let (mut a, mut b, mut c, mut d) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut rear = [false; MAX_WHEELS / 2];
+    for (k, &z) in zs.iter().enumerate() {
+        let w = if unloaded[k] { 0.0 } else { 1.0 };
+        rear[k] = z >= z_com || wd == 2;
+        if rear[k] {
+            a += w;
+            b += w * z;
+        } else {
+            c += w;
+            d += w * z;
+        }
+    }
+    if matches!(wd, 1 | 3 | 4) {
+        c += 1.0;
+        d += z_k;
+    }
+    let den = c * b - a * d;
+    // Spec: "if D = 0" means no front support; a kingpin exactly at z 0 also gives D = 0, so test the support count.
+    let (l_f, l_r) = if c == 0.0 || den.abs() < 1e-6 {
+        (if c > 0.0 && a == 0.0 { mass / c } else { 0.0 }, if a > 0.0 { mass / a } else { 0.0 })
+    } else {
+        ((b - a * z_com) * mass / den, (d - c * z_com) * mass / (a * d - c * b))
+    };
+    let mut out = [0.0f32; MAX_WHEELS / 2];
+    for k in 0..count {
+        out[k] = if unloaded[k] { 0.0 } else if rear[k] { l_r } else { l_f }.max(0.0);
+    }
+    (out, if matches!(wd, 1 | 3 | 4) { l_f.clamp(0.0, mass) } else { 0.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lever_loads;
+
+    // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
+    const Z: [f32; 3] = [11.0, 12.4, 13.8];
+
+    #[test]
+    fn down_loads_add_up_and_match_the_kingpin_lever() {
+        let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
+        assert!((l[0] + l[1] + l[2] + pin - 20000.0).abs() < 1.0, "{l:?} {pin}");
+        assert!((l[0] - l[1]).abs() < 1e-3 && (l[1] - l[2]).abs() < 1e-3);
+        let zbar = (11.0 + 12.4 + 13.8) / 3.0;
+        assert!((pin - 20000.0 * (zbar - 6.0) / zbar).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_lifted_first_axle_hands_its_load_on_and_keeps_the_total() {
+        let (down, pin0) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
+        let (up, pin1) = lever_loads(&Z, &[true, false, false], 0.0, 1, 6.0, 20000.0);
+        assert_eq!(up[0], 0.0);
+        assert!(up[1] > down[1] && up[2] > down[2], "{down:?} {up:?}");
+        assert!((up[1] + up[2] + pin1 - 20000.0).abs() < 1.0);
+        assert!(pin1 > 0.0 && (pin1 - pin0).abs() < 2000.0);
+    }
+
+    #[test]
+    fn a_lifted_last_axle_too() {
+        let (up, pin) = lever_loads(&Z, &[false, false, true], 0.0, 1, 6.0, 20000.0);
+        assert_eq!(up[2], 0.0);
+        assert!((up[0] + up[1] + pin - 20000.0).abs() < 1.0);
     }
 }
