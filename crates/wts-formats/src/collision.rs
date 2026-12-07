@@ -139,3 +139,56 @@ pub fn load(vfs: &Vfs, pmd: &str) -> Result<Option<Collision>> {
     }
     parse(&vfs.read(&pmc).with_context(|| pmc.clone())?).with_context(|| pmc.clone()).map(Some)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put32(b: &mut [u8], at: usize, value: u32) {
+        b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn box_file() -> Vec<u8> {
+        let mut b = vec![0u8; 182];
+        for (at, value) in [(0, 6), (8, 1), (16, 1), (24, 40), (32, 48), (36, 64)] {
+            put32(&mut b, at, value);
+        }
+        b[40..48].copy_from_slice(&crate::token("default").to_le_bytes());
+        for (at, value) in [(48, 3), (52, 3), (56, 140), (60, 176), (64, 68), (72, 64)] {
+            put32(&mut b, at, value);
+        }
+        b[84..92].copy_from_slice(&crate::token("body").to_le_bytes());
+        for (i, value) in [1.0f32, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0].into_iter().enumerate() {
+            b[92 + i * 4..96 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        put32(&mut b, 136, u32::MAX);
+        for (i, value) in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().enumerate() {
+            b[140 + i * 4..144 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (i, value) in [0u16, 1, 2].into_iter().enumerate() {
+            b[176 + i * 2..178 + i * 2].copy_from_slice(&value.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn reads_generated_box_and_piece() {
+        let parsed = parse(&box_file()).unwrap();
+        assert_eq!(parsed.pieces[0].triangles, vec![[0, 1, 2]]);
+        assert_eq!(parsed.pieces[0].vertices[2], [0.0, 1.0, 0.0]);
+        let (variant, shapes) = &parsed.variants[0];
+        assert_eq!(variant, "default");
+        assert_eq!(shapes[0].name, "body");
+        assert_eq!(shapes[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(shapes[0].rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(shapes[0].form, Form::Box { size: [4.0, 5.0, 6.0] });
+    }
+
+    #[test]
+    fn rejects_truncation_and_unknown_shape() {
+        assert!(parse(&box_file()[..100]).is_err());
+        let mut bad = box_file();
+        put32(&mut bad, 72, 48);
+        assert!(parse(&bad).is_err());
+    }
+}

@@ -104,6 +104,34 @@ are gone: 10:2, 34:1 and 34:3 deliver. Four rows stop in their Back leg:
 With the same search at the delivery place (2026-12-07): 17 of 20 deliver; 35:3 delivers. Left: 9:1 (rig at
 -96499.7, 11846.4, American Lines) and 3:4, 3:6 (rig at -102027.3, 17616.0, Rail Export), no forward way to the axis.
 
+### Known back-leg failures (owner call, 2026-12-07)
+
+17 of 20 is enough for this round. Three rows are known failures in their Back leg: expected, not gate failures.
+`just land-self` keeps running 45:34 and 3:1, which deliver.
+
+| Row | Place | Where the rig stops | Why |
+|---|---|---|---|
+| 9:1 | American Lines (-96436.6, 11864.2, axis -0.95, -0.32) | -96499.7, 11846.4 | something on the axis 42 to 48 m out; no forward way to the axis, the yard driver loops Reverse, Recover |
+| 3:4 | Rail Export (`re_train`) | -102027.3, 17616.0 | no forward way to the axis (`us_rail_bumper_end` and a cabin) |
+| 3:6 | Rail Export (`re_train`) | -102027.3, 17616.0 | as 3:4 |
+
+A back-in search with the trailer (planned backwards from the parked rig, followed with the yard driver's
+backing law) delivers 9:1: 0.13 m beside, 1.44 m along, 3.4 degrees off. It is parked on branch
+`claude/ots-yards-backin` (c2083e3), not landed: 3:5 then stops in its Back leg at Bitumen (-95885.2, 13106.1),
+where the trailer drags along a low object 1 m high and the search plans the same 12 m of backing along it three
+times.
+
+The same run (20 rows) shows 8 rows stopping in their Road leg, before any yard, on the main merged at 015f1b4. At
+-96696.8, 12744.6 the truck runs at 53 mph into an object 0.12 m wide and 1.2 m tall at the lane's centre.
+
+| Rows | Where |
+|---|---|
+| 12:2 | -88358.1, 30.5, 14135.5 |
+| 26:2, 25:3, 34:3 | -96696.8, 20.3, 12744.6 |
+| 35:3, 3:3, 3:4, 3:6 | -100042.1, 19.4, 16338.7 |
+
+At 64ba68c, before that merge, 12:2 delivers.
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
