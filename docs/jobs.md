@@ -253,18 +253,57 @@ up with 52 offers, offer 9 taken (Bitumen to American Lines, dropdeck), coupled 
 wheel 0.12 m from the kingpin, delivered after 1.3 mi, list open again, PLAY PASS in 285 s.
 
 Not done, or wrong:
-- Cargo names are the game's tokens made readable ("Jcb Bhl4cx", "Mixtank"), not the localized
-  names the stock screen shows. Trailer names likewise ("Dropdeck, single 48 3").
+- Trailer names are the game's tokens made readable ("Dropdeck, single 48 3").
 - The list is not the stock screen's layout pixel for pixel: no company logos, no map, no
-  filters, no sorting; offers stand in the order `ots jobs` prints them.
-- A delivered offer stays in the list and pays again; money is not kept.
+  filters.
+- Money is not kept.
 - Only Barstow's offers, wherever the truck is.
 - No person has driven the leg from the start to the pick-up yard or the whole job by hand.
 - The lamps of a trailer that came from the list have no flares at night (the flare set is made
   at start-up).
 - Swapping the trailer takes the truck's chunk out of the renderer and adds it again with the
   trailer. Its cost was not timed apart from the run (the coordinator owns timing runs).
-- The arrow keys also reach the driving input while the list is up.
+
+Second pass (2026-12-06):
+- Cargo names are the game's own English texts: each `cargo_data` unit's `name` is `@@key@@`,
+  and the keys' texts are the `key[]` / `val[]` pairs of `/locale/en_us/local.sii` (with its
+  includes) and `local.override.sii`. 302 names load; "Service Truck" and "Moving Containers"
+  are only in the override file. A cargo without a text keeps its tidied token.
+- The list is sorted nearest delivery first, a delivery under 30 miles carries a SHORT mark,
+  and a delivered offer is not listed again in that run. Row numbers are no longer the numbers
+  `ots jobs` prints; `--menu-script N` still takes the offer `ots jobs` numbers N.
+- While the list is up the route advisor, its mini-map and the key help are not drawn
+  (`hud::covered`), and the arrow keys, Enter and Esc do not reach the driving input
+  (`job_menu::takes`; the arrows are throttle, brake and steering in the default bindings).
+- The panels are opaque (alpha 255; 252 still let bright ground through in linear light) and
+  the prompt line is not drawn under the delivered panel.
+- `--menu-script N,M` takes offer N, then M from the list that opens after the delivery.
+- The scripted run drives the road to the pick-up yard itself (the autopilot on the lanes of
+  the way to the trailer). In the yard it searches a way for the truck alone to a place 6 m in
+  front of the trailer, facing away from it: `crates/wts-app/src/yard_way.rs`, hybrid A* over
+  the yard's obstacle grid with forward and backward arcs, the truck's body from its model
+  box, the trailer kept out, and the place's own way out counted as open.
+
+Not done in the second pass:
+- The way through the yard is found at Bitumen (4 stretches, 2 backwards, about 50 m, 7 to
+  28 ms) but the truck does not get through it: it touches something about 27 m in front of
+  the trailer, 15 m outside the gate, and stands. The run then puts the truck 6 m in front of
+  the trailer as before, prints `NOT DRIVEN`, and fails only with `OTS_MENU_STRICT` set.
+  Not known yet: whether the driving leaves the planned way (the truck's position is the
+  middle of its body, the search treats it as the turning point) or the grid misses what it
+  touched. Bitumen's gate post stands about 1.4 m beside the trailer place's axis, 12 m in
+  front of it.
+- At American Lines, coming off a delivery, the search finds no way: the truck starts closer
+  to something than the search allows.
+- Two whole jobs do not fit in a 10-minute run: in `--menu-script 9,1` the first job was
+  delivered at 478 s and the second was taken, coupled and on the road when the run ended at
+  565 s.
+- The chase camera with a trailer on was not changed. The game's own file
+  (`/def/camera/units/behind_rotation_basic.sui`) gives 9 m and 18 degrees for the truck alone,
+  10.5 m and 12.5 degrees with a trailer, and a pivot of (0, 1.5, -1.5). Measured from the
+  truck, that puts the camera over the trailer's deck, so the pivot is somewhere else when a
+  trailer is on. It needs a stock picture or a behavior spec. Ours sits 13 m plus the trailer's
+  reach behind the truck.
 
 ## Pass 4 (2026-12-06): why the yard jobs stop
 
