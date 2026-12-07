@@ -3361,6 +3361,7 @@ dependencies = [
  "wts-cook",
  "wts-formats",
  "wts-jobs",
+ "wts-nav",
  "wts-stream",
  "wts-trace",
  "xxhash-rust",

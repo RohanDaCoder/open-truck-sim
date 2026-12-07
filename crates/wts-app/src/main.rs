@@ -723,6 +723,28 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
             }
         }
+        "rails" => {
+            // Train lanes of the roads near a spot: type, length, first and last point.
+            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("rails X Z R")?;
+            let [x, z, r] = v[..] else { bail!("rails X Z R") };
+            let vfs = Vfs::open(&c.game)?;
+            let jobs = Jobs::new(c.jobs);
+            let index = MapIndex::open(&vfs, &c.map);
+            let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
+            let defs = wts_formats::defs::WorldDefs::load(&vfs);
+            let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
+            let lanes = wts_world::rail::rail_lanes(&defs, &loaded);
+            let mut n = 0;
+            for l in &lanes {
+                let (a, b) = (l.points[0], *l.points.last().unwrap());
+                if (a.x - x).hypot(a.z - z) > r && (b.x - x).hypot(b.z - z) > r {
+                    continue;
+                }
+                n += 1;
+                println!("rail road {:016x} {} {:?} len {:.1} | {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}", l.item, l.lane_type, l.kind, l.length, a.x, a.y, a.z, b.x, b.y, b.z);
+            }
+            println!("{n} rail lanes of {} in the loaded sectors", lanes.len());
+        }
         "roads" => {
             // Road items near a spot: both nodes, each node's forward (x, z) and the look,
             // so a start pose can sit on a road facing along it.
