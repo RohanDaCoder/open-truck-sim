@@ -382,6 +382,13 @@ impl Mirrors {
         if let Err(e) = renderer.set_mirrors(&views[..if self.blind { 0 } else { fits.len().min(MAX_MIRRORS) }], self.range_m) {
             eprintln!("mirrors: {e:#}");
         }
+        // The HUD mirror (hud_mirror.rs) shows the main glass of slot 0 (left) and slot 2 (right) from the sheet:
+        // those views stay drawn while its window is up, whether or not the glass is on screen.
+        let main = |x: f32| fits.iter().take(MAX_MIRRORS).position(|f| f.rect == [x, 0.0, 0.5, MAIN_H]);
+        let (left, right) = (main(0.0), main(0.5));
+        let up = crate::hud_mirror::publish(seated, [left.map(|v| fits[v].rect), right.map(|v| fits[v].rect)]);
+        let mask = left.filter(|_| up[0]).map_or(0, |v| 1u32 << v) | right.filter(|_| up[1]).map_or(0, |v| 1u32 << v);
+        renderer.force_mirror_views(if self.blind { 0 } else { mask });
         if let Err(e) = renderer.set_vehicle_cube(Some((pos + (rot * self.cube_at).as_dvec3()).to_array())) {
             eprintln!("vehicle cube: {e:#}");
         }

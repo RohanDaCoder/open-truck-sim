@@ -56,7 +56,7 @@ pub const HELP: [&str; 5] = [
     "L light switch (parking, low beam, off)    K high beam    [ ] turn signals    F hazards    H horn    P wipers    C cruise control    0 / - cruise speed up, down",
     "1 cab    2 behind    3 top    4 roof    5 window    6 bumper    7 wheel    8 roadside    9 next camera    mouse: look around in the cab    M map    F5 map zoom",
     "J job list    Test keys: F7 back on the road    F9 next city    F8 collision view    , . clock -/+ 30 min    / clock runs, stops",
-    "F1 this help    F3 frame time    F6 save    F10 picture    F11 sound on, off    Esc pause menu (resume, job list, quit)",
+    "F1 this help    F3 frame time    F4 HUD mirrors    F6 save    F10 picture    F11 sound on, off    Esc pause menu (resume, job list, quit)",
 ];
 
 /// What a key or a gamepad button asks for, outside the driving axes.
@@ -92,7 +92,7 @@ pub enum Act {
     View(u8),
     /// The other of the two cameras.
     ViewNext,
-    /// A key of the HUD (`hud.rs` takes M, F5, PageUp, PageDown, F1, F3).
+    /// A key of the HUD (`hud.rs` takes M, F4, F5, PageUp, PageDown, F1, F3).
     Hud(KeyCode),
     ParkingBrake,
     /// Open the job list (from the pause menu).
@@ -130,7 +130,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
             crate::cameras::select(3 + [KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == code).unwrap_or(0) as u8);
             Act::View(2)
         }
-        KeyCode::KeyM | KeyCode::F5 | KeyCode::F3 => Act::Hud(code),
+        KeyCode::KeyM | KeyCode::F5 | KeyCode::F3 | KeyCode::F4 => Act::Hud(code),
         KeyCode::F10 | KeyCode::F12 => Act::Shot,
         // Ours: help, saving and test keys, on keys stock leaves alone or uses for things we lack.
         KeyCode::F1 | KeyCode::PageUp | KeyCode::PageDown => Act::Hud(code),
@@ -461,7 +461,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 56] = [
+const KEYS: [(&str, KeyCode); 57] = [
     ("F11", KeyCode::F11),
     ("KeyE", KeyCode::KeyE),
     ("KeyB", KeyCode::KeyB),
@@ -506,6 +506,7 @@ const KEYS: [(&str, KeyCode); 56] = [
     ("Digit9", KeyCode::Digit9),
     ("F1", KeyCode::F1),
     ("F3", KeyCode::F3),
+    ("F4", KeyCode::F4),
     ("F5", KeyCode::F5),
     ("F6", KeyCode::F6),
     ("F7", KeyCode::F7),

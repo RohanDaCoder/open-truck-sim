@@ -599,6 +599,9 @@ RE questions from this survey:
 5. What do flags 0x20020 mean on a `traffic.parked.trailer.custom` hookup, and when does stock fill one (row 29)?
 6. What share of `traffic.parked.car.common` slots does stock fill, and what does flag 0x100 change (row 30)?
 
+## a02 and a03 rise (7.1 / 7.0 to 8.9 / 9.9), bisected 2026-12-07
+
+Same spots, ours-only, throwaway worktree, stock pictures from hmq. dbe6ea6: a02 7.1, a03 7.0. 90572c2 ("terrain grid of a road side starts after the road edge width", spec terrain-edges 1): a02 8.9, a03 9.9. 71fb307 (before a018234): 8.9 / 9.7. So the leaf dither and billboard cutout (a018234) did not do it, nor the curve plants. In the picture at a03 a flat sky-blue ground hole opens beside the road on the left (about x 0.54 to 0.63, y 0.53 to 0.63 of the frame, the shoulder below the sign post) that dbe6ea6 does not have; the same ground change also shifts the slope edge above it. Owner: the ground worker (`build.rs`, 90572c2). f42b87f (physics) lies between dbe6ea6 and 90572c2 and was not tested alone.
 ### Stock mirror reference (2026-12-07, run home copied from `ots-control`, game 1.62.2.2s)
 
 Question: does stock show the trailer in the mirrors while backing at about 15 ft? Not answered like for like. The only save with a trailer in a run home is `autosave_job` of the `ots-control` home: a Western Star 57X in the Winnemucca yard with an oversize flatbed (Huge Tires), not the Kenworth W900 and not the Bitumen yard. The rw-run bridge there has no throttle or steering control (`list_controls` lists none, `aforward` is unknown), the engine did not start from the bridge, `goto` does not move the truck and `cheat teleport` is an unknown command, so the truck could not be moved to 15 ft. The picture is the trailer just uncoupled at 0 ft: `A:/dev/world-truck-sim/run/starter-walk/stock-interior-uncoupled-0ft-w57x.jpg`.
@@ -625,3 +628,27 @@ So the picture in the stock interior picture is not a profile option: a fresh pr
 | 13 | Any seat or chase view | x 1110-1265, y 58-265 of a 1280 picture (a 155 by 207 box, right of the windscreen, under the roof edge) | Stock draws a rear-view picture-in-picture (looks back along the truck's right side; in the saved picture it shows the trailer's side and load, the yard behind and sky). Ours draws none | renderer / HUD (UI mirrors) |
 
 When it shows: seen in two of two stock pictures (the chase picture with the trailer coupled and the seat picture with it just uncoupled), both with the truck stationary and ignition off, so it is not only for reverse or an uncoupled trailer. Whether it shows at speed, with the turn signals, or only in some gears is not known from the file names. RE questions for the spec (wts-re): (1) what `g_mirrors` 0, 1 and 2 mean and what `g_mirrors_visibility_setup` 5 selects; (2) the trigger for the popup and its fade; (3) the picture's camera (position on the truck, yaw out, field of view) and its size in design units; (4) whether the left mirror gets a second box. Not written from the one picture: the camera's numbers.
+
+### HUD mirror built (row 13, 2026-12-07)
+
+`crates/wts-app/src/hud_mirror.rs` from `specs/hud-mirrors.md`: right (passenger) window by default in the seat and outside views at any speed; **F4** steps the mode 1, 2, 3, 0 of the camera class in use (setup value 5 = 0b0101, interior bits 0-1, others bits 2-3); layout 1440 x 900 design space scaled by height/900, right window pinned right, 4-unit inset and frame. At 1280 x 720 the picture is x 1110-1264, y 60-264 (unit test), the same box as the stock shot. The picture is the cab mirror camera of slot 2 (left window: slot 0), read from the renderer's mirror sheet: hooks in `wts-render/src/mirrors.rs` (`mirror_sheet`, `force_mirror_views`) and `overlay.rs` (`add_view`), nothing in `lib.rs` or the shaders. Pictures: `run/starter-walk/hud-mirror-chase.jpg`, `hud-mirror-interior.jpg`.
+
+Placeholders (open in the spec): the HUD view's own FOV, far plane and update rate (here the glass's own: 56 x 71 degrees, 80 m, every frame); the frame tint (here a dark grey; the stock frame looks near black); which picture group (1 x 2 as the shot shows); how the 256 x 512 target fills the 154 x 204 box (the sheet's slot is 384 x 512 px, so no crop or stretch); the key (stock F2 is the city list here). Defects against the stock shot: ours shows a narrower view (the stock one is wider, the truck's wheel is large at its left edge); content at the same place and time was not compared like for like.
+
+## Census rerun with the fresh sky-pinned stills (2026-12-07, main `11bf4cc` plus later merges)
+
+Stills replaced by the coordinator: b12, b12 cab, b05, b20 cab, b43 cab (`.old` copies kept). Run dirs `hmt` (54 chase) and `cabt` (10 cab; ours cab pictures are the earlier `cab3s`, not re-rendered).
+
+| Run | Mean dE | Edges missing % | Edges extra % | dL |
+|---|---|---|---|---|
+| hm-1207s, old five stills (before curve plants) | 9.6 | 3 | 5 | +2.7 |
+| hm-1207s, old five stills, curve plants and detail bit 28 | 9.2 | 3 | 5 | +2.6 |
+| **hm-1207s, fresh five stills, current main** | **8.5** | 3 | 5 | +1.6 |
+| cab pairs, 10 poses, fresh b12, b20, b43 (was 12.3) | 10.9 | 7 | 7 | |
+
+Poses that moved most: b05 14.9 to 7.3 and b12 21.0 to 9.3 (the old stills were the dark outliers; b05 dL +12.4 to +1.4, b12 dL +18.4 to +4.1). The 54-pose mean drop of 0.7 is nearly all those two. Cab: b12 15.3 and b27 12.3 are the worst; a00 11.4. Row 12 worst-case list should now be read from `hmt.log`.
+
+## Detail vegetation per spec section 10 (BUILDER_VERSION 76)
+
+`detail.rs`: `RATE_DIV` is gone. Plants per m2 = `616 / density^2` (density = the def's value in metres, grass setting 2; a painted cell of two materials takes the share-weighted mean density, spec 10.5); a def without a density takes the global 60; scale is `1 +- N/100` from the model string's `|N` suffix; rotation uniform over a turn. Ours draws random points of the triangle, so counts match stock's lattice and positions do not (stock's scale and rotation use C `rand()` and cannot match either). Not done: the spec's band distances (start raw x 0.01 m, end raw/1000 x 105 m) still use the earlier fit (`edge + raw/10`, start 5 m at the default), the A/B corner-weight blend (10.6), distribution maps (10.8), the lattice walk itself.
+Census, same fresh stills, hmt to hmu: mean dE 8.5 to 8.5, edges extra 5 to 4 %. Rows 3 poses b06 7.7, b08 7.7, b10 7.7, b25 8.1, b28 11.1 unchanged to 0.1; b31 10.7 to 10.6, b39 8.9 to 8.8, b40 9.7 to 9.6; row 5 pose a03 6.8 and b20 7.4 unchanged. The b06 picture is visibly the same with three times the old plant rate: the tufts are small and pale, so the rate is not what separates ours from stock there. The bare-verge look at b06 is more likely quads whose material has no def (spec 10.12: `3`, `share_342`, `511`, ...) versus our texture-keyed lookup, or the band start; not tested.
