@@ -110,7 +110,8 @@ jobs:
         run: |
           mkdir -p dist
           tar -czf "dist/ots-$TAG-x86_64-unknown-linux-gnu.tar.gz" \
-            -C target/release ots README.md LICENSE COPYRIGHT.md
+            -C target/release ots \
+            -C "$GITHUB_WORKSPACE" README.md LICENSE COPYRIGHT.md
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
