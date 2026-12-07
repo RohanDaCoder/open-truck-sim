@@ -32,7 +32,7 @@ Code: `crates/wts-app/src/controls.rs` (keys, mouse look, gamepad buttons, the k
 | Hazard lights | F | install file | F | F | Matches the key. Both arrows and the hazard lamp flash, the tick plays. Lenses as above. |
 | Horn, air horn | H, N | install file | H, N | H, N | Both keys sound the one horn sample while held. No separate air horn. |
 | Couple or drop the trailer | T | install file | T | H | Match |
-| Cruise control | C | install file | none | C was the camera | Missing |
+| Cruise control | C | install file | C | C | Matches the key. Holds the speed the truck has at the press, from 30 km/h up; C again or the brake lets go. It only adds throttle, so the truck runs over the set speed downhill. A line above the speed dial shows the set speed in both units; the route advisor's own cruise items (2311, 2312) stay hidden. Stock has no default keys for faster, slower and resume; none here. The 30 km/h floor and the pull back to the set speed are not measured against stock. |
 | Engine brake, retarder up and down | B, ; and ' | install file | none | none | Missing |
 | Differential lock, lift axle | V, U | install file | none | none | Missing |
 | Camera 1, cab | 1 | install file | 1 | C switched | Match |
@@ -90,7 +90,7 @@ with a simulated device.
 | D-pad left: long | Couple or drop the trailer | Same |
 | D-pad right: long | Engine | Missing |
 | A | Activate | Takes the pause menu row; nothing else yet (job menu) |
-| B: short, long | Reset the camera, cruise control | Missing |
+| B: short, long | Reset the camera, cruise control | Long press: cruise control. No camera reset. |
 | X: short, long | Lights, high beam | Same |
 | Y: short | Route advisor zoom | Same |
 | Left stick press | Horn | Same |
@@ -109,6 +109,7 @@ OTS_KEYS="1:KeyL,2:KeyP,3:Digit1,7:KeyW:3,27:KeyT,47:Escape,48:ArrowDown,49:Arro
 ```
 Pause menu run of 2026-12-06 (14 presses, no trailer): Esc stopped the run clock at 6.004 s and Resume restarted itat 6.004 s six seconds later; the Job list row opened the job list; the Quit row ended the run. The picture key workswhile paused. The scripted keys keep their own time through a pause.
 Lights run of 2026-12-06 (20 presses): left signal on and off with [; right signal on with ], cancelled 0.2 s aftera 1.5 s right turn came back to the middle; hazards on and off with F (both arrows and the hazard lamp lit in thepicture); high beam lamp lit with K once L had the lights on; horn on for the 1.5 s H was held. The run was muted:the tick and the horn were not listened to. The left arrow alone is not in a picture (its two pictures fell in thedark half of the flash).
+Cruise run of 2026-12-06: C at a standstill was refused; C at 21.9 mph held it, and 5 s later with the pedal up thetruck did 22.5 mph (it peaked at 24.1 mph just after the press); C let go; C again took 22.4 mph and the brake let go.
 
 Each item is `seconds:Key[:seconds held]`. Run of 2026-12-06 at Barstow with a trailer, 37 presses: lights on;
 wipers to mode 1; cab camera on with 1, off with 2, on and off with 9; parking brake on and off with Space;
@@ -124,7 +125,7 @@ Defects seen in that run:
 ## Not done
 
 - Stock keyboard steering ramp (needs the measurement above).
-- Cameras 3 to 8, engine key, cruise control: the features
+- Cameras 3 to 8, engine key: the features
   do not exist yet; the keys are free for them.
 - Mouse look also turns the head while the world map is open.
 - A real gamepad.

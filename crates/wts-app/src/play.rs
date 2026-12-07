@@ -546,6 +546,7 @@ impl App {
             Act::ParkingBrake => self.parking_toggle = true,
             Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
             Act::Signal(k) => crate::truck_lights::key(k),
+            Act::Cruise => crate::cruise::key(),
             Act::Menu | Act::Activate => {} // taken by the pause menu in controls.rs
         }
     }
@@ -1544,6 +1545,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.mapper.sample(dt as f32)
         };
         crate::controls::pad_gears(&mut controls);
+        controls.throttle = crate::cruise::frame(dt as f32, last.speed, controls.throttle, controls.brake); // cruise hook (cruise.rs)
         if std::mem::take(&mut app.parking_toggle) {
             controls.parking_brake = !controls.parking_brake;
             app.mapper.set_parking_brake(controls.parking_brake);
