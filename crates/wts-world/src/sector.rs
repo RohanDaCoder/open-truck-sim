@@ -371,6 +371,7 @@ impl SectorPackage {
                     let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     meshes.push(StoredMesh::Baked(CookedMesh {
+                        extras_subs: Vec::new(),
                         min: [min[0], min[1], min[2]],
                         max: [max[0], max[1], max[2]],
                         vertices: r.pods()?,
