@@ -182,7 +182,7 @@ Keys in `ots play`:
 | F1 | Key list |
 | F7, F9 | Back on the road, next city |
 | F3, F8 | Frame time, collision view |
-| F10 | Save a picture |
+| F10, F11 | Save a picture, sound on or off |
 
 The keys follow the stock game's defaults; `docs/controls.md` has the full table and the gamepad layout.
 
