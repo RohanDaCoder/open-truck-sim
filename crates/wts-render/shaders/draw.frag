@@ -294,7 +294,8 @@ void main() {
         // channel; occl is 1 in sun without cloud shadow. Without SSAO the constant 0.761 measured at b12 stands in.
         float paint_gain = cube ? (g_ao_on && !static_cube ? clamp(g_ro, 0.0, 1.0) : uintBitsToFloat(F.cube_info.w)) : 1.0;
         if (M.k.x == FX_PAINT) shine += env * paint_gain * vc2 * fk * base_a;
-        else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength;
+        // Every `add.env` reflection is dimmed by the reflection occlusion in the stock compose (spec effects/add_env.md 2, flag 4).
+        else shine += env * ef * M.spec.rgb * base_a * w * fk * env_strength * (g_ao_on ? clamp(g_ro, 0.0, 1.0) : 1.0);
         dbg_env = vec3(fk, clamp(rd.y, 0.0, 1.0), nv);
         dbg_n = n * 0.5 + 0.5;
         dbg_rd = rd * 0.5 + 0.5;

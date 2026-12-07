@@ -7,11 +7,13 @@
 //! its own pixel (`fx_ao.glsl`): ambient, the sun's visibility and each local light, and the paint's reflection.
 //!
 //! Passes (each a Tracy zone while recording), all full-screen compute over images that stay in `GENERAL`:
-//! 1. `ssao_z`: distance to a 4-level chain (level 0 from the pre-pass, then box averages);
+//! 1. `ssao_z`: distance to a 4-level chain (level 0 from the pre-pass, then box averages), all four levels and the
+//!    next frame's depth history in one dispatch (16x16 tiles, the levels reduced in shared memory);
 //! 2. `ssao_gtao`: one horizon slice per pixel, a 4x4 noise tile and a per-frame angle;
-//! 3. `ssao_blur` horizontal, then vertical (which also writes the reflection occlusion, blue);
-//! 4. `ssao_temporal`: blend with last frame's result reprojected by the camera motion;
-//! 5. quality 1 only: `ssao_upscale` from half to full resolution.
+//! 3. `ssao_blur` horizontal, then vertical, which also writes the reflection occlusion (blue) and, in the same
+//!    dispatch, the temporal blend with last frame's result reprojected by the camera motion; it writes the
+//!    next frame's history as well, so no copy is needed (two history images swap each frame);
+//! 4. quality 1 only: `ssao_upscale` from half to full resolution.
 //!
 //! Quality (env `WTS_SSAO_QUALITY` 1, 2 or 3, default 2): 1 half resolution with the upscale, 2 full, 3 full with
 //! 16 samples a side and no temporal filter (the stock table; the temporal flag at 3 is inferred). `WTS_SSAO=0`
@@ -69,21 +71,22 @@ struct Gpu {
     gbuf: Img,
     z: Img,
     z_mips: [vk::ImageView; Z_LEVELS as usize],
-    z_hist: Img,
-    ao: [Img; 3],
+    /// Two of each history image: the frame reads one and writes the other.
+    z_hist: [Img; 2],
+    ao: [Img; 2],
     /// Quality 1: the half-resolution result between the temporal pass and the upscale.
     half_out: Option<Img>,
     fin: Img,
-    hist: Img,
+    hist: [Img; 2],
     params: Buf,
     sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
-    /// z level 0, z levels 1 to 3, gtao, blur horizontal, blur vertical, temporal, upscale.
-    sets: [vk::DescriptorSet; 9],
-    /// z, gtao, blur horizontal, blur vertical, temporal, upscale.
-    pipes: [vk::Pipeline; 6],
+    /// Per history parity: z chain, gtao, blur horizontal, blur vertical with temporal, upscale.
+    sets: [[vk::DescriptorSet; 5]; 2],
+    /// The same order.
+    pipes: [vk::Pipeline; 5],
     size: (u32, u32),
     small: (u32, u32),
 }
@@ -98,6 +101,8 @@ pub(crate) struct Ssao {
     prev: Option<(DVec3, Mat3)>,
     /// Params of the frame being recorded (written by `prepare`).
     use_history: bool,
+    /// Which of the two history images this frame reads.
+    parity: std::cell::Cell<usize>,
 }
 
 impl Ssao {
@@ -124,7 +129,7 @@ impl Ssao {
             return Ok(Ssao { quality, ..Ssao::default() });
         }
         let gpu = Gpu::new(ctx, w, h, quality)?;
-        Ok(Ssao { gpu: Some(gpu), quality, on: true, frame: 0, prev: None, use_history: false })
+        Ok(Ssao { gpu: Some(gpu), quality, on: true, frame: 0, prev: None, use_history: false, parity: std::cell::Cell::new(0) })
     }
 
     /// Per frame, before recording: the angle step and the history flag for this camera, and the parameter block.
@@ -172,81 +177,79 @@ impl Ssao {
     }
 
     /// The compute passes, after the pre-pass has written the target (which is then in
-    /// `SHADER_READ_ONLY_OPTIMAL`), and the copies that keep this frame's result for the next.
+    /// `SHADER_READ_ONLY_OPTIMAL`). Nothing here waits on or blocks graphics work that does not use the result;
+    /// `finish` makes the result visible to the camera pass.
     #[allow(unsafe_op_in_unsafe_fn)]
     pub(crate) unsafe fn record(&self, d: &ash::Device, cb: vk::CommandBuffer) {
         let Some(g) = &self.gpu else { return };
         let t = row(self.quality);
         let compute = vk::PipelineStageFlags2::COMPUTE_SHADER;
-        let rw = (compute, vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_STORAGE_READ);
-        let sync = |d: &ash::Device| barrier(d, cb, rw, (compute, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE));
-        let groups = |size: (u32, u32)| (size.0.div_ceil(8), size.1.div_ceil(8));
-        let dispatch = |d: &ash::Device, pipe: usize, set: usize, level: u32, size: (u32, u32)| {
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, g.pipes[pipe]);
-            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, g.layout, 0, &[g.sets[set]], &[]);
-            d.cmd_push_constants(cb, g.layout, vk::ShaderStageFlags::COMPUTE, 0, &[level.to_le_bytes(), [0; 4], [0; 4], [0; 4]].concat());
-            let (x, y) = groups(size);
-            d.cmd_dispatch(cb, x, y, 1);
+        let parity = self.parity.get();
+        self.parity.set(1 - parity);
+        let sets = &g.sets[parity];
+        let sync = |d: &ash::Device| {
+            barrier(d, cb, (compute, vk::AccessFlags2::SHADER_STORAGE_WRITE), (compute, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ))
         };
-        // The pre-pass target is in the sampled layout; the compute images stay in GENERAL.
-        barrier(
-            d,
-            cb,
-            (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE),
-            (compute, vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::SHADER_STORAGE_READ),
-        );
+        let dispatch = |d: &ash::Device, pass: usize, tile: u32, size: (u32, u32)| {
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, g.pipes[pass]);
+            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, g.layout, 0, &[sets[pass]], &[]);
+            d.cmd_dispatch(cb, size.0.div_ceil(tile), size.1.div_ceil(tile), 1);
+        };
         {
             wts_trace::zone!("ssao zfetch");
-            for level in 0..Z_LEVELS {
-                let size = ((g.size.0 >> level).max(1), (g.size.1 >> level).max(1));
-                dispatch(d, 0, level as usize, level, size);
-                sync(d);
-            }
+            dispatch(d, 0, 16, g.size);
+            sync(d);
         }
         {
             wts_trace::zone!("ssao compute");
-            dispatch(d, 1, 4, 0, g.small);
+            dispatch(d, 1, 8, g.small);
             sync(d);
         }
         {
             wts_trace::zone!("ssao blur h");
-            dispatch(d, 2, 5, 0, g.small);
+            dispatch(d, 2, 8, g.small);
             sync(d);
         }
         {
-            wts_trace::zone!("ssao blur v");
-            dispatch(d, 3, 6, 0, g.small);
-            sync(d);
-        }
-        {
-            wts_trace::zone!("ssao temporal");
-            dispatch(d, 4, 7, 0, g.small);
-            sync(d);
+            wts_trace::zone!("ssao blur v and temporal");
+            dispatch(d, 3, 8, g.small);
+            if t.half {
+                sync(d);
+            }
         }
         if t.half {
             wts_trace::zone!("ssao upscale");
-            dispatch(d, 5, 8, 0, g.size);
-            sync(d);
+            dispatch(d, 4, 8, g.size);
         }
-        {
-            wts_trace::zone!("ssao history");
-            // Keep this frame's result and depth for the next frame's temporal pass.
-            let xfer = vk::PipelineStageFlags2::COPY;
-            barrier(d, cb, rw, (xfer, vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE));
-            let temporal_out = g.half_out.as_ref().unwrap_or(&g.fin);
-            let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
-            let copy = |extent: (u32, u32)| vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(vk::Extent3D { width: extent.0, height: extent.1, depth: 1 });
-            d.cmd_copy_image(cb, temporal_out.image, vk::ImageLayout::GENERAL, g.hist.image, vk::ImageLayout::GENERAL, &[copy(g.small)]);
-            d.cmd_copy_image(cb, g.z.image, vk::ImageLayout::GENERAL, g.z_hist.image, vk::ImageLayout::GENERAL, &[copy(g.size)]);
-            barrier(
-                d,
-                cb,
-                (xfer, vk::AccessFlags2::TRANSFER_WRITE),
-                (vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ),
-            );
-        }
-        // The result is read by the fragment shaders of the camera passes.
-        barrier(d, cb, (compute, vk::AccessFlags2::SHADER_STORAGE_WRITE), (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+    }
+
+    /// Makes the result visible to the fragment shaders of the camera pass.
+    #[allow(unsafe_op_in_unsafe_fn)]
+    pub(crate) unsafe fn finish(&self, d: &ash::Device, cb: vk::CommandBuffer) {
+        barrier(d, cb, (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE), (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+    }
+
+    /// Frames prepared so far (debug dump).
+    pub(crate) fn frames(&self) -> u32 {
+        self.frame
+    }
+
+    /// Debug (env `WTS_SSAO_DUMP=FILE`): the result texture as a raw file, two u32 (width, height) and RGBA8 rows.
+    pub(crate) fn dump(&self, ctx: &mut Ctx, path: &str) -> Result<()> {
+        let Some(g) = &self.gpu else { return Ok(()) };
+        let bytes = u64::from(g.size.0) * u64::from(g.size.1) * 4;
+        let mut buf = ctx.buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "ssao dump")?;
+        let (d, img, b) = (ctx.device.clone(), g.fin.image, buf.buf);
+        let extent = vk::Extent3D { width: g.size.0, height: g.size.1, depth: 1 };
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        ctx.once(|cb| unsafe { d.cmd_copy_image_to_buffer(cb, img, vk::ImageLayout::GENERAL, b, &[vk::BufferImageCopy::default().image_subresource(layers).image_extent(extent)]) })?;
+        let mut out = Vec::with_capacity(bytes as usize + 8);
+        out.extend_from_slice(&g.size.0.to_le_bytes());
+        out.extend_from_slice(&g.size.1.to_le_bytes());
+        out.extend_from_slice(&buf.mapped()[..bytes as usize]);
+        ctx.free_buffer(buf);
+        std::fs::write(path, out)?;
+        Ok(())
     }
 
     pub(crate) fn destroy(&mut self, ctx: &mut Ctx) {
@@ -277,11 +280,11 @@ impl Gpu {
         let storage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
         let gbuf = img(ctx, GBUF_FORMAT, (w, h), 1, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED, "ssao normal and depth")?;
         let z = img(ctx, Z_FORMAT, (w, h), Z_LEVELS, storage, "ssao depth chain")?;
-        let z_hist = img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history")?;
-        let ao = [img(ctx, AO_FORMAT, small, 1, storage, "ssao a")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao b")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao c")?];
+        let z_hist = [img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history a")?, img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history b")?];
+        let ao = [img(ctx, AO_FORMAT, small, 1, storage, "ssao a")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao b")?];
         let half_out = if t.half { Some(img(ctx, AO_FORMAT, small, 1, storage, "ssao temporal (half)")?) } else { None };
         let fin = img(ctx, AO_FORMAT, (w, h), 1, storage, "ssao result")?;
-        let hist = img(ctx, AO_FORMAT, small, 1, storage, "ssao history")?;
+        let hist = [img(ctx, AO_FORMAT, small, 1, storage, "ssao history a")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao history b")?];
         let params = ctx.buffer(std::mem::size_of::<Params>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "ssao params")?;
         let d = ctx.device.clone();
         let z_mips: [vk::ImageView; Z_LEVELS as usize] = {
@@ -305,87 +308,73 @@ impl Gpu {
                 None,
             )?;
             let stage = vk::ShaderStageFlags::COMPUTE;
+            // 0 params; 1 pre-pass target, 2 distance chain, 3 pass input, 4 AO history, 5 depth history (sampled);
+            // 6 to 9 distance levels 0 to 3, 10 next depth history, 11 pass output, 12 next AO history (storage).
             let ty = |b: u32| match b {
                 0 => vk::DescriptorType::UNIFORM_BUFFER,
-                4 | 6 => vk::DescriptorType::STORAGE_IMAGE,
-                _ => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                1..=5 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                _ => vk::DescriptorType::STORAGE_IMAGE,
             };
-            let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..9).map(|b| vk::DescriptorSetLayoutBinding::default().binding(b).descriptor_type(ty(b)).descriptor_count(1).stage_flags(stage)).collect();
+            let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..13).map(|b| vk::DescriptorSetLayoutBinding::default().binding(b).descriptor_type(ty(b)).descriptor_count(1).stage_flags(stage)).collect();
             let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
-            let push = [vk::PushConstantRange::default().stage_flags(stage).size(16)];
-            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]).push_constant_ranges(&push), None)?;
+            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]), None)?;
             let sizes = [
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 9 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 9 * 6 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 9 * 2 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 10 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 10 * 5 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 10 * 7 },
             ];
-            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(9).pool_sizes(&sizes), None)?;
-            let got = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&[set_layout; 9]))?;
-            let mut sets = [vk::DescriptorSet::null(); 9];
-            sets.copy_from_slice(&got);
+            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(10).pool_sizes(&sizes), None)?;
+            let got = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&[set_layout; 10]))?;
+            let mut sets = [[vk::DescriptorSet::null(); 5]; 2];
+            for (i, s) in got.into_iter().enumerate() {
+                sets[i / 5][i % 5] = s;
+            }
 
-            // What each set binds: (gbuf, chain, one level, z dst, ao src, ao dst, ao history, z history); None = a harmless default.
+            // Per pass: the input and output of the AO chain (a harmless default where unused).
             let general = vk::ImageLayout::GENERAL;
             let temporal_out = half_out.as_ref().unwrap_or(&fin);
-            struct B {
-                zsrc: Option<vk::ImageView>,
-                zdst: vk::ImageView,
-                aosrc: vk::ImageView,
-                aodst: vk::ImageView,
-            }
-            let base = |zsrc: Option<vk::ImageView>, zdst: vk::ImageView, aosrc: vk::ImageView, aodst: vk::ImageView| B { zsrc, zdst, aosrc, aodst };
-            let plan: [B; 9] = [
-                base(None, z_mips[0], ao[0].view, ao[0].view),
-                base(Some(z_mips[0]), z_mips[1], ao[0].view, ao[0].view),
-                base(Some(z_mips[1]), z_mips[2], ao[0].view, ao[0].view),
-                base(Some(z_mips[2]), z_mips[3], ao[0].view, ao[0].view),
-                base(None, z_mips[0], ao[0].view, ao[0].view),
-                base(None, z_mips[0], ao[0].view, ao[1].view),
-                base(None, z_mips[0], ao[1].view, ao[2].view),
-                base(None, z_mips[0], ao[2].view, temporal_out.view),
-                base(None, z_mips[0], temporal_out.view, fin.view),
+            let plan = [
+                (ao[0].view, ao[0].view),         // z chain
+                (ao[0].view, ao[0].view),         // gtao: writes a
+                (ao[0].view, ao[1].view),         // blur horizontal: a to b
+                (ao[1].view, temporal_out.view),  // blur vertical and temporal: b to the temporal result
+                (temporal_out.view, fin.view),    // upscale
             ];
-            // The gtao set writes ao[0] (a), blur h reads a and writes b, blur v reads b and writes c.
             let samp = |view: vk::ImageView, layout: vk::ImageLayout| vk::DescriptorImageInfo::default().sampler(sampler).image_view(view).image_layout(layout);
             let ubo = [vk::DescriptorBufferInfo::default().buffer(params.buf).range(std::mem::size_of::<Params>() as u64)];
-            for (set, b) in sets.iter().zip(&plan) {
-                let infos = [
-                    samp(gbuf.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
-                    samp(z.view, general),
-                    samp(b.zsrc.unwrap_or(z_mips[0]), general),
-                    samp(b.aosrc, general),
-                    samp(hist.view, general),
-                    samp(z_hist.view, general),
-                ];
-                let stores = [vk::DescriptorImageInfo::default().image_view(b.zdst).image_layout(general), vk::DescriptorImageInfo::default().image_view(b.aodst).image_layout(general)];
-                let w = |binding: u32, ty: vk::DescriptorType| vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(binding).descriptor_type(ty);
-                let cis = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
-                d.update_descriptor_sets(
-                    &[
-                        w(0, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo),
-                        w(1, cis).image_info(&infos[0..1]),
-                        w(2, cis).image_info(&infos[1..2]),
-                        w(3, cis).image_info(&infos[2..3]),
-                        w(4, vk::DescriptorType::STORAGE_IMAGE).image_info(&stores[0..1]),
-                        w(5, cis).image_info(&infos[3..4]),
-                        w(6, vk::DescriptorType::STORAGE_IMAGE).image_info(&stores[1..2]),
-                        w(7, cis).image_info(&infos[4..5]),
-                        w(8, cis).image_info(&infos[5..6]),
-                    ],
-                    &[],
-                );
+            for (parity, per_pass) in sets.iter().enumerate() {
+                for (set, (src, dst)) in per_pass.iter().zip(plan) {
+                    let sampled = [
+                        samp(gbuf.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
+                        samp(z.view, general),
+                        samp(src, general),
+                        samp(hist[parity].view, general),
+                        samp(z_hist[parity].view, general),
+                    ];
+                    let store = |view: vk::ImageView| [vk::DescriptorImageInfo::default().image_view(view).image_layout(general)];
+                    let stores = [store(z_mips[0]), store(z_mips[1]), store(z_mips[2]), store(z_mips[3]), store(z_hist[1 - parity].view), store(dst), store(hist[1 - parity].view)];
+                    let cis = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
+                    let write = |binding: u32, ty: vk::DescriptorType| vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(binding).descriptor_type(ty);
+                    let mut writes = vec![write(0, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo)];
+                    for (i, info) in sampled.iter().enumerate() {
+                        writes.push(write(1 + i as u32, cis).image_info(std::slice::from_ref(info)));
+                    }
+                    for (i, info) in stores.iter().enumerate() {
+                        writes.push(write(6 + i as u32, vk::DescriptorType::STORAGE_IMAGE).image_info(info));
+                    }
+                    d.update_descriptor_sets(&writes, &[]);
+                }
             }
 
             // Pipelines; the blur is one shader with the axis as a specialization constant.
-            let codes: [&[u8]; 6] = [
+            let codes: [&[u8]; 5] = [
                 include_bytes!(concat!(env!("OUT_DIR"), "/ssao_z.comp.spv")),
                 include_bytes!(concat!(env!("OUT_DIR"), "/ssao_gtao.comp.spv")),
                 include_bytes!(concat!(env!("OUT_DIR"), "/ssao_blur.comp.spv")),
                 include_bytes!(concat!(env!("OUT_DIR"), "/ssao_blur.comp.spv")),
-                include_bytes!(concat!(env!("OUT_DIR"), "/ssao_temporal.comp.spv")),
                 include_bytes!(concat!(env!("OUT_DIR"), "/ssao_upscale.comp.spv")),
             ];
-            let mut pipes = [vk::Pipeline::null(); 6];
+            let mut pipes = [vk::Pipeline::null(); 5];
             for (i, (p, code)) in pipes.iter_mut().zip(codes).enumerate() {
                 let module = crate::shader(&d, code)?;
                 let vertical = u32::from(i == 3).to_le_bytes();
@@ -401,7 +390,7 @@ impl Gpu {
             }
 
             // Every image but the pre-pass target lives in GENERAL; the history starts empty (the first frame ignores it).
-            let all = [z.image, z_hist.image, ao[0].image, ao[1].image, ao[2].image, fin.image, hist.image];
+            let all = [z.image, z_hist[0].image, z_hist[1].image, ao[0].image, ao[1].image, fin.image, hist[0].image, hist[1].image];
             let extra = half_out.as_ref().map(|i| i.image);
             ctx.once(|cb| {
                 for image in all.iter().copied().chain(extra) {
@@ -435,7 +424,7 @@ impl Gpu {
                 d.destroy_image_view(v, None);
             }
         }
-        for i in [self.gbuf, self.z, self.z_hist, self.fin, self.hist].into_iter().chain(self.ao).chain(self.half_out) {
+        for i in [self.gbuf, self.z, self.fin].into_iter().chain(self.z_hist).chain(self.hist).chain(self.ao).chain(self.half_out) {
             ctx.free_image(i);
         }
         ctx.free_buffer(self.params);

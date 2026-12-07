@@ -4,6 +4,30 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // 0: horizontal (spatial_denoise_a), 1: vertical (spatial_denoise_b, which also writes the reflection occlusion).
 layout(constant_id = 0) const uint VERT = 0u;
 
+// Blend with the reprojected history (spec 1.8): the weight falls with the depth error and the AO change, floors at
+// 0.05 and keeps at most 85 percent of the history. One candidate; the stock pass has two whose second is unread.
+vec4 temporal(vec4 cur, vec2 uv, float z) {
+    if (P.cfg1.w < 0.5) return cur;
+    vec3 Pc = view_pos(uv, z);
+    vec3 Pp = vec3(dot(P.prev0.xyz, Pc) + P.prev0.w, dot(P.prev1.xyz, Pc) + P.prev1.w, dot(P.prev2.xyz, Pc) + P.prev2.w);
+    if (Pp.z > -0.05) return cur;
+    vec2 ndc = vec2(Pp.x / (P.tan_size.x * -Pp.z), Pp.y / (P.tan_size.y * -Pp.z));
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) return cur;
+    vec2 puv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    float zh = textureLod(zhist, puv, 0.0).r;
+    if (zh >= SKY) return cur;
+    vec3 dd = abs(view_pos(puv, zh) - Pp);
+    float dist = 200.0 * max(max(dd.x, dd.y), dd.z) / abs(Pp.z);
+    if (dist >= 1.0) return cur;
+    vec4 h = textureLod(aohist, puv, 0.0);
+    float w = (1.0 - dist) * (1.0 - abs(h.a - cur.a));
+    w = max(w * w, 0.05);
+    return cur + 0.85 * w * (h - cur);
+}
+
+// The vertical pass also does the temporal filter (spec 1.8, below): it reads only its own pixel's result, so it
+// needs no pass of its own, and it writes the next frame's history directly.
+//
 // Four bilinear taps at -2.5, -0.5, +1.5 and +3.5 pixels along the axis, weighted by distance, depth and the
 // normal-z key (spec 1.6).
 void main() {
@@ -14,6 +38,7 @@ void main() {
     float z0 = textureLod(zc, uv, 0.0).r;
     if (z0 >= SKY) {
         imageStore(aodst, px, vec4(0.5, 0.5, 1.0, 1.0));
+        if (VERT != 0u) imageStore(aohist_next, px, vec4(0.5, 0.5, 1.0, 1.0));
         return;
     }
     float key0 = texelFetch(aosrc, px, 0).b;
@@ -58,5 +83,10 @@ void main() {
     float az = P.ao_apply.z;
     float chosen = az >= 0.0 ? 1.0 - clamp(cone * abs(az), 0.0, 1.0) : 1.0 - clamp(abs(az) * (1.0 - ao), 0.0, 1.0);
     float ro = 1.0 - clamp(P.ao_apply.x * (1.0 - chosen), 0.0, 1.0);
+    // The result as the 8-bit texture holds it, which the temporal pass used to read back (the hardware rounds it, so it is read from the image).
     imageStore(aodst, px, vec4(pack_bent(bent), ro, ao));
+    vec4 cur = imageLoad(aodst, px); // this invocation reads back what it just wrote: the hardware's own rounding
+    vec4 res = temporal(cur, uv, z0);
+    imageStore(aodst, px, res);
+    imageStore(aohist_next, px, res);
 }
