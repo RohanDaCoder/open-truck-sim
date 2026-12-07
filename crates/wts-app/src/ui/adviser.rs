@@ -291,12 +291,13 @@ impl Adviser {
             let mut rect = [l * u + shift, h - t * u, (r - l) * u, (t - b) * u];
             if item.widget == Widget::Lamps {
                 // The lamp bar holds only the lamps that are on, packed from the left.
-                if !parking {
+                let hazard = crate::truck_lights::last().hazard; // lights hook (truck_lights.rs): the hazard lamp
+                if !parking && !hazard {
                     continue;
                 }
                 match item.id {
-                    1001 => rect[2] = (7.0 + 24.0 + 7.0) * u,
-                    1030 => {
+                    1001 => rect[2] = (7.0 + 24.0 + 7.0 + if parking && hazard { 27.0 } else { 0.0 }) * u,
+                    1030 | 1080 if (item.id == 1030 && parking) || (item.id == 1080 && hazard) => {
                         rect[0] = (172.0 + 7.0) * u + lamp_x;
                         lamp_x += rect[2] + 3.0 * u;
                     }
@@ -329,8 +330,8 @@ impl Adviser {
                     assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
                 }
                 Kind::Lamp(off, on) => {
-                    // Only the low beam has a source: turn signals and the high beam stay unlit.
-                    let lit = item.id == 2402 && self.lights;
+                    // The low beam from the light switch; turn signals and the high beam from `truck_lights.rs`.
+                    let lit = crate::truck_lights::lamp(item.id).unwrap_or(item.id == 2402 && self.lights); // lights hook (truck_lights.rs)
                     assets.draw(o, if lit { on } else { off }, &[""; 4], rect, u, 1.0);
                 }
                 Kind::Needle { img, angles, values, reference } => {
