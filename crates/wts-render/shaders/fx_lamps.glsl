@@ -118,9 +118,10 @@ void night_glow(Material M, vec4 c, float base_a, inout vec3 body) {
         // Bits 16 and up of the flags: the material's `luminance_night`, when the loader read one.
         float lum = float((M.m.y >> 16u) & 255u);
         // A truck whose `backlight_with_lights` is false, and every screen, glows without the light switch.
-        float on = (M.m.y & MAT_GLOW_ON) != 0u ? 1.0 : F.lamps.x;
+        float on = (M.m.y & MAT_GLOW_ON) != 0u ? 1.0 - F.signals.w : F.lamps.x; // screens go dark with the engine off
         // By day the material's `luminance_output` (nits, stored over 10 in bits 24 and up), taking
         // sunlit white paper (about 30,000 nits) as 21 scene units. The game's own scale is not known.
+        if ((M.m.y & MAT_GLOW_ON) != 0u) body *= 1.0 - 0.96 * F.signals.w; // engine off: dark glass (the picture is diffuse, not only glow)
         float day = float(M.m.y >> 24u) * (10.0 / 1400.0);
         body += c.rgb * base_a * on * mix(day, (lum > 0.0 ? lum * GLOW_CAB_LUM : GLOW_CAB) / F.sun_color.w, F.sun.w);
     }
