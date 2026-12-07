@@ -76,7 +76,7 @@ surface ahead of the rest because the truck drives on it.
 | 7 | Company sign a blank gray board | 4 (`b35` to `b38`) | 0.92, 0.15 to 0.40 | `coastline_mining.tobj` with effect `eut2.building.lvcol.day`, sent to the plain base-texture case; the fault inside is **not traced** | `crates/wts-render/src/scene.rs` (`effect_kind`), `shaders/draw.frag` | Open; the green domes and purple poles of the old row are gone |
 | 8 | Dark pit in the ground beside the road | 5 (`b33`, `b34`, `b36` to `b38`) | 0.85, 0.30 | **Not traced** | `crates/wts-world/src/terrain.rs` | New |
 | 9 | Green polygons on the yard ground | 2 (`b43` 0.30 and 0.50, 0.30; `b33` ditch edge 0.70, 0.40) | 1 to 3% | The ground itself drawn green (`wy_sagebrushes_dry_sparse.tobj`, `ca_sand.tobj` picked earlier); **not traced** | `crates/wts-world/src/terrain.rs` | Open |
-| 10 | Pale ragged patch at the lane edge | 2 (`b05` 0.50, 0.40; `b40` 0.10, 0.90) | 1% | **Not traced** on the fixed build | - | Nearly gone |
+| 10 | Pale ragged patch at the lane edge | 2 (`b05` 0.50, 0.40; `b40` 0.10, 0.90) | 1% | **Not traced** on the fixed build | - | Nearly gone. Renderer note 12-06: the cause found at `cd839cc` is the class of `eut2.dif.spec.weight.a.decal.over` (cut-out, so the soft edge draws at full strength). Classed blended, the sky shows through the strip along both road edges (no ground under it), so that change waits for the ground |
 | 11 | Orange netting on the left curb | 1 (`a13` 0.05, 0.50) | 2% | **Not traced** | - | Open |
 | 12 | Thin seam line across the road | 1 seen (`b27` 0.50, 0.62) | 1% | Where two copies of the road template meet | `crates/wts-world/src/build.rs` (`bend_template`) | Open |
 
@@ -122,7 +122,7 @@ in all ten pairs. What still differs, the same way in all ten:
 ## Fix order
 
 1. Row 3: it is on the lane. Trace which template parts the bands are.
-2. Row 1: the cloud mask and horizon haze, in view for three quarters of the drive.
+2. Row 1: the cloud mask and horizon haze, in view for three quarters of the drive. Renderer note 12-06: `skycloud_mask_texture` of every clear entry is `/asset/skybox/shared/m_cl_sky.tobj` (1024x256, sky panorama layout) and holds no cloud shapes: rgb black above with a white band at the horizon, alpha white below a quarter of the height. It can only fade something toward the horizon (the haze, likely); the thin cloud has to come from the sky texture or its shading.
 3. Row 2: plants, one file family.
 4. Row 4: railcars and yard vehicles along the last 1.6 km of job 11.
 

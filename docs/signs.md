@@ -405,7 +405,7 @@ Sign defects found, by position:
    multiplies what is behind it), which the renderer does not have either. Not changed here
    (renderer files belong to another worker). The change: a kind for `unlit.tex` that skips the
    vertex colour and the lighting, and a blend state of destination colour times source for
-   names with `.mult` that is not `.mult.dif` or `.mult2`.
+   names with `.mult` that is not `.mult.dif` or `.mult2`. Done 2026-12-06 (renderer): kind `FX_UNLIT` skips the vertex colour, and `MAT_MULT` writes the product through the one source-over blend state (`fx_base.glsl` `mult_blend`: exact for a grey factor or a white surface behind). The face now draws; `unlit.tex` without `mult` is still lit by the sun.
 2. Route 9 at 420 m and route 11 at 420 m, right side: the lane arrow sign and a street name
    sign stand behind a tree whose crown hangs lower and wider in ours than in stock, so they
    cannot be seen from the pose. The probe counts both as built.
