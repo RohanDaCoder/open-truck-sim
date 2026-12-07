@@ -49,6 +49,18 @@ static HIDE: AtomicBool = AtomicBool::new(false);
 /// The world clock's hour as `f32` bits (a NaN while the clock is off), and whether the truck's lights are on.
 static WORLD_HOURS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static WORLD_LIGHTS: AtomicBool = AtomicBool::new(false);
+/// The hour the route advisor's clock shows (its own clock while the world clock is off), as `f32` bits; NaN before the first frame.
+static SHOWN_HOURS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+
+/// The advisor publishes the hour it shows, so the dash screen reads the same clock.
+pub(crate) fn clock_shown(hours: f32) {
+    SHOWN_HOURS.store(hours.to_bits(), Ordering::Relaxed);
+}
+
+/// The hour the advisor's clock shows now, once it has drawn a frame.
+pub(crate) fn shown_hours() -> Option<f32> {
+    Some(f32::from_bits(SHOWN_HOURS.load(Ordering::Relaxed))).filter(|h| !h.is_nan())
+}
 
 /// `--no-hud`: the overlay draws nothing, for clean pictures. Call before [`Hud::new`].
 pub fn hide(on: bool) {
