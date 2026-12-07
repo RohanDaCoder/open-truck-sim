@@ -27,7 +27,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
-    let sector_cache = Path::new("A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache");
+    let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
+    let sector_cache = Path::new(&sector_cache);
     let _ = std::fs::create_dir_all(sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, &c.map, sector_cache)?;
     let _ = crate::fly::play::collide_view::Collide::start(&builder, &vfs, store_index);
@@ -111,6 +112,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let mut coupled = true;
     let prev_stage = Stage::Driving;
 
+    let mut touch_at = [f64::MAX; 2];
     for step in 0..steps {
         let t = step as f64 * dt;
         let pos = truck.position();
@@ -140,6 +142,34 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
             }
         }
         let _ = job.frame(&jobs, &cur, &last_tcur, coupled, t, dt);
+        if (touch_at[0] - cur.position[0]).hypot(touch_at[1] - cur.position[2]) > 2.0 && report.last_contacts > 0 && cur.speed.abs() < 0.05 && t > 3.0 && std::env::var_os("OTS_SIM_TOUCH").is_some() {
+            touch_at = [cur.position[0], cur.position[2]];
+            // What stands around a stopped truck and trailer, in each body's own frame (right, up, forward of its position).
+            for (name, p, o) in [("truck", cur.position, cur.orientation), ("trailer", last_tcur.position, last_tcur.orientation)] {
+                let rot = glam::Quat::from_array(o);
+                let mut rows: Vec<(f32, String)> = Vec::new();
+                for sec in obs.sectors() {
+                    let c = glam::Vec3::new((p[0] - sec.origin[0]) as f32, (p[1] - sec.origin[1]) as f32, (p[2] - sec.origin[2]) as f32);
+                    sec.query(c - glam::Vec3::new(9.0, 1.0, 9.0), c + glam::Vec3::new(9.0, 5.0, 9.0), &mut |kind, tri| {
+                        let (mut lo, mut hi) = (glam::Vec3::MAX, glam::Vec3::MIN);
+                        for v in tri {
+                            let l = rot.inverse() * (v - c);
+                            let l = glam::Vec3::new(l.x, l.y, -l.z);
+                            (lo, hi) = (lo.min(l), hi.max(l));
+                        }
+                        let mid = (lo + hi) * 0.5;
+                        if mid.x.abs() < 2.2 && mid.z > -16.0 && mid.z < 8.0 {
+                            rows.push((mid.z, format!("    {name} {:?}: right {:+.2}..{:+.2}  up {:+.2}..{:+.2}  forward {:+.2}..{:+.2}", kind as u8, lo.x, hi.x, lo.y, hi.y, lo.z, hi.z)));
+                        }
+                    });
+                }
+                rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                println!("  touch: {} triangles within 2.2 m of the {name}'s axis at ({:.1}, {:.1}, {:.1}); lane follower {:.2} m off lane {}", rows.len(), p[0], p[1], p[2], ap.off, ap.edge);
+                for r in rows.iter().take(60) {
+                    println!("{}", r.1);
+                }
+            }
+        }
         last = cur;
 
         if t - last_print >= 10.0 || (t > 50.0 && t < 62.0 && t - last_print >= 0.5) || (report.last_contacts > 0 && t - last_print >= 2.0) {
@@ -174,7 +204,8 @@ fn test_yard_arrival(company_name: &str, arrive_pos: [f64; 3], arrive_heading: [
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
-    let sector_cache = Path::new("A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache");
+    let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
+    let sector_cache = Path::new(&sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, &c.map, sector_cache)?;
     let _ = crate::fly::play::collide_view::Collide::start(&builder, &vfs, store_index);
     let obstacles = Streamer::start(builder, vfs.clone(), Arc::new(wts_cook::Store::open(store_index)?));
@@ -267,7 +298,8 @@ fn print_yard_map(name: &str, center: [f64; 3], half_m: f64, marks: &[(&str, [f6
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
-    let sector_cache = Path::new("A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache");
+    let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
+    let sector_cache = Path::new(&sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", sector_cache)?;
     let obstacles = Streamer::start(builder, vfs, Arc::new(wts_cook::Store::open(store_index)?));
     let obs = obstacles.view_complete(center);
@@ -321,4 +353,147 @@ fn sim_barstow_jobs() {
     println!("JOB 11 RESULT: {s11:?}");
     let s9 = run_job_cpu(9, 0, 570.0);
     println!("JOB 9 RESULT: {s9:?}");
+}
+
+/// `OTS_SIM_JOBS="33:0,45:34"`: the listed job:seed pairs through the scripted run without a window.
+/// `OTS_SIM_TOUCH=1` prints what stands around the truck and trailer where they first stop against something.
+#[test]
+#[ignore]
+fn sim_jobs_env() {
+    let list = std::env::var("OTS_SIM_JOBS").unwrap_or_default();
+    let secs: f64 = std::env::var("OTS_SIM_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(570.0);
+    for pair in list.split(',').filter(|p| !p.is_empty()) {
+        let (job, seed) = pair.split_once(':').unwrap_or((pair, "0"));
+        let (job, seed) = (job.trim().parse().expect("job number"), seed.trim().parse().expect("seed"));
+        println!("\n##### job {job} seed {seed}: {:?}", run_job_cpu(job, seed, secs));
+    }
+}
+
+/// `OTS_SIM_WHAT="x,y,z,r;..."`: the meshes the world build made (roads and items) with
+/// vertices within `r` metres of the point, with their class and material.
+#[test]
+#[ignore]
+fn what_mesh_env() {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game)).unwrap());
+    let jobs = Jobs::new(0);
+    let defs = Arc::new(WorldDefs::load(&vfs));
+    let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
+    let builder = SectorBuilder::new(vfs, defs, Path::new("A:/dev/cache/wts-cook-3002/index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
+    for spec in std::env::var("OTS_SIM_WHAT").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
+        let pkg = builder.build(SectorId::new((v[0] / 4000.0).floor() as i32, (v[2] / 4000.0).floor() as i32)).unwrap();
+        println!("\n=== within {} m of {:.1}, {:.1}, {:.1}", v[3], v[0], v[1], v[2]);
+        let mut scratch = wts_cook::CookedMesh::default();
+        let mut decoded = usize::MAX;
+        for d in &pkg.draws {
+            if (d.mesh as usize) < pkg.models.len() {
+                let at = pkg.world(&pkg.instances[d.instance as usize]);
+                if d.submesh == 0 && (at.x - v[0]).hypot(at.z - v[2]) < v[3] * 3.0 {
+                    println!("  model {} placed at {:.1}, {:.1}, {:.1}", pkg.models[d.mesh as usize], at.x, at.y, at.z);
+                }
+                continue;
+            }
+            let Some(i) = pkg.generated_index(d.mesh) else { continue };
+            let class = pkg.mesh_classes.get(i).copied().unwrap_or_default();
+            if decoded != i {
+                pkg.decode_mesh(i, &mut scratch);
+                decoded = i;
+            }
+            let inst = &pkg.instances[d.instance as usize];
+            let at = pkg.world(inst);
+            let b = glam::Mat3::from_cols_array_2d(&inst.basis);
+            let Some(s) = scratch.submeshes.get(d.submesh as usize) else { continue };
+            let (mut n, mut lo, mut hi) = (0, f64::MAX, f64::MIN);
+            let (mut blo, mut bhi) = (glam::DVec3::MAX, glam::DVec3::MIN);
+            for vx in &scratch.vertices[s.vertex_base as usize..(s.vertex_base + s.vertex_count) as usize] {
+                let p = at + (b * glam::Vec3::from(vx.pos)).as_dvec3();
+                (blo, bhi) = (blo.min(p), bhi.max(p));
+                if (p.x - v[0]).hypot(p.z - v[2]) < v[3] {
+                    n += 1;
+                    (lo, hi) = (lo.min(p.y), hi.max(p.y));
+                }
+            }
+            if n > 0 {
+                println!("  mesh {i} {class:?} submesh {} material {}: {n} vertices, heights {lo:.2}..{hi:.2}; the whole submesh spans x {:.1}..{:.1} z {:.1}..{:.1}", d.submesh, pkg.materials.get(d.material as usize).map_or("?", String::as_str), blo.x, bhi.x, blo.z, bhi.z);
+            }
+        }
+    }
+    jobs.shutdown();
+}
+
+/// Curve items of the sectors around Barstow: the length the map stores against the straight
+/// distance between the two nodes and against the length of our bend through the nodes' rotations.
+#[test]
+#[ignore]
+fn curve_lengths() {
+    use wts_formats::map::ItemData;
+    use wts_formats::map::items::Curve;
+    use wts_formats::map::kdop::node_position;
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Vfs::open(Path::new(&game)).unwrap();
+    let jobs = Jobs::new(0);
+    let index = wts_world::MapIndex::open(&vfs, "usa");
+    let near: Vec<&wts_world::map::SectorName> = index.sectors.iter().filter(|s| (-26..=-23).contains(&s.x) && (1..=4).contains(&s.z)).collect();
+    let loaded = wts_world::map::load(&vfs, &jobs, "usa", &near).unwrap();
+    println!("{} sectors of {} (first {:?}), {} items", near.len(), index.sectors.len(), index.sectors.first().map(|s| (s.x, s.z, s.stem.clone())), loaded.items.len());
+    // [straight, bent]: items whose stored length is within 0.5 % of that one and not of the other.
+    let (mut n, mut same, mut straight, mut bent, mut neither) = (0, 0, 0, 0, 0);
+    let mut bits = [[0u32; 32]; 2];
+    let mut node_bits = [[0u32; 32]; 2];
+    let mut shown = 0;
+    for item in &loaded.items {
+        let ItemData::Curve(c) = &item.data else { continue };
+        let Curve::Multi(m) = &**c else { continue };
+        if m.node_uids[2] != 0 || m.node_uids[3] != 0 {
+            continue;
+        }
+        let (Some(a), Some(b)) = (loaded.node(m.node_uids[0]), loaded.node(m.node_uids[1])) else { continue };
+        let (pa, pb) = (glam::DVec3::from(node_position(a)), glam::DVec3::from(node_position(b)));
+        let chord = pa.distance(pb);
+        let mut arc = 0.0;
+        let mut prev = wts_world::build::hermite(a, b, 0.0).0;
+        for i in 1..=48 {
+            let p = wts_world::build::hermite(a, b, f64::from(i) / 48.0).0;
+            arc += prev.distance(p);
+            prev = p;
+        }
+        let stored = f64::from(m.length);
+        if chord < 5.0 {
+            continue;
+        }
+        n += 1;
+        let (near_chord, near_arc) = ((stored - chord).abs() < chord * 0.005, (stored - arc).abs() < arc * 0.005);
+        match (near_chord, near_arc) {
+            (true, true) => same += 1,
+            (true, false) => {
+                straight += 1;
+                if shown < 25 {
+                    shown += 1;
+                    println!("  stored {stored:.1} m = straight {chord:.1} m, our bend {arc:.1} m: {} from {:.1}, {:.1} to {:.1}, {:.1}, node flags {:#x} {:#x}", m.subcurves.first().map_or(String::new(), |s| s.model.to_string()), pa.x, pa.z, pb.x, pb.z, a.flags, b.flags);
+                }
+            }
+            (false, true) => bent += 1,
+            (false, false) => {}
+        }
+        if near_chord != near_arc {
+            let k = usize::from(near_arc);
+            for bit in 0..32 {
+                bits[k][bit] += item.header.flags >> bit & 1;
+                node_bits[k][bit] += (a.flags >> bit & 1) + (b.flags >> bit & 1);
+            }
+        }
+        match (near_chord, near_arc) {
+            (true, true) | (true, false) | (false, true) => {}
+            (false, false) => neither += 1,
+        }
+    }
+    println!("item flag bits set, straight ones then bent ones:
+  {:?}
+  {:?}
+node flag bits (both nodes):
+  {:?}
+  {:?}", bits[0], bits[1], node_bits[0], node_bits[1]);
+    println!("curve items of two nodes over 5 m: {n}; stored length fits both {same}, only the straight line {straight}, only our bend {bent}, neither {neither}");
+    jobs.shutdown();
 }
