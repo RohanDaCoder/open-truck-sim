@@ -217,6 +217,10 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for p in &m.pieces {
                 let (lo, hi) = p.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|k| lo[k].min(v[k])), std::array::from_fn(|k| hi[k].max(v[k]))));
                 println!("  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}", wts_formats::token_text(m.part_names[p.part]), p.material, p.indices.len() / 3);
+                if !p.colors.is_empty() {
+                    let (lo, hi) = p.colors.iter().fold(([255u8; 4], [0u8; 4]), |(lo, hi), c| (std::array::from_fn(|k| lo[k].min(c[k])), std::array::from_fn(|k| hi[k].max(c[k]))));
+                    println!("    vertex colour rgba min {lo:?} max {hi:?}");
+                }
             }
             if std::env::var_os("WTS_PROBE_VERTS").is_some() {
                 for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
