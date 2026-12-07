@@ -1,0 +1,283 @@
+//! A stock menu screen: one layout script of the game (`/ui/<name>.sii`) turned into items that
+//! draw with the game's own text and button templates and answer the mouse and the keyboard.
+//!
+//! The script gives places, layers, button values and look templates. What a button does and what a
+//! screen shows beyond its script is bound by hand in the `menu_*.rs` files (`docs/ui.md`: the game's
+//! code holds that part). Sources: the layout scripts and `/ui/template/*.sii` of the player's
+//! install, read at run time; strings from `/locale/<lang>/*.sui` and `/locale/common.sui`.
+
+use std::collections::HashMap;
+
+use wts_formats::vfs::Vfs;
+use wts_render::Renderer;
+use wts_render::overlay::Overlay;
+
+use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Markup, Script, header};
+
+/// The game's strings (`key[]` / `val[]`), English (United States).
+pub struct Locale(HashMap<String, String>);
+
+impl Locale {
+    pub fn load(vfs: &Vfs) -> Locale {
+        let mut map = HashMap::new();
+        for path in ["/locale/common.sui", "/locale/en_us/localization.sui", "/locale/en_us/local.sii", "/locale/en_us/local.override.sii", "/locale/en_us/academy.sui", "/locale/en_us/tutorial_hints.sui", "/locale/en_us/local.steam.sii"] {
+            let Ok(bytes) = vfs.read(path) else { continue };
+            let text = String::from_utf8_lossy(&bytes);
+            let quoted = |line: &str| line.split_once(':').and_then(|(_, v)| v.trim().strip_prefix('"').and_then(|v| v.rsplit_once('"')).map(|(v, _)| v.to_string()));
+            let mut key: Option<String> = None;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("key[]") {
+                    key = quoted(line);
+                } else if line.starts_with("val[]")
+                    && let (Some(k), Some(v)) = (key.take(), quoted(line))
+                {
+                    map.insert(k, v.replace("\\n", "\n").replace("\\\"", "\""));
+                }
+            }
+        }
+        Locale(map)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    /// `s` with every `@@key@@` the table knows replaced (colors are not in it and stay).
+    pub fn expand(&self, s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(at) = rest.find("@@") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 2..];
+            match after.find("@@") {
+                Some(end) if self.0.contains_key(&after[..end]) => {
+                    out.push_str(&self.0[&after[..end]]);
+                    rest = &after[end + 2..];
+                }
+                Some(end) => {
+                    out.push_str(&rest[at..at + end + 4]);
+                    rest = &after[end + 2..];
+                }
+                None => {
+                    out.push_str(&rest[at..]);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// The game's button looks (`/ui/template/button.sii`): normal, selected, selected second, pressed, disabled.
+#[derive(Clone, Default)]
+pub struct ButtonLook {
+    pub n: String,
+    pub s: String,
+    pub s2: String,
+    pub p: String,
+    pub d: String,
+}
+
+pub struct Templates {
+    pub buttons: HashMap<String, ButtonLook>,
+}
+
+impl Templates {
+    pub fn load(vfs: &Vfs) -> Templates {
+        let mut buttons = HashMap::new();
+        for path in ["/ui/template/button.sii", "/ui/template/button.ats.sii"] {
+            for u in wts_formats::defs::units(vfs, path) {
+                let (class, name) = header(&u);
+                if class != "ui::button_template" {
+                    continue;
+                }
+                let g = |k: &str| u.get(k).unwrap_or("").trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+                buttons.insert(name, ButtonLook { n: g("n_pml"), s: g("s_pml"), s2: g("s2_pml"), p: g("p_pml"), d: g("d_pml") });
+            }
+        }
+        Templates { buttons }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    Normal,
+    Selected,
+    Pressed,
+    Disabled,
+}
+
+enum Kind {
+    Text { markup: Markup, args: Vec<String> },
+    Button { looks: [Markup; 4], values: [String; 2] },
+}
+
+pub struct Item {
+    pub id: i32,
+    /// Names of the units this one sits under, nearest first.
+    pub ancestors: Vec<String>,
+    pub name: String,
+    pub layer: i32,
+    /// Left, right, top, bottom in design units, y up.
+    pub coords: [f32; 4],
+    pub visible: bool,
+    pub enabled: bool,
+    kind: Kind,
+}
+
+impl Item {
+    pub fn is_button(&self) -> bool {
+        matches!(self.kind, Kind::Button { .. })
+    }
+}
+
+/// How the 1440 x 900 design space sits in the window: scaled to fit, centered.
+#[derive(Clone, Copy, Debug)]
+pub struct Fit {
+    pub u: f32,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+impl Fit {
+    pub fn new(window: (f32, f32)) -> Fit {
+        let u = (window.0 / DESIGN_WIDTH).min(window.1 / DESIGN_HEIGHT);
+        Fit { u, ox: ((window.0 - DESIGN_WIDTH * u) * 0.5).round(), oy: ((window.1 - DESIGN_HEIGHT * u) * 0.5).round() }
+    }
+
+    /// A rectangle (left, right, top, bottom; y up) as window pixels (x, y, w, h).
+    pub fn rect(&self, c: [f32; 4]) -> [f32; 4] {
+        [self.ox + c[0] * self.u, self.oy + (DESIGN_HEIGHT - c[2]) * self.u, (c[1] - c[0]) * self.u, (c[2] - c[3]) * self.u]
+    }
+
+    /// A window point as design units, y up.
+    pub fn design(&self, p: [f32; 2]) -> [f32; 2] {
+        [(p[0] - self.ox) / self.u, DESIGN_HEIGHT - (p[1] - self.oy) / self.u]
+    }
+}
+
+pub struct Screen {
+    pub items: Vec<Item>,
+}
+
+impl Screen {
+    /// Loads `path` (a `/ui/*.sii`). Units of kinds not listed in the module's doc are left out.
+    pub fn load(vfs: &Vfs, path: &str, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Screen> {
+        let script = Script::load(vfs, path)?;
+        let mut items = Vec::new();
+        for e in &script.elements {
+            let layer = e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            let template = e.unit.get("look_template").unwrap_or("");
+            let kind = match e.kind.as_str() {
+                "ui::text" => match e.unit.get("text") {
+                    Some(t) if !t.is_empty() => Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(t)), args: Vec::new() },
+                    _ => continue,
+                },
+                "ui::text_common" => {
+                    let Some(t) = assets.template(template).map(str::to_string) else { continue };
+                    let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+                    let args = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
+                    Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(&t)), args }
+                }
+                "ui::button_common" => {
+                    let own = |k: &str| e.unit.get(k).unwrap_or("").to_string();
+                    let base = templates.buttons.get(template).cloned().unwrap_or_default();
+                    let pick = |own: String, base: &str| if own.is_empty() { base.to_string() } else { own };
+                    let (n, s, p, d) = (pick(own("n_pml"), &base.n), pick(own("s_pml"), &base.s), pick(own("p_pml"), &base.p), pick(own("d_pml"), &base.d));
+                    let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m));
+                    let looks = [c(&n), c(&s), c(&p), c(&d)];
+                    Kind::Button { looks, values: [locale.expand(&own("value")), locale.expand(&own("value2"))] }
+                }
+                _ => continue,
+            };
+            let mut ancestors = Vec::new();
+            let mut at = e.parent.clone();
+            while !at.is_empty() && ancestors.len() < 32 {
+                ancestors.push(at.clone());
+                at = script.elements.iter().find(|p| p.name == at).map(|p| p.parent.clone()).unwrap_or_default();
+            }
+            items.push(Item { id: e.id, ancestors, name: e.name.clone(), layer, coords: e.coords, visible: true, enabled: true, kind });
+        }
+        items.sort_by_key(|i| i.layer);
+        Ok(Screen { items })
+    }
+
+    pub fn item_mut(&mut self, id: i32) -> Option<&mut Item> {
+        self.items.iter_mut().find(|i| i.id == id && id != 0)
+    }
+
+    /// Hides or shows the item with `id`.
+    pub fn show(&mut self, id: i32, on: bool) {
+        if let Some(i) = self.item_mut(id) {
+            i.visible = on;
+        }
+    }
+
+    /// Hides or shows every item under the unit named `name`.
+    pub fn show_under(&mut self, name: &str, on: bool) {
+        for i in self.items.iter_mut().filter(|i| i.ancestors.iter().any(|a| a == name)) {
+            i.visible = on;
+        }
+    }
+
+    /// Replaces the label (the first value) of a button, or the first argument of a text.
+    pub fn set_label(&mut self, id: i32, text: &str) {
+        if let Some(i) = self.item_mut(id) {
+            match &mut i.kind {
+                Kind::Button { values, .. } => values[0] = text.to_string(),
+                Kind::Text { args, .. } => {
+                    if args.is_empty() {
+                        args.push(String::new());
+                    }
+                    args[0] = text.to_string();
+                }
+            }
+        }
+    }
+
+    /// The topmost enabled, visible button under a design point.
+    pub fn hit(&self, p: [f32; 2]) -> Option<i32> {
+        self.items.iter().rev().find(|i| i.is_button() && i.visible && i.enabled && i.id != 0 && p[0] >= i.coords[0] && p[0] <= i.coords[1] && p[1] <= i.coords[2] && p[1] >= i.coords[3]).map(|i| i.id)
+    }
+
+    /// Ids of the visible, enabled buttons, top to bottom (the keyboard's order).
+    pub fn focus_order(&self) -> Vec<i32> {
+        let mut v: Vec<&Item> = self.items.iter().filter(|i| i.is_button() && i.visible && i.enabled && i.id != 0).collect();
+        v.sort_by(|a, b| b.coords[2].total_cmp(&a.coords[2]).then(a.coords[0].total_cmp(&b.coords[0])));
+        v.into_iter().map(|i| i.id).collect()
+    }
+
+    /// Draws every visible item. `selected` is the button under the mouse or the keyboard's focus; `pressed` the one held down.
+    pub fn draw(&self, o: &mut Overlay, assets: &Assets, fit: Fit, selected: Option<i32>, pressed: Option<i32>) {
+        for i in self.items.iter().filter(|i| i.visible) {
+            let rect = fit.rect(i.coords);
+            match &i.kind {
+                Kind::Text { markup, args } => {
+                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                    assets.draw(o, markup, &a, rect, fit.u, 1.0);
+                }
+                Kind::Button { looks, values } => {
+                    let look = if !i.enabled {
+                        Look::Disabled
+                    } else if pressed == Some(i.id) {
+                        Look::Pressed
+                    } else if selected == Some(i.id) {
+                        Look::Selected
+                    } else {
+                        Look::Normal
+                    };
+                    let m = match look {
+                        Look::Normal => &looks[0],
+                        Look::Selected => &looks[1],
+                        Look::Pressed => &looks[2],
+                        Look::Disabled => &looks[3],
+                    };
+                    let a = [values[0].as_str(), values[1].as_str()];
+                    assets.draw(o, m, &a, rect, fit.u, 1.0);
+                }
+            }
+        }
+    }
+}

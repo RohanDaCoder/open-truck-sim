@@ -983,6 +983,14 @@ fn main() -> Result<()> {
         "census" => census::census(&c, args),
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
+        "menu" => {
+            // The stock front end (ui/front_end.rs); "Continue Career" hands over to `ots play` with the same flags.
+            let rest: Vec<String> = args.iter().filter(|a| !a.starts_with("--shot")).cloned().collect();
+            match ui::front_end::run(&c, args)? {
+                ui::front_end::Outcome::Drive => fly::play::play(&c, rest),
+                ui::front_end::Outcome::Quit => Ok(()),
+            }
+        }
         _ => {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);
