@@ -742,6 +742,40 @@ Count and scale against section 18: scale `id_04` 0.8 to 1.2 (probe 0.85 to 1.19
 No new input option was needed: `OTS_KEYS` (`controls.rs`, docs/controls.md) already sends timed key presses through the keyboard path, so `OTS_KEYS="2:KeyW:6,9:KeyS:3,14:KeyT,16:KeyW:3,20:KeyS:9,31:KeyT" ots play --job 9 --seed 1 --city barstow --seconds 40 --hidden --mute` is a hand drive (no scripted driver). Result: coupled at the start; W drove 25 m out, T uncoupled at -95885.8, 13089.7, W pulled forward, S (brake, then reverse at standstill) backed up, T coupled again with the fifth wheel 0.00 m from the kingpin. No wall, drop or fall-through on that straight line.
 Not done: the whole route by hand (stages 5 to 7). `--job 9` starts the truck facing away from the route (south, the lane starts north at -95874.5, 13148.8), so a person must turn round first; with D held for 7 s (`2:KeyW:14,2:KeyD:7`) the truck ended at about -95877, 13114 facing the office building with the trailer folded across it, picture `A:/dev/world-truck-sim/run/hand/p0.jpg`. Finding the turn needs a closed loop (position and heading back from the run); the key list is open loop. The scripted driver from the same start (`--script`) fails at -95871.6, 13105.7 in its Leave leg ("stands against something"): defect 13's owner (yards).
 
+## Census regression bisect (2026-12-07, full 54-pose census per commit, clean worktree builds)
+
+Mean `.de` per commit: 3ae8ffc 8.43, f745424 8.50, 6eac015 8.75, a7603be 8.75, 342f9bd 8.52 (detail vegetation branch, no leaf commits),
+447e0a6 8.86, bf8cb18 8.85, 7dd0c46 8.69, bf2e814 8.73, 6fc531a 8.73, 96da54b 8.72. (7dd0c46 had 49 of 54 poses; the rest ran later.)
+- **Culprit: 6eac015** "leaves: forward-lit cards take the camera-facing normal" (+0.25 mean; 42 of 54 poses worse): b38 +2.1, b30 +1.1, b13 +0.9, b12 +0.8, b14 +0.7;
+  worst-five b28 +0.3, b16 +0.4, b29 +0.5, b31 +0.3. Picture `A:/dev/wts-parity/slice/bisect_pics/b38_before_after_stock.jpg` (left 3ae8ffc, middle 6eac015, right stock):
+  shrubs turn dark green, stock is pale yellow-green. a7603be changed nothing further (0.0).
+- f745424 (decal.over ignores vertex colour): a05 +3.7 only (a05 14.3), mean +0.07. 7dd0c46 (decal.over reads vertex rgb x2 and alpha) takes a05 back to 7.9: net good.
+- 342f9bd to 447e0a6 (detail vegetation merged with the leaf commits): +0.11 (b26 +0.8, b25 +0.6, b28 +0.4, b38 -0.7).
+- 447e0a6 to 96da54b (bf8cb18, 7dd0c46, bf2e814, 6fc531a, 96da54b): mean 8.86 to 8.72, all from a05 (14.3 to 7.9); no other pose moves more than 0.2. bf2e814, 6fc531a and 96da54b change nothing in the census.
+- The "8.5" baseline was the build before f745424 and 6eac015 (hmu 8.50). Nothing was reverted.
+
+## Vegetation against spec 18.4 (2026-12-07)
+1. Spheres: before, one global list of every item's spheres with local centres used as world positions, so none ever matched. Now per item (own list only, first match in list order, edge inclusive,
+   kind 1 removes, kinds 2/3 force low/hi), centre + node 0 position. The origin is not named by the spec: the one item with spheres near b28 (uid 5371f030eb1a0d81, 1 sphere r 5 kind 1) fits its bounds with node 0 (y and x inside, z 4.7 m past the max) and with the bounds' minimum corner (all inside); RE question below. Curve items grow plants without spheres (inclusion mode with flag bit 8 is not parsed, not checked).
+2. Cell side, 616 points, no thinning, scale byte x127.5 (max 2.0), hi/low fixed at build time from the edge-midpoint distance: already as the spec says.
+3. Leaves fade (240 m full, gone by 300 m) is in `fx_veg.glsl`; no plant past 300 m is drawn by us except through that fade.
+4. Road-side grid start: the plants started at the template reach only; the ground grid starts at the template's solid edge plus the road edge width (`sh` 1.0 m, terrain-edges 1). The plants now use the same start (`road_start`, same helper `edge_width_pair` as the ground build). Census 8.6 unchanged (no pose moves 0.1); b28 stays 12.0, so the missing plants at the b28 shoulder are not explained by the start or the spheres.
+5. Side-grid per-vertex `offsets`: applied (since 861657b) as the ground build does, with `MOVED_LIMIT`.
+RE question: which origin does an item's `vegetation_spheres` centre add (node 0 position, bounding-box minimum, other)?
+## Renderer round 5 (2026-12-07, branch `claude/ots-renderer5`; census = `ots parity --cameras slice-cameras.json` on `hm.spots.json`, stills `slice/<id>.hms.png`, runs `A:/dev/wts-parity/slice/r5base`, `r5a` to `r5d`)
+| Change | Mean dE of 54 | Poses | Verdict |
+|---|---|---|---|
+| Baseline (main `f648999`) | 8.539 | b06 7.4, b29 11.1, b31 10.7 | - |
+| Tuft palette tint (spec yard-rows-14-17 11.1 to 11.5): `far_color` bytes x mesh byte 128, shader 4 x I x V.r | 9.8 | b06 7.9, b29 15.3, b31 13.2 | Not default. `WTS_TUFT_TINT=1` turns it on. Tufts draw about five times darker than stock (b29 verge shrubs dark brown, stock orange-brown). `far_color` of the Barstow grounds is 0.17 to 0.31 per channel, which is the linear value of a mid grey byte; read as plain floats into the byte the tint ends near 0.1. |
+| Leaves shadow pass as effects/leaves.md 6 (vertices with fade-in or packed shadow-off dropped; a pixel casts only if mask alpha >= sat((0.5 N.toSun + 0.5)^2 + 0.001)) | 8.461 | b06 7.3, b29 11.1, b31 10.6; a01 8.5 to 7.6, a04 9.3 to 8.4, b28 11.8 to 11.3 | Landed. |
+| `decal.over` with `.a` blended (spec decal.md 2.2, 3) | 8.469 (+0.008) | b05 -0.3, b07 +0.4, b10 +0.4, b28 +0.2 | Not landed: spec-correct but the mean does not fall; it exposes ground gaps (item below). Patch kept as one line in `MaterialInfo::class`: test `decal` and `over` before the `a` alpha-test rule. |
+| Single-layer ground height bump (effects/heightmap.md 6, eps = tile / texture size) | 11.009 | every pose darker, b31 19.2 | Rejected: with `heightmap_world_to_uv_scale` taken as the 8 m tile the normals are near horizontal and the albedo darkens by sat(0.4 z + 0.6) to nearly 0.6. The attribute is not in the `.mat` (`heightmap_height_range`, `texgen_0_gen`, `far_color` are). |
+Findings:
+- **b31 dark arrow**: not vertex colour. The colour path already follows leaves.md 5 (`c.rgb *= 2 V.r`, only red). Debug view `WTS_DEBUG=4` (shadow factor) shows the arrow is a sun shadow on the shrub cards, cast by cards that stock drops from its shadow pass (fade-in vertices, thin mask alpha). Fixed by the shadow rule above.
+- **Ground effect tile**: `build::ground_uv` tiles every ground at 8 m; `.mat` `texgen_0_gen` is 8 for the grounds read here, but other ground materials carry other values (spec tg0.md). Not checked how many.
+- **b12 "hole" at 1920 px x 130 to 240, y 480 to 525**: the blue line along the shoulder edge, same as rows 3 and 5 of the census table. `ots pick` at the line hits one surface only (generated mesh 1203 submesh 3, `ca_sand_height`, 16.7 m, -97675.8, 26.9, 12739.0); `probe cover` there lists road `5371f031b49a0c30` (us_tmpl12, 6.5 m left of its axis, side terrain 7.1 m wide). So the seam is the outer edge of the road's side terrain: a crack, not a missing item.
+- **b06 gap near -96049, 28.6, 12815.5**: `probe cover` lists terrain `5371f0330d9a0f4c` (ends there, left side width 0), prefab `2o07j` node 1 at -96052.3, 12824.1 (ground 6.6 m, 9.2 m away) and prefab `2o056` node 0. The terrain item `5371f031...` (right side 50 m) starts at 12811.2 and the road `us_tmpl12` at 12824.1: the strip between z 12811 and 12824 is covered by the prefab ground and the road's side only. Not traced to the two meshes 1534 and 2508.
+
 ### Starter job by hand, closed loop (2026-12-07, main with `e3536f5`; `OTS_DRIVE_PORT`, docs/controls.md)
 Driven by `handdrive` from the job start (coupled, facing away from the route): three-point turn in the lot, out the gate at 61 s, then the route at 9 m/s to 2340 of 2383 m (373 s), pictures in `A:/dev/world-truck-sim/run/hand/` (`s1.jpg` yard, `s2.jpg` stop). The yard can be left and the road driven by a person without a wall where the road is. Stages 6 and 7 (park and deliver) were not reached.
 | # | Stage | Position | Defect | Likely owner |

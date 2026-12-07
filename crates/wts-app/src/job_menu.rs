@@ -438,6 +438,30 @@ impl Menu {
         self.loading = std::thread::Builder::new().name("job-list".into()).spawn(move || Ok((freight::load(&common, &vfs, &jobs, Some(graph), city, seed)?, cargo_names(&vfs)))).ok();
     }
 
+    /// The offers as the egui job market lists them (egui_menus.rs): none until the list is read.
+    pub fn market_rows(&self) -> Option<Vec<wts_ui::MarketRow>> {
+        let l = self.loaded.as_ref()?;
+        Some(
+            l.offers
+                .iter()
+                .map(|o| {
+                    let (from, to) = (&l.sites[o.source], &l.sites[o.dest]);
+                    wts_ui::MarketRow {
+                        cargo: self.names.get(&o.cargo).cloned().unwrap_or_else(|| o.cargo.clone()),
+                        units: o.units,
+                        mass_kg: o.cargo_kg,
+                        from: freight::company_name(&l.defs, from).to_string(),
+                        to: format!("{}, {}", freight::company_name(&l.defs, to), to.city),
+                        trailer: l.defs.trailers[o.trailer].name.clone(),
+                        km: o.map_km,
+                        pay: o.pay,
+                        drawn: o.drawn,
+                    }
+                })
+                .collect(),
+        )
+    }
+
     fn rows(&mut self) {
         let Some(l) = self.loaded.as_ref() else { return };
         self.avg_kph = l.defs.economy.avg_speed_kph.max(1.0);

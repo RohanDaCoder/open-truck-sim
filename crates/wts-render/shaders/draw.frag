@@ -98,7 +98,13 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         vec3 nn = normalize(i_nrm);
         if (dot(nn, i_rel) > 0.0) nn = -nn;
         float cf = clamp(dot(nn, -normalize(i_rel)), 0.0, 1.0), g = 1.0 - cf, s = flip.a;
-        c.rgb = base.rgb * ((cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb);
+        vec3 p = (cf + s * (cf * cf - cf)) * M.tint.rgb + (g + s * (g * g - g)) * flip.rgb;
+        // Airbrush with flip-flake (spec effects/truckpaint.md 4): the airbrush mask is mixed in after the flip colour.
+        if ((M.m.y & MAT_PAINTMASK) != 0u && (M.m.y & MAT_AIRBRUSH) != 0u && M.m.z != 0xFFFFFFFFu) {
+            vec4 pm = tex(M.m.z, extras ? ((M.m.y & MAT_ALTUV) != 0u ? i_uv12.zw : i_uv12.xy) : i_uv);
+            p += pm.a * (pm.rgb - p);
+        }
+        c.rgb = base.rgb * p;
     } else if (kind == FX_PAINT && (M.m.y & MAT_PAINTMASK) != 0u && M.m.z != 0xFFFFFFFFu) {
         // Paint mask sheet (spec paint-and-lift-axle 1.2, 1.3), on UV set 1 (i_uv12.xy), or 2 (i_uv12.zw) with MAT_ALTUV. Colormask: blue, then
         // green, then red blend from the base (tint, the colours are premultiplied by the diffuse). Airbrush: the
@@ -118,7 +124,10 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     // Plants keep wind sway weights in green, blue and alpha (behaviour spec of the stock
     // frame); only red is baked shade.
     // `unlit.tex` has no vertex colour (docs/materials.md 4.26, from SCS Blender Tools eut2/unlit_tex/__init__.py).
-    if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
+    // Detail tufts (effects/leaves.md 7, yard-rows-14-17.md 11.1): the instance tint I is the vertex rgb, V.r rides in alpha;
+    // colour handed on is C = 2 I V.r and the albedo is texture x diffuse x 2C. Other leaves use 2 V.r on all three channels.
+    if (kind == FX_LEAVES && extras && (M.m.y & MAT_DETAIL) != 0u) c.rgb *= 4.0 * i_col.rgb * i_col.a;
+    else if (kind != FX_UNLIT) c.rgb *= kind == FX_LEAVES || kind == FX_GRASS ? vec3(vc2.r) : vc2;
     // Alpha is base alpha times vertex alpha times 2 where the effect uses alpha at all.
     // `decal.over` has no vertex alpha: the blend weight is the base texture's alpha alone (behaviour spec yard-rows-14-17.md 2).
     if (kind == FX_DIF) c.a = PASS == 2u && (M.m.y & MAT_DECAL) != 0u ? base.a * (extras ? i_col.a : 1.0) : base.a * clamp(2.0 * va, 0.0, 1.0);

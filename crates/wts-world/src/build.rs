@@ -246,6 +246,8 @@ pub(crate) struct Batch {
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
+    /// Vertex colour (RGBA bytes), per vertex, or empty (detail plants only).
+    pub(crate) col: Vec<[u8; 4]>,
     pub(crate) idx: Vec<u32>,
 }
 
@@ -324,7 +326,9 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        (cook_mesh(&inputs), self.batches.keys().cloned().collect())
+        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, ..Default::default() }).collect();
+        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
+        (mesh, self.batches.keys().cloned().collect())
     }
 }
 
@@ -774,6 +778,26 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
 
 /// Whether the material draws a decal layer (`decal` in its effect): a soft strip laid over the ground,
 /// which has no body of its own. Read once per material path and remembered for the run.
+/// Width of one road edge model (def `width`, else the model's reach along x) as `[short road, road of 10 m or more]`.
+/// The reach is read over the pieces the road draws: the variant the edge is drawn with (`variant_15` on a road of
+/// 10 m or more, else `variant_5`, as `sidewalk::road_edges` picks), not every variant of the model: `sidewalk_us.pmd`
+/// holds the 2 m and the 4 m sidewalk side by side and reads 4.3 m over all of them (a03, 2026-12-07).
+pub(crate) fn edge_width_pair(vfs: &Vfs, edges: &BTreeMap<String, wts_formats::sii::Unit>, key: &str) -> Option<[f32; 2]> {
+    let u = edges.get(key)?;
+    let fixed = u.get("width").and_then(|w| w.trim().parse::<f32>().ok());
+    let m = if fixed.is_none() { Model::load(vfs, u.get("model")?).ok() } else { None };
+    let reach = |variant: Option<&str>| -> Option<f32> {
+        if let Some(w) = fixed {
+            return Some(w);
+        }
+        let m = m.as_ref()?;
+        let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
+        Some(m.pieces.iter().filter(|p| m.shows(v, p.part)).flat_map(|p| &p.positions).map(|q| q[0]).fold(0.0f32, f32::max))
+    };
+    let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
+    Some([reach(v5.or(v15))?, reach(v15.or(v5))?])
+}
+
 pub(crate) fn is_decal(vfs: &Vfs, mat: &str) -> bool {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
@@ -1377,19 +1401,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
         toks.into_iter()
             .filter_map(|t| {
-                let u = ground.edges.get(&t.to_string())?;
-                let fixed = u.get("width").and_then(|w| w.trim().parse::<f32>().ok());
-                let m = if fixed.is_none() { Model::load(vfs, u.get("model")?).ok() } else { None };
-                let reach = |variant: Option<&str>| -> Option<f32> {
-                    if let Some(w) = fixed {
-                        return Some(w);
-                    }
-                    let m = m.as_ref()?;
-                    let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
-                    Some(m.pieces.iter().filter(|p| m.shows(v, p.part)).flat_map(|p| &p.positions).map(|q| q[0]).fold(0.0f32, f32::max))
-                };
-                let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
-                Some((t.0, [reach(v5.or(v15))?, reach(v15.or(v5))?]))
+                Some((t.0, edge_width_pair(vfs, &ground.edges, &t.to_string())?))
             })
             .collect()
     };

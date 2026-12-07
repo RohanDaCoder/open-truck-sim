@@ -245,7 +245,7 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         if flavor && class & MAT_BLEND != 0 { MAT_MULT } else { 0 }
     };
     MaterialInfo {
-        flags: class | veg | mult | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
+        flags: class | veg | mult | if hex == Some("detail") { crate::gpu_types::MAT_DETAIL } else { 0 } | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,
