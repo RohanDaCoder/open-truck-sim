@@ -106,10 +106,8 @@ impl State {
         let top = self.top();
         if top != Screen::None {
             // Dim the game behind a full screen.
-            let rect = ctx.content_rect();
-            egui::Area::new({ #[allow(deprecated)] let id = egui::Id::new("ui_dim"); id }).order(egui::Order::Background).fixed_pos(rect.min).show(ctx, |ui| {
-                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(150));
-            });
+            let rect = ctx.viewport_rect();
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(rect, 0.0, Color32::from_black_alpha(150));
         }
         match top {
             Screen::None => {}
@@ -325,5 +323,19 @@ impl State {
             p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, Color32::from_rgb(232, 142, 36))));
             ui.label(RichText::new("` debug   Insert menu   Esc back").weak().small());
         });
+    }
+}
+
+impl State {
+    /// Opens settings on a tab ("graphics", "sound", "controls", "units"); anything else keeps the tab.
+    pub fn open_tab(&mut self, name: &str) {
+        self.tab = match name {
+            "graphics" => Tab::Graphics,
+            "sound" => Tab::Sound,
+            "controls" => Tab::Controls,
+            "units" => Tab::Units,
+            _ => self.tab,
+        };
+        self.show(Screen::Settings);
     }
 }

@@ -59,12 +59,14 @@ impl Painter {
         Ok(())
     }
 
-    pub fn paint(&mut self, ctx: &Context, overlay: &mut Overlay, r: &mut Renderer, window: (u32, u32), ppp: f32, out: FullOutput) -> Result<()> {
+    pub fn paint(&mut self, ctx: &Context, overlay: &mut Overlay, r: &mut Renderer, window: (u32, u32), ppp: f32, mut out: FullOutput) -> Result<()> {
         self.apply_textures(&out, overlay, r)?;
         let Some(atlas) = self.atlas else { return Ok(()) };
         wts_trace::zone!("ui tessellate and add");
         let ppp_out = out.pixels_per_point;
-        let prims = ctx.tessellate(out.shapes, ppp_out);
+        let shapes = std::mem::take(&mut out.shapes);
+        out.textures_delta.clear(); // applied above (the font texture); egui asserts that deltas are not dropped
+        let prims = ctx.tessellate(shapes, ppp_out);
         let (ww, wh) = (window.0 as f32, window.1 as f32);
         for p in &prims {
             let Primitive::Mesh(m) = &p.primitive else { continue };

@@ -31,8 +31,9 @@ pub fn take(args: &mut Vec<String>, bindings: &Bindings) -> Option<Hook> {
         Some("debug") => ui.toggle_debug(),
         Some("menu") | Some("main") => ui.show(Screen::Main),
         Some("settings") => ui.show(Screen::Settings),
+        Some(t @ ("graphics" | "sound" | "controls" | "units")) => ui.show_settings_tab(t),
         Some("market") => ui.show(Screen::Market),
-        Some(other) => eprintln!("ots play: --ui-show {other}: debug, menu, settings or market"),
+        Some(other) => eprintln!("ots play: --ui-show {other}: debug, menu, settings, graphics, sound, controls, units or market"),
         None => {}
     }
     Some(Hook { ui, market_sent: false })

@@ -162,6 +162,11 @@ impl Ui {
         self.screens.show(s);
     }
 
+    /// Opens the settings screen on a tab ("graphics", "sound", "controls", "units").
+    pub fn show_settings_tab(&mut self, tab: &str) {
+        self.screens.open_tab(tab);
+    }
+
     /// The debug window on or off.
     pub fn toggle_debug(&mut self) {
         self.screens.debug = !self.screens.debug;
@@ -260,5 +265,37 @@ impl Ui {
             ctx.run_pass(raw, |ctx| screens.draw(ctx, info, settings, profiles, economy, market, requests))
         };
         self.painter.paint(&self.ctx, overlay, r, window, ppp, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One pass of the screens with no renderer: the primitives egui would hand the painter.
+    fn primitives(screen: Screen) -> Vec<egui::ClippedPrimitive> {
+        let mut ui = Ui::new(Settings::from_bindings(&wts_input::Bindings::default()));
+        ui.show(screen);
+        let raw = ui.input.raw((1280, 720), 1.0, 0.016);
+        let out = {
+            let Ui { ctx, screens, settings, profiles, economy, market, requests, .. } = &mut ui;
+            ctx.run_pass(raw, |ctx| screens.draw(ctx, &DebugInfo::default(), settings, profiles, economy, market, requests))
+        };
+        let mut out = out;
+        let shapes = std::mem::take(&mut out.shapes);
+        out.textures_delta.clear();
+        ui.ctx.tessellate(shapes, out.pixels_per_point)
+    }
+
+    #[test]
+    fn a_full_screen_dims_the_whole_window() {
+        let prims = primitives(Screen::Main);
+        let dim = prims.iter().any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == 150) && m.vertices.iter().any(|v| v.pos.x >= 1279.0 && v.pos.y >= 719.0)));
+        assert!(dim, "no mesh with the dim colour over the window; {} primitives", prims.len());
+    }
+
+    #[test]
+    fn no_screen_paints_nothing() {
+        assert!(primitives(Screen::None).is_empty());
     }
 }
