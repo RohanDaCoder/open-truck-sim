@@ -125,7 +125,7 @@ Letters of the ranked list seen at each pose (`now/<id>.jpg`).
 ## Fix order
 
 1. Row 1. It is on the lane at ten of fourteen town poses and on the last 1.6 km of job 11.
-2. Row 2 is better; what is left is the cloud mask in the sky pass.
+2. Row 2 is better. The cloud mask is not what is left (renderer, 12-06): `skycloud_mask_texture` of every clear entry is `/asset/skybox/shared/m_cl_sky.tobj`, 1024x256 in the sky panorama layout, and holds no cloud shapes: red, green and blue are black above and a white band at the horizon (from about 8% of the height above the bottom), alpha is white below a quarter of the height. So it can only limit or fade something toward the horizon; it cannot draw wisps. The wisps and paler blue have to come from the sky texture itself (`clear_01_40_g.tobj`) or how it is shaded; not traced further.
 3. Rows 3, 5 and 11 are one file (`detail.rs`).
 4. Rows 4 and 7 are one function (`effect_kind`).
 
