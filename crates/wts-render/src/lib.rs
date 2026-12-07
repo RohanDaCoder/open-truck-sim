@@ -740,7 +740,7 @@ impl Renderer {
             glass_drop_n: 0,
             glass_drop_buf,
             lamps: [0.0; 4],
-            signals: [0.0; 4],
+            signals: [0.0, 0.0, 0.0, f32::from(u8::from(std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")))], // w: OTS_ENGINE=off starts the screens dark (stills)
             readback,
             meter,
             exposure_used: EXPOSURE,
