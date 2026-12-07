@@ -17,7 +17,7 @@ land branch msg:
 # Repo rules as code (crates/wts-lint): clean room, Rust only, user paths, parser sources, root-instruction budget.
 # Part of the land-self gate (no queue: one small std-only crate, seconds). Prints `path:line: [rule] message` per violation.
 lint:
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint --bin wts-lint
 
 # Compile check of the whole workspace in a throwaway target dir on A:.
 check:
