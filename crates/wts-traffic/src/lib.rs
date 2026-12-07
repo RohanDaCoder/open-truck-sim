@@ -10,6 +10,7 @@
 
 pub mod signals;
 pub mod sim;
+pub mod trains;
 pub mod vehicles;
 
 use std::sync::atomic::{AtomicBool, Ordering};
