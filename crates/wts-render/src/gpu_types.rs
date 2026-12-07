@@ -68,6 +68,8 @@ pub const FX_LEAVES: u32 = 7;
 /// `grass`: lit as the ground under it (normal straight up).
 pub const FX_GRASS: u32 = 8;
 
+/// `dif.spec.weight.weight.dif.spec.weight...tg0.tg1`: both layers tiled from the world position (`k[1]`, `k[2]` hold the tile sizes in metres as f32 bits), mixed by vertex alpha.
+pub const FX_WEIGHT_TG: u32 = 15;
 /// `glass`: see-through, tinted, with the environment reflection (always has `ENV_ON`).
 pub const FX_GLASS: u32 = 9;
 /// `truckpaint`: base times vertex colour times the paint colour (already in `tint`).
