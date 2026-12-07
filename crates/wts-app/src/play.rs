@@ -1561,6 +1561,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     crate::spikes::start();
     crate::controls::script_start(); // controls hook: OTS_KEYS check run
+    crate::drive_port::start(); // drive port hook 1 of 3 (drive_port.rs)
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
     while !app.quit && time_s < seconds {
@@ -1592,6 +1593,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             app.mapper.sample(dt as f32)
         };
         crate::controls::pad_gears(&mut controls);
+        if let Some(k) = crate::drive_port::apply(&mut controls) {
+            app.key(k, true); // drive port hook 2 of 3
+            app.key(k, false);
+        }
         controls.throttle = crate::cruise::frame(dt as f32, last.speed, controls.throttle, controls.brake); // cruise hook (cruise.rs)
         if std::mem::take(&mut app.parking_toggle) {
             controls.parking_brake = !controls.parking_brake;
@@ -1701,6 +1706,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sim.wake.notify_one();
         crate::controls::observe(time_s, &controls, cur.gear as i32, [app.lights, view_mode == View::Interior, coupled]); // controls hook: OTS_KEYS check run
+        crate::drive_port::observe(time_s, (cur.position, cur.orientation, cur.speed, cur.gear), coupled, (tcur.position, tcur.orientation)); // drive port hook 3 of 3
         if fixed_step {
             sim_settled(&sim, issued);
         }
