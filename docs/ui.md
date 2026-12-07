@@ -489,3 +489,26 @@ icon, text and bar, the arrow's place and shape, the crossroad's row, the ramps'
 
 Cost, 6 s at the Barstow spot on a shared GPU: overlay GPU mean 0.0097 ms, CPU build 19 us, 100 quads (before this
 pass 0.0095 ms and 68 quads in the same kind of run). With a route: 0.0118 ms, 299 quads.
+
+## Front end (`ots menu`, `ui/screen.rs`, `menu_*.rs`)
+
+`ots menu [--continue] [--shot FILE] [--size WxH] [--do click:ID|type:TEXT|key:Enter|Left|Right,...] [--pause ROW]` opens the
+stock front end in its own window (no world loaded). "Continue Career" hands over to `ots play` with the same flags
+(`--continue` says a profile exists and skips the new-career steps). `--shot` renders one frame headless, after the
+scripted clicks; `--pause ROW` renders the in-game pause menu over a flat colour.
+
+- `screen.rs`: one `/ui/*.sii` layout script into items drawn with the game's own button and text templates
+  (`/ui/template/*.sii`), strings from `/locale`. Design space 1440 x 900, scaled to fit and centred.
+- `menu_main.rs`: `/ui/launchpad.sii`. Extras list, news panel and World of Trucks notices are hidden.
+- `menu_profile.rs`: name (`profile_create.sii`), company (`profile_company.sii`), home garage (`hq_selection.sii`),
+  truck (`truck_preference.sii`), "Ready to start your first job?" (`message_box.sii`) into `NewCareer`, which the saves
+  lane writes (`NewCareer::save` is a stub).
+- `menu_pause.rs`: Escape in `ots play` (hooks in `controls.rs`, `play.rs`): top bar and Menu popup over the frozen world.
+  Mouse and keyboard; the clock stops.
+
+Defects against stock (positions in design units, y up): the 3D backdrops (main menu truck, garage, HQ map, 3D truck)
+are missing, so every screen is on black or the frozen world; window and popup backgrounds (`txt.window.bcg_rect4`,
+`txt.burger_menu.bcg`) draw as thin lines or not at all; the avatar slot (605..835 x 649..349) is a grey placeholder;
+the top bar's values and the main menu's profile and news widgets are empty; the pause menu lacks the bottom bar and
+the system popup's icons; Options, Load Game, Title Screen, Driving Academy, DLC Browser, Mods and Extras are not built;
+settings screens are not built. Open stock-behaviour questions: `run/lanes/re-questions.md` (menus).
