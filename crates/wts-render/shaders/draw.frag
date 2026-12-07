@@ -139,15 +139,40 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
 // N' = normalize(T x + Bt y + N z), no green flip. Stock keeps a tangent per vertex; ours has none yet, so T
 // and Bt come from the screen-space derivatives of the position and the map's UV (cotangent frame): T along +u,
 // Bt along +v. Returns z for the albedo darkening sat(0.4 z + 0.6) that every normal-map flavour applies.
+// Single-layer `heightmap` ground (behaviour spec effects/heightmap.md 6 and 7): n.z the height texture, n.w the
+// height step (range max - min) over the world-to-uv scale, as float bits; 0 when the material has none.
+bool has_height(Material M) {
+    return M.k.x != FX_PAINT && M.n.w != 0u && M.n.z != 0xFFFFFFFFu;
+}
+
+bool bumped(Material M) {
+    return M.n.x != 0xFFFFFFFFu || has_height(M);
+}
+
 float normal_map(Material M, bool extras, inout vec3 n) {
     // `tsnmapuv` needs its own UV set: a draw without those streams (world meshes keep them only for layered
     // materials) cannot sample it, so it keeps the vertex normal.
     if (M.n.y != 0u && !extras) return 1.0;
     vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
     if (M.k.x == FX_WEIGHT_TG) uv = tg_uv(uintBitsToFloat(M.k.z)); // the first layer's map follows its world tiling
-    vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
-    vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
-    t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
+    vec3 t;
+    if (has_height(M)) {
+        // dh = (h(uv) - h(uv + 1 texel in x), h(uv) - h(uv - 1 texel in y)) x (max - min); eps = scale / size x
+        // max(1, 0.5 x footprint), footprint in mip-0 texels; tangent normal = normalize(dh / eps, 1).
+        vec2 size = vec2(textureSize(sampler2D(textures[nonuniformEXT(M.n.z)], samp), 0));
+        vec2 st = 1.0 / size;
+        float h0 = texture(sampler2D(textures[nonuniformEXT(M.n.z)], samp), uv).r;
+        float hx = texture(sampler2D(textures[nonuniformEXT(M.n.z)], samp), uv + vec2(st.x, 0.0)).r;
+        float hy = texture(sampler2D(textures[nonuniformEXT(M.n.z)], samp), uv - vec2(0.0, st.y)).r;
+        vec2 fx = dFdx(uv) * size, fy = dFdy(uv) * size;
+        float footprint = exp2(max(0.0, 0.5 * log2(max(max(dot(fx, fx), dot(fy, fy)), 1e-20))));
+        vec2 k = uintBitsToFloat(M.n.w) * size / max(1.0, 0.5 * footprint);
+        t = normalize(vec3(vec2(h0 - hx, h0 - hy) * k, 1.0));
+    } else {
+        vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
+        t = vec3(rg * 2.00787 - 1.00787, 0.0);
+        t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
+    }
     vec3 dp1 = dFdx(i_rel), dp2 = dFdy(i_rel);
     vec2 du1 = dFdx(uv), du2 = dFdy(uv);
     vec3 p2 = cross(dp2, n), p1 = cross(n, dp1);
@@ -173,7 +198,7 @@ void ao_prepass(Material M, bool extras) {
     }
     vec3 n = normalize(i_nrm);
     if (dot(n, i_rel) > 0.0) n = -n;
-    if (M.n.x != 0xFFFFFFFFu) normal_map(M, extras, n);
+    if (bumped(M)) normal_map(M, extras, n);
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
     // A leaf card is a billboard in the stock G-buffer: its normal is straight at the camera.
     if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
@@ -229,7 +254,7 @@ void main() {
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
     // the generated road strips and the terrain wind opposite ways.
     if (dot(n, i_rel) > 0.0) n = -n;
-    if (M.n.x != 0xFFFFFFFFu) c.rgb *= clamp(0.4 * normal_map(M, extras, n) + 0.6, 0.0, 1.0);
+    if (bumped(M)) c.rgb *= clamp(0.4 * normal_map(M, extras, n) + 0.6, 0.0, 1.0);
     vec3 L = F.sun.xyz;
     vec3 V = -normalize(i_rel);
     float dist = length(i_rel);
@@ -243,8 +268,9 @@ void main() {
     float add_amb = is_cube_view() ? 0.0 : M.tint.a;
     float graze = 1.0;
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
-    // Card vertices bend their normal to the camera (effects/leaves.md 3), as the G-buffer pass above already does.
-    if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
+    // effects/leaves.md 3 bends the normal to the camera only on vertices whose card type (UV2) has the bend flag; the
+    // cook spreads clumps into fixed cards and keeps no card type, so the stored normal stays (giving every leaf pixel
+    // the camera normal, 6eac015, darkened shrubs on 42 of 54 census poses).
     if (M.k.x == FX_LEAVES) leaves_shading(M, L, dist, n, spec_c, add_amb, graze);
     float d = dot(n, L);
     // Far vegetation takes one filtered shadow tap instead of four.
