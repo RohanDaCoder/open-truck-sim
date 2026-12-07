@@ -51,6 +51,7 @@ mod parity;
 mod pick;
 mod save;
 mod shot;
+mod sign_route;
 mod spikes;
 mod ui;
 mod logo;
@@ -280,6 +281,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
             }
         }
+        "route-signs" => sign_route::probe(c, &args)?,
         "signs" => {
             // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
             let verbose = args.iter().any(|a| a == "-v");

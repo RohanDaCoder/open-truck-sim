@@ -736,3 +736,27 @@ impl Job {
         }
     }
 }
+
+/// Points of the route of offer `n` (counted from one, as `ots jobs` prints them), one every
+/// `step` metres, each with the height of the lane under it. For `ots probe route-signs`.
+pub(crate) fn route_points(c: &Common, city: &str, seed: u64, n: usize, step: f64) -> Result<Vec<[f64; 3]>> {
+    let vfs = Vfs::open(&c.game).with_context(|| c.game.display().to_string())?;
+    let pool = Jobs::new(c.jobs);
+    let l = load(c, &vfs, &pool, None, &city_token(city), seed)?;
+    let o = l.offers.get(n.wrapping_sub(1)).with_context(|| format!("no offer {n} ({} offers)", l.offers.len()))?;
+    let route = wts_freight::route::search(&l.graph, o.from, o.to, &mut RouteScratch::default()).context("no route for the offer")?;
+    let (pts, along) = (&route.line.pts, &route.line.along);
+    let mut out = Vec::new();
+    let mut want = 0.0;
+    for i in 1..pts.len() {
+        while want <= along[i] {
+            let t = ((want - along[i - 1]) / (along[i] - along[i - 1]).max(1e-6)) as f32;
+            let (x, z) = (f64::from(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t), f64::from(pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t));
+            let y = l.graph.nearest_with([x, 0.0, z], 0.0, wts_nav::eflag::MAIN).map_or(0.0, |h| h.position[1]);
+            out.push([x, y, z]);
+            want += step;
+        }
+    }
+    pool.shutdown();
+    Ok(out)
+}
