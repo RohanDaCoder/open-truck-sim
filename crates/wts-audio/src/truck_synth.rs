@@ -476,6 +476,7 @@ pub(crate) struct OneShots {
     reverse: Option<VoiceId>,
     last_coupled: bool,
     last_engine: bool,
+    last_cranking: bool,
     started: bool,
     last_gear: i32,
     last_parking: bool,
@@ -495,6 +496,7 @@ impl OneShots {
             reverse: None,
             last_coupled: false,
             last_engine: true,
+            last_cranking: false,
             started: false,
             last_gear: 0,
             last_parking: false,
@@ -523,7 +525,7 @@ impl OneShots {
         let seat = |out: f32, ins: f32| out + (ins - out) * cab;
         if !self.started {
             self.started = true;
-            (self.last_gear, self.last_parking, self.last_coupled, self.last_engine) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on);
+            (self.last_gear, self.last_parking, self.last_coupled, self.last_engine, self.last_cranking) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on, s.cranking);
         }
         self.since_hiss += dt;
         if s.gear != self.last_gear {
@@ -565,10 +567,13 @@ impl OneShots {
             }
             _ => {}
         }
-        // Starter and shut-off, when the engine switches on or off (E in ots play).
-        if s.engine_on != self.last_engine {
-            self.last_engine = s.engine_on;
-            let pick = self.real.get().and_then(|r| if s.engine_on { r.engine_start.clone() } else { r.engine_stop.clone() });
+        // Starter when the crank begins (the sample holds the crank, the catch at about 1.05 s and the
+        // run-up to idle; `engine_on` only turns true when the crank ends), shut-off when the engine stops.
+        let starting = s.cranking && !self.last_cranking;
+        let stopping = self.last_engine && !s.engine_on && !s.cranking;
+        (self.last_cranking, self.last_engine) = (s.cranking, s.engine_on);
+        if starting || stopping {
+            let pick = self.real.get().and_then(|r| if starting { r.engine_start.clone() } else { r.engine_stop.clone() });
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
                 audio.play(&sound, VoiceParams { gain: 0.8 * level * seat(1.0, 0.7), ..VoiceParams::default() }, false);
