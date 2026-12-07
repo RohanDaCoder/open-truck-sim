@@ -632,3 +632,44 @@ that should move when the group is fixed.
 | 9 | Road surface: washed out at distance, lighter asphalt, missing parking and crossing markings, wrong center line and curbs | `rest`, `grade`, `tunnel`, `main_street`, `forest` | road box |
 | 10 | Buildings without their textures (white fronts, pale bridge steel) | `main_street`, `bridge`, `barstow` | buildings box |
 | 11 | Desert spots 0.3 to 0.7 stops too bright | `tunnel`, `rest`, `bridge`, `yard`, `long_view`, `grade`, `interchange` | stops |
+
+## Cab view and night windows (2026-12-06, branch `claude/ots-cabexp`)
+
+Stock picture from the W900's cab at Barstow, 1:00 pm (`look2-cab/barstow.game.png`), against ours
+(`ots play --spot barstow --script --seconds 5`, `interior.png`). Road ahead through the windshield, sRGB:
+
+| | road ahead | notes |
+|---|---|---|
+| stock | 85 | the same road in the mirror widget is 100; in the chase picture both are about 125 |
+| ours before | 128 | the meter saw the dark cab and raised the exposure; the windshield passed 0.93 |
+| ours now | 109 | meter skips the cab; windshield passes 0.63 |
+
+What changed:
+- The meter reads the depth image with the picture and leaves out everything nearer than four times the
+  near plane (the cab, a hood, a mirror arm). When under an eighth of the grid is left it meters all of it.
+- Vehicle glass passes its tint times its vertex colour times `VEHICLE_GLASS` (0.675, fitted). The file
+  values alone (tint 0.933, vertex colour 0.76 to 1 on the W900's windshield piece) pass 0.7 to 0.93. The
+  0.63 total is the ratio of the road through the windshield to the road in the mirror widget in the
+  one stock cab picture we have.
+
+Still open: the stock cab picture is about 0.6 darker again (linear) everywhere outside, mirror widget
+included, than its chase picture at the same minute. That reads as a lower exposure in the cab view. Ours
+picks 0.134 in both views here and the hour's lower bound is 0.110, so the meter cannot reach it. The rule
+is not in any public source; it needs a behaviour spec (what the game meters in the interior camera, and
+its bounds there). One stock picture is thin evidence for both numbers: a second cab picture at another
+spot and hour would confirm or correct the 0.63.
+
+Night windows. The lit panes of the Los Angeles house rows (`eut2.lightmap.night`, quads 5 cm in front of
+the wall) were drawn but could not be seen: the panes are dim texels (about 0.07 linear) and the cover was
+their plain luminance, so a fourteenth of the colour reached the screen. The cover is now 16 times the
+luminance (`LIGHT_COVER`, fitted) and the colour is the texture's own (`GLOW_LIGHT` 1.0, was 0.6), which
+is what adding the texture over a dark wall gives. This rule serves every `light.tex` and `lightmap.night`
+quad; only the Los Angeles spot was compared.
+
+Defects at the night spot, ours against stock (`cabexp/la-night-stock-ours.jpg`):
+- House walls, right third: dull yellow in ours, near black in stock (night ambient on walls too high).
+- House walls, right third: dark red letter-like scribbles across the siding in most runs, none in one
+  run of the same build. Looks like a wrong second texture on the wall material, and it changes between
+  runs, so a loading-order fault. Not looked into.
+- The lit house in stock stands further left and further away than our nearest row.
+- Stock's street lamp pool on the left (bright patch on the ground) is missing in ours.
