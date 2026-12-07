@@ -1268,6 +1268,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let resolved = defs.semaphore_variant(base, &state_here);
                     let profile = resolved.as_str();
                     let Some(sem) = defs.semaphore_pmd(profile, s.id, &state_here) else { continue };
+                    // Crossing gates are drawn by `ots play --trains`, which animates them (wts-app/src/trains.rs).
+                    if dynamic_gates() && profile.starts_with("crossing") {
+                        continue;
+                    }
                     wants.push(ModelWant {
                         pmd: sem.to_string(),
                         look: 0,
@@ -1721,3 +1725,14 @@ mod tests {
         assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
     }
 }
+
+/// Whether crossing gate models are left out of the sectors because the caller draws them (`ots play --trains`).
+pub fn set_dynamic_gates(on: bool) {
+    DYNAMIC_GATES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn dynamic_gates() -> bool {
+    DYNAMIC_GATES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static DYNAMIC_GATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
