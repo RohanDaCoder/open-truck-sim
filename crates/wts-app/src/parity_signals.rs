@@ -21,7 +21,7 @@ use super::traffic::{LENS_COLORS, disc};
 /// Wall seconds from the teleport command to the screenshot. PLACEHOLDER: spec 3.3 gives 18 to 25 s and the spec 11
 /// measurement run took its stills at +20 s; `wts-baseline shots` waits for the truck to stand still (not measured)
 /// and 14 s more. MEASURE THE LIVE DELAY PER POSE AND REPLACE.
-pub(crate) const STILL_AFTER_TELEPORT_S: f64 = 20.0;
+pub(crate) const STILL_AFTER_TELEPORT_S: f64 = 22.0;
 /// Wall seconds from the teleport command to the light's creation (spec 11 item 1: 0.55 s).
 const CREATE_AFTER_TELEPORT_S: f64 = 0.55;
 /// Wall seconds of the cold first update (spec 11 item 5 and 6: 137 frames, 3.7 s of wall time in the dump).
@@ -29,8 +29,9 @@ const COLD_DELAY_WALL_S: f64 = 3.7;
 
 /// Wall seconds between one still and the next in a run (teleport, wait for the truck, 14 s, shot). PLACEHOLDER: not
 /// measured. The stock a11 still shows an offset-26 head green, which needs 42 s of ticking, so with a10 as the first
-/// still of that area the interval would have to be at least 26 s. MEASURE AND REPLACE.
-pub(crate) const STILL_INTERVAL_S: f64 = 20.0;
+/// still of that area the interval would have to be at least 26 s. MEASURE AND REPLACE. 10 s keeps a10 and a11 in the same
+/// [16, 36) s window that spec 13.5 item 4 gives for the two stock stills (a10 about 17.8 s ticking, a11 about 27.8 s).
+pub(crate) const STILL_INTERVAL_S: f64 = 10.0;
 
 /// What one `ots parity` run knows about the lights it has made: lights stay created while the run stays in the area
 /// (spec `world-content-2.md` 11 item 1 and 2), so a later still near an earlier one finds them older.
