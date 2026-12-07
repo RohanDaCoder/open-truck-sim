@@ -40,6 +40,7 @@ pub fn retarder_level() -> (u8, u8) {
 pub fn apply(truck: &mut wts_drive::Truck) {
     let levels = truck.spec().gearbox.retarder.min(255) as u8;
     LEVELS.store(levels, Relaxed);
+    engine(truck);
     truck.set_engine_brake(f32::from(u8::from(ENGINE.load(Relaxed))));
     truck.set_retarder(if levels == 0 { 0.0 } else { f32::from(RETARDER.load(Relaxed).min(levels)) / f32::from(levels) });
 }
@@ -47,4 +48,45 @@ pub fn apply(truck: &mut wts_drive::Truck) {
 /// Engine brake level for the sound, 0 to 1: it only works off the throttle.
 pub fn sound(throttle: f32) -> f32 {
     if ENGINE.load(Relaxed) && throttle <= 0.01 { 1.0 } else { 0.0 }
+}
+
+// ---- engine key (stock E) ---------------------------------------------------------
+
+static TOGGLE: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(true);
+static CRANKING: AtomicBool = AtomicBool::new(false);
+
+/// The engine key: switches the engine off when it runs, cranks it when it does not.
+pub fn engine_key() {
+    TOGGLE.store(true, Relaxed);
+}
+
+/// Once a simulation step, after [`apply`]'s caller has the truck: carries out the engine key and
+/// publishes the engine state for the sound and the dash.
+pub fn engine(truck: &mut wts_drive::Truck) {
+    if TOGGLE.swap(false, Relaxed) {
+        if truck.engine_running() {
+            truck.set_engine(false);
+            println!("engine: off");
+        } else if !truck.cranking() {
+            truck.set_engine(true);
+            println!("engine: cranking for {:.1} s", wts_drive::truck::CRANK_SECONDS);
+        }
+    }
+    let running = truck.engine_running();
+    if RUNNING.swap(running, Relaxed) != running && running {
+        println!("engine: running");
+    }
+    CRANKING.store(truck.cranking(), Relaxed);
+}
+
+/// The engine is running: for the sound's `engine_on` and a dash that goes dark when it is off.
+pub fn engine_running() -> bool {
+    RUNNING.load(Relaxed)
+}
+
+/// The starter is turning: a dash lamp or starter sound would read this.
+#[allow(dead_code)]
+pub fn cranking() -> bool {
+    CRANKING.load(Relaxed)
 }
