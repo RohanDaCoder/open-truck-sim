@@ -236,7 +236,7 @@ impl SharedChunk {
         let Some(data) = self.meshes.get(mesh as usize).map(|m| m.data.mesh()) else { return false };
         let Some(s) = data.submeshes.get(submesh as usize).copied() else { return false };
         // Vertex extras sit this many elements after their vertex (see `mesh_part`); 0 = none.
-        let extras = extras_offset(data);
+        let extras = extras_bits(data, submesh as usize);
         let f = self.flat_mut();
         if instance as usize >= f.instances.len() {
             return false;
@@ -249,7 +249,7 @@ impl SharedChunk {
             f.vegetation_draws += 1;
         }
         // a[3] holds the chunk's mesh number until the draw is copied to the GPU.
-        let mut item = DrawItem { a: [instance, material, s.vertex_base, mesh], b: [0, 0, 0, s.lod_count.max(1) | extras << 3], sphere: [s.center[0], s.center[1], s.center[2], s.radius], ..Default::default() };
+        let mut item = DrawItem { a: [instance, material, s.vertex_base, mesh], b: [0, 0, 0, s.lod_count.max(1) | extras], sphere: [s.center[0], s.center[1], s.center[2], s.radius], ..Default::default() };
         for (l, lod) in s.lods.iter().enumerate().take(4) {
             item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
             item.lod_error[l] = lod.error;
@@ -438,7 +438,7 @@ pub(crate) fn mesh_part(m: &CookedMesh, part: usize) -> &[u8] {
         2 => bytemuck::cast_slice(&m.meshlets),
         3 => bytemuck::cast_slice(&m.meshlet_vertices),
         4 => bytemuck::cast_slice(&m.meshlet_triangles),
-        _ if extras_offset(m) != 0 => bytemuck::cast_slice(&m.extras),
+        _ if extras_rows(m) != 0 => bytemuck::cast_slice(&m.extras),
         _ => &[],
     }
 }
@@ -447,7 +447,33 @@ pub(crate) fn mesh_part(m: &CookedMesh, part: usize) -> &[u8] {
 /// vertex count), or 0 when the mesh has no extras. The same layout as
 /// `scene::assemble`; `DrawItem.b[3]` carries it shifted left by 3.
 pub(crate) fn extras_offset(m: &CookedMesh) -> u32 {
-    if !m.vertices.is_empty() && m.extras.len() == m.vertices.len() && m.vertices.len() < 1 << 28 { m.vertices.len() as u32 } else { 0 }
+    if m.extras_subs.is_empty() && !m.vertices.is_empty() && m.extras.len() == m.vertices.len() && m.vertices.len() < 1 << 26 { m.vertices.len() as u32 } else { 0 }
+}
+
+/// Vertex-array elements the mesh's extras take after its vertices: one per vertex, or
+/// fewer when they are packed (`CookedMesh::extras_subs`).
+pub(crate) fn extras_rows(m: &CookedMesh) -> usize {
+    if m.extras_subs.is_empty() {
+        extras_offset(m) as usize
+    } else if m.extras_subs.len() == m.submeshes.len() && m.vertices.len() < 1 << 25 && m.extras.len() < 1 << 25 && m.extras_subs.iter().all(|s| (1..8).contains(&s[0]) && (s[1] as usize) < m.extras.len()) {
+        m.extras.len()
+    } else {
+        0
+    }
+}
+
+/// The extras part of `DrawItem.b[3]` for one submesh: bits 3..29 hold how many elements
+/// after the submesh's first vertex its extras start, bits 29..32 the packed form (0: one
+/// row per vertex, where the same number is the distance from any vertex to its extra).
+pub(crate) fn extras_bits(m: &CookedMesh, submesh: usize) -> u32 {
+    if m.extras_subs.is_empty() {
+        return extras_offset(m) << 3;
+    }
+    if extras_rows(m) == 0 {
+        return 0;
+    }
+    let [form, row] = m.extras_subs[submesh];
+    (m.vertices.len() as u32 + row - m.submeshes[submesh].vertex_base) << 3 | form << 29
 }
 
 /// The coarsest first mip a texture may be cut down to: its top stays at least 32 texels.
@@ -593,7 +619,7 @@ impl Renderer {
             return Ok((slot, e.ranges.map(|r| r.0)));
         }
         let mesh = m.data.mesh();
-        let counts = [mesh.vertices.len() + extras_offset(mesh) as usize, mesh.indices.len(), mesh.meshlets.len(), mesh.meshlet_vertices.len(), mesh.meshlet_triangles.len()];
+        let counts = [mesh.vertices.len() + extras_rows(mesh), mesh.indices.len(), mesh.meshlets.len(), mesh.meshlet_vertices.len(), mesh.meshlet_triangles.len()];
         let bytes: u64 = (0..5).map(|i| counts[i] as u64 * ELEM[MESH_ARENAS[i]]).sum();
         let back = bytes < SMALL_MESH_BYTES;
         let reserve = self.config.reserve.unwrap_or_default().as_array();

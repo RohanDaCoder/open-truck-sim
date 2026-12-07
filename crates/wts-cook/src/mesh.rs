@@ -109,7 +109,28 @@ pub struct CookedMesh {
     /// One per vertex, or empty when no piece had a colour or a second UV set
     /// (generated roads and terrain): the renderer then uses colour 0.5 and UV set 0.
     pub extras: Vec<VertexExtra>,
+    /// How `extras` is laid out. Empty: one [`VertexExtra`] per vertex. Else `extras` is
+    /// packed words in 24-byte rows and this holds, per submesh, its form and the row where
+    /// its extras start. Form 1 keeps the colour only (UV sets 1 and 2 equal set 0), 2 the
+    /// colour and UV set 1 (set 2 equals set 1), 3 everything; [`extras_words`] words each,
+    /// vertex after vertex. With [`EXTRAS_INDEXED`] added the rows start with one word per
+    /// vertex instead: how many words after the submesh's start that vertex's extra sits,
+    /// so vertices that repeat a piece share one copy.
+    pub extras_subs: Vec<[u32; 2]>,
 }
+
+/// Added to a submesh's extras form: one index word per vertex, extras stored once.
+pub const EXTRAS_INDEXED: u32 = 4;
+
+/// Words per vertex of a packed extras form (1: colour, 2: colour and UV set 1, 3: all six).
+pub fn extras_words(form: u32) -> u32 {
+    match form & 3 {
+        1 => 1,
+        2 => 3,
+        _ => 6,
+    }
+}
+
 
 /// One piece to cook.
 pub struct MeshInput<'a> {
@@ -295,6 +316,7 @@ impl CookedMesh {
             Some(bytemuck::pod_collect_to_vec(s))
         }
         Some(CookedMesh {
+            extras_subs: Vec::new(),
             vertices: arr(b, &mut at)?,
             indices: arr(b, &mut at)?,
             meshlet_vertices: arr(b, &mut at)?,

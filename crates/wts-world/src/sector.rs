@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 32;
+pub const BUILDER_VERSION: u32 = 33;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -371,6 +371,7 @@ impl SectorPackage {
                     let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     meshes.push(StoredMesh::Baked(CookedMesh {
+                        extras_subs: Vec::new(),
                         min: [min[0], min[1], min[2]],
                         max: [max[0], max[1], max[2]],
                         vertices: r.pods()?,
