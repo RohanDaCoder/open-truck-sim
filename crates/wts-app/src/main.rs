@@ -19,6 +19,7 @@
 //! ots parity --ids ...                       also rank the meshes behind the worst-differing tiles (see parity_ids.rs)
 //! ots pick --out DIR --id SPOT --px X,Y   what is drawn at a pixel of a parity picture (see pick.rs)
 //! ots play [--spot barstow] [--script]   the streamed world in a window with a truck to drive (ots play --help)
+//! ots telemetry [fly opts]                dev-only Rerun view of a scripted fly run (feature `telemetry`)
 //! ots census [--game ats|ets2] [--radius M] [--top N] [--csv PATH]   CPU-only count of triangles, instances and textures around every city and over the map (docs/census.md)
 //! ots jobs --city NAME [--seed S] [--spots]   the cargo offers of a city as text (docs/jobs.md); take one with ots play --job N
 //! ots econ SAVE/game.sii [--city CITY]   bank, XP, skills and our pay for the current job and every job-market offer of a stock save (lane B1)
@@ -62,6 +63,7 @@ mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
 mod flares;
 mod maplights;
 mod parity;
+mod perf_guard;
 mod reflection;
 mod parity_ids;
 mod pick;
@@ -69,12 +71,23 @@ mod save;
 mod shot;
 mod sign_route;
 mod spikes;
+#[cfg(feature = "telemetry")]
+mod telemetry;
 mod ui;
 mod logo;
 mod weather;
 mod worldmap;
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
+#[cfg(all(feature = "alloc-guard", feature = "dhat-heap"))]
+compile_error!("alloc-guard and dhat-heap each install a global allocator; build one at a time");
+#[cfg(feature = "alloc-guard")]
+#[global_allocator]
+static ALLOCATOR: perf_guard::Allocator = perf_guard::Allocator;
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
 pub struct Common {
     pub game: PathBuf,
@@ -1028,6 +1041,7 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    perf_guard::init_dhat();
     wts_trace::load::start_from_env();
     wts_trace::init("main");
     wts_trace::load::mark("tracy client started");
@@ -1046,7 +1060,7 @@ fn main() -> Result<()> {
     }
     let c = Common::parse(&mut args);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
-    match cmd.as_str() {
+    let result = match cmd.as_str() {
         "probe" => probe(&c, args),
         "build" => build(&c, args),
         "shot" => shot::shot(&c, args),
@@ -1056,6 +1070,8 @@ fn main() -> Result<()> {
         "diff" => compare::diff(&args),
         "diff3" => compare::diff3(&args),
         "play" => fly::play::play(&c, args),
+        #[cfg(feature = "telemetry")]
+        "telemetry" => telemetry::run(&c, args),
         "gpu-report" => gputimes::report(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
@@ -1079,5 +1095,7 @@ fn main() -> Result<()> {
             eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
             std::process::exit(2);
         }
-    }
+    };
+    result?;
+    perf_guard::finish()
 }
