@@ -3,8 +3,8 @@
 //! through [`wts_rules::RulesInput`], the events come out and are printed (the economy lane books
 //! the money events, the HUD lane draws the view).
 //!
-//! Not wired yet: city areas (the game time scale assumes the open road), posted speed limits,
-//! impacts, red lights, cameras, rest areas and gas station zones.
+//! Not wired yet: city areas (the time scale assumes the open road), speed limits, wrong way, red
+//! lights, map offence triggers, police, contacts, the country, rest areas and gas station zones.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
@@ -57,11 +57,9 @@ impl Hook {
             speed_mps: s.speed,
             rpm: s.rpm,
             gross_torque_nm: f32::from_bits(TORQUE.load(Relaxed)),
-            throttle: s.throttle,
             engine_running: engine_on,
-            lights_on: lights,
-            night,
-            position: s.position,
+            low_beams_on: lights,
+            lights_required: night,
             ..Default::default()
         };
         self.events.clear();
@@ -75,7 +73,7 @@ impl Hook {
     pub fn report(&self) {
         let (v, f) = (self.rules.view(), &self.rules.fuel);
         println!(
-            "rules: {:.3} km driven ({:.2} game km), fuel {:.2}/{:.0} l, used {:.3} l, average {} l/100 game km, truck damage {:.5}, minutes until break {:.0}, {} events",
+            "rules: {:.3} km driven ({:.2} game km), fuel {:.2}/{:.0} l, used {:.3} l, average {} l/100 game km, truck damage {:.5}, minutes until break {}, {} events",
             self.rules.odometer_km(),
             f.trip_m / 1000.0,
             v.fuel_liters,
