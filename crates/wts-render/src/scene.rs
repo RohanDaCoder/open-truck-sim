@@ -336,6 +336,7 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
+            n: [NO_TEXTURE, 0, 0, 0],
         });
     }
     // Meshes, one after another.

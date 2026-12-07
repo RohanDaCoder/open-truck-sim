@@ -97,6 +97,26 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
     return c;
 }
 
+// Normal maps (`tsnmap`, `tsnmapuv`, `tsnmapcalc`; behaviour specs effects/tsnmap.md, tsnmapuv.md):
+// only red and green are read, x = 2.00787 r - 1.00787 (byte 128 is 0), likewise y, z = sqrt(sat(1 - x² - y²)),
+// N' = normalize(T x + Bt y + N z), no green flip. Stock keeps a tangent per vertex; ours has none yet, so T
+// and Bt come from the screen-space derivatives of the position and the map's UV (cotangent frame): T along +u,
+// Bt along +v. Returns z for the albedo darkening sat(0.4 z + 0.6) that every normal-map flavour applies.
+float normal_map(Material M, bool extras, inout vec3 n) {
+    vec2 uv = !extras || M.n.y == 0u ? i_uv : M.n.y == 1u ? i_uv12.xy : i_uv12.zw;
+    vec2 rg = texture(sampler2D(textures[nonuniformEXT(M.n.x)], samp), uv).rg;
+    vec3 t = vec3(rg * 2.00787 - 1.00787, 0.0);
+    t.z = sqrt(clamp(1.0 - dot(t.xy, t.xy), 0.0, 1.0));
+    vec3 dp1 = dFdx(i_rel), dp2 = dFdy(i_rel);
+    vec2 du1 = dFdx(uv), du2 = dFdy(uv);
+    vec3 p2 = cross(dp2, n), p1 = cross(n, dp1);
+    vec3 T = p2 * du1.x + p1 * du2.x;
+    vec3 B = p2 * du1.y + p1 * du2.y;
+    float m = max(dot(T, T), dot(B, B));
+    if (m > 1e-20) n = normalize((T * t.x + B * t.y) * inversesqrt(m) + n * t.z);
+    return t.z;
+}
+
 void main() {
     bool extras = (i_mat & HAS_EXTRAS) != 0u;
     uint mat = i_mat & ~HAS_EXTRAS;
@@ -142,6 +162,7 @@ void main() {
     // Two-sided: light the side that faces the camera. Not gl_FrontFacing, because
     // the generated road strips and the terrain wind opposite ways.
     if (dot(n, i_rel) > 0.0) n = -n;
+    if (M.n.x != 0xFFFFFFFFu) c.rgb *= clamp(0.4 * normal_map(M, extras, n) + 0.6, 0.0, 1.0);
     vec3 L = F.sun.xyz;
     vec3 V = -normalize(i_rel);
     float dist = length(i_rel);
