@@ -116,11 +116,13 @@ pub struct SharedShading {
     pub shininess: f32,
     /// `Material::k[1..4]`: reflection, Fresnel and glass tint (`gpu_types::pack_env`), or zeros.
     pub k: [u32; 3],
+    /// `Material::n[2..4]`: the paint mask colours red and green ([`crate::gpu_types::pack_paint`]), or zeros.
+    pub n: [u32; 2],
 }
 
 impl Default for SharedShading {
     fn default() -> Self {
-        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None, None], nmap_uv: 0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        SharedShading { kind: crate::gpu_types::FX_DIF, layers: [None, None, None], nmap_uv: 0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3], n: [0; 2] }
     }
 }
 
@@ -738,7 +740,7 @@ impl Renderer {
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
             spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
-            n: [layers[2], s.nmap_uv, 0, 0],
+            n: [layers[2], s.nmap_uv, s.n[0], s.n[1]],
         };
         self.mats[slot as usize] = Some(MatEntry { key: m.key, refs: 1, element, tex, layers, value, seq: self.next_seq });
         self.mat_ids.insert(m.key, slot);

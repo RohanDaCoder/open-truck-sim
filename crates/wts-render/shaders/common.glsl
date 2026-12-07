@@ -47,6 +47,9 @@ const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on w
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
 const uint MAT_GLOW_ENG = 4096u; // with MAT_CABGLOW: glows with the engine only, not the light switch (`backlight_with_lights: false`)
 const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
+const uint MAT_PAINTMASK = 65536u; // truck paint with a mask sheet in the second layer (m.z); colours packed in n.z (red), n.w (green), k.w (blue), see unpack_paint
+const uint MAT_AIRBRUSH = 131072u; // with MAT_PAINTMASK: airbrush flavor (mask rgb is the colour, mask alpha the weight)
+const uint MAT_ALTUV = 262144u; // with MAT_PAINTMASK: the mask sheet is on UV set 2
 const uint MAT_NOCAST = 8192u; // casts no sun shadow (terrain, road and sidewalk ground)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.

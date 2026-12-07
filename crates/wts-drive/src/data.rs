@@ -45,6 +45,8 @@ pub struct AxleSpec {
     pub kerb_load_kg: f32,
     /// `residual_travel[]`, metres.
     pub residual_travel: f32,
+    /// `liftable_axle[]` (a trailer's; false for a truck): the player can raise this axle.
+    pub liftable: bool,
     /// `suspension_damping_factor[]`, when the chassis sets it.
     pub damping_factor: Option<f32>,
     /// `brake_rotor_diameter[]`, when the chassis sets it.
@@ -459,6 +461,7 @@ impl TruckSpec {
                     steered: false,
                     kerb_load_kg: 0.0,
                     residual_travel: 0.1,
+                    liftable: false,
                     damping_factor: None,
                     brake_rotor_diameter: None,
                     disc_brake: false,
@@ -792,6 +795,7 @@ impl TrailerSpec {
         ensure!(!wheels.is_empty() && wheels.len() % 2 == 0, "{model}: {} wheel locators", wheels.len());
         let residual = nums(&chassis, "residual_travel");
         let damping = nums(&chassis, "suspension_damping_factor");
+        let lift: Vec<bool> = chassis.all("liftable_axle").map(|v| v.trim() == "true").collect();
         let mut axles = Vec::new();
         for (i, p) in wheels.chunks(2).enumerate() {
             ensure!((p[0][2] - p[1][2]).abs() < 0.05, "{model}: wheel locators do not pair into axles");
@@ -806,6 +810,7 @@ impl TrailerSpec {
                 steered: false,
                 kerb_load_kg: 0.0,
                 residual_travel: residual.get(i).copied().unwrap_or(0.1),
+                liftable: lift.get(i).copied().unwrap_or(false),
                 damping_factor: damping.get(i).copied(),
                 brake_rotor_diameter: None,
                 disc_brake: false,
