@@ -192,6 +192,9 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     // `billboard` (with or without `asafew`) always rejects at alpha < 0.05 (specs/effects/asafew.md 2).
     let class = if class == 0 && m.effect.contains(".billboard") { MAT_CUTOUT } else { class };
     let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
+    // Effects without a `.shadow` token have no shadow-map program in stock (specs/terrain-edges.md 4); the sector loader
+    // turns this into MAT_NOCAST for ground meshes only.
+    let veg = veg | if m.effect.split('.').any(|p| p == "shadow") { 0 } else { crate::gpu_types::MAT_NO_SHADOW_FX };
     let (kind, slots) = effect_kind(&m.effect);
     let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);
     // Only effects with a `spec` part, and leaves, have a highlight (docs/materials.md section 4).
