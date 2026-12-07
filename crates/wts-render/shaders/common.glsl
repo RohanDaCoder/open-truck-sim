@@ -44,6 +44,7 @@ const uint MAT_GLOW_ON = 512u; // with MAT_CABGLOW: glows whatever the light swi
 const uint MAT_LAMP = 64u;
 const uint MAT_DECAL = 1024u; // `decal` effects (road paint, cracks, signs on walls): drawn a little toward the camera (view_clip_mat)
 const uint MAT_MIRROR = 256u; // mirror glass: shows the picture of its mirror view (src/mirrors.rs)
+const uint MAT_GLOW_ENG = 4096u; // with MAT_CABGLOW: glows with the engine only, not the light switch (`backlight_with_lights: false`)
 const uint MAT_MULT = 2048u; // the `mult` blend flavor: the layer multiplies what is behind it
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.

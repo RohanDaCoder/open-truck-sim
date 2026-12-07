@@ -687,7 +687,7 @@ impl Materials {
         // By day: `luminance_output` in nits, stored over 10 (the W900's gauges and screens carry 2000).
         let lum_day = if glows { (one(&["luminance_output"], 0.0) / 10.0).clamp(0.0, 255.0) as u32 } else { 0 };
         // Bit 512 (`MAT_GLOW_ON` in common.glsl): lit with the lights off too. A screen always is.
-        let glow_on = if glows && (backlight_always || screen) { 512 } else { 0 };
+        let glow_on = if glows && screen { 512 } else if glows && backlight_always { 4096 } else { 0 };
         // The truck's own copy: the same file in a streamed sector is read without these extras.
         let key = path_hash(&format!("/play/truck/{path}#paint{paint:?}"));
         materials.push(SharedMaterial { key, flags: info.flags | (info.flags & wts_render::gpu_types::MAT_GLOW) << 3 | glow_on | lum_night << 16 | lum_day << 24, tint, texture: None, hidden: info.hidden, shading });
