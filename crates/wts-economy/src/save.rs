@@ -3,9 +3,8 @@
 //! Field names are read from game-written saves (`bank`, `economy`, `company.job_offer[]` ->
 //! `job_offer_data`, `player.current_job` -> `player_job`), the same way `wts-save` reads its
 //! summary. `economy.heavy` is the valuable-cargo skill: an older name the save kept, per
-//! leonlarsson/truck-save-editor's schema notes. Loans: the save lists them in `bank.loans[]`;
-//! no game-written save with a loan was at hand, so their fields are not read yet
-//! (`EconomyState::loan_units` counts them). Binary (BSII) and text saves both work.
+//! leonlarsson/truck-save-editor's schema notes. Loans: `bank.loans[]` links `bank_loan` units
+//! (spec `economy.md` 7.6, measured). Binary (BSII) and text saves both work.
 
 use wts_save::bsii::{token_to_string, Block, Value};
 use wts_save::game::GameSave;
@@ -53,9 +52,26 @@ pub struct EconomyState {
     pub xp: u64,
     pub skills: Skills,
     pub game_time_min: u32,
-    pub loan_units: usize,
+    pub loans: Vec<SavedLoan>,
+    /// `bank.loan_limit`; 0 when the save has none.
+    pub loan_limit: i64,
+    /// `bank.payment_timer`, game seconds to the next daily loan payment; `None` if absent.
+    pub payment_timer_s: Option<f32>,
     pub job: Option<SavedJob>,
     pub offers: Vec<SavedOffer>,
+}
+
+/// One `bank_loan` unit (spec `economy.md` 7.6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedLoan {
+    /// Remaining principal.
+    pub amount: i64,
+    pub original_amount: i64,
+    /// Game minute the loan was taken.
+    pub time_stamp: u32,
+    /// Yearly rate.
+    pub interest_rate: f32,
+    pub duration_weeks: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +101,15 @@ trait Src {
         let v = self.field(u, f).ok_or_else(|| Missing(format!("{}.{f}", self.name(u))))?;
         v.parse().map_err(|_| Missing(format!("{}.{f} = {v}", self.name(u))))
     }
+    /// A float field: `&` and eight hex digits (the bits) or a decimal number.
+    fn flt(&self, u: usize, f: &'static str) -> R<f32> {
+        let v = self.text(u, f)?;
+        let bad = || Missing(format!("{}.{f} = {v}", self.name(u)));
+        match v.strip_prefix('&') {
+            Some(h) => u32::from_str_radix(h, 16).map(f32::from_bits).map_err(|_| bad()),
+            None => v.parse().map_err(|_| bad()),
+        }
+    }
     fn text(&self, u: usize, f: &'static str) -> R<String> {
         self.field(u, f).ok_or_else(|| Missing(format!("{}.{f}", self.name(u))))
     }
@@ -110,6 +135,7 @@ impl Src for GameSave {
             Value::I64(x) => x.to_string(),
             Value::U64(x) => x.to_string(),
             Value::U16(x) => x.to_string(),
+            Value::F32(b) => format!("&{b:08x}"),
             Value::Ordinal(x) => x.to_string(),
             Value::Bool(b) => (*b != 0).to_string(),
             Value::Str(s) => s.clone(),
@@ -228,7 +254,21 @@ fn read(s: &dyn Src) -> R<EconomyState> {
         xp: s.int(econ, "experience_points")?.max(0) as u64,
         skills,
         game_time_min: s.int(econ, "game_time")? as u32,
-        loan_units: s.ids(bank, "loans").len(),
+        loans: s
+            .ids(bank, "loans")
+            .into_iter()
+            .map(|l| {
+                Ok(SavedLoan {
+                    amount: s.int(l, "amount")?,
+                    original_amount: s.int(l, "original_amount")?,
+                    time_stamp: s.int(l, "time_stamp")? as u32,
+                    interest_rate: s.flt(l, "interest_rate")?,
+                    duration_weeks: s.int(l, "duration")? as u32,
+                })
+            })
+            .collect::<R<_>>()?,
+        loan_limit: s.int(bank, "loan_limit").unwrap_or(0),
+        payment_timer_s: s.flt(bank, "payment_timer").ok(),
         job,
         offers,
     })
@@ -249,12 +289,26 @@ mod tests {
     use super::*;
 
     /// A text save in the shape the game writes (values ours).
-    const SAVE: &str = "SiiNunit\r\n{\r\neconomy : _nameless.1 {\r\n bank: _nameless.2\r\n player: _nameless.3\r\n game_time: 628\r\n experience_points: 900\r\n adr: 3\r\n long_dist: 2\r\n heavy: 1\r\n fragile: 0\r\n urgent: 4\r\n}\r\n\r\nbank : _nameless.2 {\r\n money_account: 123456\r\n loans: 0\r\n}\r\n\r\nplayer : _nameless.3 {\r\n current_job: _nameless.4\r\n}\r\n\r\nplayer_job : _nameless.4 {\r\n company_truck: _nameless.9\r\n time_lower_limit: 539\r\n time_upper_limit: 939\r\n total_fines: 0\r\n cargo: cargo.stones\r\n is_cargo_market_job: false\r\n start_time: 600\r\n planned_distance_km: 41\r\n ferry_price: 0\r\n urgency: 0\r\n units_count: 7\r\n}\r\n\r\nvehicle : _nameless.9 {\r\n}\r\n\r\ncompany : company.volatile.gld_frm.dodge_city {\r\n job_offer: 2\r\n job_offer[0]: _nameless.5\r\n job_offer[1]: _nameless.6\r\n}\r\n\r\njob_offer_data : _nameless.5 {\r\n target: \"pic_mkt.garden_city\"\r\n expiration_time: 605\r\n urgency: 1\r\n shortest_distance_km: 66\r\n ferry_price: 0\r\n cargo: cargo.flour\r\n company_truck: \"westernstar_49x_s72\"\r\n trailer_definition: trailer_def.scs.box.single_53f.dryvan\r\n units_count: 22\r\n}\r\n\r\njob_offer_data : _nameless.6 {\r\n target: \"\"\r\n cargo: null\r\n}\r\n}\r\n";
+    const SAVE: &str = "SiiNunit\r\n{\r\neconomy : _nameless.1 {\r\n bank: _nameless.2\r\n player: _nameless.3\r\n game_time: 628\r\n experience_points: 900\r\n adr: 3\r\n long_dist: 2\r\n heavy: 1\r\n fragile: 0\r\n urgent: 4\r\n}\r\n\r\nbank : _nameless.2 {\r\n money_account: 123456\r\n loans: 2\r\n loans[0]: _nameless.7\r\n loans[1]: _nameless.8\r\n loan_limit: 130000\r\n payment_timer: &45daf2b0\r\n}\r\n\r\nbank_loan : _nameless.7 {\r\n amount: 10000\r\n original_amount: 10000\r\n time_stamp: 603\r\n interest_rate: &3e6b851f\r\n duration: 4\r\n}\r\n\r\nbank_loan : _nameless.8 {\r\n amount: 48000\r\n original_amount: 50000\r\n time_stamp: 603\r\n interest_rate: 0.15\r\n duration: 6\r\n}\r\n\r\nplayer : _nameless.3 {\r\n current_job: _nameless.4\r\n}\r\n\r\nplayer_job : _nameless.4 {\r\n company_truck: _nameless.9\r\n time_lower_limit: 539\r\n time_upper_limit: 939\r\n total_fines: 0\r\n cargo: cargo.stones\r\n is_cargo_market_job: false\r\n start_time: 600\r\n planned_distance_km: 41\r\n ferry_price: 0\r\n urgency: 0\r\n units_count: 7\r\n}\r\n\r\nvehicle : _nameless.9 {\r\n}\r\n\r\ncompany : company.volatile.gld_frm.dodge_city {\r\n job_offer: 2\r\n job_offer[0]: _nameless.5\r\n job_offer[1]: _nameless.6\r\n}\r\n\r\njob_offer_data : _nameless.5 {\r\n target: \"pic_mkt.garden_city\"\r\n expiration_time: 605\r\n urgency: 1\r\n shortest_distance_km: 66\r\n ferry_price: 0\r\n cargo: cargo.flour\r\n company_truck: \"westernstar_49x_s72\"\r\n trailer_definition: trailer_def.scs.box.single_53f.dryvan\r\n units_count: 22\r\n}\r\n\r\njob_offer_data : _nameless.6 {\r\n target: \"\"\r\n cargo: null\r\n}\r\n}\r\n";
 
     #[test]
     fn reads_a_text_save() {
         let st = EconomyState::read_text(&TextDoc::parse(SAVE)).unwrap();
-        assert_eq!((st.money, st.xp, st.game_time_min, st.loan_units), (123456, 900, 628, 0));
+        assert_eq!((st.money, st.xp, st.game_time_min, st.loans.len(), st.loan_limit), (123456, 900, 628, 2, 130000));
+        assert_eq!(st.loans[0], SavedLoan { amount: 10000, original_amount: 10000, time_stamp: 603, interest_rate: 0.23, duration_weeks: 4 });
+        assert_eq!((st.loans[1].amount, st.loans[1].original_amount, st.loans[1].interest_rate), (48000, 50000, 0.15));
+        assert!((st.payment_timer_s.unwrap() - 7006.336).abs() < 0.01);
+        // Restored into the bank: the next run is 628 + 117 min. Both loans (taken at 603) are
+        // 142 min old then and skip it; they pay at the run after (spec 7.5).
+        let e = crate::Economy::from_save(&st);
+        assert_eq!(e.bank.loans.len(), 2);
+        assert_eq!((e.bank.loans[0].remaining, e.bank.loans[0].time_stamp, e.bank.next_run_min), (10000, 603, Some(745)));
+        let mut b = e.bank.clone();
+        b.advance(745 + 1439);
+        assert_eq!(b.balance, 123456);
+        b.advance(745 + 1440);
+        assert_eq!(b.balance, 123456 - 362 - b.loans[1].daily());
+        assert_eq!(e.bank.loans[0].weekly(), 2528);
         assert_eq!(st.skills, Skills { long_distance: 2, valuable: 1, fragile: 0, urgent: 4, adr: 3 });
         let j = st.job.unwrap();
         assert_eq!((j.cargo.as_str(), j.kind, j.units, j.distance_km), ("stones", JobKind::Quick, 7, 41));
