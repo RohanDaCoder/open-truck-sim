@@ -76,6 +76,10 @@ const SCRIPT_GOAL_M: f64 = 6.0;
 const SCRIPT_TURN_M: f64 = 18.0;
 /// How often the yard way is searched again from where the truck stands.
 const SCRIPT_REPLANS: usize = 8;
+/// The back-under counts the truck stuck after standing this long, seconds, with the throttle held.
+const BACK_STUCK_S: f64 = 3.0;
+/// How often it pulls ahead and backs again after that before it gives up.
+const BACK_RETRIES: usize = 3;
 /// Where it is put when it finds no way through the yard or stands still in it (the run then fails).
 const SCRIPT_AHEAD_M: f64 = 6.0;
 /// Its speed in the yard and on the road to it, m/s.
@@ -249,6 +253,10 @@ struct Script {
     want_hitch: bool,
     /// The truck stands straight on the trailer's axis, ready to back.
     straight: bool,
+    /// Since when the truck has stood with the throttle held in the back-under (seconds of the run), and how
+    /// often it has pulled ahead again from a stop.
+    stuck_at: Option<f64>,
+    backoffs: usize,
     done: bool,
     failed: Option<&'static str>,
 }
@@ -416,7 +424,7 @@ impl Menu {
             prompt: TextBuf::new(),
             result: [TextBuf::new(), TextBuf::new()],
             panel: false,
-            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, straight: false, done: false, failed: None }),
+            script: a.script.map(|picks| Script { picks, job: 0, leg: 0, arrived: false, planning: None, way: Vec::new(), seg: 0, wp: 0, in_reverse: false, moved: 0.0, give: None, put: false, put_at: 0.0, puts: 0, still: 0.0, step: 0, since: 0.0, clock: 0.0, start: 0.0, presses: 0, stopped: false, next_pulse: 0.0, trace: 0.0, replans: 0, want_hitch: false, straight: false, stuck_at: None, backoffs: 0, done: false, failed: None }),
         })
     }
 
@@ -997,24 +1005,6 @@ impl Menu {
         }
         // The way through the yard ends near the axis but not on it. A hand driver pulls ahead along the
         // axis until the truck is straight and then backs; the script does the same.
-        if !sc.straight {
-            let crooked = (fwd.x * f[0] as f32 + fwd.z * f[1] as f32).clamp(-1.0, 1.0).acos().to_degrees();
-            let beside = (s.position[0] - at[0]) * -f[1] + (s.position[2] - at[2]) * f[0];
-            let ok = crooked < 5.0 && beside.abs() < 0.5;
-            if sc.in_reverse || d >= 16.0 || (ok && d >= 4.0) {
-                sc.straight = true;
-            } else {
-                let v = s.speed;
-                return Some(Controls {
-                    steer: steer_to(on_axis(d + 12.0)),
-                    throttle: if v < 1.5 { 0.4 } else { 0.0 },
-                    brake: if v > 2.0 { 0.3 } else { 0.0 },
-                    ..Controls::default()
-                });
-            }
-        }
-        // Backing: steered at a place on the trailer's axis a few metres behind the truck.
-        let mut c =Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
         // One range step at a time, with time for the box to take it.
         let pulse = |now: f64, next: &mut f64| {
             let due = now >= *next;
@@ -1024,6 +1014,52 @@ impl Menu {
             due
         };
         let now = sc.since_start();
+        // Stood still with the throttle held for this long: something is in the way.
+        let stuck = |sc: &mut Script, pushing: bool| {
+            if !pushing || s.speed.abs() > 0.1 {
+                sc.stuck_at = None;
+                return false;
+            }
+            let since = *sc.stuck_at.get_or_insert(now);
+            now - since > BACK_STUCK_S
+        };
+        if !sc.straight {
+            let crooked = (fwd.x * f[0] as f32 + fwd.z * f[1] as f32).clamp(-1.0, 1.0).acos().to_degrees();
+            let beside = (s.position[0] - at[0]) * -f[1] + (s.position[2] - at[2]) * f[0];
+            let ok = crooked < 5.0 && beside.abs() < 0.5;
+            if d >= 16.0 || (ok && d >= 4.0) {
+                sc.straight = true;
+            } else if sc.presses >= 2 {
+                // The box is still in reverse (the yard's way ended backwards, or the back-under stopped):
+                // two steps up to drive at a standstill before pulling ahead. Throttle in reverse ran the
+                // truck backwards with the pull-ahead's steering into Bitumen's shed (slice defect 13).
+                let mut c = Controls { brake: 1.0, ..Controls::default() };
+                if s.speed.abs() < 0.1 && pulse(now, &mut sc.next_pulse) {
+                    c.gear_up = true;
+                    sc.presses += 1;
+                    if sc.presses >= 4 {
+                        sc.presses = 0;
+                    }
+                }
+                return Some(c);
+            } else {
+                let v = s.speed;
+                let c = Controls {
+                    steer: steer_to(on_axis(d + 12.0)),
+                    throttle: if v < 1.5 { 0.4 } else { 0.0 },
+                    brake: if v > 2.0 { 0.3 } else { 0.0 },
+                    ..Controls::default()
+                };
+                // Blocked ahead: back from here.
+                if stuck(sc, c.throttle > 0.0) {
+                    (sc.straight, sc.stuck_at) = (true, None);
+                }
+                return Some(c);
+            }
+        }
+        // Backing to the coupling pose: steered at a place on the trailer's axis a few metres behind the truck,
+        // down to the place itself (d = 0), where the kingpin meets the fifth wheel.
+        let mut c = Controls { steer: steer_to(on_axis((d - 7.0).max(-3.0))), ..Controls::default() };
         // Drive, neutral, reverse are two range steps apart; the gear follows once the brake is off.
         if !sc.stopped {
             if d <= 0.15 {
@@ -1041,6 +1077,13 @@ impl Menu {
                     c.throttle = 0.3;
                 } else {
                     c.brake = 0.3;
+                }
+                // Backed into something: pull ahead along the axis again and back from there, a few times.
+                if stuck(sc, c.throttle > 0.0) && sc.backoffs < BACK_RETRIES {
+                    sc.backoffs += 1;
+                    println!("job menu: the back-under stands against something {d:.1} m in front of the trailer's place; pulling ahead to back again ({} of {BACK_RETRIES})", sc.backoffs);
+                    (sc.straight, sc.stuck_at) = (false, None);
+                    c = Controls { brake: 1.0, ..Controls::default() };
                 }
             }
         } else {
@@ -1112,7 +1155,7 @@ impl Menu {
             3 if t > 60.0 => return fail(sc, "the job's trailer did not load"),
             // The road and the yard to the trailer (drive()).
             4 if self.placed && sc.arrived => {
-                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch, sc.straight) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false, false);
+                (sc.presses, sc.stopped, sc.next_pulse, sc.want_hitch, sc.straight, sc.stuck_at, sc.backoffs) = (if sc.in_reverse { 2 } else { 0 }, false, 0.0, false, false, None, 0);
                 sc.in_reverse = false; // the backing ends in drive
                 sc.start = c.time_s;
                 next(sc);
