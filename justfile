@@ -107,3 +107,19 @@ land-self msg:
 parity-score note="":
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n parity-score-build -t 580 -- cargo build --release -p wts-app -p wts-parity-score --color never 2>&1 | grep -E "^error|Finished"
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}/release"; "$T/wts-parity-score.exe" --ots "$T/ots.exe" --stamp "$(date '+%Y-%m-%d %H:%M')" {{ if note == "" { "" } else { "--note '" + note + "'" } }}
+
+# First commit where the no-window job simulation stops delivering a job. Runs `git bisect run` in a
+# throwaway worktree (never this checkout), reusing A:/dev/wts-targets/bisect between steps.
+# Usage: just bisect-job f305504 bdb6c0b 9 1
+bisect-job good bad job seed:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    R=$PWD; T=A:/dev/wts-bisect/$(date +%Y%m%d-%H%M%S); export CARGO_TARGET_DIR=A:/dev/wts-targets/bisect
+    git worktree add --detach "$T" {{bad}} >/dev/null && trap 'cd "$R"; git worktree remove --force "$T"; git worktree prune; rm -rf "$T"' EXIT
+    printf '%s\n' '#!/usr/bin/env bash' 'export OTS_SIM_JOBS="$1:$2" OTS_JOB_MPH=55 OTS_SIM_SECONDS=570 OTS_SIM_CACHE=A:/dev/wts-targets/bisect/sector-cache GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe' \
+      'spira-tool heavy --cpu -n bisect-build -t 580 -- cargo test --release -p wts-app --no-run >"$3.build" 2>&1 || exit 125' \
+      'spira-tool heavy --cpu -n bisect -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture >"$3" 2>&1' \
+      'grep -q "job $1 seed $2: Ok(Delivered)" "$3"' >"$T.step.sh"
+    cd "$T" && git bisect start {{bad}} {{good}} >/dev/null && git bisect run bash "$T.step.sh" {{job}} {{seed}} "$T.out" | tail -n 12
+    echo "first bad: $(git log -1 --oneline refs/bisect/bad)"; echo "stage at it: $(grep -o "job {{job}} seed {{seed}}: .*" "$T.out" | tail -1)"
+    git bisect reset >/dev/null 2>&1; rm -f "$T.step.sh" "$T.out" "$T.out.build"
