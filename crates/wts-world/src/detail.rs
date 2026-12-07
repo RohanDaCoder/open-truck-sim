@@ -88,11 +88,19 @@ impl DetailDefs {
             let models: Vec<(String, f64)> = u.all("model").enumerate().map(|(i, m)| (m.to_string(), occ.get(i).copied().unwrap_or(1.0).max(0.0))).collect();
             let total: f64 = models.iter().map(|m| m.1).sum();
             let density = u.get("density").and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
+            if std::env::var_os("WTS_DUMP_DEFS").is_some() {
+                eprintln!("def {texture} density {density}: {}", models.iter().map(|m| format!("{}x{}", m.0, m.1)).collect::<Vec<_>>().join(" "));
+            }
             if total > 0.0 && density > 0.0 {
                 by_texture.insert(texture.to_ascii_lowercase(), Def { models, total, density });
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
+        if std::env::var_os("WTS_DUMP_DEFS").is_some() {
+            for u in global.values() {
+                eprintln!("global detail def: {u:?}");
+            }
+        }
         let num = |key: &str, default: f64| global.values().find_map(|u| u.get(key)).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
         DetailDefs { by_texture, density: num("density", 60.0), max_distance: num("max_distance", 105.0) }
     }
@@ -145,13 +153,51 @@ struct Sprites {
 /// up (the older grass models are squeezed in height too; the newer ones
 /// keep their height and store 0). `None` for a model not laid out this way.
 fn sprites(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
+    let r = sprites_inner(vfs, pmd);
+    if r.is_none() && std::env::var_os("WTS_DUMP_DEFS").is_some() {
+        if let Ok(m) = Model::load(vfs, pmd.split('|').next().unwrap_or(pmd).trim_start_matches('/')) {
+            for p in &m.pieces {
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for v in &p.positions {
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(v[a]);
+                        hi[a] = hi[a].max(v[a]);
+                    }
+                }
+                eprintln!("solid {pmd}: material {} verts {} idx {} uv1 {} bbox {lo:?} {hi:?}", p.material, p.positions.len(), p.indices.len(), p.uv1.len());
+            }
+        }
+    }
+    if std::env::var_os("WTS_DUMP_DEFS").is_some() {
+        eprintln!("sprites {pmd}: {}", r.as_ref().map_or("NONE".to_string(), |s| format!("{} quads, material {} first {:?}", s.sprites.len(), s.material, s.sprites.first())));
+    }
+    r
+}
+
+fn sprites_inner(vfs: &Vfs, pmd: &str) -> Option<Sprites> {
     let m = Model::load(vfs, pmd.trim_start_matches('/')).ok()?;
     let piece = m.pieces.first()?;
     let material = wts_cook::blob::resolve_material(pmd, m.desc.materials.first()?.get(piece.material)?);
     let mut sprites = Vec::new();
     for p in &m.pieces {
-        if p.material != piece.material || p.positions.len() % 4 != 0 || p.uv1.len() != p.positions.len() || p.uvs.len() != p.positions.len() {
+        if p.material != piece.material || p.uv1.len() != p.positions.len() || p.uvs.len() != p.positions.len() {
             return None;
+        }
+        if p.positions.len() % 4 != 0 {
+            // Welded corners (5 or 6 vertices for two or three triangles): every triangle is one
+            // sprite whose fourth corner repeats the third. Only for squeezed pieces: a flat
+            // piece of real width (debris, stones) is not a billboard.
+            let span = |a: usize| p.positions.iter().map(|v| v[a]).fold(f32::MIN, f32::max) - p.positions.iter().map(|v| v[a]).fold(f32::MAX, f32::min);
+            if span(0).max(span(2)) > 0.1 || p.indices.len() % 3 != 0 {
+                return None;
+            }
+            for t in p.indices.chunks_exact(3) {
+                let k = [t[0] as usize, t[1] as usize, t[2] as usize, t[2] as usize];
+                let at = |i: usize| p.positions[k[i]];
+                let centre = [0, 1, 2].map(|a| if a == 1 { 0.0 } else { (0..3).map(|i| at(i)[a]).sum::<f32>() / 3.0 });
+                sprites.push(Sprite { centre, corners: [0, 1, 2, 3].map(|i| [p.uv1[k[i]][0], at(i)[1] + p.uv1[k[i]][1], p.uvs[k[i]][0], p.uvs[k[i]][1]]) });
+            }
+            continue;
         }
         for q in 0..p.positions.len() / 4 {
             let at = |k: usize| p.positions[q * 4 + k];
