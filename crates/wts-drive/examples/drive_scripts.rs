@@ -21,6 +21,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// Our cruise control, the same file `ots play` runs (it depends on `std` only): the `cruise` script presses it.
+#[allow(dead_code)]
+#[path = "../../wts-app/src/cruise.rs"]
+mod cruise;
+
 use anyhow::{Context, Result, bail};
 use wts_drive::collision::{CollisionWorld, SectorCollision};
 use wts_drive::truck::SteeringMode;
@@ -144,7 +149,11 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
         in_neutral = cmd.neutral;
         let steer = steer_line[0];
         steer_line = [cmd.steer_right, steer_line[0], steer_line[1]];
-        state = truck.tick(Controls { throttle: cmd.throttle, brake: cmd.brake, steer, gear_down, ..Controls::default() }, &view);
+        if cmd.press.is_some() {
+            cruise::key();
+        }
+        let throttle = if script == Script::Cruise { cruise::frame(dt as f32, state.speed, cmd.throttle, cmd.brake) } else { cmd.throttle };
+        state = truck.tick(Controls { throttle, brake: cmd.brake, steer, gear_down, ..Controls::default() }, &view);
         tick += 1;
         if trace && cmd.phase == script::phase::ACT {
             let n = state.wheel_count as usize;
