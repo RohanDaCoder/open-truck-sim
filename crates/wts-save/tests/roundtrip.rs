@@ -166,3 +166,26 @@ fn profile_folder_write_and_list() {
     assert_eq!((saves[0].name.as_str(), saves[0].game_time, saves[0].file_time), ("Quick save", 628, 200));
     assert_eq!(prof.load_game("quicksave").unwrap().doc, sample());
 }
+
+#[test]
+fn rotating_autosave_takes_unused_then_oldest() {
+    let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wts-save-rotating");
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(p.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n profile_name: \"R\"\r\n}\r\n\r\n}\r\n").unwrap();
+    let prof = Profile::open(&p).unwrap();
+    let info = |slot: &str, t: u64| {
+        std::fs::create_dir_all(p.join("save").join(slot)).unwrap();
+        std::fs::write(p.join("save").join(slot).join("info.sii"), format!("SiiNunit\r\n{{\r\nsave_container : _nameless.1 {{\r\n name: \"\"\r\n file_time: {t}\r\n}}\r\n\r\n}}\r\n")).unwrap();
+    };
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive");
+    info("autosave_drive", 500);
+    info("autosave_drive_1", 400);
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive_2");
+    for i in 2..10 {
+        info(&format!("autosave_drive_{i}"), 1000 + i);
+    }
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive_1");
+    // `autosave_job` is its own set.
+    assert_eq!(prof.next_rotating_slot("autosave_job"), "autosave_job");
+}

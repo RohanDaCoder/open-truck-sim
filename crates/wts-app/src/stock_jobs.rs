@@ -23,7 +23,8 @@ pub(super) fn stock_wanted() -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &Defs, fsites: &[sites::Site], nav_path: &Path, city: &str, seed: u64) -> anyhow::Result<Vec<(offers::Offer, String)>> {
     use wts_freight::{market, market_input, market_km};
-    let table = market_km::load_or_build(graph, fsites, jobs, &nav_path.with_extension("yardkm"))?;
+    let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
+    let table = market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?;
     let cargoes = market_input::cargoes(fdefs);
     let mut companies = market_input::companies(fdefs, fsites, &|a, b| table.get(a, b));
     // The country (state) of each company's city, for trailer variants with a country list (3.3 step 9).
