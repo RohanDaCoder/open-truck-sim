@@ -313,6 +313,8 @@ pub(super) struct Job {
     dt: f64,
     /// The trailer's tail (x, z) and nose direction, as of this frame.
     tail: [f64; 2],
+    /// Frames the way out has waited for the trailer to be read (its tail is 0, 0 until it is).
+    tail_wait: u16,
     nose: [f64; 2],
     /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
     yard_m: f64,
@@ -867,6 +869,7 @@ impl Job {
             front_m: f64::from(-truck.body_min[2]).max(1.0),
             dt: 0.016,
             tail: [0.0; 2],
+            tail_wait: 0,
             nose: [0.0, -1.0],
             yard_m: 0.0,
             scale,
@@ -1104,6 +1107,12 @@ impl Job {
                         }
                     }
                     LeaveGround::Done => {}
+                }
+                // The rig's trailer is read a frame or more after the first frame: its tail is (0, 0) until then, and a way
+                // planned from that fails ("no way out", Bakersfield's American Lines yard, 2026-12-08). Stand until it is read.
+                if self.tail == [0.0; 2] && self.tail_wait < 300 {
+                    self.tail_wait += 1;
+                    return Some(stand);
                 }
                 let grid = self.leave_grid.get_or_insert_with(|| None);
                 if let Some(g) = grid.as_ref() {
@@ -1586,12 +1595,13 @@ impl Job {
                 }
                 Stage::Delivered => {
                     let (driven, planned, unit) = if self.metric { (self.driven_m / 1000.0, self.planned_m / 1000.0, "km") } else { (self.driven_m / 1609.344, self.planned_m / 1609.344, "mi") };
-                    let minutes = (time_s / 60.0).floor();
+                    let whole_s = time_s.round(); // rounded first: 59.6 s reads "1 min 00 s", not "0 min 60 s"
+                    let minutes = (whole_s / 60.0).floor();
                     println!("delivery complete: {}", self.summary);
                     println!(
                         "delivery complete: drove {driven:.2} {unit} (route {planned:.2} {unit}; {:.1} {unit} on the map's scale) in {minutes:.0} min {:02.0} s; trailer {:.2} m beside the place's axis, {:.2} m along it, {:.1} degrees off; pay {:.0}",
                         driven * self.scale,
-                        time_s - minutes * 60.0,
+                        whole_s - minutes * 60.0,
                         fit.side,
                         fit.along,
                         fit.yaw_deg,

@@ -375,9 +375,15 @@ impl Parser<'_> {
                         b't' => '\t',
                         b'u' => {
                             let mut cp = self.hex4()?;
+                            let back = self.i;
                             if (0xD800..0xDC00).contains(&cp) && self.eat("\\u") {
                                 let low = self.hex4()?;
-                                cp = 0x10000 + ((cp - 0xD800) << 10) + (low.wrapping_sub(0xDC00) & 0x3FF);
+                                if (0xDC00..0xE000).contains(&low) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                                } else {
+                                    // A lone high surrogate: U+FFFD, and the next escape is read on its own.
+                                    self.i = back;
+                                }
                             }
                             char::from_u32(cp).unwrap_or('\u{FFFD}')
                         }
@@ -426,6 +432,12 @@ mod tests {
         s.clear();
         write_f64(&mut s, f64::from_bits(0x7ff8_0000_dead_beef), true);
         assert_eq!(parse(&s).unwrap().as_f64().unwrap().to_bits(), 0x7ff8_0000_dead_beef);
+    }
+
+    #[test]
+    fn lone_high_surrogate_keeps_the_next_escape() {
+        assert_eq!(parse(r#""\uD800A""#).unwrap().as_str(), Some("\u{FFFD}A"));
+        assert_eq!(parse(r#""😀""#).unwrap().as_str(), Some("😀"));
     }
 
     #[test]

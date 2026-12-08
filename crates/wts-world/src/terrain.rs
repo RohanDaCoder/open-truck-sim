@@ -173,6 +173,236 @@ pub fn vertex_key(q: u32) -> usize {
     ((if weight >= 8 { m1 } else { m0 }) | color << 4) as usize
 }
 
+/// One cell's quad word, per spec format-unknowns ("Answers to the renderer lane, 2026-12-07";
+/// three readers agree): bits 0-3 material A, 4-7 material B, 8-11 the corners that take B
+/// (V0 bit 9, V1 bit 11, V2 bit 8, V3 bit 10), 12-27 one colour index per corner (V0 12-15,
+/// V2 16-19, V1 20-23, V3 24-27), bit 28 no detail vegetation, 29-30 hi-poly override.
+/// Corners: V0 = (row r, column c), V1 = (r + 1, c), V2 = (r, c + 1), V3 = (r + 1, c + 1);
+/// rows run along the item, columns across. [`QuadWord::corner`] maps a row/column step to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuadWord(pub u32);
+
+impl QuadWord {
+    pub fn a(self) -> usize {
+        (self.0 & 0xf) as usize
+    }
+
+    pub fn b(self) -> usize {
+        (self.0 >> 4 & 0xf) as usize
+    }
+
+    /// Which corners (V0..V3) take material B. Per-corner mode on: each flagged corner;
+    /// off: any flag set gives all four corners B.
+    pub fn takes_b(self, per_corner: bool) -> [bool; 4] {
+        let flags = [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0);
+        if per_corner { flags } else { [flags.iter().any(|&f| f); 4] }
+    }
+
+    /// Colour index (into the grid's colour list) of corners V0..V3.
+    pub fn colors(self) -> [usize; 4] {
+        [12, 20, 16, 24].map(|shift| (self.0 >> shift & 0xf) as usize)
+    }
+
+    /// Corner number (V0..V3) of the vertex `dr` rows and `dc` columns from the cell's first.
+    pub fn corner(dr: usize, dc: usize) -> usize {
+        dr + 2 * dc
+    }
+}
+
+/// What one stored cell draws with: the material key and the vertex colour of its corners V0..V3.
+///
+/// Key: A's `.mat` when no corner takes B or A = B, B's when all four do, else the generated two-layer pair
+/// `A+B` (`wts_render::scene::ground_pair`), per format-unknowns answers (b). Vertex colour: rgb = the corner's
+/// palette colour, linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
+/// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
+/// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
+pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
+    let w = QuadWord(q);
+    let mat = |i: usize| mats.get(i).or(mats.first()).cloned().unwrap_or_default();
+    let b = w.takes_b(per_corner);
+    let key = if w.a() == w.b() || b.iter().all(|&x| !x) {
+        mat(w.a())
+    } else if b.iter().all(|&x| x) {
+        mat(w.b())
+    } else {
+        format!("{}+{}", mat(w.a()), mat(w.b()))
+    };
+    let lin = |v: u32| {
+        let x = f64::from(v & 0xff) / 255.0;
+        let l = if x < 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        (l * 128.0 + 0.5).floor() as u8
+    };
+    let cols = w.colors();
+    let col = std::array::from_fn(|k| {
+        let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
+        [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
+    });
+    (key, col)
+}
+
+/// [`cell_paint`] for cell (`r`, `c`) of a drawn `along` x `across` grid laid over a stored `qy` x `qx` grid of quad
+/// words (`words`, one per stored cell, row-major). The drawn cell takes its stored cell's key (the cell its first
+/// corner falls in, as before); each drawn corner's colour is the stored cell's four corners interpolated at its
+/// place in that cell, so the alpha ramps exactly as over the stored cell when the two grids match.
+/// Corners come back in the strip builders' order: `[(0, 0), (0, 1), (1, 0), (1, 1)]` as (row, column) steps.
+/// `None` when the stored grid has no size or too few words.
+#[allow(clippy::too_many_arguments)]
+pub fn drawn_cell_paint(words: &[u32], qx: usize, qy: usize, along: usize, across: usize, r: usize, c: usize, per_corner: bool, mats: &[String], colors: &[u32]) -> Option<(String, [[u8; 4]; 4])> {
+    if qx == 0 || qy == 0 || along == 0 || across == 0 || words.len() < qx * qy {
+        return None;
+    }
+    let (qr, qc) = ((r * qy / along).min(qy - 1), (c * qx / across).min(qx - 1));
+    let (key, col) = cell_paint(words[qr * qx + qc], per_corner, mats, colors);
+    let out = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc): (usize, usize)| {
+        let fv = (((r + dr) * qy) as f64 / along as f64 - qr as f64).clamp(0.0, 1.0);
+        let fu = (((c + dc) * qx) as f64 / across as f64 - qc as f64).clamp(0.0, 1.0);
+        let at = |vr: usize, vc: usize| col[QuadWord::corner(vr, vc)].map(f64::from);
+        let (v0, v1, v2, v3) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        std::array::from_fn(|k| {
+            let near = v0[k] + (v2[k] - v0[k]) * fu;
+            let far = v1[k] + (v3[k] - v1[k]) * fu;
+            (near + (far - near) * fv).round() as u8
+        })
+    });
+    Some((key, out))
+}
+
+/// Ground noise height (spec terrain-noise.md 1, before the side's factor) at world `x`, `z` metres: a 256 x 256
+/// table looked up at the nearest whole metre, no interpolation, no seed. Built once on first use.
+pub fn noise(x: f64, z: f64) -> f32 {
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(noise_table);
+    // Section 1.1: in f32 like the builder; both coordinates far negative shift the lattice by (43402, 28089).
+    let (x, z) = (x as f32, z as f32);
+    let (cx, cz) = if x >= -31100.0 || z >= -5450.0 { ((x + 0.5).floor(), (z + 0.5).floor()) } else { ((x + 43402.5).floor(), (z + 28089.5).floor()) };
+    t[((cx as i32 & 255) as usize) << 8 | (cz as i32 & 255) as usize]
+}
+
+/// Noise height factor of a side's 2-bit level (spec terrain-noise.md 2): 0 is 1.5, 1 is 0.85, 2 and 3 are 0.
+pub fn noise_factor(level: u32) -> f32 {
+    match level & 3 {
+        0 => 1.5,
+        1 => 0.85,
+        _ => 0.0,
+    }
+}
+
+/// Rows over which a join blends the previous profile into this one (spec terrain-noise.md 3), from the side's
+/// 2-bit setting: 0 is 16, 1 is 8, 2 is 4, 3 is 32; three times that when `triple`.
+pub fn join_rows(setting: u32, triple: bool) -> usize {
+    [16, 8, 4, 32][(setting & 3) as usize] * if triple { 3 } else { 1 }
+}
+
+/// The join blend weight of row `row` of `k` (spec terrain-noise.md 3): smoothstep of row / k.
+pub fn join_weight(row: usize, k: usize) -> f32 {
+    let t = (row as f32 / k.max(1) as f32).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Whether vertex (`row`, `col`) of a side grid with `rows` + 1 rows gets noise (spec terrain-noise.md 2): never
+/// columns 0 and 1 or the end rows; rows inside the first `k` (the join blend) always; others unless `quiet`.
+pub fn noisy(row: usize, col: usize, rows: usize, k: usize, quiet: bool) -> bool {
+    col >= 2 && row > 0 && row < rows && (!quiet || row < k)
+}
+
+/// Terrain item flags that set noise and joins (spec terrain-noise.md 2, 3): side levels (right bits 0-1, left
+/// 24-25), join rows (right bits 2-3, left 26-27), bit 12 triples the join rows, bit 15 keeps noise to the join rows.
+pub mod terrain_flags {
+    pub fn noise_level(flags: u32, left: bool) -> u32 {
+        (flags >> if left { 24 } else { 0 }) & 3
+    }
+    pub fn join_setting(flags: u32, left: bool) -> u32 {
+        (flags >> if left { 26 } else { 2 }) & 3
+    }
+    pub const JOIN_TRIPLE: u32 = 1 << 12;
+    pub const QUIET: u32 = 1 << 15;
+}
+
+/// Road item flags (spec terrain-noise.md 2, 3): side noise levels (right bits 2-3, left 0-1). The join rows (bits
+/// 4-7, which pair is which side not verified) and the no-noise bit (road record byte +0x70, not in our parser) are
+/// left out.
+pub fn road_noise_level(flags: u32, left: bool) -> u32 {
+    (flags >> if left { 0 } else { 2 }) & 3
+}
+
+/// Noise and join settings of one side grid (spec terrain-noise.md 2, 3). `Default`: no noise, the old linear join.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SideNoise {
+    /// [`noise_factor`] of the side's level.
+    pub factor: f32,
+    /// Stored-grid rows of the join blend ([`join_rows`]); 0 keeps the strip-long linear blend (road sides, whose
+    /// join row setting is not mapped to a side yet).
+    pub join_rows: usize,
+    /// Noise only inside the join rows (terrain flag bit 15).
+    pub quiet: bool,
+}
+
+impl SideNoise {
+    /// A terrain item side from the item's flags.
+    pub fn terrain(flags: u32, left: bool) -> Self {
+        SideNoise {
+            factor: noise_factor(terrain_flags::noise_level(flags, left)),
+            join_rows: join_rows(terrain_flags::join_setting(flags, left), flags & terrain_flags::JOIN_TRIPLE != 0),
+            quiet: flags & terrain_flags::QUIET != 0,
+        }
+    }
+
+    /// A road's side terrain from the road item's flags: the noise level only.
+    pub fn road(flags: u32, left: bool) -> Self {
+        SideNoise { factor: noise_factor(road_noise_level(flags, left)), join_rows: 0, quiet: false }
+    }
+}
+
+/// The table of [`noise`] (spec terrain-noise.md 1.2), row i (from x) high byte, column j (from z) low byte.
+fn noise_table() -> Box<[f32]> {
+    // Hashed lattice value, -1..1, wrapping i32.
+    fn r(x: i32, y: i32) -> f32 {
+        let n = x.wrapping_add(57i32.wrapping_mul(y));
+        let n = (n << 13) ^ n;
+        let m = n.wrapping_mul(n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(789_221)).wrapping_add(1_376_312_589) & 0x7fff_ffff;
+        1.0 - m as f32 / 1_073_741_824.0
+    }
+    fn s(x: i32, y: i32) -> f32 {
+        let (x1, x0, y1, y0) = (x.wrapping_add(1), x.wrapping_sub(1), y.wrapping_add(1), y.wrapping_sub(1));
+        (r(x, y1) + r(x, y0) + r(x1, y) + r(x0, y)) / 8.0 + (r(x1, y1) + r(x0, y1) + r(x1, y0) + r(x0, y0)) / 16.0 + r(x, y) / 4.0
+    }
+    fn n(a: f32, b: f32) -> f32 {
+        let (ia, ib) = (a.trunc(), b.trunc());
+        let w = |f: f32| (1.0 - (f * std::f32::consts::PI).cos()) * 0.5;
+        let (wa, wb) = (w(a - ia), w(b - ib));
+        let (ia, ib) = (ia as i32, ib as i32);
+        (s(ia, ib) * (1.0 - wa) + s(ia + 1, ib) * wa) * (1.0 - wb) + (s(ia + 1, ib + 1) * wa + s(ia, ib + 1) * (1.0 - wa)) * wb
+    }
+    let mut t = vec![0.0f32; 256 * 256].into_boxed_slice();
+    for i in 0..256 {
+        let fi = i as f32;
+        for j in 0..256 {
+            let fj = j as f32;
+            t[i << 8 | j] = 0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj);
+        }
+    }
+    t
+}
+
+/// Terrain item flag bit 18: the item's quads use per-corner mode ([`QuadWord::takes_b`]). Prefab
+/// ground always does; roads use [`ROAD_PER_CORNER_MODE`] (road item bit 18 is the left railing invert).
+pub const PER_CORNER_MODE: u32 = 1 << 18;
+
+/// Road `road_flags` (the second flags word) bit 17, wiki "smooth detail vegetation": the road's side
+/// quads use per-corner mode (spec format-unknowns A.1).
+pub const ROAD_PER_CORNER_MODE: u32 = 1 << 17;
+
+/// Row step of a terrain item's quad grid from item flag bits 4-5: 4, 16, 12, 2 m for codes 0-3 (spec
+/// format-unknowns A.9). Adaptive mode (bit 19) is not decoded: `None`.
+pub fn terrain_row_step(flags: u32) -> Option<f64> {
+    (flags & 1 << 19 == 0).then(|| [4.0, 16.0, 12.0, 2.0][((flags >> 4) & 3) as usize])
+}
+
+/// Quad rows along a terrain item: ceil(length / step) (spec format-unknowns A.9), at least 1.
+pub fn terrain_rows(flags: u32, length: f64) -> Option<usize> {
+    terrain_row_step(flags).map(|s| ((length / s).ceil() as usize).max(1))
+}
+
 /// Material keys for every value [`vertex_key`] can give: `mats` once per
 /// colour of the grid, each with a `#rrggbb` suffix when the colour is not
 /// white. The renderer multiplies the material by that colour. Colours are
@@ -288,6 +518,50 @@ mod tests {
     }
 
     #[test]
+    fn terrain_rows_follow_the_step_bits() {
+        assert_eq!(terrain_rows(0, 40.0), Some(10));
+        assert_eq!(terrain_rows(1 << 4, 40.0), Some(3));
+        assert_eq!(terrain_rows(2 << 4, 24.0), Some(2));
+        assert_eq!(terrain_rows(3 << 4, 5.0), Some(3));
+        assert_eq!(terrain_rows(0, 0.0), Some(1));
+        assert_eq!(terrain_rows(1 << 19, 40.0), None);
+    }
+
+    #[test]
+    fn noise_matches_the_spec_table() {
+        // spec terrain-noise.md 1.3; tolerance 1e-6 (f32 addition order).
+        let pairs: [((f64, f64), f32); 11] = [
+            ((0.0, 0.0), 0.009_751_6),
+            ((1.0, 0.0), -0.104_546_9),
+            ((128.0, 64.0), 0.348_071_7),
+            ((0.49, 0.51), 0.113_726_3),
+            ((-1.0, -1.0), -0.208_040_5),
+            ((12.3, -45.6), 0.143_369_6),
+            ((-94690.0, 12135.0), 0.020_033_9),
+            ((-98676.0, 10185.0), 0.244_213_6),
+            ((-40000.0, -6000.0), -0.138_525_6),
+            ((-31100.4, -5450.6), -0.487_961_1),
+            ((256.0, 512.0), 0.009_751_6),
+        ];
+        for ((x, z), want) in pairs {
+            let got = noise(x, z);
+            assert!((got - want).abs() < 1e-6, "noise({x}, {z}) = {got}, spec {want}");
+        }
+        assert_eq!((noise_factor(0), noise_factor(1), noise_factor(2), noise_factor(3)), (1.5, 0.85, 0.0, 0.0));
+        assert_eq!((join_rows(0, false), join_rows(1, false), join_rows(2, false), join_rows(3, true)), (16, 8, 4, 96));
+        assert_eq!((join_weight(0, 16), join_weight(8, 16), join_weight(16, 16)), (0.0, 0.5, 1.0));
+        // Columns 0-1 and the end rows never; a quiet side only inside the join rows.
+        assert!(!noisy(3, 1, 10, 0, false) && !noisy(0, 5, 10, 0, false) && !noisy(10, 5, 10, 0, false));
+        assert!(noisy(3, 2, 10, 0, false) && noisy(3, 2, 10, 4, true) && !noisy(5, 2, 10, 4, true));
+        assert_eq!((terrain_flags::noise_level(0x0100_0001, false), terrain_flags::noise_level(0x0200_0001, true)), (1, 2));
+        assert_eq!((terrain_flags::join_setting(0x0c00_0004, false), terrain_flags::join_setting(0x0c00_0004, true)), (1, 3));
+        assert_eq!((road_noise_level(0b1001, false), road_noise_level(0b1001, true)), (2, 1));
+        // Right side level 1, join setting 2 tripled, quiet.
+        assert_eq!(SideNoise::terrain(0b1001 | 1 << 12 | 1 << 15, false), SideNoise { factor: 0.85, join_rows: 12, quiet: true });
+        assert_eq!(SideNoise::terrain(0x0200_0000, true).factor, 0.0);
+    }
+
+    #[test]
     fn split_tint_undoes_keyed() {
         let mats = vec!["/umatlib/a.mat".to_string(), "/umatlib/b.mat".to_string()];
         // Colours are stored red-low: 0x00cacaec is r ec, g ca, b ca.
@@ -319,6 +593,55 @@ mod tests {
         assert_eq!(vertex_key(0x1111033), 3 | 1 << 4);
         let k = keyed(&["a".to_string(), "b".to_string()], &[0x00ff_ffff, 0x00ca_caec]);
         assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
+    }
+
+    #[test]
+    fn quad_word_corners_and_colours() {
+        // A = 1, B = 2, flags V0 (bit 9) and V3 (bit 10), colours V0 3, V2 4, V1 5, V3 6, bit 28 set.
+        let q = QuadWord(0x1654_3621);
+        assert_eq!((q.a(), q.b()), (1, 2));
+        assert_eq!(q.takes_b(true), [true, false, false, true]);
+        assert_eq!(q.takes_b(false), [true; 4]);
+        assert_eq!(QuadWord(0x21).takes_b(false), [false; 4]);
+        assert_eq!(q.colors(), [3, 5, 4, 6]);
+        // V1 is one row on, V2 one column on.
+        assert_eq!([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)), [0, 1, 2, 3]);
+        // V1 bit 11 and V2 bit 8.
+        assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
+    }
+
+    #[test]
+    fn cell_paint_keys_and_corner_colours() {
+        let mats = vec!["/m/a.mat".to_string(), "/m/b.mat".to_string()];
+        // Palette: 0 white, 1 the Barstow pink (red-low 0x00cacaec).
+        let pal = [0x00ff_ffff, 0x00ca_caec];
+        // A = 0, B = 1, V0 and V3 flagged, V1's colour 1.
+        let q = 0x0010_0000 | 0x600 | 0x10;
+        let (key, col) = cell_paint(q, true, &mats, &pal);
+        assert_eq!(key, "/m/a.mat+/m/b.mat");
+        assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
+        assert_eq!(col[0][..3], [128, 128, 128]);
+        assert!(col[1][0] > col[1][1] && col[1][1] == col[1][2], "{:?}", col[1]);
+        // Mode off: one flag gives all four corners B, so the cell is plain B.
+        let (key, col) = cell_paint(0x210, false, &mats, &pal);
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));
+        // No flags, or A = B: plain A.
+        assert_eq!(cell_paint(0x10, true, &mats, &pal).0, "/m/a.mat");
+        assert_eq!(cell_paint(0xf00, true, &mats, &pal).0, "/m/a.mat");
+    }
+
+    #[test]
+    fn a_finer_drawn_grid_ramps_the_alpha_across_its_stored_cell() {
+        let mats = vec!["/m/a.mat".to_string(), "/m/b.mat".to_string()];
+        // One stored cell, A = 0, B = 1, the far row (V1 bit 11, V3 bit 10) takes B.
+        let words = [0xc10];
+        // Same grid: the corners as stored, in strip order (0,0), (0,1), (1,0), (1,1).
+        let (key, col) = drawn_cell_paint(&words, 1, 1, 1, 1, 0, 0, true, &mats, &[]).unwrap();
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/a.mat+/m/b.mat", [0, 0, 255, 255]));
+        // Drawn twice as fine along: the second drawn row runs from half to full B.
+        let (_, col) = drawn_cell_paint(&words, 1, 1, 2, 1, 1, 0, true, &mats, &[]).unwrap();
+        assert_eq!(col.map(|c| c[3]), [128, 128, 255, 255]);
+        assert!(drawn_cell_paint(&words, 2, 1, 1, 1, 0, 0, true, &mats, &[]).is_none());
     }
 
     use wts_formats::sii;

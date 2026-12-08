@@ -1,44 +1,54 @@
-//! The new-career flow: stock's own screens in stock's order (`profile_create.sii` name, `profile_company.sii`
-//! company, `hq_selection.sii` home garage, `truck_preference.sii` truck, `message_box.sii` "Ready to start
-//! your first job?"), collecting a [`NewCareer`] for the saves lane to write.
+//! New Career and the start of a first career, in stock's order (new-game spec 2 and 4):
 //!
-//! The scripts give the places, looks and strings. What stock's code adds (avatar pictures, the HQ map, the 3D
-//! truck, the list of cities that may hold an HQ, the truck choices) is not in them: those parts are placeholders
-//! named in `run/lanes/re-questions.md`. The save itself is a stub: [`NewCareer::save`] only reports.
+//! 1. `profile_create.sii` page "driver": name, gender, face, Continue.
+//! 2. the same screen's page "settings": the profile card and the career settings, Confirm writes the profile.
+//! 3. its page "connectivity": World of Trucks, Connect or Connect Later (back to the title screen).
+//!
+//! Later, Continue Career on a profile with no save runs the start: the "YOUR HEADQUARTERS" message,
+//! `hq_selection.sii`, `truck_preference.sii` and the box "Ready to start your first job?".
+//!
+//! Not drawn or not read yet (spec open questions): which faces belong to which gender (both genders list
+//! every face), the cities the HQ map offers (every city file is offered), the 3D truck and the HQ map, the
+//! language and map droplists (they show their script text and do not open), the Steam cloud box.
+
+use std::path::PathBuf;
 
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
+use wts_save::profile::{NewProfile, Profile};
 
+use super::menu_faces::Faces;
+use super::screen::{Fit, Locale, Screen, Templates};
 use super::Assets;
-use super::screen::{Locale, Screen, Templates};
 
-/// What the player chose; the saves lane (`crates/wts-save`) turns it into a profile.
+/// What the player chose; the economy lane turns the start choices into a first save.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewCareer {
     pub name: String,
-    /// Index into the avatar list (placeholder: the avatar pictures are not drawn yet).
-    pub avatar: u32,
-    pub company: String,
-    /// Index into the company logo list (placeholder).
-    pub logo: u32,
+    pub male: bool,
+    /// File name (number) of the chosen face picture.
+    pub face: Option<u32>,
     /// City token of the home garage (`/def/city/<token>.sui`).
     pub hq_city: String,
-    /// Truck directory under `/def/vehicle/truck/`.
+    /// Truck file stem under `/def/vehicle/truck_desktop/`.
     pub truck: String,
 }
 
 impl NewCareer {
-    /// Stub: the saves lane writes the profile here. Returns the line the front end logs.
+    /// Stub: the first save is written by the economy lane. Returns the line the front end logs.
     pub fn save(&self) -> String {
-        format!("new career (save stubbed): {self:?}")
+        format!("new career (first save not written here): {self:?}")
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    Name,
-    Company,
+    Driver,
+    Settings,
+    Connect,
+    /// A message box: its text and where OK goes are in `Wizard::notice`.
+    Notice,
     Hq,
     Truck,
     Ready,
@@ -50,36 +60,80 @@ pub enum Event {
     None,
     /// Back out to the main menu.
     Cancel,
-    /// Every step is confirmed: the career starts.
+    /// The profile was written and the connectivity page is done: back to the title screen.
+    Created,
+    /// Every start step is confirmed: the career starts.
     Done,
 }
 
 const NAME_CONTINUE: i32 = 1400;
-const COMPANY_CONFIRM: i32 = 1000;
+const MALE: i32 = 1201;
+const FEMALE: i32 = 1202;
+const EDIT_DRIVER: i32 = 2401;
+const CONFIRM: i32 = 2402;
+const CONNECT_LATER: i32 = 3200;
 const HQ_CONFIRM: i32 = 200;
 const TRUCK_LEFT: i32 = 200;
 const TRUCK_CONFIRM: i32 = 210;
 const TRUCK_RIGHT: i32 = 500;
+const TRUCK_RANDOM: i32 = 300;
 const BOX_CLOSE: i32 = 20;
 const YES: i32 = 9101;
 const NO: i32 = 9102;
-/// Ids of the texts the wizard fills (ours, or the script's own).
-const NAME_TEXT: i32 = 900;
-const COMPANY_TEXT: i32 = 9201;
+const OK: i32 = 9103;
+const NAME_TEXT: i32 = 9202;
+const CARD_NAME: i32 = 2100;
+/// Items the screen script has no kind for (inputline, button rows, droplists), made here at the script's places.
+const MALE_B: i32 = MALE;
+const FEMALE_B: i32 = FEMALE;
+const EDIT_DRIVER_B: i32 = EDIT_DRIVER;
+const CONFIRM_B: i32 = CONFIRM;
+const LANGUAGE_B: i32 = 2501;
+const MAP_B: i32 = 2302;
 const HQ_TEXT: i32 = 9301;
 const TRUCK_TEXT: i32 = 110;
 const BOX_TEXT: i32 = 9401;
+const BOX_TITLE: i32 = 10;
 const BACK: i32 = 9001;
-const TEXT_LIMIT: usize = 24;
+/// `profile_create.sii` limit of the name box.
+const NAME_LIMIT: usize = 20;
+
+/// The three pages of `profile_create.sii` are groups of one screen.
+const PAGES: [&str; 3] = ["_nameless._.avatar.selection", "_nameless._.additional.profile.fields", "_nameless._.connectivity"];
+/// The face portal (id 1300): its left edge and the rows and columns the tiles fall in, in design units.
+const FACE_LEFT: f32 = 61.0;
+const FACE_TOP: f32 = 653.0;
+const FACE_SIZE: f32 = 170.0;
+const FACE_STEP: f32 = 190.0;
+const FACE_COLUMNS: usize = 7;
+const FACE_ROWS: usize = 3;
+/// The face on the profile card of the settings page.
+const CARD_FACE: [f32; 3] = [635.0, 544.0, 170.0];
 
 pub struct Wizard {
     pub choices: NewCareer,
     pub step: Step,
-    screens: Vec<(Step, Screen)>,
+    /// The profile the driver and settings pages wrote.
+    pub created: Option<Profile>,
+    profiles: Option<PathBuf>,
+    create: Screen,
+    /// For each item of `create`, the page it belongs to when it starts visible.
+    page_items: Vec<(usize, usize)>,
+    /// Items made here and the page they show on.
+    extra: Vec<(i32, usize)>,
+    hq: Screen,
+    truck: Screen,
+    boxes: Screen,
+    faces: Faces,
+    /// First visible face row.
+    scroll: usize,
     cities: Vec<String>,
     trucks: Vec<String>,
     city: usize,
-    truck: usize,
+    truck_at: usize,
+    notice: (String, String, Step),
+    /// The page a message box sits over.
+    behind: Step,
     locale: Locale,
 }
 
@@ -88,159 +142,340 @@ fn title_case(token: &str) -> String {
 }
 
 impl Wizard {
-    pub fn new(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Wizard> {
+    pub fn new(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>) -> anyhow::Result<Wizard> {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let mut load = |p: &str, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer| Screen::load(vfs, p, assets, &locale, &templates, o, r);
+        let load = |p: &str, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer| Screen::load(vfs, p, assets, &locale, &templates, o, r);
 
-        let mut name = load("/ui/profile_create.sii", assets, o, r)?;
-        // Stock shows the extra career settings on a second page; this page is the name and the avatar.
-        name.hide_below(300.0, &[NAME_CONTINUE]);
-        name.hide_ids(&[2100, 3200, 3100, 1950, 29]);
-
-        let mut company = load("/ui/profile_company.sii", assets, o, r)?;
-        company.add_text(vfs, assets, &locale, o, r, COMPANY_TEXT, "txt.signed.profile", &[""], [575.0, 975.0, 690.0, 660.0], 60);
+        let mut create = load("/ui/profile_create.sii", assets, o, r)?;
+        // The scan page and the mod manager links (the mod manager opens from the title screen).
+        create.hide_ids(&[4001, 1950, 2950, 29, 900]);
+        // The droplists' popup lists start closed.
+        for name in ["_nameless.2fe.eff0", "_nameless._.ui.comp.list"] {
+            create.show_under(name, false);
+        }
+        create.add_text(vfs, assets, &locale, o, r, NAME_TEXT, "txt.normal", &[""], [583.0, 873.0, 770.0, 740.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, MALE_B, "btn.normal", "<img src=/material/ui/male_icon.mat>", [610.0, 715.0, 700.0, 665.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, FEMALE_B, "btn.normal", "<img src=/material/ui/female_icon.mat>", [725.0, 830.0, 700.0, 665.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, EDIT_DRIVER_B, "btn.normal", "@@change_avatar@@", [308.0, 715.0, 67.0, 37.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, CONFIRM_B, "btn.normal", "@@confirm@@", [725.0, 1132.0, 67.0, 37.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, LANGUAGE_B, "btn.normal", "en_us", [868.0, 1141.0, 229.0, 199.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, MAP_B, "btn.normal", "usa", [868.0, 1141.0, 149.0, 119.0], 30);
 
         let mut hq = load("/ui/hq_selection.sii", assets, o, r)?;
         hq.add_text(vfs, assets, &locale, o, r, HQ_TEXT, "txt.title.emph.big.scaled.center", &[""], [338.0, 1102.0, 600.0, 540.0], 60);
-
         let mut truck = load("/ui/truck_preference.sii", assets, o, r)?;
         truck.add_text(vfs, assets, &locale, o, r, 9501, "txt.title.emph.big.scaled.center", &[""], [338.0, 1102.0, 600.0, 540.0], 60);
 
-        let mut ready = load("/ui/message_box.sii", assets, o, r)?;
-        ready.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
-        ready.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 380.0, 330.0], 30);
-        ready.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 380.0, 330.0], 30);
-        for s in [&mut name, &mut company, &mut hq, &mut truck] {
-            s.add_button(vfs, assets, &locale, &templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
-        }
+        let mut boxes = load("/ui/message_box.sii", assets, o, r)?;
+        boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
+        boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
+        boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
+        boxes.add_button(vfs, assets, &locale, &templates, o, r, OK, "btn.normal", "@@ok@@", [585.0, 855.0, 372.0, 342.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
 
         let (files, _) = vfs.list("/def/city");
         let mut cities: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sui")).filter(|c| !c.starts_with("common")).map(str::to_string).collect();
         cities.sort();
-        let (_, dirs) = vfs.list("/def/vehicle/truck");
-        let mut trucks: Vec<String> = dirs.iter().map(|d| d.trim_end_matches('/').to_string()).collect();
+        // The 19 trucks of Truck Preference are the files of `/def/vehicle/truck_desktop/` (spec 4.3).
+        let (files, _) = vfs.list("/def/vehicle/truck_desktop");
+        let mut trucks: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).map(str::to_string).collect();
         trucks.sort();
+        let faces = Faces::load(vfs, o, r);
 
+        // Every add above re-sorts the items, so the indices are taken last.
+        let page_items: Vec<(usize, usize)> = create
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.visible)
+            .filter_map(|(n, i)| PAGES.iter().position(|p| i.ancestors.iter().any(|a| a == p)).map(|page| (n, page)))
+            .collect();
         let mut w = Wizard {
-            choices: NewCareer::default(),
-            step: Step::Name,
-            screens: vec![(Step::Name, name), (Step::Company, company), (Step::Hq, hq), (Step::Truck, truck), (Step::Ready, ready)],
+            choices: NewCareer { male: true, ..NewCareer::default() },
+            step: Step::Driver,
+            created: None,
+            profiles,
+            create,
+            page_items,
+            extra: vec![(NAME_TEXT, 0), (MALE_B, 0), (FEMALE_B, 0), (EDIT_DRIVER_B, 1), (CONFIRM_B, 1), (LANGUAGE_B, 1), (MAP_B, 1)],
+            hq,
+            truck,
+            boxes,
+            faces,
+            scroll: 0,
             cities,
             trucks,
             city: 0,
-            truck: 0,
+            truck_at: 0,
+            notice: (String::new(), String::new(), Step::Driver),
+            behind: Step::Driver,
             locale,
         };
-        w.sync();
+        w.begin_new();
         Ok(w)
     }
 
+    /// New Career, from page 1.
+    pub fn begin_new(&mut self) {
+        self.choices = NewCareer { male: true, ..NewCareer::default() };
+        self.created = None;
+        self.scroll = 0;
+        self.go(Step::Driver);
+    }
+
+    /// The start of a career that has no save: "YOUR HEADQUARTERS" first.
+    pub fn begin_start(&mut self, profile: &Profile) {
+        self.choices = NewCareer { name: profile.name.clone(), male: true, ..NewCareer::default() };
+        self.created = Some(profile.clone());
+        let (title, text) = (self.text("hq_msg_t", "YOUR HEADQUARTERS"), self.text("hq_msg", "Select the city you want to start in."));
+        self.say(&title, &text, Step::Hq);
+    }
+
+    fn text(&self, key: &str, fallback: &str) -> String {
+        self.locale.get(key).unwrap_or(fallback).to_string()
+    }
+
+    /// Shows a message box with OK, which goes on to `next`.
+    fn say(&mut self, title: &str, text: &str, next: Step) {
+        self.notice = (title.to_string(), text.to_string(), next);
+        self.go(Step::Notice);
+    }
+
     pub fn screen(&self) -> &Screen {
-        &self.screens.iter().find(|(s, _)| *s == self.step).expect("every step has a screen").1
+        self.screen_of(self.step)
     }
 
-    fn screen_mut(&mut self) -> &mut Screen {
-        let step = self.step;
-        &mut self.screens.iter_mut().find(|(s, _)| *s == step).expect("every step has a screen").1
+    /// The page under a message box, which dims it.
+    pub fn behind(&self) -> Option<&Screen> {
+        matches!(self.step, Step::Notice | Step::Ready).then(|| self.screen_of(self.behind))
     }
 
-    /// Whether this step reads typed text.
-    pub fn typing(&self) -> bool {
-        matches!(self.step, Step::Name | Step::Company)
+    fn screen_of(&self, step: Step) -> &Screen {
+        match step {
+            Step::Driver | Step::Settings | Step::Connect => &self.create,
+            Step::Notice | Step::Ready => &self.boxes,
+            Step::Hq => &self.hq,
+            Step::Truck => &self.truck,
+        }
     }
 
     pub fn type_text(&mut self, text: &str) {
-        let field = match self.step {
-            Step::Name => &mut self.choices.name,
-            Step::Company => &mut self.choices.company,
-            _ => return,
-        };
+        if self.step != Step::Driver {
+            return;
+        }
         for c in text.chars().filter(|c| !c.is_control()) {
-            if field.chars().count() < TEXT_LIMIT {
-                field.push(c);
+            if self.choices.name.chars().count() < NAME_LIMIT {
+                self.choices.name.push(c);
             }
         }
         self.sync();
     }
 
     pub fn backspace(&mut self) {
+        if self.step == Step::Driver {
+            self.choices.name.pop();
+            self.sync();
+        }
+    }
+
+    pub fn wheel(&mut self, rows: i32) {
+        if self.step == Step::Driver {
+            let last = self.faces.ids.len().div_ceil(FACE_COLUMNS).saturating_sub(FACE_ROWS);
+            self.scroll = (self.scroll as i32 + rows).clamp(0, last as i32) as usize;
+        }
+    }
+
+    /// Left and right: the city, the truck.
+    pub fn arrow(&mut self, dir: i32) {
+        let step = |i: usize, n: usize| if n == 0 { 0 } else { (i as i32 + dir).rem_euclid(n as i32) as usize };
         match self.step {
-            Step::Name => drop(self.choices.name.pop()),
-            Step::Company => drop(self.choices.company.pop()),
+            Step::Hq => self.city = step(self.city, self.cities.len()),
+            Step::Truck => self.truck_at = step(self.truck_at, self.trucks.len()),
             _ => {}
         }
         self.sync();
     }
 
-    /// Left and right: the avatar on the name page, the city, the truck.
-    pub fn arrow(&mut self, dir: i32) {
-        let step = |i: usize, n: usize| if n == 0 { 0 } else { (i as i32 + dir).rem_euclid(n as i32) as usize };
-        match self.step {
-            Step::Name => self.choices.avatar = (self.choices.avatar as i32 + dir).max(0) as u32,
-            Step::Company => self.choices.logo = (self.choices.logo as i32 + dir).max(0) as u32,
-            Step::Hq => self.city = step(self.city, self.cities.len()),
-            Step::Truck => self.truck = step(self.truck, self.trucks.len()),
-            Step::Ready => {}
-        }
-        self.sync();
+    /// Scripted pictures: picks the face at `index` of the strip.
+    pub fn pick_face(&mut self, index: usize) {
+        self.choices.face = self.faces.ids.get(index).copied();
     }
 
-    fn sync(&mut self) {
-        let city = self.cities.get(self.city).map(|c| title_case(c)).unwrap_or_default();
-        let truck = self.trucks.get(self.truck).map(|t| title_case(t)).unwrap_or_default();
-        self.choices.hq_city = self.cities.get(self.city).cloned().unwrap_or_default();
-        self.choices.truck = self.trucks.get(self.truck).cloned().unwrap_or_default();
-        let question = self.locale.get("confirm_truck_preference").unwrap_or("").to_string();
-        let (name, company) = (format!("{}_", self.choices.name), format!("{}_", self.choices.company));
-        for (step, s) in &mut self.screens {
-            match step {
-                Step::Name => s.set_label(NAME_TEXT, &name),
-                Step::Company => s.set_label(COMPANY_TEXT, &company),
-                Step::Hq => s.set_label(HQ_TEXT, &city),
-                Step::Truck => {
-                    s.set_label(9501, &truck);
-                    s.set_label(TRUCK_TEXT, &truck);
-                }
-                Step::Ready => {
-                    s.set_label(BOX_TEXT, &question);
-                    s.set_label(10, &truck);
+    /// A click on a design point: a face of the strip.
+    pub fn click(&mut self, at: [f32; 2]) -> bool {
+        if self.step != Step::Driver {
+            return false;
+        }
+        for row in 0..FACE_ROWS {
+            for col in 0..FACE_COLUMNS {
+                let (x, y) = (FACE_LEFT + col as f32 * FACE_STEP, FACE_TOP - row as f32 * FACE_STEP);
+                let index = (self.scroll + row) * FACE_COLUMNS + col;
+                if at[0] >= x && at[0] < x + FACE_SIZE && at[1] <= y && at[1] > y - FACE_SIZE && index < self.faces.ids.len() {
+                    self.choices.face = Some(self.faces.ids[index]);
+                    return true;
                 }
             }
         }
+        false
     }
 
-    /// Whether the step may be confirmed: a name and a company are needed.
-    fn ready(&self) -> bool {
-        match self.step {
-            Step::Name => !self.choices.name.trim().is_empty(),
-            Step::Company => !self.choices.company.trim().is_empty(),
-            _ => true,
+    /// The faces on top of the screen (the screen draws everything else).
+    pub fn draw_extra(&self, o: &mut Overlay, fit: Fit) {
+        match if matches!(self.step, Step::Notice | Step::Ready) { self.behind } else { self.step } {
+            Step::Driver => {
+                let t = (2.0 * fit.u).max(1.0);
+                frame(o, fit.rect([583.0, 873.0, 770.0, 740.0]), t, [120, 120, 120, 255]);
+                let on = if self.choices.male { [610.0, 715.0] } else { [725.0, 830.0] };
+                frame(o, fit.rect([on[0], on[1], 700.0, 665.0]), t, [255, 168, 0, 255]);
+                for row in 0..FACE_ROWS {
+                    for col in 0..FACE_COLUMNS {
+                        let index = (self.scroll + row) * FACE_COLUMNS + col;
+                        let Some(&id) = self.faces.ids.get(index) else { return };
+                        let (x, y) = (FACE_LEFT + col as f32 * FACE_STEP, FACE_TOP - row as f32 * FACE_STEP);
+                        let rect = fit.rect([x, x + FACE_SIZE, y, y - FACE_SIZE]);
+                        o.rect(rect[0], rect[1], rect[2], rect[3], [58, 58, 58, 255]);
+                        self.faces.draw(o, index, rect);
+                        if self.choices.face == Some(id) {
+                            frame(o, rect, (3.0 * fit.u).max(2.0), [255, 168, 0, 255]);
+                        }
+                    }
+                }
+            }
+            Step::Settings => {
+                if let Some(index) = self.choices.face.and_then(|f| self.faces.ids.iter().position(|&i| i == f)) {
+                    let [x, y, s] = CARD_FACE;
+                    self.faces.draw(o, index, fit.rect([x, x + s, y, y - s]));
+                }
+            }
+            _ => {}
         }
     }
 
+    fn sync(&mut self) {
+        let city = self.cities.get(self.city).map(|c| self.locale.get(c).map_or_else(|| title_case(c), str::to_string)).unwrap_or_default();
+        let truck = self.trucks.get(self.truck_at).map(|t| title_case(t)).unwrap_or_default();
+        self.choices.hq_city = self.cities.get(self.city).cloned().unwrap_or_default();
+        self.choices.truck = self.trucks.get(self.truck_at).cloned().unwrap_or_default();
+        let name = if self.choices.name.is_empty() { self.text("enter_name_default", "Type...") } else { format!("{}_", self.choices.name) };
+        self.create.set_label(NAME_TEXT, &name);
+        self.create.set_label(CARD_NAME, &self.choices.name);
+        self.hq.set_label(HQ_TEXT, &city);
+        self.truck.set_label(9501, &truck);
+        self.truck.set_label(TRUCK_TEXT, &truck);
+        let (yes_no, text, title) = match self.step {
+            Step::Ready => (true, self.text("confirm_truck_preference", "Ready to start your first job?"), self.text("confirmation_t", "CONFIRMATION")),
+            _ => (false, self.notice.1.clone(), self.notice.0.clone()),
+        };
+        self.boxes.set_label(BOX_TEXT, &text);
+        self.boxes.set_label(BOX_TITLE, &title);
+        self.boxes.show(YES, yes_no);
+        self.boxes.show(NO, yes_no);
+        self.boxes.show(OK, !yes_no);
+    }
+
     fn go(&mut self, step: Step) {
+        if matches!(step, Step::Notice | Step::Ready) {
+            if !matches!(self.step, Step::Notice | Step::Ready) {
+                self.behind = self.step;
+            }
+            self.step = step;
+            self.sync();
+            return;
+        }
         self.step = step;
+        let page = match step {
+            Step::Driver => 0,
+            Step::Settings => 1,
+            Step::Connect => 2,
+            _ => usize::MAX,
+        };
+        for &(n, p) in &self.page_items {
+            self.create.items[n].visible = p == page;
+        }
+        for &(id, p) in &self.extra {
+            self.create.show(id, p == page);
+        }
+        // The back button shows on the driver page only (the settings page has Edit Driver).
+        self.create.show(BACK, step == Step::Driver);
         self.sync();
+    }
+
+    /// The driver page's Continue: the checks stock makes, in its order (spec 2.2).
+    fn driver_done(&mut self) {
+        if self.choices.name.is_empty() {
+            let (t, m) = (self.text("warning", "WARNING"), self.text("enter_name", "You have to enter your name!"));
+            self.say(&t, &m, Step::Driver);
+        } else if self.choices.face.is_none() {
+            let (t, m) = (self.text("warning", "WARNING"), self.text("select_face", "Select your picture!"));
+            self.say(&t, &m, Step::Driver);
+        } else {
+            self.go(Step::Settings);
+        }
+    }
+
+    /// The settings page's Confirm: writes the profile (spec 2.3, 2.5).
+    fn settings_done(&mut self) {
+        let Some(dir) = self.profiles.clone() else {
+            let (t, m) = (self.text("warning", "WARNING"), self.text("profile_create_failed", "Cannot create the profile."));
+            self.say(&t, &m, Step::Settings);
+            return;
+        };
+        let new = NewProfile { name: self.choices.name.clone(), face: self.choices.face.unwrap_or(0), male: self.choices.male, map_path: "/map/usa.mbd".into() };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        match Profile::create(&dir, &new, now) {
+            Ok(p) => {
+                self.created = Some(p);
+                self.go(Step::Connect);
+            }
+            Err(wts_save::profile::Error::Exists(_)) => {
+                let (t, m) = (self.text("warning", "WARNING"), self.text("profile_already_exists", "Cannot create profile with the given name because there is already a profile with that name."));
+                self.say(&t, &m, Step::Settings);
+            }
+            Err(_) => {
+                let (t, m) = (self.text("warning", "WARNING"), self.text("profile_create_failed", "Cannot create the profile."));
+                self.say(&t, &m, Step::Settings);
+            }
+        }
     }
 
     /// A button was taken.
     pub fn act(&mut self, id: i32) -> Event {
         if id == BACK || id == BOX_CLOSE || id == NO {
             match self.step {
-                Step::Name => return Event::Cancel,
-                Step::Company => self.go(Step::Name),
-                Step::Hq => self.go(Step::Company),
+                Step::Driver => return Event::Cancel,
+                Step::Notice => {
+                    let next = self.notice.2;
+                    self.go(next);
+                }
+                Step::Hq => return Event::Cancel,
                 Step::Truck => self.go(Step::Hq),
                 Step::Ready => self.go(Step::Truck),
+                Step::Settings | Step::Connect => {}
             }
             return Event::None;
         }
         match (self.step, id) {
-            (Step::Name, NAME_CONTINUE) if self.ready() => self.go(Step::Company),
-            (Step::Company, COMPANY_CONFIRM) if self.ready() => self.go(Step::Hq),
+            (Step::Driver, MALE) => self.choices.male = true,
+            (Step::Driver, FEMALE) => self.choices.male = false,
+            (Step::Driver, NAME_CONTINUE) => self.driver_done(),
+            (Step::Settings, EDIT_DRIVER) => self.go(Step::Driver),
+            (Step::Settings, CONFIRM) => self.settings_done(),
+            (Step::Connect, CONNECT_LATER) => return Event::Created,
+            (Step::Notice, OK) => {
+                let next = self.notice.2;
+                self.go(next);
+            }
             (Step::Hq, HQ_CONFIRM) => self.go(Step::Truck),
             (Step::Truck, TRUCK_LEFT) => self.arrow(-1),
             (Step::Truck, TRUCK_RIGHT) => self.arrow(1),
+            (Step::Truck, TRUCK_RANDOM) => {
+                // Stock redraws a uniform index until it differs from the current truck.
+                if self.trucks.len() > 1 {
+                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as usize);
+                    self.truck_at = (self.truck_at + 1 + seed % (self.trucks.len() - 1)) % self.trucks.len();
+                    self.sync();
+                }
+            }
             (Step::Truck, TRUCK_CONFIRM) => self.go(Step::Ready),
             (Step::Ready, YES) => return Event::Done,
             _ => {}
@@ -248,15 +483,34 @@ impl Wizard {
         Event::None
     }
 
+    /// Escape: HQ selection and Truck Preference ignore it; boxes close; the first page backs out.
+    pub fn escape(&mut self) -> Event {
+        match self.step {
+            Step::Hq | Step::Truck | Step::Settings | Step::Connect => Event::None,
+            Step::Driver => self.act(BACK),
+            Step::Notice => self.act(OK),
+            Step::Ready => self.act(NO),
+        }
+    }
+
     /// Enter on the keyboard: the step's own confirm.
     pub fn enter(&mut self) -> Event {
         let id = match self.step {
-            Step::Name => NAME_CONTINUE,
-            Step::Company => COMPANY_CONFIRM,
+            Step::Driver => NAME_CONTINUE,
+            Step::Settings => CONFIRM,
+            Step::Connect => CONNECT_LATER,
+            Step::Notice => OK,
             Step::Hq => HQ_CONFIRM,
             Step::Truck => TRUCK_CONFIRM,
             Step::Ready => YES,
         };
         self.act(id)
     }
+}
+
+fn frame(o: &mut Overlay, rect: [f32; 4], t: f32, c: [u8; 4]) {
+    o.rect(rect[0], rect[1], rect[2], t, c);
+    o.rect(rect[0], rect[1] + rect[3] - t, rect[2], t, c);
+    o.rect(rect[0], rect[1], t, rect[3], c);
+    o.rect(rect[0] + rect[2] - t, rect[1], t, rect[3], c);
 }

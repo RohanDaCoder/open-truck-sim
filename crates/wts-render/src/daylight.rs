@@ -19,6 +19,7 @@
 //! - the moon, stars and the sky's cloud textures.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::Vec3;
 use wts_formats::defs::units;
@@ -33,7 +34,7 @@ pub struct Profile {
     pub elevation: f32,
     pub direction: i32,
     pub values: HashMap<String, Vec<Vec<f32>>>,
-    pub strings: HashMap<String, Vec<String>>,
+    pub strings: HashMap<String, Vec<Arc<str>>>,
 }
 
 impl Profile {
@@ -53,8 +54,13 @@ impl Profile {
         self.strings
             .get(key)
             .and_then(|rows| rows.get(variant).or(rows.last()))
-            .map(String::as_str)
+            .map(|s| &**s)
             .filter(|s| !s.is_empty())
+    }
+
+    /// [`Profile::get_str`] as a shared copy (no allocation).
+    pub fn get_arc(&self, key: &str, variant: usize) -> Option<Arc<str>> {
+        self.strings.get(key).and_then(|rows| rows.get(variant).or(rows.last())).filter(|s| !s.is_empty()).cloned()
     }
 }
 
@@ -123,12 +129,12 @@ impl Climate {
                 continue;
             }
             let mut values: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
-            let mut strings: HashMap<String, Vec<String>> = HashMap::new();
+            let mut strings: HashMap<String, Vec<Arc<str>>> = HashMap::new();
             for (k, v) in &u.attributes {
                 if let Some(n) = numbers(v) {
                     values.entry(k.clone()).or_default().push(n);
                 } else {
-                    strings.entry(k.clone()).or_default().push(v.trim().trim_matches('"').to_string());
+                    strings.entry(k.clone()).or_default().push(Arc::from(v.trim().trim_matches('"')));
                 }
             }
             // An array is written as its length, then its entries: drop the length.
@@ -150,18 +156,35 @@ impl Climate {
     /// The two profiles around a sun elevation on one side of the day and the
     /// weight of the second. `rising` picks the morning side.
     pub fn around(&self, elevation: f32, rising: bool) -> Option<(&Profile, &Profile, f32)> {
+        // Called every frame while the clock runs: one pass, no list (the same picks as a
+        // stable sort by elevation: on equal elevations the lowest takes the first in file
+        // order, the highest and the one below `elevation` the last, the one above the first).
         let side = if rising { 1 } else { -1 };
-        let mut list: Vec<&Profile> = self.profiles.iter().filter(|p| p.direction == side || p.direction == 0).collect();
-        list.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
-        let (first, last) = (*list.first()?, *list.last()?);
+        let (mut first, mut last, mut below, mut above): (Option<&Profile>, Option<&Profile>, Option<&Profile>, Option<&Profile>) = (None, None, None, None);
+        for p in self.profiles.iter().filter(|p| p.direction == side || p.direction == 0) {
+            let e = p.elevation;
+            if first.is_none_or(|f| e.total_cmp(&f.elevation).is_lt()) {
+                first = Some(p);
+            }
+            if last.is_none_or(|l| e.total_cmp(&l.elevation).is_ge()) {
+                last = Some(p);
+            }
+            if e <= elevation {
+                if below.is_none_or(|b| e.total_cmp(&b.elevation).is_ge()) {
+                    below = Some(p);
+                }
+            } else if above.is_none_or(|a| e.total_cmp(&a.elevation).is_lt()) {
+                above = Some(p);
+            }
+        }
+        let (first, last) = (first?, last?);
         if elevation <= first.elevation {
             return Some((first, first, 0.0));
         }
         if elevation >= last.elevation {
             return Some((last, last, 0.0));
         }
-        let i = list.partition_point(|p| p.elevation <= elevation);
-        let (a, b) = (list[i - 1], list[i]);
+        let (a, b) = (below?, above?);
         Some((a, b, (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6)))
     }
 }
@@ -319,10 +342,10 @@ impl Daylight {
 /// Game sky dome parameters interpolated from `nice.sii` at one clock hour.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkySample {
-    pub tex_a: Option<String>,
-    pub tex_b: Option<String>,
+    pub tex_a: Option<Arc<str>>,
+    pub tex_b: Option<Arc<str>>,
     pub blend: f32,
-    pub stars_tex: Option<String>,
+    pub stars_tex: Option<Arc<str>>,
     pub sky_color: [f32; 3],
     pub sky_bottom: [f32; 3],
     pub sun_halo: [f32; 3],
@@ -351,10 +374,11 @@ impl Climate {
         let mix1 = |key: &str| mix3(key)[0];
         let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
             (
-                a.get_str("skybox_texture", self.variant).map(str::to_string),
-                b.get_str("skybox_texture", self.variant).map(str::to_string),
+                // Shared copies of the file's strings: called every frame while the clock runs.
+                a.get_arc("skybox_texture", self.variant),
+                b.get_arc("skybox_texture", self.variant),
                 w,
-                a.get_str("stars_texture", self.variant).or_else(|| b.get_str("stars_texture", self.variant)).map(str::to_string),
+                a.get_arc("stars_texture", self.variant).or_else(|| b.get_arc("stars_texture", self.variant)),
             )
         } else {
             (None, None, 0.0, None)
@@ -519,5 +543,49 @@ mod tests {
         assert_eq!(numbers("(&3f800000, 2, 0.5)"), Some(vec![1.0, 2.0, 0.5]));
         assert_eq!(numbers("\"/a/b.tobj\""), None);
         assert_eq!(Clock::parse("19:30"), Some(19.5));
+    }
+
+    /// The list-and-sort pick `around` replaced (kept here to check the one-pass one against).
+    fn around_sorted(c: &Climate, elevation: f32, rising: bool) -> Option<(&str, &str, f32)> {
+        let side = if rising { 1 } else { -1 };
+        let mut list: Vec<&Profile> = c.profiles.iter().filter(|p| p.direction == side || p.direction == 0).collect();
+        list.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+        let (first, last) = (*list.first()?, *list.last()?);
+        if elevation <= first.elevation {
+            return Some((first.name.as_str(), first.name.as_str(), 0.0));
+        }
+        if elevation >= last.elevation {
+            return Some((last.name.as_str(), last.name.as_str(), 0.0));
+        }
+        let i = list.partition_point(|p| p.elevation <= elevation);
+        let (a, b) = (list[i - 1], list[i]);
+        Some((a.name.as_str(), b.name.as_str(), (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6)))
+    }
+
+    #[test]
+    fn around_picks_as_the_sorted_list_did() {
+        let p = |name: &str, elevation: f32, direction: i32| Profile { name: name.into(), elevation, direction, values: HashMap::new(), strings: HashMap::new() };
+        // Out of order, both sides, ties on one elevation.
+        let c = Climate {
+            profiles: vec![
+                p("top", 89.0, 0),
+                p("r20", 20.0, 1),
+                p("s20", 20.0, -1),
+                p("r6a", 6.0, 1),
+                p("r6b", 6.0, 1),
+                p("bottom", -40.0, 0),
+                p("s0", 0.0, -1),
+                p("r40", 40.0, 1),
+                p("bottom2", -40.0, 0),
+            ],
+            variant: 0,
+        };
+        for rising in [true, false] {
+            for el in [-90.0, -40.0, -39.0, -1.0, 0.0, 3.0, 6.0, 6.5, 20.0, 33.0, 40.0, 88.0, 89.0, 95.0] {
+                let got = c.around(el, rising).map(|(a, b, w)| (a.name.as_str(), b.name.as_str(), w));
+                assert_eq!(got, around_sorted(&c, el, rising), "elevation {el} rising {rising}");
+            }
+        }
+        assert!(Climate::default().around(10.0, true).is_none());
     }
 }

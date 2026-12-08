@@ -105,6 +105,8 @@ pub struct Adviser {
     vfs: Arc<Vfs>,
     /// The job card's cargo icon: the cargo token it was made for, and the picture.
     job_icon: Option<(String, Markup)>,
+    /// The job card's texts, made when the card changes, not every frame (no heap allocation inside a frame).
+    card: CardText,
     /// The time to the mandatory break (ui/status.rs).
     rest: super::status::Rest,
     /// Roads the truck has driven (ui/driven.rs).
@@ -113,6 +115,27 @@ pub struct Adviser {
     rest_bar: f32,
     /// The damage row: left of the percent text (5012), the gap to its bar, and where the truck's bar ends, design units.
     damage_row: [f32; 3],
+}
+
+/// The job card's texts for one setting of the card (`route::job_generation`).
+#[derive(Default)]
+struct CardText {
+    generation: u64,
+    on: bool,
+    name: String,
+    mass: String,
+    pay: String,
+    dest: String,
+}
+
+impl CardText {
+    fn of(generation: u64, card: Option<&super::route::JobCard>, metric: bool) -> CardText {
+        let Some(c) = card else { return CardText { generation, ..CardText::default() } };
+        let mut pay = String::new();
+        // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
+        super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
+        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: super::route::mass_text(c.mass_kg, metric), pay, dest: format!("{}, {}", super::route::cargo_name(&c.city), c.company) }
+    }
 }
 
 /// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
@@ -278,13 +301,20 @@ impl Adviser {
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // Full scale: the engine limit rounded up to the next 1000 rpm (specs/hud-driving.md 3).
         let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
     /// Before the frame: makes the job card's cargo picture when the cargo changed (needs the renderer, which `draw` has not).
     pub fn sync_job(&mut self, o: &mut Overlay, r: &mut Renderer) {
-        let Some(card) = super::route::job() else { return };
+        // The card is cloned only when it was set again, not every frame.
+        let generation = super::route::job_generation();
+        if generation == self.card.generation {
+            return;
+        }
+        let card = super::route::job();
+        self.card = CardText::of(generation, card.as_ref(), self.metric);
+        let Some(card) = card else { return };
         if self.job_icon.as_ref().is_some_and(|(token, _)| *token == card.cargo) {
             return;
         }
@@ -376,24 +406,30 @@ impl Adviser {
         let mut route_row: TextBuf<64> = TextBuf::new();
         let has_route = super::route::row(&mut route_row);
         // The job card (specs/hud-driving.md 2.3) and the arrival strip under the map (2.4): texts of this frame.
-        let card = super::route::job();
-        let job_on = card.is_some();
+        // The card's texts are made in `sync_job` when the card changes; this frame only formats into fixed buffers.
+        let job_on = self.card.on;
         crate::hud_notice::job(job_on);
         let eta = super::route::eta();
-        let zone = self.zones.get(&self.country).map_or(String::new(), |z| format!(" {z}"));
-        let mut week = String::new();
+        let mut week: TextBuf<32> = TextBuf::new();
         super::status::week(&mut week, self.metric);
-        let strip = eta.map_or(String::new(), |(left_h, dist, unit)| {
+        let mut strip: TextBuf<96> = TextBuf::new();
+        if let Some((left_h, dist, unit)) = eta {
             let mut at: TextBuf<24> = TextBuf::new();
             let total = f64::from(day) * 24.0 + f64::from(hours) + left_h;
             adviser_parity::format_clock(&mut at, (total / 24.0) as u32, (total % 24.0) as f32, self.metric);
-            format!("{}{zone}: {}: {dist:.0} {unit}", at.as_str(), super::route::duration_text(left_h))
-        });
-        let (c_name, c_mass, c_pay, c_dest, c_time) = card.as_ref().map_or_else(Default::default, |c| {
-            let mut pay = String::new();
-            super::status::amount(&mut pay, c.pay.round() as i64, if self.metric { "{20ac}" } else { "$" });
-            (super::route::cargo_name(&c.cargo), super::route::mass_text(c.mass_kg, self.metric), pay, format!("{}, {}", super::route::cargo_name(&c.city), c.company), eta.map_or(String::new(), |e| super::route::duration_text(e.0)))
-        });
+            let _ = strip.write_str(at.as_str());
+            if let Some(z) = self.zones.get(&self.country) {
+                let _ = write!(strip, " {z}");
+            }
+            let _ = strip.write_str(": ");
+            super::route::write_duration(&mut strip, left_h);
+            let _ = write!(strip, ": {dist:.0} {unit}");
+        }
+        let (c_name, c_mass, c_pay, c_dest) = (&self.card.name, &self.card.mass, &self.card.pay, &self.card.dest);
+        let mut c_time: TextBuf<24> = TextBuf::new();
+        if let Some(e) = eta.filter(|_| job_on) {
+            super::route::write_duration(&mut c_time, e.0);
+        }
         if let Some((open, center, scale)) = super::route::take_map() {
             self.world.show(open, center, scale);
         }
@@ -457,13 +493,13 @@ impl Adviser {
                         1106 => args = [rest_left.as_str(), rest_color, "", ""],
                         1401 => args[0] = "F5",
                         1200 if !has_route => continue,
-                        1200 if !strip.is_empty() => args[0] = strip.as_str(),
+                        1200 if !strip.as_str().is_empty() => args[0] = strip.as_str(),
                         1200 => args[0] = route_row.as_str(),
                         7011 => args[0] = c_name.as_str(),
                         7012 => args[0] = c_mass.as_str(),
                         7013 => args[1] = c_pay.as_str(),
                         7021 => args[0] = c_dest.as_str(),
-                        7031 if c_time.is_empty() => continue,
+                        7031 if c_time.as_str().is_empty() => continue,
                         7031 => args[0] = c_time.as_str(),
                         2302 => args[0] = gear.as_str(),
                         2403 => args = ["1.0", white, "", ""],
@@ -543,4 +579,21 @@ pub fn panel(o: &mut Overlay, [x, y, w, h]: [f32; 4], radius: f32, color: [u8; 4
         o.rect(x + inset, y + h - 1.0 - i as f32, w - 2.0 * inset, 1.0, color);
     }
     o.rect(x, y + rad, w, h - 2.0 * rad, color);
+}
+
+#[cfg(test)]
+mod card_text_tests {
+    use super::CardText;
+    use crate::ui::route::JobCard;
+
+    /// The card's pay carries the euro sign in metric (ETS2), not the six characters "{20ac}".
+    #[test]
+    fn card_pay_uses_the_currency_sign() {
+        let card = JobCard { cargo: "hay_bales".into(), mass_kg: 9_000.0, pay: 12_340.4, city: "berlin".into(), company: "Posped".into() };
+        let t = CardText::of(3, Some(&card), true);
+        assert_eq!(t.pay, "\u{20ac}12,340");
+        assert!(t.on && t.generation == 3);
+        assert_eq!(CardText::of(3, Some(&card), false).pay, "$12,340");
+        assert!(!CardText::of(4, None, true).on);
+    }
 }

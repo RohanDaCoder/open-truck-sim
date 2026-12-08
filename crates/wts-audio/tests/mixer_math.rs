@@ -327,3 +327,21 @@ fn limiter_alone() {
     assert!(buf.iter().all(|s| s.is_finite()));
     assert_eq!(buf[1999], 0.5);
 }
+
+#[test]
+fn cab_voices_run_through_the_cab_path_and_the_rest_do_not() {
+    use wts_audio::mixer::Filter;
+    let (mut h, mut m) = setup();
+    // Two parallel paths on the cab sum: half level unfiltered, and a -12 dB low shelf at 200 Hz (DC gets all of it).
+    let mut shelf = Filter::PASS;
+    shelf.sections[0] = wts_audio::cab_eq::section(7, 200.0, 0.71, -12.0, RATE as f32).unwrap();
+    shelf.count = 1;
+    h.cab_paths([Filter { gain: 0.5, ..Filter::PASS }, shelf, Filter::OFF]).unwrap();
+    h.play(&constant(0.4, 2), VoiceParams { cab: true, ..VoiceParams::default() }, true).unwrap();
+    h.play(&constant(0.1, 2), VoiceParams::default(), true).unwrap();
+    let out = render(&mut m, 4000);
+    let want = 0.4 * 0.5 + 0.4 * 10f32.powf(-12.0 / 20.0) + 0.1;
+    for f in out[3000 * 2..].chunks_exact(2) {
+        assert!((f[0] - want).abs() < 1e-3 && (f[1] - want).abs() < 1e-3, "{f:?} want {want}");
+    }
+}

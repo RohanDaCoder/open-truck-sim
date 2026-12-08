@@ -32,8 +32,10 @@ fn lex(text: &str) -> Vec<Tok> {
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
+        // Bytes, not chars: `0x85 as char` and `0xA0 as char` count as whitespace, and both turn
+        // up inside UTF-8 letters (`Å`, `à`), which would split a word mid-letter.
         let c = b[i] as char;
-        if c.is_whitespace() {
+        if b[i].is_ascii_whitespace() {
             i += 1;
         } else if c == '#' || (c == '/' && b.get(i + 1) == Some(&b'/')) {
             while i < b.len() && b[i] != b'\n' {
@@ -58,7 +60,7 @@ fn lex(text: &str) -> Vec<Tok> {
             i += 1;
         } else {
             let s = i;
-            while i < b.len() && !(b[i] as char).is_whitespace() && !"{}:,()\"".contains(b[i] as char) {
+            while i < b.len() && !b[i].is_ascii_whitespace() && !b"{}:,()\"".contains(&b[i]) {
                 i += 1;
             }
             let w = &text[s..i];
@@ -279,5 +281,13 @@ mod tests {
         assert_eq!(m.texture("texture_over"), Some("/m/y.tobj"));
         assert_eq!(m.base_texture(), Some("/t/x.tobj"));
         assert_eq!(m.class(), MaterialClass::AlphaTest);
+    }
+
+    /// A word with a non-ASCII letter whose UTF-8 bytes include 0xA0 (`à` is C3 A0) or 0x85 (`Å` is C3 85)
+    /// must not be cut inside the letter.
+    #[test]
+    fn non_ascii_word_does_not_panic() {
+        let m = Material::parse("effect : \"eut2.dif\" {\n\tnote : voilà\n\tother : Åx\n\tshininess : 3\n}", "/m/c.mat").unwrap();
+        assert_eq!(m.attribute("shininess"), Some(&[3.0][..]));
     }
 }

@@ -435,7 +435,18 @@ impl Menu {
         }
         let common = Common { game: c.common.game.clone(), cache: c.common.cache.clone(), map: c.common.map.clone(), jobs: c.common.jobs };
         let (vfs, jobs, graph, city, seed) = (c.vfs.clone(), c.jobs.clone(), c.graph.clone(), self.city, self.seed);
-        self.loading = std::thread::Builder::new().name("job-list".into()).spawn(move || Ok((freight::load(&common, &vfs, &jobs, Some(graph), city, seed)?, cargo_names(&vfs)))).ok();
+        self.loading = std::thread::Builder::new()
+            .name("job-list".into())
+            .spawn(move || {
+                let mut l = freight::load(&common, &vfs, &jobs, Some(graph.clone()), city, seed)?;
+                // stock_jobs.rs hook: the stock generator's list (OTS_STOCK_OFFERS=1), already in the stock order.
+                if super::stock_jobs::stock_wanted() {
+                    let nav_path = wts_nav::cache::path_for(&common.game)?;
+                    l.offers = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, city, seed)?.into_iter().map(|o| o.0).collect();
+                }
+                Ok((l, cargo_names(&vfs)))
+            })
+            .ok();
     }
 
     /// The offers as the egui job market lists them (egui_menus.rs): none until the list is read.
@@ -467,7 +478,9 @@ impl Menu {
         self.avg_kph = l.defs.economy.avg_speed_kph.max(1.0);
         // Nearest deliveries first; a delivered offer is not listed again.
         let mut order: Vec<usize> = (0..l.offers.len()).filter(|n| !self.gone.contains(n)).collect();
-        order.sort_by(|a, b| l.offers[*a].map_km.total_cmp(&l.offers[*b].map_km));
+        if !super::stock_jobs::stock_wanted() {
+    order.sort_by(|a, b| l.offers[*a].map_km.total_cmp(&l.offers[*b].map_km));
+        }
         self.rows = order
             .into_iter()
             .map(|n| {
@@ -745,7 +758,7 @@ impl Menu {
                 if self.building.is_some() {
                     let _ = write!(p, "Loading the trailer at {} ...", self.from_name.as_str());
                 } else if d < 0.6 {
-                    let _ = p.write_str("Couple the trailer: H");
+                    let _ = p.write_str("Couple the trailer: T");
                 } else if d < 40.0 {
                     let _ = write!(p, "Back under the trailer, then couple it (T)   {:.0} ft", d * 3.280_84);
                 } else {
@@ -757,7 +770,7 @@ impl Menu {
             Phase::Hauling => match c.job.as_ref().map(|j| j.progress().0) {
                 Some(Stage::Driving) => drop(write!(p, "Drive to {}", self.to_name.as_str())),
                 Some(Stage::Arrived) => drop(write!(p, "{}: back the trailer into the unloading place", self.to_name.as_str())),
-                Some(Stage::Parked) => drop(p.write_str("Parked. Uncouple the trailer: H")),
+                Some(Stage::Parked) => drop(p.write_str("Parked. Uncouple the trailer: T")),
                 _ => {}
             },
             Phase::Delivered => drop(p.write_str("J: job list")),

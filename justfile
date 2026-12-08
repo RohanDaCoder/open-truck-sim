@@ -41,13 +41,13 @@ check:
     rm -rf A:/dev/wts-targets/coord
 
 # Build ots and run the 60 s scripted Barstow drive hidden and muted through the GPU queue.
-# Prints the frame-time line, the missing-content line and PLAY PASS/FAIL; pictures land in run/coord-shots.
-# Usage: just drive-check            (extra ots flags: just drive-check "--trailer")
-drive-check flags="":
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n wts-drive-check -t 580 -- cargo build --release -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed"
-    mkdir -p run/coord-shots
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/release/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots run/coord-shots {{flags}} > run/coord-shots/out.txt 2> run/coord-shots/err.txt || true
-    grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" run/coord-shots/out.txt run/coord-shots/err.txt
+# Prints the frame-time line, the missing-content line and PLAY PASS/FAIL; pictures land in {{shots}} (default run/coord-shots).
+# Usage: just drive-check            (extra ots flags: just drive-check "--trailer"; land-self passes profile land and its own shots folder)
+drive-check flags="" profile="release" shots="run/coord-shots":
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n wts-drive-check -t 580 -- cargo build --profile {{profile}} -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
+    mkdir -p {{shots}}
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/{{profile}}/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots {{shots}} {{flags}} > {{shots}}/out.txt 2> {{shots}}/err.txt || true
+    grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" {{shots}}/out.txt {{shots}}/err.txt
 
 # Push main to the public GitHub repo through the cleaned `public` branch (owner 2026-12-05).
 # Local main keeps its own history; `public` is main with the private strings in .git/info/pii-strip
@@ -132,7 +132,7 @@ land-self msg:
         local job=$1 seed=$2 try rc out
         for try in 1 2; do
             rc=0
-            out=$(OTS_SIM_JOBS="$job:$seed" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "land-sim-$job" -t 580 -- cargo test --profile land -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1) || rc=$?
+            out=$(OTS_SIM_JOBS="$job:$seed" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "land-sim-${job%%/*}" -t 580 -- cargo test --profile land -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1) || rc=$?
             echo "$out" | grep -E "##### job|^error|exceeded" || true
             echo "$out" | grep -q "job $job seed $seed: Ok(Delivered)" && return 0
             [ $rc -eq 124 ] || { echo "job simulation did not deliver (job $job seed $seed, no window): fix it or tell the coordinator"; return 1; }
@@ -140,9 +140,9 @@ land-self msg:
         done
         echo "job simulation timed out twice (job $job seed $seed): the queue is overloaded; run just land-self again or tell the coordinator"; return 1
     }
-    # OTS_SIM_JOBS overrides the job:seed list when an offer list changes (index = position in the seed's offers).
-    # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
-    gate_jobs="${OTS_SIM_JOBS:-17:34,3:1}"; echo "gate jobs: $gate_jobs"
+    # A gate job is source@city/cargo/target@city:seed (or the old number:seed); OTS_SIM_JOBS overrides the list.
+    # The names were 17:34 and 3:1 on the offer list of 2026-12-08. The second backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
+    gate_jobs="${OTS_SIM_JOBS:-chm_che_str@barstow/soda_ash/sb_whs@mojave:34,aml_rail_wrk@barstow/scaffolding/cm_brx_pln@barstow:1}"; echo "gate jobs: $gate_jobs"
     for js in ${gate_jobs//,/ }; do land_sim "${js%%:*}" "${js##*:}" || exit 1; done
     gate_mark job-simulation
     until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
@@ -176,8 +176,8 @@ land-self msg:
         echo "$now" > "$M/run/main-watch.stamp"
         echo "main watch is due: running the window drive check on $h"
         # || true: under pipefail a failing drive-check would end land-self here and skip the FAIL report below.
-        out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"
-        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"; }
+        out=$(just drive-check "--vsync" land "run/watch-shots/$h" 2>&1 | tail -3) || true; echo "$out"
+        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" land "run/watch-shots/$h" 2>&1 | tail -3) || true; echo "$out"; }
         if echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0"; then
             echo "$(date '+%F %H:%M') PASS $h" >> "$M/run/main-watch.log"
         else
@@ -196,7 +196,8 @@ parity-score note="":
 # First commit where the no-window job simulation stops delivering a job. Runs `git bisect run` in a
 # throwaway worktree (never this checkout), reusing A:/dev/wts-targets/bisect between steps.
 # Usage: just bisect-job f305504 bdb6c0b 9 1 [seconds]: simulated seconds a run, default 570. A row that reaches
-# its yard late needs more (hms_con_svc 2:27 arrives at 782 s; its bisect used 1500).
+# its yard late needs more (hms_con_svc 2:27 arrives at 782 s; its bisect used 1500). JOB is a number, or a name
+# (source@city/cargo/target@city, see sim_jobs_env) when GOOD already reads names.
 bisect-job good bad job seed seconds="570":
     #!/usr/bin/env bash
     set -uo pipefail

@@ -18,9 +18,9 @@
 //! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
 //! (`TrailerDraw::length`).
 //!
-//! Mouse and wheel (sections 5 and 6.8): 0.12 degrees a mouse count, pitch 0 to 50 degrees down, one
-//! 0.6 m zoom step a wheel notch. Not in the spec: the mouse's up and down sense (here as in the cab,
-//! forward looks up) and the wheel as the zoom input.
+//! Mouse and wheel (spec sections 5, 6.8 and the RE answers on mouse and zoom): 0.0396 degrees a mouse
+//! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
+//! step a wheel notch (up zooms in). The recenter button is ours, unmeasured.
 //!
 //! The pull-in (section 6): from the truck's `cam_cabin` point (the driver's head without one) to the
 //! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
@@ -58,7 +58,7 @@ const ZOOM_STEP: f64 = 0.6;
 const ELEVATION_DEFAULT: (f64, f64) = (18.0, 12.5);
 const ELEVATION: (f64, f64) = (0.0, 50.0);
 /// Degrees per mouse unit.
-const MOUSE_DEG: f64 = 0.12;
+const MOUSE_DEG: f64 = 0.33 * 0.12;
 /// Smoothing rates per second: distance, follow heading, speed pull-back.
 const RATE_DISTANCE: f64 = 3.0;
 const RATE_AZIMUTH: f64 = 1.0;
@@ -101,9 +101,11 @@ struct Pending {
     map_open: bool,
     /// The truck's `cam_cabin` point in its own frame.
     cab: Option<Vec3>,
+    /// The recenter command was given (middle mouse button: ours, unmeasured).
+    recenter: bool,
 }
 
-static PENDING: Mutex<Pending> = Mutex::new(Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None });
+static PENDING: Mutex<Pending> = Mutex::new(Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None, recenter: false });
 
 fn pending() -> std::sync::MutexGuard<'static, Pending> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
@@ -122,9 +124,30 @@ impl Pending {
                     MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                 }
             }
+            DeviceEvent::Button { button: RECENTER_BUTTON, state: winit::event::ElementState::Pressed } => self.recenter = true,
             _ => {}
         }
     }
+}
+
+/// Raw button id that recenters the camera. Ours, unmeasured: stock's binding is not known.
+const RECENTER_BUTTON: u32 = 2;
+/// `g_cam_auto_move_speed` (stock default 0.0, which makes a recenter a snap), times 2 pi radians a second.
+const AUTO_MOVE_SPEED: f64 = 0.0;
+/// A mouse turn beyond this many degrees in a frame cancels a recenter animation; a stick turn beyond `STICK_CANCEL` radians.
+const MOUSE_CANCEL_DEG: f64 = 0.1;
+const STICK_CANCEL: f64 = 0.035;
+/// `height_limit`: the camera stays this far above the truck's origin (spec 7; the reference point is unverified).
+const HEIGHT_LIMIT: f64 = 10.5;
+
+/// A running recenter animation (section 5): how far it has to go and how far along it is.
+#[derive(Clone, Copy)]
+struct Blend {
+    t: f64,
+    applied: f64,
+    d_az: f64,
+    d_el: f64,
+    speed: f64,
 }
 
 /// Raw mouse motion and wheel, kept while the camera takes input ([`Chase::input`]).
@@ -159,11 +182,15 @@ pub struct Chase {
     swept: bool,
     /// Camera 2 was on the screen last frame.
     shown: bool,
+    /// The right stick this frame (x right, y up), and a recenter asked for.
+    stick: (f64, f64),
+    recenter: bool,
+    blend: Option<Blend>,
 }
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(PIVOT), swept: std::env::var_os("OTS_CAM_SWEEP").is_some(), shown: true }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(PIVOT), swept: std::env::var_os("OTS_CAM_SWEEP").is_some(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None }
     }
 }
 
@@ -215,6 +242,33 @@ impl Chase {
         self.manual = 0.0;
         self.elevation = if trailer { ELEVATION_DEFAULT.1 } else { ELEVATION_DEFAULT.0 };
         self.dynamic = Self::dynamic_target(t.speed);
+        self.blend = None;
+    }
+
+    /// Starts the recenter to straight behind at the default pitch: a snap at speed 0, else an ease-out animation.
+    fn start_recenter(&mut self, trailer: bool, speed: f64) {
+        let target = if trailer { ELEVATION_DEFAULT.1 } else { ELEVATION_DEFAULT.0 };
+        let (d_az, d_el) = (wrap(-self.manual), target - self.elevation);
+        if speed <= 0.0 {
+            self.manual = 0.0;
+            self.elevation = target;
+            self.blend = None;
+        } else {
+            self.blend = Some(Blend { t: 0.0, applied: 0.0, d_az, d_el, speed });
+        }
+    }
+
+    /// One frame of the recenter animation: progress by speed over the largest angle (30 to 80 degrees), ease-out curve.
+    fn step_blend(&mut self, dt: f64) {
+        let Some(mut b) = self.blend else { return };
+        let span = b.d_az.abs().max(b.d_el.abs()).to_radians().clamp(0.5236, 1.3963);
+        b.t = (b.t + dt * b.speed / span).min(1.0);
+        let f = 1.0 - (1.0 - b.t).powi(2);
+        let step = f - b.applied;
+        self.manual = wrap(self.manual + step * b.d_az);
+        self.elevation += step * b.d_el;
+        b.applied = f;
+        self.blend = (b.t < 1.0).then_some(b);
     }
 
     fn dynamic_target(speed: f64) -> f64 {
@@ -241,12 +295,18 @@ impl Chase {
             self.last = None;
         }
         self.shown = shown;
-        let (mouse, wheel) = {
+        let (mouse, wheel, recenter) = {
             let mut p = pending();
             p.live = shown && active && !p.map_open && !crate::controls::paused();
-            let taken = (std::mem::take(&mut p.mouse), std::mem::take(&mut p.wheel));
-            if p.live { taken } else { ((0.0, 0.0), 0.0) }
+            let taken = (std::mem::take(&mut p.mouse), std::mem::take(&mut p.wheel), std::mem::take(&mut p.recenter));
+            if p.live { taken } else { ((0.0, 0.0), 0.0, false) }
         };
+        let live = shown && active && !crate::controls::paused() && !pending().map_open;
+        self.stick = if live { crate::controls::look_stick() } else { (0.0, 0.0) };
+        self.recenter |= recenter;
+        if (mouse.0.abs().max(mouse.1.abs())) * MOUSE_DEG > MOUSE_CANCEL_DEG {
+            self.blend = None;
+        }
         self.turn(mouse.0, mouse.1);
         // The wheel turned away from the player zooms in.
         self.zoom_by(-wheel);
@@ -260,6 +320,17 @@ impl Chase {
         }
         self.last = Some(t.pos);
         let trailer = t.trailer.is_some();
+        // Second look input: the right stick adds axis * dt radians a second; a recenter command; the running animation.
+        let (sx, sy) = self.stick;
+        if sx.abs().max(sy.abs()) * t.dt > STICK_CANCEL {
+            self.blend = None;
+        }
+        self.manual = wrap(self.manual + sx * t.dt.to_degrees());
+        self.elevation = (self.elevation - sy * t.dt.to_degrees()).clamp(ELEVATION.0, ELEVATION.1);
+        if std::mem::take(&mut self.recenter) {
+            self.start_recenter(trailer, AUTO_MOVE_SPEED * std::f64::consts::TAU);
+        }
+        self.step_blend(t.dt);
         // Follow heading: wrapped to within half a turn of the truck's, then eased toward it.
         let truck_yaw = heading_of(t.rot);
         self.follow = truck_yaw - wrap(truck_yaw - self.follow);
@@ -286,7 +357,20 @@ impl Chase {
             1.0
         };
         self.fraction = pull(self.fraction, free, t.dt);
-        ((start + to * self.fraction).to_array(), yaw, down, fov)
+        let mut at = start + to * self.fraction;
+        // Height limit (section 7): lowered to the cap, still looking at the pivot.
+        let (mut yaw, mut down) = (yaw, down);
+        let cap = t.pos.y + HEIGHT_LIMIT;
+        if at.y > cap {
+            at.y = cap;
+            let p = pivot(t.pos, t.rot);
+            let flat = (p.x - at.x).hypot(p.z - at.z);
+            if flat > 1e-6 {
+                down = (at.y - p.y).atan2(flat).to_degrees();
+                yaw = (p.x - at.x).atan2(-(p.z - at.z)).to_degrees();
+            }
+        }
+        (at.to_array(), yaw, down, fov)
     }
 }
 
@@ -305,7 +389,10 @@ fn sweep_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.3)
+            }
             if let Some(t) = sweep::sphere_triangle(a, d, best.unwrap_or(len as f32), RADIUS as f32, tri) {
                 best = Some(t);
             }
@@ -324,7 +411,10 @@ pub fn clear_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.3)
+            }
             if let Some(t) = segment_triangle(a, d, len as f32, tri) {
                 let t = f64::from(t);
                 if best.is_none_or(|b| t < b) {
@@ -399,6 +489,59 @@ mod tests {
     }
 
     #[test]
+    fn stick_adds_radians_a_second_and_recenter_snaps_or_eases() {
+        let mut c = Chase::default();
+        c.place(&truck(None, 0.0));
+        // Full right and up for one second at dt 0.01: 1 rad/s = 57.3 degrees a second.
+        c.stick = (1.0, 1.0);
+        for _ in 0..100 {
+            c.place(&Truck { dt: 0.01, ..truck(None, 0.0) });
+        }
+        assert!((c.manual - 57.2958).abs() < 0.01, "{}", c.manual);
+        assert_eq!(c.elevation, 0.0, "stick up looks up until the pitch limit");
+        c.stick = (0.0, 0.0);
+        // Speed 0: snap straight behind at the default pitch.
+        c.start_recenter(false, 0.0);
+        assert_eq!((c.manual, c.elevation), (0.0, 18.0));
+        // Animated: ease-out, arrives, and a mouse turn cancels it.
+        c.manual = 90.0;
+        c.elevation = 40.0;
+        c.start_recenter(false, 2.0);
+        let mut last = c.manual;
+        for _ in 0..1000 {
+            c.step_blend(0.01);
+            assert!(c.manual <= last + 1e-9);
+            last = c.manual;
+            if c.blend.is_none() {
+                break;
+            }
+        }
+        assert!(c.manual.abs() < 1e-9 && (c.elevation - 18.0).abs() < 1e-9, "{} {}", c.manual, c.elevation);
+        c.manual = 90.0;
+        c.start_recenter(false, 2.0);
+        c.blend = None;
+        c.step_blend(0.5);
+        assert_eq!(c.manual, 90.0);
+    }
+
+    #[test]
+    fn height_limit_lowers_the_camera_and_keeps_looking_at_the_pivot() {
+        // Looking along the trailer at 50 degrees: 12.5 + 12.7 out at the top of the range is above 10.5 m.
+        let tr = Trailer { forward: DVec3::NEG_Z, length: 12.7 };
+        let mut c = Chase::default();
+        c.place(&truck(Some(&tr), 0.0));
+        c.zoom = 12.5;
+        c.dist = 12.5;
+        c.elevation = 50.0;
+        let (at, _, down, _) = c.place(&truck(Some(&tr), 0.0));
+        assert!((at[1] - 10.5).abs() < 1e-9, "{at:?}");
+        assert!(down < 50.0 && down > 0.0);
+        // The pivot sits on the view axis: from the camera, 1.5 m up at the truck's origin height.
+        let flat = (at[2] - -1.5).abs();
+        assert!((((at[1] - 1.5) / flat).atan().to_degrees() - down).abs() < 1e-6);
+    }
+
+    #[test]
     fn pull_in_rates_and_least_fraction() {
         // In at 0.9 of the length a second, out at 0.3, neither past the target.
         assert!((pull(1.0, 0.2, 0.1) - 0.91).abs() < 1e-12);
@@ -416,7 +559,7 @@ mod tests {
 
     #[test]
     fn mouse_counts_wheel_notches_and_their_limits() {
-        let mut p = Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None };
+        let mut p = Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None, recenter: false };
         let motion = DeviceEvent::MouseMotion { delta: (100.0, -50.0) };
         p.event(&motion);
         assert_eq!(p.mouse, (0.0, 0.0));
@@ -426,13 +569,13 @@ mod tests {
         assert_eq!((p.mouse, p.wheel), ((100.0, -50.0), 2.0));
         let mut c = Chase::default();
         c.place(&truck(None, 0.0));
-        // 100 counts right and 50 forward: 12 degrees right, 6 degrees less down.
+        // 100 counts right and 50 forward: 3.96 degrees right, 1.98 degrees less down (0.33 x 0.12 a count).
         c.turn(100.0, -50.0);
         let (_, yaw, down, _) = c.place(&truck(None, 0.0));
-        assert!((yaw - 12.0).abs() < 1e-9 && (down - 12.0).abs() < 1e-9, "{yaw} {down}");
+        assert!((yaw - 3.96).abs() < 1e-9 && (down - 16.02).abs() < 1e-9, "{yaw} {down}");
         // The turn stays, and goes all the way round.
-        c.turn(3000.0, 0.0);
-        assert!((c.manual - 12.0).abs() < 1e-9);
+        c.turn(360.0 / MOUSE_DEG, 0.0);
+        assert!((c.manual - 3.96).abs() < 1e-9);
         c.zoom_by(1.0);
         c.place(&truck(None, 0.0));
         assert!((c.zoom - 9.6).abs() < 1e-9);
@@ -458,9 +601,9 @@ mod tests {
         assert!(((before - 6.5) * (1.0 - 0.016 * 3.0) - (c.dist - 6.5)).abs() < 1e-9);
         assert!((Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9 && Chase::dynamic_target(10.0 / 3.6) == 0.0);
         assert!((Chase::dynamic_target(27.5 / 3.6) - 0.5).abs() < 1e-9);
-        c.turn(0.0, 1000.0);
+        c.turn(0.0, 10000.0);
         assert_eq!(c.elevation, 50.0);
-        c.turn(0.0, -1000.0);
+        c.turn(0.0, -10000.0);
         assert_eq!(c.elevation, 0.0);
     }
 }

@@ -68,7 +68,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     ground.set_known(builder_ground.sectors());
 
     let nav_path = wts_nav::cache::path_for(&c.game)?;
-    let graph = Arc::new(wts_nav::cache::load(&nav_path)?);
+    let graph = Arc::new(wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?);
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
 
     let fdefs = Defs::load(&vfs);
@@ -420,18 +420,43 @@ fn sim_barstow_jobs() {
     println!("JOB 9 RESULT: {s9:?}");
 }
 
-/// `OTS_SIM_JOBS="33:0,45:34"`: the listed job:seed pairs through the scripted run without a window.
+/// `OTS_SIM_JOBS="chm_che_str@barstow/soda_ash/sb_whs@mojave:34,17:34"`: the listed jobs through the scripted
+/// run without a window. A job is `source@city/cargo/target@city` (the Barstow offer of that seed with that
+/// company, cargo and target) or its number in the list; `:seed` defaults to 0.
 /// `OTS_SIM_TOUCH=1` prints what stands around the truck and trailer where they first stop against something.
 #[test]
 #[ignore]
 fn sim_jobs_env() {
     let list = std::env::var("OTS_SIM_JOBS").unwrap_or_default();
     let secs: f64 = std::env::var("OTS_SIM_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(570.0);
-    for pair in list.split(',').filter(|p| !p.is_empty()) {
-        let (job, seed) = pair.split_once(':').unwrap_or((pair, "0"));
-        let (job, seed) = (job.trim().parse().expect("job number"), seed.trim().parse().expect("seed"));
-        println!("\n##### job {job} seed {seed}: {:?}", run_job_cpu(job, seed, secs));
+    for pair in list.split(',').filter(|p| !p.trim().is_empty()) {
+        let (job, seed) = pair.trim().rsplit_once(':').unwrap_or((pair.trim(), "0"));
+        let seed: u64 = seed.trim().parse().expect("seed");
+        let n = match job.trim().parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => job_number(job.trim(), seed).unwrap_or_else(|e| panic!("job {job}: {e:#}")),
+        };
+        println!("
+##### job {} seed {seed}: {:?} (number {n})", job.trim(), run_job_cpu(n, seed, secs));
     }
+}
+
+/// The number in the Barstow offer list of `seed` of the job named `source@city/cargo/target@city`.
+fn job_number(name: &str, seed: u64) -> anyhow::Result<usize> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let list = offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0);
+    jobs.shutdown();
+    let found = list.iter().position(|o| {
+        let (s, d) = (&fsites[o.source], &fsites[o.dest]);
+        format!("{}@{}/{}/{}@{}", s.company, s.city, o.cargo, d.company, d.city) == name
+    });
+    found.map(|i| i + 1).ok_or_else(|| anyhow::anyhow!("no Barstow offer of seed {seed} is {name} (OTS_SIM_SEEDS={seed} offer_list_env lists them)"))
 }
 
 /// `OTS_SIM_WHAT="x,y,z,r;..."`: the meshes the world build made (roads and items) with
@@ -802,7 +827,7 @@ fn arrive_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load(&nav_path)?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let lane = |e: u32| {
         let ed = &graph.edges[e as usize];
@@ -881,7 +906,7 @@ fn offer_list_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load(&nav_path)?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     for seed in std::env::var("OTS_SIM_SEEDS").unwrap_or_else(|_| "1".into()).split(',').filter_map(|s| s.trim().parse::<u64>().ok()) {
@@ -1094,3 +1119,76 @@ fn coll_near_env() {
     }
     jobs.shutdown();
 }
+
+/// `OTS_KM_PAIRS=file`: lines `source city target city km ferry_time` (the offers of a stock save)
+/// against our yard km table (job-offers.md 3.10, `wts_freight::market_km`): how many agree, and the worst.
+#[test]
+#[ignore]
+fn km_pairs_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let t0 = std::time::Instant::now();
+    let table = wts_freight::market_km::load_or_build(&graph, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
+    let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
+    let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;
+    let (mut same, mut one, mut n, mut missing) = (0, 0, 0, 0);
+    let mut worst: Vec<(i64, String)> = Vec::new();
+    let mut ratios: Vec<f64> = Vec::new();
+    for l in text.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 6 || f[5] != "0" {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (at.get(&(f[0], f[1])), at.get(&(f[2], f[3]))) else {
+            missing += 1;
+            continue;
+        };
+        let want: i64 = f[4].parse()?;
+        let Some(ours) = table.get(a, b) else {
+            missing += 1;
+            continue;
+        };
+        n += 1;
+        let d = i64::from(ours) - want;
+        same += usize::from(d == 0);
+        one += usize::from(d.abs() == 1);
+        ratios.push(f64::from(ours) / want as f64);
+        worst.push((d, l.to_string()));
+    }
+    worst.sort_by_key(|w| -w.0.abs());
+    ratios.sort_by(f64::total_cmp);
+    println!("pairs {n} (no yard or no road {missing}): same km {same}, off by one {one}; ours/stock median {:.3}, 10% {:.3}, 90% {:.3}", ratios[n / 2], ratios[n / 10], ratios[n * 9 / 10]);
+    for (d, l) in worst.iter().take(15) {
+        println!("  {d:+} km: {l}");
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
+/// `OTS_STOCK_CITY=barstow OTS_STOCK_SEED=1`: `stock_jobs::stock_offers` of that city, one line an offer.
+#[test]
+#[ignore]
+fn stock_offers_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let seed: u64 = std::env::var("OTS_STOCK_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let list = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &city, seed)?;
+    println!("STOCK {city} seed {seed}: {} offers", list.len());
+    for (i, (o, line)) in list.iter().enumerate() {
+        println!("STOCK|{}|quick pay {:.0}|{line}", i + 1, o.pay);
+    }
+    jobs.shutdown();
+    Ok(())
+}
+

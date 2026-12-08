@@ -26,6 +26,8 @@ pub enum Error {
     Type(String, &'static str),
     #[error("unit {0} referenced but not found")]
     Dangling(Id),
+    #[error("`{0}.{1}` cannot hold {2}")]
+    Range(String, &'static str, i64),
 }
 
 /// The unit holding the driven truck's and trailer's poses (see `GameSave::poses`).
@@ -329,10 +331,13 @@ impl GameSave {
 
     pub fn set_money(&mut self, money: i64) -> Result<(), Error> {
         let bank = self.bank()?;
+        // A value the field cannot hold is refused, not wrapped (a wrap turns a big balance
+        // negative or a debt into billions).
+        let range = || Error::Range("bank".into(), "money_account", money);
         let v = match self.get(bank, "money_account")? {
             Value::I64(_) => Value::I64(money),
-            Value::I32(_) => Value::I32(money as i32),
-            Value::U32(_) => Value::U32(money as u32),
+            Value::I32(_) => Value::I32(i32::try_from(money).map_err(|_| range())?),
+            Value::U32(_) => Value::U32(u32::try_from(money).map_err(|_| range())?),
             _ => return Err(Error::Type("bank".into(), "money_account")),
         };
         self.set(bank, "money_account", v)
@@ -343,14 +348,14 @@ impl GameSave {
         let poses = self.poses()?.ok_or(Error::NoUnit("player_vehicles"))?;
         let (b, truck_f, trailer_f) = poses.fields();
         let from = self.place(b, truck_f)?;
-        self.set(b, truck_f, Value::Place(bsii::encode_placement(to.pos, to.rot)))?;
+        self.set(b, truck_f, Value::Place(self.encode_place(to.pos, to.rot)))?;
         let turn = qmul(to.rot, qconj(from.rot));
         let carry = |p: &Vec<u32>| {
             let (pos, rot) = bsii::placement(p);
             let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
             let r = qrot(turn, rel);
             let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
-            bsii::encode_placement(np, qmul(turn, rot))
+            self.encode_place(np, qmul(turn, rot))
         };
         let moved = match self.get(b, trailer_f)? {
             Value::PlaceArr(a) => Value::PlaceArr(a.iter().map(carry).collect()),
@@ -366,7 +371,7 @@ impl GameSave {
         let pv = match self.poses()?.ok_or(Error::NoUnit("player_vehicles"))? {
             Poses::Player(p) => {
                 if self.id(p, "assigned_trailer")?.is_some() {
-                    self.set(p, "trailer_placement", Value::Place(bsii::encode_placement(to.pos, to.rot)))?;
+                    self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
                     self.set(p, "assigned_trailer_connected", Value::Bool(attached as u8))?;
                 }
                 return Ok(());
@@ -375,7 +380,7 @@ impl GameSave {
         };
         if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
             if let Some(first) = a.first_mut() {
-                *first = bsii::encode_placement(to.pos, to.rot);
+                *first = self.encode_place(to.pos, to.rot);
                 self.set(pv, "stored_trailer_placements", Value::PlaceArr(a))?;
                 self.set(pv, "stored_trailer_attached", Value::Bool(attached as u8))?;
             }
@@ -387,6 +392,23 @@ impl GameSave {
     pub fn set_game_time(&mut self, minutes: u32) -> Result<(), Error> {
         let econ = self.first("economy")?;
         self.set(econ, "game_time", Value::U32(minutes))
+    }
+
+    /// `economy.game_time` alone, for when the full [`GameSave::summary`] is not needed.
+    pub fn game_time(&self) -> Result<u32, Error> {
+        let econ = self.first("economy")?;
+        Ok(self.int(econ, "game_time")? as u32)
+    }
+
+    /// A placement in this document's layout: 7 absolute floats in BSII v1, 8 with the bias
+    /// word in v2 and later (see [`bsii::placement`]).
+    fn encode_place(&self, pos: [f64; 3], rot: [f32; 4]) -> Vec<u32> {
+        if self.doc.version == 1 {
+            let p = pos.map(|v| (v as f32).to_bits());
+            vec![p[0], p[1], p[2], rot[0].to_bits(), rot[1].to_bits(), rot[2].to_bits(), rot[3].to_bits()]
+        } else {
+            bsii::encode_placement(pos, rot)
+        }
     }
 }
 
