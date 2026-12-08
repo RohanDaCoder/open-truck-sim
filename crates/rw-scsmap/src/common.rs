@@ -4,7 +4,7 @@ use crate::primitives::{Coord, S8Of127, Token, U16Tenths, U8Tenths};
 use crate::wire::{wire_struct, Reader, Wire, WireResult, Writer};
 
 /// Oldest and newest map format versions this crate lays out.
-pub const MIN_VERSION: u32 = 900;
+pub const MIN_VERSION: u32 = 898;
 pub const MAX_VERSION: u32 = 907;
 
 /// Header of every map file except `.desc`.

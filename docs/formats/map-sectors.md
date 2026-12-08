@@ -404,8 +404,10 @@ left_edge_look. Minimum length = step size / 2; maximum 99,999 m.
 - 905 (1.57): road look and edge-look tokens, edge override look, "center blocked", node vehicle flags.
 - 906 (1.58): sign board overrides; vegetation scale 8.
 - 907 (1.59): curve with up to four schemes. 1.61: desc version 3. 1.62: new DLC guard values (Iceland).
+- 898 (the BSN map): sectors parse and rewrite byte for byte with the 900 layout; no field above starts
+  before 901 (R, 2026-12-08). Support the lower floor for community maps built before 1.51.
 - Stock 1.62 headers: 907 in 3,701 files, 906 in 21, 903 in 16, 901 in 2 (R). A reader must accept every
-  version from 900 to 907 because untouched sectors keep old versions.
+  version from 898 to 907 because untouched sectors keep old versions.
 
 ## Open questions
 

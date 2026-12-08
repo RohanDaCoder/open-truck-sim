@@ -44,6 +44,18 @@ fn curve_907_round_trips() {
     assert_eq!(again.to_bytes(), bytes);
 }
 
+/// The BSN map writes version 898. No field this crate lays out starts before
+/// 901, so 898 uses the 900 layout (checked byte for byte on the BSN map).
+#[test]
+fn version_898_round_trips() {
+    use rw_scsmap::items::Sign;
+    let s = sector(898, ItemData::Sign(Box::new(Sign::default())));
+    let bytes = s.to_bytes();
+    let again = Sector::parse(&bytes).unwrap();
+    assert_eq!(again, s);
+    assert_eq!(again.to_bytes(), bytes);
+}
+
 #[test]
 fn sign_with_board_overrides_round_trips_at_906() {
     use rw_scsmap::items::Sign;
