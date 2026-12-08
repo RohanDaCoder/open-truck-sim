@@ -3,6 +3,9 @@
 //! [`Take`] for [`GameSave::take_job`]. Map facts (the unload spots, where the truck and trailer
 //! stand) come from the caller, which knows the yard.
 
+// Nothing calls this until the job menu (the menu lane's job_menu.rs) hooks a take.
+#![allow(dead_code)]
+
 use anyhow::{bail, Context, Result};
 use wts_formats::vfs::Vfs;
 use wts_freight::market::{earliest_start, Rules};
