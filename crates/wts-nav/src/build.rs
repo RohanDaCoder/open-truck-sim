@@ -599,7 +599,8 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         e.curve_flags = c.flags;
         (e.semaphore, e.traffic_rule) = def.extras.get(ci).copied().unwrap_or((-1, u16::MAX));
         e.country = country;
-        e.curve_len = if c.length > 0.5 { c.length } else { 0.0 };
+        // route-advisor.md 12.2: a prefab curve counts max(straight distance between its end points, stored length).
+        e.curve_len = (len as f32).max(c.length);
         push_edge(out, &pts, e);
         if c.length > 0.5 {
             let made = f64::from(out.edges.last().map_or(0.0, |e| e.length));

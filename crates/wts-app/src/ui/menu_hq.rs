@@ -27,6 +27,10 @@ const SCALE: f64 = 95.0;
 /// A click or hover reaches a pin this far away, design units.
 const REACH: f32 = 13.0;
 
+/// Cities that stock has no garage in (`first-job.md` 11.4, measured). The full rule for which of the 297 city files
+/// have a garage (124 do) is not decoded: until it is, every other city stands for one.
+const NO_GARAGE: [&str; 6] = ["victoria", "galveston", "junction", "longview_tx", "stockton", "indio"];
+
 struct Pin {
     token: String,
     name: String,
@@ -68,7 +72,7 @@ impl HqMap {
             });
         }
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
+        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().filter(|c| !NO_GARAGE.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
     }
 
     /// Forgets the choice, so the next tick preselects a city again.
@@ -168,29 +172,29 @@ impl HqMap {
     pub fn draw(&self, o: &mut Overlay, assets: &Assets, fit: Fit, hint: &str, state_name: &dyn Fn(&str) -> String) {
         let area = fit.rect(AREA);
         o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]);
-        let focus = self.hover.or_else(|| self.chosen.as_ref().and_then(|c| self.pins.iter().position(|p| &p.token == c)));
+        let chosen = self.chosen.as_ref().and_then(|c| self.pins.iter().position(|p| &p.token == c));
         for (i, p) in self.pins.iter().enumerate() {
             let d = self.to_design(p.x, p.z);
             if !Self::inside(d, 0.0) {
                 continue;
             }
             let on = self.clickable.contains(&p.token);
-            let s = if on { 11.0 } else { 4.0 };
+            let s = if on { 14.0 } else { 6.0 };
             let r = fit.rect([d[0] - s * 0.5, d[0] + s * 0.5, d[1] + s * 0.5, d[1] - s * 0.5]);
             if !on {
-                o.rect(r[0], r[1], r[2], r[3], [110, 112, 116, 255]);
-            } else if Some(i) == focus {
-                o.rect(r[0] - 3.0 * fit.u, r[1] - 3.0 * fit.u, r[2] + 6.0 * fit.u, r[3] + 6.0 * fit.u, [255, 168, 0, 255]);
-                o.rect(r[0], r[1], r[2], r[3], [255, 255, 255, 255]);
+                o.rect(r[0], r[1], r[2], r[3], [67, 67, 67, 128]);
             } else {
-                o.rect(r[0], r[1], r[2], r[3], [236, 236, 236, 255]);
-                let t = (2.0 * fit.u).max(1.0);
-                o.rect(r[0] + t, r[1] + t, r[2] - 2.0 * t, r[3] - 2.0 * t, [255, 168, 0, 255]);
+                // `city_pin_0`: grey ring, dark centre; the chosen pin has an orange centre (spec P4.1).
+                // A hovered pin looks the same as an idle one.
+                o.rect(r[0], r[1], r[2], r[3], [148, 148, 148, 255]);
+                let t = (3.0 * fit.u).max(1.0);
+                let centre = if Some(i) == chosen { [244, 111, 0, 255] } else { [67, 67, 67, 255] };
+                o.rect(r[0] + t, r[1] + t, r[2] - 2.0 * t, r[3] - 2.0 * t, centre);
             }
         }
         let Some(font) = self.font.map(|f| assets.font(f)).filter(|_| true) else { return };
         let px = font.scale * fit.u * 1.05;
-        if let Some(p) = focus.and_then(|i| self.pins.get(i)) {
+        if let Some(p) = self.hover.and_then(|i| self.pins.get(i)) {
             let d = self.to_design(p.x, p.z);
             tooltip(o, font, fit, px, d, &p.name, &state_name(&p.state));
         }

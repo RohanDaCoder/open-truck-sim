@@ -166,6 +166,12 @@ fn main() -> Result<()> {
             };
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
+            if !flag(&mut args, "--no-density") {
+                sim.set_density(wts_traffic::density::Density::load(&vfs));
+            }
+            if let Some(h) = take(&mut args, "--hour") {
+                sim.set_hour(h.parse()?);
+            }
             // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
             let heading_arg = take(&mut args, "--heading");
             let (base_pos, f) = if snap || heading_arg.is_none() {
@@ -241,6 +247,8 @@ fn main() -> Result<()> {
             let steps = (seconds / STEP) as u64;
             let (mut worst, mut sum) = (0u128, 0u128);
             let mut moving = 0u64;
+            // Vehicle-steps within 150 m and 300 m of the player: how full the road near it looks.
+            let (mut near150, mut near300) = (0u64, 0u64);
             for step in 0..steps {
                 let t0 = Instant::now();
                 sim.step(STEP as f32, &player, &mut poses);
@@ -248,6 +256,11 @@ fn main() -> Result<()> {
                 sum += ns;
                 worst = worst.max(ns);
                 moving += poses.iter().filter(|p| p.alive && p.speed > 1.0).count() as u64;
+                for p in poses.iter().filter(|p| p.alive) {
+                    let d = (p.position[0] - player.position[0]).hypot(p.position[2] - player.position[2]);
+                    near150 += u64::from(d < 150.0);
+                    near300 += u64::from(d < 300.0);
+                }
                 if queued_report && step % (2.0 / STEP) as u64 == 0 {
                     for line in sim.diagnose_near_player(&player) {
                         println!("near t={:5.1}: {line}", sim.time());
@@ -287,6 +300,7 @@ fn main() -> Result<()> {
             let s = sim.stats;
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates);
+            println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64);
             println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
         }
         "lane" => {

@@ -4,10 +4,11 @@
 //!
 //! Not applied: the post-load walk that adds the roundabout bit to ring prefabs lacking it
 //! (format-unknowns A.4); truck-closed lanes are skipped by the search, not costed here. Our graph is per lane, stock's per item: a lane
-//! change costs nothing here and adds no length. Stop signs are read from the prefab curve's traffic
-//! rule token (`[inferred]` in 1.4) and turns from its blinker flags, own side = right.
+//! change costs nothing here and adds no length. Prefab waits follow route-advisor.md 12.3: lights when
+//! the prefab item has flag bit 19 and the curve a semaphore id, a stop when the curve's traffic rule is
+//! (or lists in `additional_rules`) a `rule: "stop"` unit, turns from the blinker flags, own side = right.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
@@ -42,12 +43,16 @@ const V_MIN: f32 = 2.78;
 const V_UNKNOWN: f32 = 8.33;
 /// Road flag word: GPS avoid (docs/formats/map-sectors.md).
 const ROAD_GPS_AVOID: u32 = 1 << 28;
+/// Prefab item flag bit 19: its curves' semaphores count in the route cost (route-advisor.md 12.3).
+const PREFAB_LIGHTS: u32 = 1 << 19;
 
 /// Truck speed limits per country id, m/s: by lane speed class (rural, urban), and the lowest of each column.
 #[derive(Default)]
 pub struct Limits {
     by_class: HashMap<(u8, String), (f32, f32)>,
     lowest: HashMap<u8, (f32, f32)>,
+    /// Traffic rule tokens that give the stop wait (route-advisor.md 12.3).
+    pub stop_rules: HashSet<String>,
 }
 
 impl Limits {
@@ -75,8 +80,27 @@ impl Limits {
                 }
             }
         }
+        out.stop_rules = stop_rules(vfs);
         out
     }
+}
+
+/// `traffic_rule_data` units of `def/world/traffic_rules.sii` whose `rule` is `stop`, or that list such
+/// a unit in `additional_rules[]` (recursively), by token (route-advisor.md 12.3).
+pub fn stop_rules(vfs: &Vfs) -> HashSet<String> {
+    let rules: HashMap<String, (bool, Vec<String>)> = units(vfs, "def/world/traffic_rules.sii")
+        .into_iter()
+        .filter(|u| u.kind == "traffic_rule_data")
+        .map(|u| {
+            let stop = u.get("rule").is_some_and(|r| r.trim() == "stop");
+            let more = u.all("additional_rules").map(|r| r.trim().trim_start_matches("traffic_rule.").to_string()).collect();
+            (u.short_name().to_string(), (stop, more))
+        })
+        .collect();
+    fn is_stop(name: &str, rules: &HashMap<String, (bool, Vec<String>)>, seen: &mut HashSet<String>) -> bool {
+        seen.insert(name.to_string()) && rules.get(name).is_some_and(|(stop, more)| *stop || more.iter().any(|m| is_stop(m, rules, seen)))
+    }
+    rules.keys().filter(|k| is_stop(k, &rules, &mut HashSet::new())).cloned().collect()
 }
 
 /// `speed_class` of each `traffic_lane_data` (`def/world/traffic_lane.sii`), by lane type token.
@@ -129,10 +153,10 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             // 2.3 step 1: waits of a prefab traversal.
             let mut w = 0.0;
             if e.kind == kind::PREFAB {
-                if e.semaphore >= 0 {
+                if e.semaphore >= 0 && graph.items.get(e.item as usize).is_some_and(|it| it.flags & PREFAB_LIGHTS != 0) {
                     w += p.semaphore_wait;
                 }
-                if e.traffic_rule != u16::MAX && graph.name(u32::from(e.traffic_rule)).contains("stop") {
+                if e.traffic_rule != u16::MAX && limits.stop_rules.contains(graph.name(u32::from(e.traffic_rule)).trim_start_matches("traffic_rule.")) {
                     w += p.stop_wait;
                 }
                 if e.curve_flags & curve::RIGHT_BLINKER != 0 {

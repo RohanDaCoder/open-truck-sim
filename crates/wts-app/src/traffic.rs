@@ -373,6 +373,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let boxes = kinds.iter().map(|k| [k.front, k.back, k.half_width]).collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
     let mut sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
     sim.set_limits(wts_traffic::limits::Limits::load(vfs, true)); // ATS: mph tables
+    sim.set_density(wts_traffic::density::Density::load(vfs));
     Ok(TrafficDraw {
         traffic: Traffic::new(sim),
         boxes,
