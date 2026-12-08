@@ -28,7 +28,8 @@ pub struct TakeIn<'a> {
     pub truck_pose: Option<Placement>,
     pub trailer_pose: Placement,
     pub trailer_attached: bool,
-    /// Litres the company truck's tank holds (`last_reported_fuel` = this x `fuel_relative`).
+    /// Litres the truck's tank holds when its parts name no tank (`fuel_tank_size`); `last_reported_fuel`
+    /// = tank x `fuel_relative`.
     pub tank_liters: f32,
 }
 
@@ -91,6 +92,7 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
     apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
 
+    let last_reported_fuel = tank_size(vfs, &truck).unwrap_or(t.tank_liters) * wear.fuel_relative;
     Ok(Take {
         company: t.company.to_string(),
         slot: t.slot,
@@ -101,7 +103,7 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
         is_articulated,
         truck: Some(truck),
         trailer,
-        last_reported_fuel: t.tank_liters * wear.fuel_relative,
+        last_reported_fuel,
         targets: t.targets,
         truck_pose: t.truck_pose,
         trailer_pose: t.trailer_pose,
@@ -259,8 +261,15 @@ fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
 fn trailer_def(vfs: &Vfs, name: &str) -> Result<(f32, Vec<f32>)> {
     let stem = name.strip_prefix("trailer_def.").unwrap_or(name);
     let (files, _) = vfs.list("def/vehicle/trailer_defs");
-    for f in files.iter().filter(|f| f.strip_prefix(stem).is_some_and(|r| r == ".sii" || (r.starts_with('.') && r.ends_with(".sii")))) {
-        if let Some(u) = read_def(vfs, &format!("def/vehicle/trailer_defs/{f}"))?.into_iter().find(|u| u.name == name) {
+    let mut paths: Vec<String> = files.iter().filter(|f| f.strip_prefix(stem).is_some_and(|r| r == ".sii" || (r.starts_with('.') && r.ends_with(".sii")))).map(|f| format!("def/vehicle/trailer_defs/{f}")).collect();
+    // A cargo with its own trailers (frac_tank, cars_*, boat ...) keeps their defs in
+    // `def/cargo/<cargo>/`: `trailer_def.frac_tank.frac_tank_g` is in `def/cargo/frac_tank/frac_tank_g.sii`.
+    if let Some((cargo, _)) = stem.split_once('.') {
+        let dir = format!("def/cargo/{cargo}");
+        paths.extend(vfs.list(&dir).0.iter().filter(|f| f.ends_with(".sii")).map(|f| format!("{dir}/{f}")));
+    }
+    for path in paths {
+        if let Some(u) = read_def(vfs, &path)?.into_iter().find(|u| u.name == name) {
             let ratios = u.get("mass_ratio").map(|r| r.iter().filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
             return Ok((num(&u, "volume").unwrap_or(0.0), ratios));
         }
@@ -402,6 +411,10 @@ fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32,
     acc.set("lashing_hook_angle_constraints", c.get("lashing_hook_angle_constraints").and_then(|v| v.first()).cloned().unwrap_or_else(|| "(90, 90, 90)".into()));
     acc.set("model_dimensions", c.get("dimensions")?.first()?.clone());
     Some(acc)
+}
+/// The truck's tank in litres: `fuel_tank_size` of its tank part (kenworth t680 `short_165`: 624.6).
+fn tank_size(vfs: &Vfs, truck: &[TextUnit]) -> Option<f32> {
+    truck.iter().filter_map(|u| field(u, "data_path")).filter(|p| p.contains("/tank/")).find_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "fuel_tank_size")))
 }
 /// The city's `country` (the plate state), from `/def/city.sii`.
 fn country_of(vfs: &Vfs, city: &str) -> Option<String> {
@@ -652,6 +665,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&w);
         copy_dir(std::path::Path::new(&dir), &w);
         Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots quick take", 1796700000).unwrap();
+    }
+
+    /// OTS_TEST_QJ1 (the qj1 check profile): stock took the Bakersfield gal_oil_svc frac_tank
+    /// quick job to gal_oil_ref Los Angeles at minute 693 (`autosave`); `autosave_job_1` is the
+    /// save just before. Our take of the same slot must match stock's window, load model, truck and
+    /// trailer parts.
+    #[test]
+    fn quick_take_matches_stock_qj1() {
+        let Ok(dir) = std::env::var("OTS_TEST_QJ1") else { return };
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let p = Profile::open(std::path::Path::new(&dir)).unwrap();
+        let (g, after) = (p.load_game("autosave_job_1").unwrap(), p.load_game("autosave").unwrap());
+        let all = read_units(&wts_save::text::to_text(&after.doc)).unwrap();
+        let unit = |n: &str| all.iter().find(|u| u.name == n).unwrap().clone();
+        let pj = all.iter().find(|u| u.kind == "player_job").expect("stock player_job");
+        let company = field(pj, "source_company").unwrap().to_string();
+        let target = field(pj, "target_company").unwrap().to_string();
+        let cargo = field(pj, "cargo").unwrap().to_string();
+        let cb = g.block_of(&wts_save::text::parse_id(&company).unwrap()).unwrap();
+        let slot = g.ids(cb, "job_offer").unwrap().iter().position(|o| {
+            let ob = g.block_of(o).unwrap();
+            format!("company.volatile.{}", g.text(ob, "target").unwrap()) == target && g.text(ob, "cargo").unwrap() == cargo
+        }).expect("the stock slot");
+        let player = after.first("player").unwrap();
+        let tp = after.place(player, "trailer_placement").unwrap_or(Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] });
+        let t = TakeIn { company: &company, slot, now: num(pj, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: after.place(player, "truck_placement").ok(), trailer_pose: tp, trailer_attached: false, tank_liters: 800.0 };
+        let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
+        let stock_truck = unit(field(pj, "company_truck").unwrap());
+        let stock_trailer = unit(field(pj, "company_trailer").unwrap());
+        let parts = |u: &TextUnit| -> Vec<(String, Option<String>)> { u.get("accessories").unwrap_or(&[]).iter().map(|a| { let x = unit(a); (x.kind.clone(), field(&x, "data_path").map(str::to_string)) }).collect() };
+        let ours_parts = |units: &[TextUnit]| -> Vec<(String, Option<String>)> { units[0].get("accessories").unwrap_or(&[]).iter().map(|a| { let x = units.iter().find(|u| &u.name == a).unwrap(); (x.kind.clone(), field(x, "data_path").map(str::to_string)) }).collect() };
+        let qt = take.truck.as_ref().unwrap();
+        // Text saves write some floats as `&<bits>`.
+        let fl = |u: &TextUnit, k: &str| -> f32 {
+            let s = field(u, k).unwrap();
+            s.strip_prefix('&').map_or_else(|| s.parse().unwrap(), |h| f32::from_bits(u32::from_str_radix(h, 16).unwrap()))
+        };
+        assert_eq!((take.time_lower_limit, take.time_upper_limit), (fl(pj, "time_lower_limit") as u32, fl(pj, "time_upper_limit") as u32));
+        assert_eq!(take.cargo_model_index, fl(pj, "cargo_model_index") as u32);
+        assert!((take.last_reported_fuel - fl(pj, "last_reported_fuel")).abs() < 0.1, "fuel {} vs {}", take.last_reported_fuel, fl(pj, "last_reported_fuel"));
+        for k in ["odometer", "integrity_odometer"] {
+            assert_eq!(field(&qt[0], k), field(&stock_truck, k), "truck {k}");
+        }
+        assert!((fl(&qt[0], "fuel_relative") - fl(&stock_truck, "fuel_relative")).abs() < 1e-5);
+        assert_eq!(qt[0].get("wheels_wear").map(<[String]>::len), stock_truck.get("wheels_wear").map(<[String]>::len));
+        assert!((fl(&take.trailer[0], "cargo_mass") - fl(&stock_trailer, "cargo_mass")).abs() < 0.01);
+        assert_eq!(field(&take.trailer[0], "trailer_definition"), field(&stock_trailer, "trailer_definition"));
+        assert_eq!(ours_parts(qt), parts(&stock_truck), "truck parts");
+        assert_eq!(ours_parts(&take.trailer), parts(&stock_trailer), "trailer parts");
     }
 
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
