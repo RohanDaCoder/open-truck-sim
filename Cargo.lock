@@ -13434,6 +13434,7 @@ dependencies = [
  "wts-traffic",
  "wts-ui",
  "wts-world",
+ "zune-jpeg",
 ]
 
 [[package]]

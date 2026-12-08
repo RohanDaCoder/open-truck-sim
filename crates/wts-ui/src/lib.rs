@@ -229,6 +229,7 @@ impl Ui {
             return true;
         }
         if !self.visible() {
+            self.input.track(event);
             return false;
         }
         self.input.feed(event);
