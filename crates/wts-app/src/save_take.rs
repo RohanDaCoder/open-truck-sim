@@ -970,7 +970,17 @@ mod tests {
         g.take_cargo_market(&t).unwrap();
         assert!(snapshot(&g).iter().all(|(_, a)| a.is_none()), "no load model between take and pickup");
         let loads = pickup_loads(&vfs, &g, &cargo, units, seed).unwrap();
-        g.load_own_trailer(&loads).unwrap();
+        // 14.2: a key load skips L minutes; driving time does not move; autopark marks the job.
+        let player = g.first("player").unwrap();
+        let driving = g.int(player, "driving_time").ok();
+        g.set_dynamic_loading(true).unwrap();
+        g.finish_pickup(&loads, 37, true).unwrap();
+        assert_eq!(g.game_time().unwrap(), now + 37);
+        let player = g.first("player").unwrap();
+        assert_eq!(g.int(player, "driving_time").ok(), driving);
+        assert_eq!(g.int(player, "flags").unwrap_or(0) & 0x80_0000, 0, "dynamic loading flag cleared");
+        let jb = g.block_of(&g.id(player, "current_job").unwrap().unwrap()).unwrap();
+        assert!(matches!(g.get(jb, "autoload_used"), Ok(wts_save::bsii::Value::Bool(1))));
         let ours = snapshot(&g);
         for (i, (o, s)) in ours.iter().zip(&stock).enumerate() {
             assert!((o.0 - s.0).abs() < 0.1, "member {i} mass {} vs {}", o.0, s.0);
