@@ -954,8 +954,8 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
 
     let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index);
-    graph.snap_nodes = snap_pos;
-    graph.exits = exits;
+    graph.snap_nodes = snap_pos.into();
+    graph.exits = exits.into();
     mark_main(&mut graph);
     let landmark_start = std::time::Instant::now();
     let landmarks = crate::alt::build(&mut graph);
@@ -1198,28 +1198,28 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
     links.sort_unstable_by_key(|l| (l.0, l.2, l.1));
     links.dedup();
 
-    let mut g = Graph { map, items, looks: defs.look_infos, names: defs.names.list, ..Graph::default() };
-    g.edges.reserve(edges.len());
-    g.points.reserve(pts.len());
+    let mut g = Graph { map, items: items.into(), looks: defs.look_infos.into(), names: defs.names.list, ..Graph::default() };
+    g.edges.to_mut().reserve(edges.len());
+    g.points.to_mut().reserve(pts.len());
     let mut li = 0;
     for &old in &order {
         let e = &edges[old as usize];
         let key = keys[old as usize];
         if g.sectors.last().is_none_or(|s| (s.x, s.z) != key) {
-            g.sectors.push(SectorInfo { x: key.0, z: key.1, edge_start: g.edges.len() as u32, edge_count: 0, point_start: g.points.len() as u32, point_count: 0 });
+            g.sectors.to_mut().push(SectorInfo { x: key.0, z: key.1, edge_start: g.edges.len() as u32, edge_count: 0, point_start: g.points.len() as u32, point_count: 0 });
         }
         let sector = g.sectors.len() as u32 - 1;
         let origin = [f64::from(key.0) * SECTOR_SIZE, f64::from(key.1) * SECTOR_SIZE];
         let first_point = g.points.len() as u32;
         for p in &pts[e.pt0 as usize..e.pt0 as usize + usize::from(e.npt)] {
-            g.points.push([(p[0] - origin[0]) as f32, p[1] as f32, (p[2] - origin[1]) as f32]);
+            g.points.to_mut().push([(p[0] - origin[0]) as f32, p[1] as f32, (p[2] - origin[1]) as f32]);
         }
         let id = g.edges.len() as u32;
         let succ_start = g.succ.len() as u32;
         let mut dead = true;
         while li < links.len() && links[li].0 == id {
             if g.succ.len() as u32 - succ_start < 255 {
-                g.succ.push(links[li].1 | links[li].2 << link::SHIFT);
+                g.succ.to_mut().push(links[li].1 | links[li].2 << link::SHIFT);
                 dead &= links[li].2 != link::CONTINUE;
             }
             li += 1;
@@ -1231,10 +1231,10 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
                 (speed, truck) = (c, t);
             }
         }
-        g.curve_len.push(if e.curve_len > 0.0 { e.curve_len } else { e.length });
+        g.curve_len.to_mut().push(if e.curve_len > 0.0 { e.curve_len } else { e.length });
         let snap = |n: u32| snap_index.get(n as usize).copied().unwrap_or(NONE);
-        g.edge_snap.push([snap(e.start_node), snap(e.end_node)]);
-        g.edges.push(Edge {
+        g.edge_snap.to_mut().push([snap(e.start_node), snap(e.end_node)]);
+        g.edges.to_mut().push(Edge {
             first_point,
             succ_start,
             length: e.length,
@@ -1255,7 +1255,7 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
             country: e.country,
             reserved: [0; 2],
         });
-        let s = g.sectors.last_mut().expect("sector pushed");
+        let s = g.sectors.to_mut().last_mut().expect("sector pushed");
         s.edge_count += 1;
         s.point_count += u32::from(e.npt);
     }
@@ -1336,8 +1336,8 @@ fn build_grid(g: &mut Graph) {
     for (at, seg) in placed {
         segs[at] = seg;
     }
-    g.cells = cells;
-    g.segs = segs;
+    g.cells = cells.into();
+    g.segs = segs.into();
 }
 
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
