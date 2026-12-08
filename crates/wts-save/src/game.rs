@@ -590,6 +590,36 @@ impl GameSave {
         self.int(econ, "stored_camera_mode").ok()
     }
 
+    /// The driven truck's tank: `fuel_relative` = `relative` (0..1), and while a job runs the job's
+    /// fuel sample (save-delivery.md 11.2): `now` = `tank_litres` x `relative`; when below
+    /// `last_reported_fuel`, `fuel_consumed` grows by the difference; `last_reported_fuel` = `now`
+    /// either way, so a refuel raises it without touching `fuel_consumed`. Returns false when the
+    /// save has no driven truck with a `fuel_relative` field.
+    pub fn set_fuel(&mut self, relative: f32, tank_litres: f32) -> Result<bool, Error> {
+        let Some(t) = self.driven_truck()? else { return Ok(false) };
+        if !self.has(t, "fuel_relative") {
+            return Ok(false);
+        }
+        let relative = relative.clamp(0.0, 1.0);
+        self.set(t, "fuel_relative", Value::F32(relative.to_bits()))?;
+        let player = self.first("player")?;
+        let Some(job) = self.id(player, "current_job")? else { return Ok(true) };
+        let job = self.block_of(&job)?;
+        let flt = |s: &Self, f: &'static str| match s.get(job, f) {
+            Ok(Value::F32(b)) => Some(f32::from_bits(*b)),
+            Ok(Value::U32(x)) if s.text => Some(*x as f32),
+            Ok(Value::I32(x)) if s.text => Some(*x as f32),
+            _ => None,
+        };
+        let (Some(last), Some(used)) = (flt(self, "last_reported_fuel"), flt(self, "fuel_consumed")) else { return Ok(true) };
+        let now = tank_litres * relative;
+        if now < last {
+            self.set(job, "fuel_consumed", Value::F32((used + (last - now)).to_bits()))?;
+        }
+        self.set(job, "last_reported_fuel", Value::F32(now.to_bits()))?;
+        Ok(true)
+    }
+
     /// Sets `economy.stored_camera_mode`, the live camera when the save is written (save-delivery.md
     /// 10.2: 2 interior, 1 chase). Left as is when the save has no such field.
     pub fn set_camera_mode(&mut self, mode: u32) -> Result<(), Error> {

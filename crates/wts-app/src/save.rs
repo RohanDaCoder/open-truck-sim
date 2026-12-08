@@ -212,6 +212,17 @@ pub fn note_delivery(r: wts_save::game::DeliveryResult) {
 /// The source slot's save as it was before this run wrote anything: read once, then reused. Every
 /// write is "the loaded save plus everything since the load", so a write into the source slot
 /// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
+/// The driven truck's fuel (litres, tank litres) as the rules hook last reported it ([`report_fuel`]).
+static FUEL: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
+
+/// Called by the fuel model (rules hook) with the tank's litres and capacity; the next stock save
+/// writes `fuel_relative` and the job's fuel sample from it (save-delivery.md 11.2). Until a
+/// caller reports, stock saves keep the fuel they were read with.
+#[allow(dead_code)]
+pub fn report_fuel(litres: f32, tank_litres: f32) {
+    *FUEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((litres, tank_litres));
+}
+
 fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str) -> Result<wts_save::game::GameSave> {
     // The document and whether it was a text save (written back the same way).
     type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
@@ -248,6 +259,11 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     game.set_money(crate::ui::status::balance()).map_err(err)?;
     // The live camera (save-delivery.md 10.2): ots has interior (2) and chase (1).
     game.set_camera_mode(if state.view == "chase" { 1 } else { 2 }).map_err(err)?;
+    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
+        if tank > 0.0 {
+            game.set_fuel(litres / tank, tank).map_err(err)?;
+        }
+    }
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
