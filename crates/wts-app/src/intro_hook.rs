@@ -1,0 +1,131 @@
+//! The game intro boxes in the world (`ui/menu_intro.rs`), behind `--intro`: after the load the four boxes
+//! of `intro_1` .. `intro_4` show over the world, the first job's cargo, company and city fill the fourth,
+//! and the driving keys are held back until the last box is taken (Enter or the button) or Escape ends them
+//! all (`new-game.md` 10.9). When they end, [`finished`] is true: the save writer sets `player.flags` bit 2.
+//! It plays whatever `g_cutscenes` says: only the camera part of the stock cutscene is skipped here.
+//!
+//! Hooks in `play.rs`: `want`, `frame` (drawn with the HUD overlay), `key` and `event` (window events).
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use wts_formats::vfs::Vfs;
+use wts_render::Renderer;
+use wts_render::overlay::Overlay;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::keyboard::KeyCode;
+
+use crate::ui::menu_intro::{Event, Intro};
+use crate::ui::screen::Fit;
+use crate::ui::Assets;
+
+static WANT: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FINISHED: AtomicBool = AtomicBool::new(false);
+static POINTER: Mutex<([f32; 2], bool)> = Mutex::new(([0.0; 2], false));
+
+struct Boxes {
+    intro: Intro,
+    assets: Assets,
+}
+
+static STATE: Mutex<Option<Boxes>> = Mutex::new(None);
+
+/// `--intro` was given: the boxes open as soon as the first job's card is known.
+pub fn want(on: bool) {
+    WANT.store(on, Ordering::Relaxed);
+}
+
+/// The boxes are up: the driving keys do not reach the truck.
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The boxes have been taken or skipped: the save writer sets `player.flags` bit 2.
+#[allow(dead_code)]
+pub fn finished() -> bool {
+    FINISHED.load(Ordering::Relaxed)
+}
+
+/// The cargo's shown name from `/def/cargo/<token>.sii` (`name: "Bitumen"`), the token's words without it.
+fn cargo_name(vfs: &Vfs, token: &str) -> String {
+    let text = vfs.read(&format!("/def/cargo/{token}.sii")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("name:"))
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .find(|v| !v.starts_with("@@"))
+        .unwrap_or_else(|| token.replace('_', " "))
+}
+
+/// One frame: opens the boxes when wanted and the job is known, draws them, takes a click on the button.
+pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
+    if !WANT.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut state) = STATE.lock() else { return };
+    if state.is_none() && !FINISHED.load(Ordering::Relaxed) {
+        let Some(card) = crate::ui::route::job() else { return };
+        let Ok(mut assets) = Assets::new(vfs) else { return };
+        crate::ui::screen::fix_text_templates(vfs, &mut assets);
+        let Ok(mut intro) = Intro::new(vfs, &mut assets, o, r) else {
+            FINISHED.store(true, Ordering::Relaxed);
+            return;
+        };
+        intro.begin(&cargo_name(vfs, &card.cargo), &card.company, &card.city);
+        *state = Some(Boxes { intro, assets });
+        ACTIVE.store(true, Ordering::Relaxed);
+    }
+    let Some(b) = state.as_mut() else { return };
+    let fit = Fit::new((window.0 as f32, window.1 as f32));
+    let (cursor, click) = {
+        let Ok(mut p) = POINTER.lock() else { return };
+        (p.0, std::mem::take(&mut p.1))
+    };
+    b.intro.screen().draw(o, &b.assets, fit, None, None);
+    if click {
+        let at = fit.design(cursor);
+        let hit = b.intro.screen().items.iter().find(|i| i.visible && i.is_button() && at[0] >= i.coords[0] && at[0] <= i.coords[1] && at[1] <= i.coords[2] && at[1] >= i.coords[3]).map(|i| i.id);
+        if let Some(id) = hit
+            && b.intro.act(id) == Event::Done
+        {
+            end(&mut state);
+        }
+    }
+}
+
+fn end(state: &mut Option<Boxes>) {
+    *state = None;
+    ACTIVE.store(false, Ordering::Relaxed);
+    FINISHED.store(true, Ordering::Relaxed);
+    WANT.store(false, Ordering::Relaxed);
+}
+
+/// A key press while the boxes are up: Enter takes the box, Escape ends them all. True when taken.
+pub fn key(code: KeyCode) -> bool {
+    if !active() {
+        return false;
+    }
+    let Ok(mut state) = STATE.lock() else { return true };
+    let done = match (state.as_mut(), code) {
+        (Some(b), KeyCode::Enter | KeyCode::NumpadEnter) => b.intro.enter() == Event::Done,
+        (Some(b), KeyCode::Escape) => b.intro.escape() == Event::Done,
+        _ => false,
+    };
+    if done {
+        end(&mut state);
+    }
+    true
+}
+
+/// The mouse for the button.
+pub fn event(e: &WindowEvent) {
+    if !active() {
+        return;
+    }
+    let Ok(mut p) = POINTER.lock() else { return };
+    match e {
+        WindowEvent::CursorMoved { position, .. } => p.0 = [position.x as f32, position.y as f32],
+        WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => p.1 = true,
+        _ => {}
+    }
+}
