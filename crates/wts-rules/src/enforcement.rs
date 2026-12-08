@@ -107,6 +107,25 @@ impl RedLights {
     }
 }
 
+/// A `park_check` trigger (national parks, enforcement.md 9.7): in truck mode with a weigh state, a qualifying
+/// vehicle and no special transport job, offence 13.
+pub fn park_check(truck_mode: bool, qualifies: bool, special_transport: bool) -> Option<OffenceKind> {
+    (truck_mode && qualifies && !special_transport).then_some(OffenceKind::IllegalTrailerAtScale)
+}
+
+/// What a `park_toll` trigger does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParkToll {
+    /// `@@trucking_prohibited@@`, nothing paid.
+    Prohibited,
+    /// Any other vehicle pays the toll (`trig_action.park_toll` number, 20).
+    Pay(i64),
+}
+
+pub fn park_toll(truck_mode: bool, qualifies: bool, toll: i64) -> ParkToll {
+    if truck_mode && qualifies { ParkToll::Prohibited } else { ParkToll::Pay(toll) }
+}
+
 /// A weigh station's two flags (spec 6): "at a weigh station" and "weigh required".
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WeighStation {
@@ -277,6 +296,15 @@ mod tests {
         r.frame(&gate(RED, 5.0), 10.0, 0.0, 0.0);
         assert!(!r.frame(&gate(1, 0.5), 10.0, 0.0, 0.0));
         assert!(!r.frame(&gate(RED, 0.5), 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn national_parks_fine_trucks_and_toll_the_rest() {
+        assert_eq!(park_check(true, true, false), Some(OffenceKind::IllegalTrailerAtScale));
+        assert_eq!(park_check(true, true, true), None);
+        assert_eq!(park_check(true, false, false), None);
+        assert_eq!(park_toll(true, true, 20), ParkToll::Prohibited);
+        assert_eq!(park_toll(true, false, 20), ParkToll::Pay(20));
     }
 
     #[test]
