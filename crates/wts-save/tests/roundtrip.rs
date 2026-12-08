@@ -320,3 +320,50 @@ fn delivery_log_entries_append_and_define_their_structure() {
     assert_eq!((p[0].as_str(), p[4].as_str(), p[6].as_str(), p[18].as_str(), p[22].as_str()), ("900", "80", "161", "freerm", "-1.000"));
     assert_eq!(back.doc.structs().filter(|s| s.name == "delivery_log_entry").count(), 1);
 }
+
+/// An own-truck job delivered with the loaded trailer still coupled (save-delivery.md 10.1): the
+/// trailer chain empties (mass, damage, cargo accessory unit deleted) and stays the player's.
+#[test]
+fn delivered_job_with_the_trailer_coupled_empties_the_trailer() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, job, trl, slave, chassis, cargo, cargo2) =
+        (Id::Nameless(0x10), Id::Nameless(0x13), Id::Nameless(0x14), Id::Nameless(0x15), Id::Nameless(0x16), Id::Nameless(0x17), Id::Nameless(0x18));
+    let null = || Value::Id(Id::Named(vec![]));
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "stored_camera_mode")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job")]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x3b, "trailer"), f(0x35, "stored_trailer_attached")]),
+            s(4, "player_job", vec![f(0x3b, "company_trailer"), f(0x35, "is_trailer_loaded")]),
+            s(5, "trailer", vec![f(0x05, "cargo_mass"), f(0x05, "cargo_damage"), f(0x3c, "accessories"), f(0x3b, "slave_trailer")]),
+            s(6, "vehicle_accessory", vec![f(0x01, "data_path")]),
+            s(7, "vehicle_cargo_accessory", vec![f(0x01, "data_path")]),
+            u(1, Id::Nameless(1), vec![Value::U32(1)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(job.clone())]),
+            u(3, pv, vec![null(), Value::Id(trl.clone()), Value::Bool(1)]),
+            u(4, job, vec![null(), Value::Bool(1)]),
+            u(5, trl.clone(), vec![Value::F32(fl(16100.0)), Value::F32(fl(0.02)), Value::IdArr(vec![chassis.clone(), cargo.clone()]), Value::Id(slave.clone())]),
+            u(6, chassis.clone(), vec![Value::Str("/def/vehicle/trailer/x/chassis.sii".into())]),
+            u(7, cargo.clone(), vec![Value::Str("/def/cargo/x.sii".into())]),
+            u(5, slave.clone(), vec![Value::F32(fl(9000.0)), Value::F32(0), Value::IdArr(vec![cargo2.clone()]), null()]),
+            u(7, cargo2.clone(), vec![Value::Str("/def/cargo/x.sii".into())]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    assert!(g.finish_delivered_job(true).unwrap());
+    let pv = g.first("player_vehicles").unwrap();
+    assert_eq!(g.get(pv, "trailer").unwrap(), &Value::Id(trl.clone()));
+    assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(1));
+    for (t, acc) in [(&trl, vec![chassis.clone()]), (&slave, vec![])] {
+        let b = g.block_of(t).unwrap();
+        assert_eq!(g.get(b, "cargo_mass").unwrap(), &Value::F32(0));
+        assert_eq!(g.get(b, "cargo_damage").unwrap(), &Value::F32(0));
+        assert_eq!(g.get(b, "accessories").unwrap(), &Value::IdArr(acc));
+    }
+    assert!(g.block_of(&cargo).is_err() && g.block_of(&cargo2).is_err(), "cargo accessory units still in the file");
+    assert!(g.block_of(&chassis).is_ok());
+    assert!(g.first("player_job").is_err());
+}

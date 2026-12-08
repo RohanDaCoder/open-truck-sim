@@ -498,6 +498,26 @@ impl GameSave {
         Ok(())
     }
 
+    /// `economy.stored_camera_mode` (save-delivery.md 10.2), when the save has it.
+    pub fn camera_mode(&self) -> Option<i64> {
+        let econ = self.first("economy").ok()?;
+        if !self.has(econ, "stored_camera_mode") {
+            return None;
+        }
+        self.int(econ, "stored_camera_mode").ok()
+    }
+
+    /// Sets `economy.stored_camera_mode`, the live camera when the save is written (save-delivery.md
+    /// 10.2: 2 interior, 1 chase). Left as is when the save has no such field.
+    pub fn set_camera_mode(&mut self, mode: u32) -> Result<(), Error> {
+        let econ = self.first("economy")?;
+        if !self.has(econ, "stored_camera_mode") {
+            return Ok(());
+        }
+        let nv = like(self.get(econ, "stored_camera_mode")?, i64::from(mode)).ok_or(Error::Type("economy".into(), "stored_camera_mode"))?;
+        self.set(econ, "stored_camera_mode", nv)
+    }
+
     /// Sets `economy.game_time` (minutes since the career start).
     pub fn set_game_time(&mut self, minutes: u32) -> Result<(), Error> {
         let econ = self.first("economy")?;
@@ -773,6 +793,9 @@ impl GameSave {
     /// need the economy's numbers), and taking the cargo off a trailer that stays coupled.
     /// Returns false when the save has no current job.
     pub fn finish_delivered_job(&mut self, trailer_coupled: bool) -> Result<bool, Error> {
+        if trailer_coupled {
+            self.empty_coupled_cargo()?;
+        }
         let player = self.first("player")?;
         let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
         let job = self.block_of(&job_id)?;
@@ -855,6 +878,51 @@ impl GameSave {
         self.set(player, "current_job", null())?;
         self.remove_units(&[job_id]);
         Ok(true)
+    }
+
+    /// The job ends with its trailer still coupled (save-delivery.md 10.1): when the job says the
+    /// trailer is loaded, every trailer of the coupled chain gets `cargo_mass` and `cargo_damage` 0
+    /// and loses its `vehicle_cargo_accessory` units (deleted; the array closes up). The player's
+    /// record keeps the trailer. Accessories pointing at cargo accessory data by `data_path` need the
+    /// game's defs to recognise and are left.
+    fn empty_coupled_cargo(&mut self) -> Result<(), Error> {
+        let player = self.first("player")?;
+        let Some(job) = self.id(player, "current_job")? else { return Ok(()) };
+        let job = self.block_of(&job)?;
+        if !(self.has(job, "is_trailer_loaded") && matches!(self.get(job, "is_trailer_loaded")?, Value::Bool(1))) {
+            return Ok(());
+        }
+        let mut gone = Vec::new();
+        let mut next = self.driven_trailer()?;
+        let mut seen = 0;
+        while let Some(t) = next {
+            seen += 1;
+            if seen > 16 {
+                break; // a looped slave_trailer chain
+            }
+            for f in ["cargo_mass", "cargo_damage"] {
+                if self.has(t, f) {
+                    let zero = like(self.get(t, f)?, 0).unwrap_or(Value::F32(0));
+                    self.set(t, f, zero)?;
+                }
+            }
+            if self.has(t, "accessories") {
+                let acc = self.ids(t, "accessories")?;
+                let sid = self.struct_ids.get("vehicle_cargo_accessory").copied();
+                let cargo: Vec<Id> = acc.iter().filter(|a| self.block_of(a).ok().is_some_and(|b| matches!(&self.doc.blocks[b], Block::Unit(u) if Some(u.struct_id) == sid))).cloned().collect();
+                if !cargo.is_empty() {
+                    let keep: Vec<Id> = acc.into_iter().filter(|a| !cargo.contains(a)).collect();
+                    self.set(t, "accessories", Value::IdArr(keep))?;
+                    gone.extend(cargo);
+                }
+            }
+            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+                Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
+                None => None,
+            };
+        }
+        self.remove_units(&gone);
+        Ok(())
     }
 
     /// Appends a `delivery_log_entry` with `params` to `delivery_log.entries` (save-delivery.md 2);
