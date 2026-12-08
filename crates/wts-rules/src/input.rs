@@ -25,6 +25,10 @@ pub struct RulesInput {
     pub wrong_way: bool,
     /// The truck's front passed a stop line on red this frame.
     pub crossed_red: bool,
+    /// `g_police` is 0: every fine is refused (enforcement.md 9.6).
+    pub fines_off: bool,
+    /// A special transport job is active: no wrong-way or red-light fine.
+    pub special_transport: bool,
     /// A map trigger or console reported an offence this frame (camera 3, weighing 7, inspection 9,
     /// border 10, shoulder 11): the id and how long it stays active.
     pub reported: Option<Report>,
