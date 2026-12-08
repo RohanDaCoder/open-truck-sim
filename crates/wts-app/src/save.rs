@@ -538,11 +538,22 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
     let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     let json = serde_json::to_vec_pretty(state)?;
     std::fs::write(&tmp, &json).with_context(|| format!("write {}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+    // Windows refuses a rename onto a file another writer just replaced or a reader still has open
+    // (access denied, sharing violation) for a few milliseconds: try again before giving up.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+            }
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
