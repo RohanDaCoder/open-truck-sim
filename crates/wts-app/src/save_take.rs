@@ -269,6 +269,43 @@ fn cargo_def(vfs: &Vfs, cargo: &str) -> Option<TextUnit> {
     names.into_iter().find_map(|f| read_def(vfs, &format!("def/cargo/{f}")).ok()?.into_iter().find(|u| u.name == cargo))
 }
 
+/// 7.3a: how many round pieces (diameter `d`, length `dz`) a cylinder-loaded body holds, counted
+/// in hexagonal rows up to the body's height, stopping at `wanted`. `areas` are (w, l), `cyl` are
+/// (top width, height) per area. The degenerate rows the spec lists (fewer than two pieces in an
+/// even row) count as no fit.
+fn cylinder_capacity(areas: &[(f32, f32)], cyl: &[(f32, f32)], d: f32, dz: f32, wanted: u32) -> u32 {
+    if d <= 0.0 || dz <= 0.0 || cyl.len() < areas.len() {
+        return 0;
+    }
+    let r = 0.5 * d;
+    let (mut count, mut y) = (0u32, r);
+    for (&(w, l), &(wt, h)) in areas.iter().zip(cyl) {
+        let k = (l / dz).trunc() as u32;
+        if k == 0 || y >= h {
+            continue;
+        }
+        let (mut j, mut n, mut gap) = (0u32, 0u32, 0.0f32);
+        while y < h {
+            if j % 2 == 0 {
+                let wy = (1.0 / h) * y.min(h) * (wt - w) + w;
+                n = (wy / d).trunc() as u32;
+                if n < 2 {
+                    return 0;
+                }
+                gap = (wy - n as f32 * d) / (n - 1) as f32;
+            } else {
+                n -= 1;
+            }
+            count += n * k;
+            j += 1;
+            y += (d * d - (gap * 0.5 + r).powi(2)).sqrt();
+            if count >= wanted {
+                return count;
+            }
+        }
+    }
+    count
+}
 /// 7.3: the visible-load accessory of one chain member, or `None` when stock writes none (no body,
 /// no loading methods, nothing to show, no cargo models, nothing fits).
 fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32, def_volume: f32, seed: u32, name: String) -> Option<TextUnit> {
@@ -316,7 +353,11 @@ fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32,
                 }
                 "auxiliary_only" | "bulk" => wanted,
                 "custom" => 1,
-                _ => 0, // area_cylinder: not built (no body we use needs it)
+                "area_cylinder" => {
+                    let pairs = |k: &str| -> Vec<(f32, f32)> { body.get(k).map(|a| a.iter().map(|s| tuple(s)).filter(|t| t.len() >= 2).map(|t| (t[0], t[1])).collect()).unwrap_or_default() };
+                    cylinder_capacity(&pairs("cargo_areas"), &pairs("cargo_areas_cylinder_data"), *dim.first()?, *dim.get(2)?, wanted)
+                }
+                _ => 0,
             };
             let count = capacity.min(wanted);
             (count > 0).then_some((i, count, wanted))
@@ -473,6 +514,27 @@ mod tests {
             apply_look(&vfs, &mut units, src, dst);
             assert_eq!(field(&units[0], "data_path"), Some(want), "{src} -> {dst}");
         }
+    }
+
+    /// A log job on the stock log trailer gets its logs model, all units shown (7.3a).
+    #[test]
+    fn log_trailer_shows_its_logs() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let (units, _) = job_chain(&vfs, "trailer.scs_log", "trailer_def.scs.log.single_40r.log_4", "cargo.logs", 20, 5, "california", 9).unwrap();
+        let acc = units.iter().find(|u| u.kind == "vehicle_cargo_accessory").expect("a load model");
+        assert_eq!(field(acc, "loading_method"), Some("area_cylinder"));
+        assert_eq!(field(acc, "models_count"), field(acc, "units_to_visualize"));
+    }
+
+    /// 7.3a worked capacities on the stock log bodies (one area 2.28 x 13.0, cylinder data 2.28, 2.2).
+    #[test]
+    fn cylinder_capacity_matches_the_worked_numbers() {
+        let (a, c) = ([(2.28, 13.0)], [(2.28, 2.2)]);
+        assert_eq!(cylinder_capacity(&a, &c, 0.4, 12.9, 1000), 32); // logs
+        assert_eq!(cylinder_capacity(&a, &c, 0.3, 12.9, 1000), 59); // util_pole
+        assert_eq!(cylinder_capacity(&a, &c, 1.0, 12.9, 1000), 5); // largetubes
+        assert_eq!(cylinder_capacity(&a, &c, 0.4, 12.9, 7), 9); // stops after the row that reaches wanted
+        assert_eq!(cylinder_capacity(&a, &c, 2.0, 12.9, 3), 0); // one piece per row: no fit
     }
 
     /// p1 save `1` keeps its triple's dollies and rear trailers in `player.slave_trailer_placements`:
