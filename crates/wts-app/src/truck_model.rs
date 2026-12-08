@@ -566,12 +566,10 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         Some(&(p, r)) => out.eye = p + r * offset,
         None => notes.push(format!("no 'interior' locator on the cabin ({}): the seat view has no place", head.unwrap_or_default())),
     }
-    // chase camera hook (chase_cam.rs): the pull-in's start, the exact `cam_cabin` name only; without it
-    // (the W900 has only cam_cabin_a/b/c, stock fallback open) the camera pivot starts the sweep.
+    // chase camera hook (chase_cam.rs): the pull-in sweep starts at the exact `cam_cabin` locator; a model without
+    // one (the W900 has only cam_cabin_a/b/c) starts it at the vehicle origin, as stock does.
     println!("truck model: cam_cabin {:?}", locators.get("cam_cabin").map(|l| l.0));
-    if let Some(l) = locators.get("cam_cabin") {
-        super::chase_cam::set_cab_point(l.0);
-    }
+    super::chase_cam::set_cab_point(locators.get("cam_cabin").map(|l| l.0));
     // `camera_fov` is taken as the horizontal angle of a 4:3 picture (the
     // chase camera's 70 matched the game at 55 vertical at the compare spot).
     out.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees();
