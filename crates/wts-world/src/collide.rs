@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -741,11 +741,15 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 .and_then(|d| d.materials.into_iter().next())
                 .map(|mats| mats.iter().map(|m| wts_formats::material::Material::load(vfs, m).is_ok_and(|m| m.substance.as_deref() == Some("invis"))).collect())
                 .unwrap_or_default();
-            let mut by_variant: BTreeMap<usize, [Option<u32>; 2]> = BTreeMap::new();
+            // One shape per drawn variant and set of listed optional `_col*` parts: a model with flag bit 16 or a
+            // prefab with bit 4 lists them through `wts_formats::optional_parts`, so collision follows what is drawn.
+            let mut by_variant: BTreeMap<(usize, Vec<u64>), [Option<u32>; 2]> = BTreeMap::new();
             instances(&mut |inst, subs| {
                 let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
-                let shape = *by_variant.entry(drawn).or_insert_with(|| {
-                    let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
+                let at = pkg.coll_parts.partition_point(|c| c.0 < inst);
+                let listed: Vec<u64> = pkg.coll_parts[at..].iter().take_while(|c| c.0 == inst).map(|c| c.1).collect();
+                let shape = *by_variant.entry((drawn, listed.clone())).or_insert_with(|| {
+                    let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p) || v.part_names().get(p).is_some_and(|t| listed.contains(t)));
                     let (cp, ct, mats) = wts_formats::model::collision_mesh_materials(bytes, &keep).unwrap_or_else(|e| {
                         eprintln!("collide: {pmg}: {e:#}");
                         Default::default()
