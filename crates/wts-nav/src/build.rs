@@ -51,25 +51,25 @@ const MAX_SEGMENT_M: f64 = 40.0;
 /// A ferry port with no linked prefab lane takes the nearest lane within this.
 const PORT_REACH_M: f64 = 300.0;
 /// Road item header flag: left-hand traffic.
-const ROAD_LEFT_HAND: u32 = 1 << 15;
+pub(crate) const ROAD_LEFT_HAND: u32 = 1 << 15;
 /// Ferry item header flag: the link is a train.
 const FERRY_IS_TRAIN: u32 = 1;
 
-type P3 = [f64; 3];
+pub(crate) type P3 = [f64; 3];
 
-fn add(a: P3, b: P3) -> P3 {
+pub(crate) fn add(a: P3, b: P3) -> P3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
-fn sub(a: P3, b: P3) -> P3 {
+pub(crate) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn mul(a: P3, s: f64) -> P3 {
+pub(crate) fn mul(a: P3, s: f64) -> P3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn dot(a: P3, b: P3) -> f64 {
+pub(crate) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn norm(a: P3) -> f64 {
+pub(crate) fn norm(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
 fn unit(a: P3) -> P3 {
@@ -81,11 +81,11 @@ fn right_of(t: P3) -> P3 {
     let l = t[0].hypot(t[2]);
     if l > 1e-9 { [-t[2] / l, 0.0, t[0] / l] } else { [1.0, 0.0, 0.0] }
 }
-fn q64(q: [f32; 4]) -> [f64; 4] {
+pub(crate) fn q64(q: [f32; 4]) -> [f64; 4] {
     q.map(f64::from)
 }
 /// Quaternion product, scalar part first.
-fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -93,14 +93,14 @@ fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
         a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
     ]
 }
-fn qrot(q: [f64; 4], v: P3) -> P3 {
+pub(crate) fn qrot(q: [f64; 4], v: P3) -> P3 {
     let axis = [q[1], q[2], q[3]];
     let cross = |a: P3, b: P3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     let t = mul(cross(axis, v), 2.0);
     let u = cross(axis, t);
     [v[0] + q[0] * t[0] + u[0], v[1] + q[0] * t[1] + u[1], v[2] + q[0] * t[2] + u[2]]
 }
-const FORWARD: P3 = [0.0, 0.0, -1.0];
+pub(crate) const FORWARD: P3 = [0.0, 0.0, -1.0];
 
 /// Position and tangent of the cubic Hermite curve at `t`.
 fn hermite(p0: P3, m0: P3, p1: P3, m1: P3, t: f64) -> (P3, P3) {
@@ -157,46 +157,49 @@ pub fn slow_time(node0_flags: u32) -> bool {
     node0_flags & 1 << 25 != 0
 }
 
-struct RawNode {
-    uid: u64,
-    pos: P3,
-    rot: [f32; 4],
-    back: u64,
-    fwd: u64,
-    flags: u32,
+pub(crate) struct RawNode {
+    pub(crate) uid: u64,
+    pub(crate) pos: P3,
+    pub(crate) rot: [f32; 4],
+    pub(crate) back: u64,
+    pub(crate) fwd: u64,
+    pub(crate) flags: u32,
 }
-struct RawRoad {
-    uid: u64,
-    hflags: u32,
-    rflags: u32,
-    look: u64,
-    n0: u64,
-    n1: u64,
+pub(crate) struct RawRoad {
+    pub(crate) uid: u64,
+    pub(crate) hflags: u32,
+    pub(crate) rflags: u32,
+    pub(crate) look: u64,
+    pub(crate) n0: u64,
+    pub(crate) n1: u64,
+    /// `right_lanes_variant` and `left_lanes_variant` tokens (0 = none); read by the GPS graph only.
+    pub(crate) rvar: u64,
+    pub(crate) lvar: u64,
 }
-struct RawPrefab {
-    uid: u64,
-    hflags: u32,
-    model: u64,
-    nodes: Vec<u64>,
-    origin: u16,
-    profile: u64,
+pub(crate) struct RawPrefab {
+    pub(crate) uid: u64,
+    pub(crate) hflags: u32,
+    pub(crate) model: u64,
+    pub(crate) nodes: Vec<u64>,
+    pub(crate) origin: u16,
+    pub(crate) profile: u64,
 }
-struct RawFerry {
-    uid: u64,
-    hflags: u32,
-    port: u64,
-    prefab: u64,
-    node: u64,
+pub(crate) struct RawFerry {
+    pub(crate) uid: u64,
+    pub(crate) hflags: u32,
+    pub(crate) port: u64,
+    pub(crate) prefab: u64,
+    pub(crate) node: u64,
 }
 #[derive(Default)]
-struct Raw {
-    nodes: Vec<RawNode>,
-    roads: Vec<RawRoad>,
-    prefabs: Vec<RawPrefab>,
-    ferries: Vec<RawFerry>,
+pub(crate) struct Raw {
+    pub(crate) nodes: Vec<RawNode>,
+    pub(crate) roads: Vec<RawRoad>,
+    pub(crate) prefabs: Vec<RawPrefab>,
+    pub(crate) ferries: Vec<RawFerry>,
     /// City areas: (city token, node).
-    cities: Vec<(u64, u64)>,
-    sectors: usize,
+    pub(crate) cities: Vec<(u64, u64)>,
+    pub(crate) sectors: usize,
 }
 
 fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
@@ -204,7 +207,7 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
     for item in items {
         let (uid, hflags) = (item.header.uid, item.header.flags);
         match &item.data {
-            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid }),
+            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0 }),
             ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
             ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
@@ -229,7 +232,7 @@ pub fn map_name(vfs: &Vfs) -> Result<String> {
         .context("no map with sector files in the game's archives")
 }
 
-fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
+pub(crate) fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
     wts_trace::zone!("nav load sectors");
     let (files, _) = vfs.list(&format!("map/{map}"));
     let stems: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".base")).map(str::to_string).collect();
