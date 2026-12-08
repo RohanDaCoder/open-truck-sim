@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_fills_to_the_delay_and_drains_ten_times_faster() {
+    fn the_timer_fills_to_the_delay_and_drains_ten_times_slower() {
         let mut d = defs();
         sure(&mut d);
         let night = RulesInput { dt: 1.0, lights_required: true, speed_mps: 10.0, ..Default::default() };
@@ -275,9 +275,9 @@ mod tests {
         let mut o = Offences::default();
         run(&mut o, &d, night, 69);
         assert!(o.issued.is_empty());
-        run(&mut o, &d, day, 1); // 69 s - 10 s
-        run(&mut o, &d, night, 10);
-        assert!(o.issued.is_empty(), "59 + 10 is still under 70");
+        run(&mut o, &d, day, 1); // 69 s - 0.1 s
+        run(&mut o, &d, night, 1);
+        assert!(o.issued.is_empty(), "68.9 + 1 is still under 70");
         run(&mut o, &d, night, 1);
         assert_eq!(o.issued.len(), 1);
     }
