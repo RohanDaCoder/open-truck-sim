@@ -22,6 +22,9 @@ pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake,
 #[path = "take_parts.rs"]
 mod take_parts;
 pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed, unit_tree, MemberJob, TruckWear};
+#[path = "select.rs"]
+mod select;
+pub use select::JobPick;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
