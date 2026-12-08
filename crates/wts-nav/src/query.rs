@@ -9,7 +9,7 @@ use std::collections::BinaryHeap;
 
 use crate::alt::{WIDTH, bound};
 use crate::build::cell_slot;
-use crate::{CELL_SIZE, CELLS, Graph, NONE, SECTOR_SIZE, kind, link};
+use crate::{CELL_SIZE, CELLS, Edge, Graph, NONE, SECTOR_SIZE, eflag, kind, link};
 
 /// Cost of moving to the neighbor lane, in meters of route. At least the lane
 /// width, so the straight-line estimate never overstates what is left.
@@ -107,6 +107,30 @@ impl Graph {
     /// [`Graph::nearest`] among the lanes that have every flag of `need` set
     /// (`eflag::MAIN` for a lane a route can start or end on).
     pub fn nearest_with(&self, p: [f64; 3], y_weight: f32, need: u16) -> Option<Hit> {
+        self.nearest_where(p, y_weight, |e| e.flags & need == need)
+    }
+
+    /// The road lane nearest a world position, whatever else its flags say
+    /// (off the drivable network, a dead end, one way): where to put a
+    /// player when no lane of the drivable network is near the position
+    /// (a map whose roads are not joined to the largest drivable group).
+    /// Prefab curves, ferry and train links, and lanes road vehicles do not
+    /// use (rails, trams) are not roads.
+    pub fn nearest_road(&self, p: [f64; 3], y_weight: f32) -> Option<Hit> {
+        self.nearest_where(p, y_weight, |e| {
+            e.kind == kind::ROAD && e.flags & eflag::NOT_ROAD_LANE == 0
+        })
+    }
+
+    /// The lane nearest a world position that `want` takes, in rings of grid
+    /// cells outward from the position's own cell. [`Graph::nearest_with`]
+    /// and [`Graph::nearest_road`] put their want here.
+    fn nearest_where(
+        &self,
+        p: [f64; 3],
+        y_weight: f32,
+        want: impl Fn(&Edge) -> bool,
+    ) -> Option<Hit> {
         if self.cells.is_empty() {
             return None;
         }
@@ -158,7 +182,7 @@ impl Graph {
                             };
                             let r = [w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t];
                             let d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-                            if d2 < best && self.edges[s.edge as usize].flags & need == need {
+                            if d2 < best && want(&self.edges[s.edge as usize]) {
                                 best = d2;
                                 found = Some((i, t, sx, sz));
                             }
@@ -504,7 +528,8 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Edge, SectorInfo};
+    use crate::build::cell_slot;
+    use crate::{Cell, Edge, SectorInfo, Seg, eflag};
 
     /// Two parallel lanes A (z 0) and B (z 4), 100 m along +x, joined by lane
     /// changes both ways; a loop lane L runs from the end of A back to the start of B.
@@ -594,5 +619,119 @@ mod tests {
             "{}",
             r.length
         );
+    }
+
+    /// A graph of one sector (0, 0) with straight 50 m lanes from
+    /// (x, 0, 130) to (x, 0, 180), all inside the one grid cell (1, 2):
+    /// `lanes` gives each lane's kind, flags and x.
+    fn graph(lanes: &[(u8, u16, f64)]) -> Graph {
+        let mut g = Graph {
+            sectors: vec![SectorInfo {
+                x: 0,
+                z: 0,
+                edge_start: 0,
+                edge_count: lanes.len() as u32,
+                point_start: 0,
+                point_count: lanes.len() as u32 * 2,
+            }]
+            .into(),
+            ..Graph::default()
+        };
+        for (i, &(kind, flags, x)) in lanes.iter().enumerate() {
+            g.points
+                .to_mut()
+                .extend([[x as f32, 0.0, 130.0], [x as f32, 0.0, 180.0]]);
+            g.edges.to_mut().push(Edge {
+                first_point: i as u32 * 2,
+                succ_start: 0,
+                length: 50.0,
+                item: 0,
+                curve_flags: 0,
+                sector: 0,
+                point_count: 2,
+                flags,
+                def: 0,
+                lane_type: u16::MAX,
+                traffic_rule: u16::MAX,
+                lane: 0,
+                succ_count: 0,
+                kind,
+                speed_kph: 0,
+                semaphore: -1,
+                truck_kph: 0,
+                country: 0,
+                reserved: [0; 2],
+            });
+            g.segs.to_mut().push(Seg {
+                a: [x as f32, 0.0, 130.0],
+                b: [x as f32, 0.0, 180.0],
+                edge: i as u32,
+                s0: 0.0,
+            });
+        }
+        let key = u64::from(1u32) << 32 | 2;
+        let mut cells = vec![
+            Cell {
+                key: 0,
+                start: 0,
+                count: 0
+            };
+            16
+        ];
+        cells[cell_slot(key, 4)] = Cell {
+            key,
+            start: 0,
+            count: lanes.len() as u32,
+        };
+        g.cells = cells.into();
+        g
+    }
+
+    /// The lanes around the query point (110, 0, 155): a plain road 10 m
+    /// away, a road of the drivable network 14 m away, a rail lane 6 m away
+    /// and a prefab curve 2 m away.
+    const LANES: [(u8, u16, f64); 4] = [
+        (kind::ROAD, 0, 100.0),
+        (kind::ROAD, eflag::MAIN, 124.0),
+        (kind::ROAD, eflag::NOT_ROAD_LANE, 104.0),
+        (kind::PREFAB, 0, 112.0),
+    ];
+
+    #[test]
+    fn nearest_takes_any_lane_and_nearest_with_keeps_the_network() {
+        let g = graph(&LANES);
+        let p = [110.0, 0.0, 155.0];
+        assert_eq!(
+            g.nearest(p, 1.0).expect("a lane").edge,
+            3,
+            "the prefab curve"
+        );
+        assert_eq!(
+            g.nearest_with(p, 1.0, eflag::MAIN)
+                .expect("a main lane")
+                .edge,
+            1,
+            "the drivable network road"
+        );
+    }
+
+    #[test]
+    fn nearest_road_takes_the_road_not_the_rail_or_curve() {
+        let g = graph(&LANES);
+        let p = [110.0, 0.0, 155.0];
+        let hit = g.nearest_road(p, 1.0).expect("the road lane");
+        assert_eq!(hit.edge, 0, "the plain road, not the nearer rail or curve");
+        assert!((hit.distance - 10.0).abs() < 0.01, "{}", hit.distance);
+        assert!((hit.position[0] - 100.0).abs() < 1e-3);
+        assert!((hit.position[2] - 155.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn nearest_road_without_a_road_lane_is_none() {
+        // A rail lane and a prefab curve are not roads to start on.
+        let g = graph(&[LANES[2], LANES[3]]);
+        let p = [110.0, 0.0, 155.0];
+        assert!(g.nearest(p, 1.0).is_some());
+        assert!(g.nearest_road(p, 1.0).is_none());
     }
 }

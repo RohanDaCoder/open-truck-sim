@@ -71,7 +71,7 @@ use wts_input::{Bindings, Controls, InputMapper};
 use wts_jobs::Jobs;
 use wts_jobs::io::Io;
 use wts_nav::Graph;
-use wts_nav::query::LanePoint;
+use wts_nav::query::{Hit, LanePoint};
 use wts_render::present::Presenter;
 use wts_render::{
     ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, SharedMaterial, SharedMesh,
@@ -170,7 +170,8 @@ Opens a window on the streamed world with a truck to drive.
 Where it starts
   --city NAME   on a road lane in that city. Case does not matter and the first letters are
                 enough when only one city starts with them (--city las_v).
-  --at x,y,z    on the lane nearest that position.   --spot barstow   the Barstow compare spot.
+  --at x,y,z    on the lane nearest that position, or the nearest road when no lane of the
+                drivable network is near it.   --spot barstow   the Barstow compare spot.
   nothing       the city list is printed and you are asked: type part of a name, Enter.
                 Enter alone takes the city of the last start.
 
@@ -1184,7 +1185,25 @@ fn open_pose(
 
 /// The nearest lane to `p`: a point on it, the driving direction there (x, z) and the distance to it.
 fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2], f32)> {
-    let hit = graph.nearest_with(p, 1.0, need)?;
+    pose_at(graph, graph.nearest_with(p, 1.0, need)?)
+}
+
+/// The road to stand on when no lane of the drivable network is near `p`
+/// (a map whose roads are not joined to the map's largest drivable group,
+/// for instance a bus network mod): the nearest road lane, whatever network
+/// it belongs to, and the driving direction on it. `what` names the
+/// location in the note the start prints.
+fn road_pose(graph: &Graph, p: [f64; 3], what: &str) -> Option<([f64; 3], [f64; 2], f32)> {
+    let hit = graph.nearest_road(p, 1.0)?;
+    println!(
+        "ots play: no lane of the drivable network near {what}; the truck starts on the nearest road, {} m away",
+        hit.distance.round()
+    );
+    pose_at(graph, hit)
+}
+
+/// The pose at a lane `hit`: a point on it, the driving direction there (x, z) and the distance to the queried position.
+fn pose_at(graph: &Graph, hit: Hit) -> Option<([f64; 3], [f64; 2], f32)> {
     let mut pts = [LanePoint::default(); 8];
     let n = graph.ahead(
         hit.edge,
@@ -1604,7 +1623,13 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let (mut lane, mut heading, lane_distance) = match (city, at, save_hook.loaded.as_ref()) {
         (Some(i), _, _) => start::city_pose(&graph, cities[i].position, 0)
             .or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN))
-            .with_context(|| format!("no lane of the drivable network near {}", cities[i].name))?,
+            .or_else(|| road_pose(&graph, cities[i].position, &cities[i].name))
+            .with_context(|| {
+                format!(
+                    "no lane of the drivable network or road near {}",
+                    cities[i].name
+                )
+            })?,
         (None, None, Some(s)) => {
             if s.map != c.map {
                 eprintln!(
@@ -1620,16 +1645,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                     .map_or(0.0, |h| h.distance),
             )
         }
-        (None, p, _) => lane_pose(
-            &graph,
-            p.unwrap_or(SPOT_BARSTOW),
-            if route_loop.is_some() {
+        (None, p, _) => {
+            // test map loop hook: the loop is not the map's largest network
+            let p = p.unwrap_or(SPOT_BARSTOW);
+            let need = if route_loop.is_some() {
                 0
             } else {
                 wts_nav::eflag::MAIN
-            },
-        ) /* test map loop hook: the loop is not the map's largest network */
-        .context("no lane of the drivable network near the spot")?,
+            };
+            lane_pose(&graph, p, need)
+                .or_else(|| road_pose(&graph, p, "the spot"))
+                .context("no lane of the drivable network or road near the spot")?
+        }
     };
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
@@ -3667,5 +3694,105 @@ impl WheelHook {
             throttle: truck.throttle,
         };
         rig.drive(&feel, &app.mapper.bindings().ffb);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wts_nav::query::Hit;
+    use wts_nav::{Cell, Edge, Graph, SectorInfo, Seg, eflag, kind};
+
+    // The slot hash of `wts_nav::build::cell_slot` (pub(crate) there).
+    fn cell_slot(key: u64, bits: u32) -> usize {
+        (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize
+    }
+
+    /// One sector (0, 0) with one straight 50 m road lane from
+    /// (100, 0, 130) to (100, 0, 180), in the one grid cell it lies in.
+    fn graph_with_one_road() -> Graph {
+        let mut g = Graph {
+            sectors: vec![SectorInfo {
+                x: 0,
+                z: 0,
+                edge_start: 0,
+                edge_count: 1,
+                point_start: 0,
+                point_count: 2,
+            }],
+            ..Graph::default()
+        };
+        g.points.extend([[100.0, 0.0, 130.0], [100.0, 0.0, 180.0]]);
+        g.edges.push(Edge {
+            first_point: 0,
+            succ_start: 0,
+            length: 50.0,
+            item: 0,
+            curve_flags: 0,
+            sector: 0,
+            point_count: 2,
+            flags: 0,
+            def: 0,
+            lane_type: u16::MAX,
+            traffic_rule: u16::MAX,
+            lane: 0,
+            succ_count: 0,
+            kind: kind::ROAD,
+            speed_kph: 0,
+            semaphore: -1,
+            truck_kph: 0,
+            country: 0,
+            reserved: [0; 2],
+        });
+        g.segs.push(Seg {
+            a: [100.0, 0.0, 130.0],
+            b: [100.0, 0.0, 180.0],
+            edge: 0,
+            s0: 0.0,
+        });
+        let key = u64::from(1u32) << 32 | 2;
+        let mut cells = vec![
+            Cell {
+                key: 0,
+                start: 0,
+                count: 0
+            };
+            16
+        ];
+        cells[cell_slot(key, 4)] = Cell {
+            key,
+            start: 0,
+            count: 1,
+        };
+        g.cells = cells;
+        g
+    }
+
+    #[test]
+    fn a_start_without_a_lane_of_the_network_takes_the_nearest_road() {
+        let g = graph_with_one_road();
+        let p = [110.0, 0.0, 155.0];
+        // The lane is not of the drivable network, so the network lane
+        // search finds nothing: the start falls back to the road.
+        assert!(super::lane_pose(&g, p, eflag::MAIN).is_none());
+        let (q, h, d) = super::road_pose(&g, p, "the test spot").expect("the road lane");
+        assert!((q[0] - 100.0).abs() < 1e-3 && (q[2] - 155.0).abs() < 1e-3);
+        // Facing along the lane, towards +z.
+        assert!(h[0].abs() < 1e-3 && (h[1] - 1.0).abs() < 1e-3, "{h:?}");
+        assert!((d - 10.0).abs() < 0.01, "{d}");
+    }
+
+    #[test]
+    fn the_hit_pose_keeps_the_lane_direction() {
+        let g = graph_with_one_road();
+        let hit = Hit {
+            edge: 0,
+            s: 25.0,
+            distance: 10.0,
+            position: [100.0, 0.0, 155.0],
+        };
+        let (q, h, d) = super::pose_at(&g, hit).expect("the pose");
+        assert!((q[0] - 100.0).abs() < 1e-3 && (q[2] - 155.0).abs() < 1e-3);
+        assert!(h[0].abs() < 1e-3 && (h[1] - 1.0).abs() < 1e-3, "{h:?}");
+        assert!((d - 10.0).abs() < 1e-3);
     }
 }

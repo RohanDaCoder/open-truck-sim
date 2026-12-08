@@ -98,6 +98,10 @@ All of it runs in CI on every push and pull request (`cargo test --workspace`):
   (`version_dispatch_rejects_other_versions`); `curve_extras` reads both versions
   (`curve_extras_reads_both_versions`).
 - `wts-world`'s company describe line and `wts-freight`'s site builder both use `spawn_points()`.
+- The start's road fallback (`wts-nav` query tests): when no lane of the drivable network is near
+  a start, the nearest road lane is taken (a rail lane or a prefab curve nearer still is not).
+  Proven on synthetic graphs in `wts-nav` (`query::tests`) and `wts-app` (`play::tests`); on a
+  real BSN start it waits for the game-side checklist below.
 
 ## What still needs real BSN data
 
@@ -127,7 +131,10 @@ With a real ETS2 1.48 install (`ETS2`) and the BSN packs (a folder of `.scs` fil
    `OTS_MOD_SCS=<BSN> ots build X Z 1000 --game <ETS2> --map <BSN map name>` around a company
    city — no missing models, missing materials or reader errors in the log.
 6. Drive it: `OTS_MOD_SCS=<BSN> ots play --map <BSN map name> --game <ETS2>` — the BSN world
-   streams, company yards show their parked trailers, `ots jobs --city <name>` offers cargo.
+   streams, company yards show their parked trailers, `ots jobs --city <name>` offers cargo. A
+   city with no drivable-network lane near it no longer stops the start: the player's bus is put
+   on the nearest road instead (a terminal line says so) — check that it stands on the road
+   geometry, not floating or buried, and note how far that road was from the city.
 7. Report each failing step with the file or position it names; add the finding to this page.
 
 ## Sources
