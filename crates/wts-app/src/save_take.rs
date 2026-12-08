@@ -729,8 +729,11 @@ mod tests {
             format!("company.volatile.{}", g.text(ob, "target").unwrap()) == target && g.text(ob, "cargo").unwrap() == cargo
         }).expect("the stock slot");
         let player = after.first("player").unwrap();
-        let tp = after.place(player, "trailer_placement").unwrap_or(Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] });
-        let t = TakeIn { company: &company, slot, now: num(pj, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: after.place(player, "truck_placement").ok(), trailer_pose: tp, trailer_attached: false, tank_liters: 800.0, freight_market: false };
+        // Stock's poses for this take: this save keeps them in the assigned record (stored layout).
+        let ab = after.block_of(&after.id(player, "assigned_vehicles").unwrap().unwrap()).unwrap();
+        let Value::PlaceArr(tps) = after.get(ab, "stored_trailer_placements").unwrap().clone() else { panic!() };
+        let (pos, rot) = wts_save::bsii::placement(&tps[0]);
+        let t = TakeIn { company: &company, slot, now: num(pj, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 800.0, freight_market: false };
         let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
         let stock_truck = unit(field(pj, "company_truck").unwrap());
         let stock_trailer = unit(field(pj, "company_trailer").unwrap());
@@ -772,6 +775,13 @@ mod tests {
         let saved = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
         let zero = saved.iter().filter(|u| u.kind == "vehicle_paint_job_accessory").filter(|u| field(u, "flake_color") == Some("(0, 0, 0)") || field(u, "flip_color") == Some("(0, 0, 0)")).count();
         assert_eq!(zero, 0, "paint parts with no flake or flip colour");
+        // OTS_TAKE_OUT=<dir>: a copy of qj1 whose `quicksave` is our take, for the real game.
+        if let Ok(w) = std::env::var("OTS_TAKE_OUT") {
+            let w = std::path::PathBuf::from(w);
+            let _ = std::fs::remove_dir_all(&w);
+            copy_dir(std::path::Path::new(&dir), &w);
+            Profile::open(&w).unwrap().write_game("quicksave", "autosave_job_1", &g, "ots frac take", 1796700000).unwrap();
+        }
     }
 
     /// 12.2 on p1's `autosave_job` (no job): a Freight Market take adds the job and the
