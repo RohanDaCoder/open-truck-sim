@@ -127,6 +127,9 @@ impl Profile {
         std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
         write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
         write_atomic(&dir.join("config.cfg"), NEW_PROFILE_CONFIG.as_bytes())?;
+        // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
+        write_atomic(&dir.join("config_local.cfg"), b"uset g_input_configured \"0\"
+")?;
         Profile::open(&dir)
     }
 
@@ -190,6 +193,22 @@ impl Profile {
         }
         set("save_time".into(), now_unix.to_string());
         write_atomic(&path, t.to_string().as_bytes())
+    }
+
+    /// Whether the Input Wizard has run for this profile: `g_input_configured` of `config_local.cfg` is "1".
+    pub fn input_configured(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("config_local.cfg")).is_ok_and(|t| t.lines().any(|l| l.contains("g_input_configured") && l.contains("\"1\"")))
+    }
+
+    /// Records that the Input Wizard ran (or was skipped).
+    pub fn set_input_configured(&self) -> Result<(), Error> {
+        let path = self.dir.join("config_local.cfg");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut text: String = old.lines().filter(|l| !l.contains("g_input_configured")).map(|l| format!("{l}
+")).collect();
+        text.push_str("uset g_input_configured \"1\"
+");
+        write_atomic(&path, text.as_bytes())
     }
 
     /// Every profile folder under `<home>/profiles`.
@@ -272,13 +291,19 @@ impl Profile {
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
         let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
-        // Only the clock: a summary fails on any missing unit or field and would write 0.
+        // The clock alone: a summary fails on any missing unit or field and would write 0.
         let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
+        let sum = game.summary().ok();
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
         // Stock renames info.sii first; ours writes game.sii first so a slot with an info.sii always has a complete
         // game.sii (`save-format.md` 9.1, point 3). The profile mirror comes last, as in stock.
+        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
+        if let Some(s) = &sum {
+            info.set(ui, "info_money_account", &s.money.to_string());
+            info.set(ui, "info_players_experience", &s.xp.to_string());
+        }
         write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
@@ -287,7 +312,27 @@ impl Profile {
         }
         Ok(())
     }
+
+    /// The slot the next write of a rotating autosave set goes to (`autosave_drive`,
+    /// `autosave_job`): ten folders, `base` and `base_1` to `base_9`; the first with no save,
+    /// else the one with the oldest `file_time` (menus-and-autosave.md 4.12).
+    pub fn next_rotating_slot(&self, base: &str) -> String {
+        let names = (0..ROTATING_SLOTS).map(|i| if i == 0 { base.to_string() } else { format!("{base}_{i}") });
+        let mut oldest: Option<(u64, String)> = None;
+        for name in names {
+            let info = self.dir.join("save").join(&name).join("info.sii");
+            let Some(t) = read(&info).ok().map(|d| TextDoc::parse(&String::from_utf8_lossy(&d.bytes))) else { return name };
+            let ft = t.unit("save_container").and_then(|u| u.get("file_time")).and_then(|x| x.parse().ok()).unwrap_or(0);
+            if oldest.as_ref().is_none_or(|o| ft < o.0) {
+                oldest = Some((ft, name));
+            }
+        }
+        oldest.map_or_else(|| base.to_string(), |o| o.1)
+    }
 }
+
+/// Slots in each rotating autosave set (menus-and-autosave.md 4.12).
+pub const ROTATING_SLOTS: usize = 10;
 
 /// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
 fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
@@ -413,6 +458,9 @@ mod tests {
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
         assert_eq!(p.active_mods().unwrap(), vec![]);
+        assert!(!p.input_configured());
+        p.set_input_configured().unwrap();
+        assert!(p.input_configured());
         assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }

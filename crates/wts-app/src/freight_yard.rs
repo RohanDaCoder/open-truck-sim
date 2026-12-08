@@ -1132,7 +1132,8 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
-    let table = wts_freight::market_km::load_or_build(&graph, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
+    let table = wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
     let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
     let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;
@@ -1151,6 +1152,9 @@ fn km_pairs_env() -> anyhow::Result<()> {
         let want: i64 = f[4].parse()?;
         let Some(ours) = table.get(a, b) else {
             missing += 1;
+            if missing <= 12 {
+                println!("  no road: {l}");
+            }
             continue;
         };
         n += 1;
@@ -1163,8 +1167,13 @@ fn km_pairs_env() -> anyhow::Result<()> {
     worst.sort_by_key(|w| -w.0.abs());
     ratios.sort_by(f64::total_cmp);
     println!("pairs {n} (no yard or no road {missing}): same km {same}, off by one {one}; ours/stock median {:.3}, 10% {:.3}, 90% {:.3}", ratios[n / 2], ratios[n / 10], ratios[n * 9 / 10]);
+    let (short, long) = (worst.iter().filter(|w| w.0 <= -2).count(), worst.iter().filter(|w| w.0 >= 2).count());
+    println!("ours shorter by 2+ km {short}, longer by 2+ km {long}");
     for (d, l) in worst.iter().take(15) {
         println!("  {d:+} km: {l}");
+    }
+    if let Ok(out) = std::env::var("OTS_KM_OUT") {
+        std::fs::write(out, worst.iter().map(|(d, l)| format!("{d} {l}\n")).collect::<String>())?;
     }
     jobs.shutdown();
     Ok(())

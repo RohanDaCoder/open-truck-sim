@@ -4,7 +4,8 @@
 //! Field meanings (unit kind / field name) are read from game-written saves and checked
 //! against leonlarsson/truck-save-editor's schema notes:
 //! - money: `bank.money_account`
-//! - truck pose: `player.assigned_vehicles` -> `player_vehicles.stored_vehicle_placement`
+//! - truck pose: `player.assigned_vehicles` -> `player_vehicles.stored_vehicle_placement`, or
+//!   `player.truck_placement` in saves without `assigned_vehicles`
 //! - trailer pose: `player_vehicles.stored_trailer_placements[0]`, `stored_trailer_attached`
 //! - job: `player.current_job` -> `player_job` (cargo, source/target company, planned km)
 //! - clock: `economy.game_time` (minutes since the start of the career)
@@ -27,6 +28,25 @@ pub enum Error {
     Dangling(Id),
     #[error("`{0}.{1}` cannot hold {2}")]
     Range(String, &'static str, i64),
+}
+
+/// The unit holding the driven truck's and trailer's poses (see `GameSave::poses`).
+#[derive(Clone, Copy, Debug)]
+enum Poses {
+    /// A `player_vehicles` unit (`stored_vehicle_placement`, `stored_trailer_placements`).
+    Stored(usize),
+    /// The `player` unit (`truck_placement`, `trailer_placement`).
+    Player(usize),
+}
+
+impl Poses {
+    /// (block, truck pose field, trailer pose field)
+    fn fields(self) -> (usize, &'static str, &'static str) {
+        match self {
+            Poses::Stored(b) => (b, "stored_vehicle_placement", "stored_trailer_placements"),
+            Poses::Player(b) => (b, "truck_placement", "trailer_placement"),
+        }
+    }
 }
 
 /// A position and rotation (w, x, y, z) as the save stores them.
@@ -225,11 +245,22 @@ impl GameSave {
         }
     }
 
-    /// The `player_vehicles` unit the player drives now.
-    fn assigned(&self) -> Result<Option<usize>, Error> {
+    fn has(&self, block: usize, field: &str) -> bool {
+        let Block::Unit(u) = &self.doc.blocks[block] else { return false };
+        self.field_index(u.struct_id, field).is_some()
+    }
+
+    /// Where the driven truck's and trailer's poses live. Saves with `player.assigned_vehicles`
+    /// keep them in a `player_vehicles` unit; saves without it keep them on `player` itself
+    /// (`truck_placement`, `trailer_placement`, `assigned_truck`, `assigned_trailer`,
+    /// `assigned_trailer_connected`; seen in a game-written ATS profile, 2026-12-08).
+    fn poses(&self) -> Result<Option<Poses>, Error> {
         let player = self.first("player")?;
+        if !self.has(player, "assigned_vehicles") && self.has(player, "truck_placement") {
+            return Ok(Some(Poses::Player(player)));
+        }
         match self.id(player, "assigned_vehicles")? {
-            Some(id) => Ok(Some(self.block_of(&id)?)),
+            Some(id) => Ok(Some(Poses::Stored(self.block_of(&id)?))),
             None => Ok(None),
         }
     }
@@ -242,9 +273,20 @@ impl GameSave {
         let econ = self.first("economy")?;
         let player = self.first("player")?;
         let bank = self.bank()?;
-        let pv = self.assigned()?;
         let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) = (None, None, false, None, None);
-        if let Some(pv) = pv {
+        let poses = self.poses()?;
+        if let Some(Poses::Player(p)) = poses {
+            truck = Some(self.place(p, "truck_placement")?);
+            if let Some(v) = self.id(p, "assigned_truck")? {
+                truck_def = self.truck_def(self.block_of(&v)?)?;
+            }
+            if let Some(t) = self.id(p, "assigned_trailer")? {
+                trailer = Some(self.place(p, "trailer_placement")?);
+                attached = matches!(self.get(p, "assigned_trailer_connected")?, Value::Bool(b) if *b != 0);
+                trailer_def = Some(self.text(self.block_of(&t)?, "trailer_definition")?);
+            }
+        }
+        if let Some(Poses::Stored(pv)) = poses {
             truck = Some(self.place(pv, "stored_vehicle_placement")?);
             if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")? {
                 trailer = a.first().map(|p| {
@@ -335,30 +377,39 @@ impl GameSave {
 
     /// Moves the assigned truck; a stored trailer moves by the same offset and turn.
     pub fn move_truck(&mut self, to: Placement) -> Result<(), Error> {
-        let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
-        let from = self.place(pv, "stored_vehicle_placement")?;
-        self.set(pv, "stored_vehicle_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
-        if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")?.clone() {
-            let turn = qmul(to.rot, qconj(from.rot));
-            let moved = a
-                .iter()
-                .map(|p| {
-                    let (pos, rot) = bsii::placement(p);
-                    let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
-                    let r = qrot(turn, rel);
-                    let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
-                    self.encode_place(np, qmul(turn, rot))
-                })
-                .collect();
-            self.set(pv, "stored_trailer_placements", Value::PlaceArr(moved))?;
-        }
-        Ok(())
+        let poses = self.poses()?.ok_or(Error::NoUnit("player_vehicles"))?;
+        let (b, truck_f, trailer_f) = poses.fields();
+        let from = self.place(b, truck_f)?;
+        self.set(b, truck_f, Value::Place(self.encode_place(to.pos, to.rot)))?;
+        let turn = qmul(to.rot, qconj(from.rot));
+        let carry = |p: &Vec<u32>| {
+            let (pos, rot) = bsii::placement(p);
+            let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
+            let r = qrot(turn, rel);
+            let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
+            self.encode_place(np, qmul(turn, rot))
+        };
+        let moved = match self.get(b, trailer_f)? {
+            Value::PlaceArr(a) => Value::PlaceArr(a.iter().map(carry).collect()),
+            Value::Place(p) => Value::Place(carry(p)),
+            _ => return Ok(()),
+        };
+        self.set(b, trailer_f, moved)
     }
 
     /// Sets the stored pose of the first trailer (for an uncoupled trailer that stayed put
     /// while the truck moved, or a trailer whose pose the simulation knows exactly).
     pub fn set_trailer(&mut self, to: Placement, attached: bool) -> Result<(), Error> {
-        let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
+        let pv = match self.poses()?.ok_or(Error::NoUnit("player_vehicles"))? {
+            Poses::Player(p) => {
+                if self.id(p, "assigned_trailer")?.is_some() {
+                    self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
+                    self.set(p, "assigned_trailer_connected", Value::Bool(attached as u8))?;
+                }
+                return Ok(());
+            }
+            Poses::Stored(pv) => pv,
+        };
         if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
             if let Some(first) = a.first_mut() {
                 *first = self.encode_place(to.pos, to.rot);

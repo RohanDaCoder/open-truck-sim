@@ -139,10 +139,12 @@ fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Ve
 
 /// The engine events' `play` (`sound-rules` section 7, `[code]`): the engine sound is on in the states starting and
 /// running, and stops by `play` falling. 1 while the starter turns or the engine runs, else 0.
-/// The turbo event's `turbo` target for a `load` and the time constant (s) to approach it from `now` (`sound-rules`
-/// 1.3: steady 0.075 at idle and 0.667 at load 1, a fit to the measured trace, `[inferred]`).
-pub fn turbo_target(load: f32, now: f32) -> (f32, f32) {
-    let target = 0.075 + 0.592 * load.clamp(0.0, 1.0);
+/// The turbo event's `turbo` target at `rpm` and `load`, and the time constant (s) to approach it from `now`
+/// (`sound-rules` 1.3, a fit within about 0.02 of the measured traces, `[inferred]`): 0.075 x sqrt(rpm / 600) + 0.586 x L
+/// with L = max(0, (load - 0.05) / 0.95); 0.7 s rising, 0.6 s falling.
+pub fn turbo_target(rpm: f32, load: f32, now: f32) -> (f32, f32) {
+    let l = ((load.clamp(0.0, 1.0) - 0.05) / 0.95).max(0.0);
+    let target = 0.075 * (rpm.max(0.0) / 600.0).sqrt() + 0.586 * l;
     (target, if target > now { 0.7 } else { 0.6 })
 }
 
@@ -269,7 +271,7 @@ impl EventTruck {
             ev.set_parameter("load", load);
             ev.set_parameter("brake", 0.0);
         }
-        self.spool = turbo_target(load, 0.0).0;
+        self.spool = turbo_target(rpm, load, 0.0).0;
         if let Some(t) = &mut self.turbo {
             t.set_parameter("turbo", self.spool);
         }
@@ -327,9 +329,8 @@ impl TruckSound for EventTruck {
         let thr_change = if dt > 1e-4 { ((s.throttle - self.last_throttle) / dt).clamp(-1.0, 1.0) } else { 0.0 };
         self.last_throttle = s.throttle;
         self.cab += (cab_now - self.cab) * toward(0.12);
-        // The turbo event's `turbo` (`sound-rules` 1.3, `[measured]` trace, `[inferred]` fit that matches it): target
-        // 0.075 + 0.592 x load, approached first order with a 0.7 s time constant rising and 0.6 s falling.
-        let (target, tau) = turbo_target(self.load, self.spool);
+        // The turbo event's `turbo` (`sound-rules` 1.3 fit, see `turbo_target`).
+        let (target, tau) = turbo_target(rpm, self.load, self.spool);
         self.spool += (target - self.spool) * toward(tau);
 
         // Cab view (`sound-rules` 2.3, 2.4): the outside buses reach the listener only through the mixer's cab path (the
@@ -526,19 +527,19 @@ mod tests {
 
     #[test]
     fn turbo_follows_the_measured_steady_values_and_time_constants() {
-        // `sound-rules` 1.3 fit: 0.075 at load 0, 0.667 held at load 1. (At the idle load 0.05 the fit gives 0.105
-        // where the trace reads 0.075; sent to the spec writer.)
-        assert!((turbo_target(0.0, 0.0).0 - 0.075).abs() < 1e-4);
-        assert!((turbo_target(1.0, 0.0).0 - 0.667).abs() < 1e-4);
-        assert_eq!(turbo_target(1.0, 0.0).1, 0.7);
-        assert_eq!(turbo_target(0.0, 0.6).1, 0.6);
-        // Never 1, never driven onto the engine event (1.2): only the turbo event gets it.
+        // `sound-rules` 1.3 measured points: 0.075 at idle (600 rpm, load 0.05), 0.667 held at load 1 and 700 rpm,
+        // 0.11 at closed throttle and 1200 rpm (the fit is within about 0.02).
+        assert!((turbo_target(600.0, 0.05, 0.0).0 - 0.075).abs() < 1e-4);
+        assert!((turbo_target(700.0, 1.0, 0.0).0 - 0.667).abs() < 0.002);
+        assert!((turbo_target(1200.0, 0.0, 0.0).0 - 0.11).abs() < 0.02);
+        assert_eq!(turbo_target(700.0, 1.0, 0.0).1, 0.7);
+        assert_eq!(turbo_target(600.0, 0.05, 0.6).1, 0.6);
         let mut spool = 0.075;
         for _ in 0..(60 * 14) {
-            let (t, tau) = turbo_target(1.0, spool);
+            let (t, tau) = turbo_target(700.0, 1.0, spool);
             spool += (t - spool) * (1.0 - (-1.0f32 / 60.0 / tau).exp());
         }
-        assert!((spool - 0.667).abs() < 0.002);
+        assert!((spool - 0.667).abs() < 0.003);
     }
 
     #[test]

@@ -524,28 +524,51 @@ impl Assets {
             let known = self.materials.lock().unwrap();
             keys.iter().map(|k| known.get(k).cloned()).collect()
         };
+        // What to read: (name, half, file, hex); half 0 is a whole name, 1 and 2 the A and B of a two-layer ground pair
+        // (`wts_render::scene::ground_pair`), joined after the read by `ground_pair_info`.
+        fn half_split(n: &str) -> (&str, Option<&str>) {
+            n.rsplit_once('#').map_or((n, None), |(p, h)| (p, Some(h)))
+        }
         let mut want = Vec::new();
-        for (i, (file, _)) in split.iter().enumerate() {
+        for (i, (file, hex)) in split.iter().enumerate() {
             wts_trace::load::note("material use", path_hash(file));
             if recs[i].is_none() {
-                if let Some(e) = self.store.find(file).filter(|e| e.kind == KIND_MATERIAL) {
-                    want.push((i, *e));
+                let reads: Vec<(u8, &str, Option<&str>)> = match wts_render::scene::ground_pair(&names[i]) {
+                    Some((a, b)) => [(1, a), (2, b)].map(|(h, n)| (h, half_split(n).0, half_split(n).1)).to_vec(),
+                    None => vec![(0, *file, *hex)],
+                };
+                for (half, f, h) in reads {
+                    if let Some(e) = self.store.find(f).filter(|e| e.kind == KIND_MATERIAL) {
+                        want.push((i, half, f, h, *e));
+                    }
                 }
             }
         }
         let unknown = recs.iter().filter(|r| r.is_none()).count();
         if unknown > 0 {
             let _load = wts_trace::load::scope("material info").values(unknown as u64, want.len() as u64, 0);
-            let entries: Vec<_> = want.iter().map(|w| w.1).collect();
+            let entries: Vec<_> = want.iter().map(|w| w.4).collect();
+            let mut halves: HashMap<usize, [Option<MaterialInfo>; 2]> = HashMap::new();
             let read = with_decoder(|dec, reader| {
                 self.store.read_many(&entries, reader, |n, stored| {
-                    let (i, e) = &want[n];
-                    let (file, hex) = split[*i];
+                    let (i, half, file, hex, e) = &want[n];
                     if let Some(v) = self.store.decode(e, stored, dec).ok().and_then(MaterialView::new) {
-                        recs[*i] = Some(Arc::new(MatRec::of(material_info_of(&v.to_material(file), hex))));
+                        let info = material_info_of(&v.to_material(file), *hex);
+                        match half {
+                            0 => recs[*i] = Some(Arc::new(MatRec::of(info))),
+                            h => halves.entry(*i).or_default()[usize::from(*h - 1)] = Some(info),
+                        }
                     }
                 })
             });
+            for (i, [a, b]) in halves {
+                if let Some(a) = a {
+                    recs[i] = Some(Arc::new(MatRec::of(match b {
+                        Some(b) => wts_render::scene::ground_pair_info(a, &b),
+                        None => a,
+                    })));
+                }
+            }
             if let Some(Err(e)) = read {
                 eprintln!("ots: cooked cache read failed: {e:#}");
             }
