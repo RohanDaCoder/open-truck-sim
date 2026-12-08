@@ -79,7 +79,9 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
 
     // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
     let seed = h & 0x7FFF; // 2.1: a 15-bit draw stock does not tie to anything saved
-    let (trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
+    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
+    let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
+    apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
 
     Ok(Take {
         company: t.company.to_string(),
@@ -129,6 +131,37 @@ fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32,
     }
     let is_articulated = ratios.len() > 1;
     Ok((flatten_chain(members), is_articulated))
+}
+
+/// A company's trailer look: `trailer_look` of `/def/company/<base>[.<pack>].sui`, or the company's
+/// own base name when unset (`job-offers-answers.md` 10.4).
+fn company_look(vfs: &Vfs, base: &str) -> String {
+    let (files, _) = vfs.list("def/company");
+    let mut names: Vec<&String> = files.iter().filter(|f| f.strip_prefix(base).is_some_and(|r| r == ".sui" || (r.starts_with('.') && r.ends_with(".sui")))).collect();
+    names.sort_by_key(|f| f.len());
+    names
+        .into_iter()
+        .find_map(|f| read_def(vfs, &format!("def/company/{f}")).ok()?.into_iter().find(|u| u.kind == "company_permanent").and_then(|u| field(&u, "trailer_look").map(str::to_string)))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// The job trailer's livery (`save-job-take.md` 3, measured on five p1/p2 takes): every member's paint
+/// accessory that points into a family's `company_paint_job/` gets the source company's look; a
+/// `plain` source takes the destination's look. A family without that look's file takes its
+/// `default.sii`; a family with neither keeps the variant's own file. Other paint stays as it is.
+fn apply_look(vfs: &Vfs, units: &mut [TextUnit], source: &str, target: &str) {
+    let mut look = company_look(vfs, source);
+    if look == "plain" {
+        look = company_look(vfs, target);
+    }
+    for u in units.iter_mut().filter(|u| u.kind == "vehicle_paint_job_accessory") {
+        let Some(path) = field(u, "data_path").map(str::to_string) else { continue };
+        let Some((dir, _)) = path.rsplit_once("/company_paint_job/") else { continue };
+        let pick = [look.as_str(), "default"].iter().map(|l| format!("{dir}/company_paint_job/{l}.sii")).find(|p| vfs.read(p.trim_start_matches('/')).is_ok());
+        if let Some(p) = pick {
+            u.set("data_path", &format!("\"{p}\""));
+        }
+    }
 }
 
 fn read_text(vfs: &Vfs, path: &str) -> Result<String> {
@@ -415,6 +448,30 @@ mod tests {
             let _ = std::fs::remove_dir_all(&w);
             copy_dir(std::path::Path::new(&dir), &w);
             Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots take", 1796700000).unwrap();
+        }
+    }
+
+    /// The livery stock wrote on five p1/p2 takes: the source's look when the family has it
+    /// (ven_whs -> venture, though the target's gallon exists too), else the family default
+    /// (bit_rd_grg's bitumen), else the variant's own (aml_rail_str's amlines on bottom_dump);
+    /// paint outside `company_paint_job/` stays.
+    #[test]
+    fn trailer_look_matches_stock_takes() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let paint = |p: &str| {
+            let mut u = read_units(&format!("vehicle_paint_job_accessory : .p {{\n data_path: \"{p}\"\n}}\n")).unwrap();
+            u.pop().unwrap()
+        };
+        let cases = [
+            ("ven_whs", "gal_oil_ref", "/def/vehicle/trailer/scs_box/company_paint_job/default.sii", "/def/vehicle/trailer/scs_box/company_paint_job/venture.sii"),
+            ("bit_rd_grg", "sg_whs", "/def/vehicle/trailer/scs_box/company_paint_job/default.sii", "/def/vehicle/trailer/scs_box/company_paint_job/default.sii"),
+            ("aml_rail_str", "re_train", "/def/vehicle/trailer/bottom_dump/company_paint_job/white.sii", "/def/vehicle/trailer/bottom_dump/company_paint_job/white.sii"),
+            ("frd_epw_svc", "tay_con_sit1", "/def/vehicle/trailer_owned/scs.gooseneck/paint_job/color.sii", "/def/vehicle/trailer_owned/scs.gooseneck/paint_job/color.sii"),
+        ];
+        for (src, dst, from, want) in cases {
+            let mut units = vec![paint(from)];
+            apply_look(&vfs, &mut units, src, dst);
+            assert_eq!(field(&units[0], "data_path"), Some(want), "{src} -> {dst}");
         }
     }
 
