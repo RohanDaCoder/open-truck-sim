@@ -74,7 +74,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, &c.map, &nav_path)?;
     let foffers = offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0);
-    let offer = &foffers[job_num - 1];
+    let offer = job_num.checked_sub(1).and_then(|i| foffers.get(i)).ok_or_else(|| anyhow::anyhow!("job {job_num} seed {seed}: the offer list has {} entries (jobs are numbered from 1)", foffers.len()))?;
     let (src, dst) = (&fsites[offer.source], &fsites[offer.dest]);
     println!("\n=== JOB {job_num} (seed {seed}): {} ({}) -> {} ({}), {:.2} km ===", src.company, offer.cargo, dst.company, dst.city, offer.road_m / 1000.0);
 

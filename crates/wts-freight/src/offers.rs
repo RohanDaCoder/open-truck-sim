@@ -169,7 +169,7 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
 }
 
 thread_local! {
-    static SCRATCH: RefCell<(RouteScratch, Vec<u32>)> = RefCell::new((RouteScratch::default(), Vec::new()));
+    static SCRATCH: RefCell<(RouteScratch, Vec<u32>)> = RefCell::new((RouteScratch::allowing_hidden(), Vec::new()));
 }
 
 /// Road metres between two lane positions, on the calling thread's own working memory.

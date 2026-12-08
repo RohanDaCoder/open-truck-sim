@@ -780,6 +780,16 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         let (e0, p0) = (edges.len() as u32, pts.len() as u32);
         edges.extend(c.edges.into_iter().map(|mut e| {
             e.pt0 += p0;
+            // Spec world-content-2.md section 22.1: the planner refuses hidden and secret roads and prefabs.
+            let road = (e.item as usize) < raw.roads.len();
+            let hidden = if road {
+                raw.roads[e.item as usize].hflags & (1 << 25 | 1 << 16) != 0
+            } else {
+                raw.prefabs.get(e.item as usize - raw.roads.len()).is_some_and(|p| p.hflags & (1 << 17 | 1 << 5) != 0)
+            };
+            if hidden {
+                e.flags |= eflag::HIDDEN;
+            }
             e
         }));
         pts.extend(c.pts);
