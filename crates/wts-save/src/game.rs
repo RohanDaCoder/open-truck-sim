@@ -200,11 +200,13 @@ impl LogEntry {
     }
 }
 
-/// A `profit_log_entry` (save-delivery.md 3, 11.1): wage, maintenance, fuel 0 and the five names "";
+/// A `profit_log_entry` (save-delivery.md 3, 11.1): wage and maintenance 0 and the five names "";
 /// `timestamp_day` is the game day when it is added.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProfitEntry {
     pub revenue: i64,
+    /// A paid refuel's price (11.2); 0 for every other report.
+    pub fuel: i64,
     pub distance: u32,
     pub on_job: bool,
     pub cargo_count: u32,
@@ -215,7 +217,7 @@ impl ProfitEntry {
     /// cargo count #23 (units).
     pub fn delivery(e: &LogEntry) -> Option<Self> {
         let n = |i: usize| e.0.get(i)?.parse::<f64>().ok();
-        Some(ProfitEntry { revenue: n(5)? as i64, distance: n(6)?.max(0.0) as u32, on_job: true, cargo_count: n(23)?.max(0.0) as u32 })
+        Some(ProfitEntry { revenue: n(5)? as i64, fuel: 0, distance: n(6)?.max(0.0) as u32, on_job: true, cargo_count: n(23)?.max(0.0) as u32 })
     }
 }
 
@@ -509,6 +511,58 @@ impl GameSave {
             _ => return Err(Error::Type("bank".into(), "money_account")),
         };
         self.set(bank, "money_account", v)
+    }
+
+    /// Takes `amount` from the bank, even below 0 (economy.md 8.1): crossing from 0 or more to below
+    /// 0 sets `bank.overdraft` and restarts `overdraft_timer`. The debt mail is not written (mail
+    /// units are not specced).
+    pub fn withdraw(&mut self, amount: i64) -> Result<(), Error> {
+        let bank = self.bank()?;
+        let before = self.int(bank, "money_account")?;
+        let after = before - amount;
+        self.set_money(after)?;
+        if before >= 0 && after < 0 && self.has(bank, "overdraft") {
+            self.set(bank, "overdraft", Value::Bool(1))?;
+            if self.has(bank, "overdraft_timer") {
+                let z = like(self.get(bank, "overdraft_timer")?, 0).unwrap_or(Value::F32(0));
+                self.set(bank, "overdraft_timer", z)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A refuel the player pays for (save-delivery.md 11.2): only when the driven truck is one of
+    /// `player.trucks[]` (with a quick-job truck the employer pays and nothing changes). Then price =
+    /// `pump_total` rounded half up, the bank pays it, `economy.total_fuel_litres` grows by `litres`
+    /// rounded the same way and `total_fuel_price` by the price, and in truck mode one profit entry
+    /// with `fuel` = price goes to the player's logs. Returns the price paid (0 when the employer
+    /// pays).
+    pub fn pay_refuel(&mut self, litres: f64, pump_total: f64) -> Result<i64, Error> {
+        let Some(t) = self.driven_truck()? else { return Ok(0) };
+        let player = self.first("player")?;
+        let tid = match &self.doc.blocks[t] {
+            Block::Unit(u) => u.id.clone(),
+            _ => return Ok(0),
+        };
+        if !(self.has(player, "trucks") && self.ids(player, "trucks")?.contains(&tid)) {
+            return Ok(0);
+        }
+        let half_up = |x: f64| (x + 0.5).floor().max(0.0) as i64;
+        let (price, l) = (half_up(pump_total), half_up(litres));
+        self.withdraw(price)?;
+        let econ = self.first("economy")?;
+        for (f, add) in [("total_fuel_litres", l), ("total_fuel_price", price)] {
+            if self.has(econ, f) {
+                let nv = like(self.get(econ, f)?, self.int(econ, f)? + add).ok_or(Error::Type("economy".into(), f))?;
+                self.set(econ, f, nv)?;
+            }
+        }
+        let player = self.first("player")?;
+        let truck_mode = !self.has(player, "assigned_vehicles_mode") || self.ordinal_is(player, "assigned_vehicles_mode", "truck");
+        if truck_mode {
+            self.add_profit_entry(ProfitEntry { revenue: 0, fuel: price, distance: 0, on_job: false, cargo_count: 0 })?;
+        }
+        Ok(price)
     }
 
     /// Moves the assigned truck; a stored trailer moves by the same offset and turn.
@@ -985,18 +1039,8 @@ impl GameSave {
         } else {
             0
         };
-        let bank = self.bank()?;
-        let before = self.int(bank, "money_account")?;
-        let after = before - fine;
-        self.set_money(after)?;
-        if before >= 0 && after < 0 && self.has(bank, "overdraft") {
-            self.set(bank, "overdraft", Value::Bool(1))?;
-            if self.has(bank, "overdraft_timer") {
-                let z = like(self.get(bank, "overdraft_timer")?, 0).unwrap_or(Value::F32(0));
-                self.set(bank, "overdraft_timer", z)?;
-            }
-        }
-        self.add_profit_entry(ProfitEntry { revenue: -fine, distance: km, on_job: true, cargo_count: 0 })?;
+        self.withdraw(fine)?;
+        self.add_profit_entry(ProfitEntry { revenue: -fine, fuel: 0, distance: km, on_job: true, cargo_count: 0 })?;
         if trailer_coupled {
             self.empty_coupled_cargo()?;
         }
@@ -1351,7 +1395,8 @@ impl GameSave {
             .iter()
             .map(|n| match n.as_str() {
                 "revenue" => Value::I64(e.revenue),
-                "wage" | "maintenance" | "fuel" => Value::I64(0),
+                "fuel" => Value::I64(e.fuel),
+                "wage" | "maintenance" => Value::I64(0),
                 "distance" => Value::U32(e.distance),
                 "distance_on_job" => Value::Bool(u8::from(e.on_job)),
                 "cargo_count" => Value::U32(e.cargo_count),
@@ -1484,6 +1529,17 @@ impl GameSave {
 
     /// Sets an ordinal field by its text (`none`, `truck`); left as is when the save has no such field
     /// or no such text.
+    /// Whether an ordinal field holds the word `text` (by the structure's ordinal table; a text save
+    /// holds the word itself).
+    fn ordinal_is(&self, block: usize, field: &'static str, text: &str) -> bool {
+        let Block::Unit(u) = &self.doc.blocks[block] else { return false };
+        match self.get(block, field) {
+            Ok(Value::Ordinal(o)) => self.doc.structs().find(|s| s.id == u.struct_id).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|x| x.0 == *o)).is_some_and(|x| x.1 == text),
+            Ok(_) => self.text(block, field).is_ok_and(|t| t == text),
+            Err(_) => false,
+        }
+    }
+
     fn set_ordinal(&mut self, block: usize, field: &'static str, text: &str) -> Result<(), Error> {
         if !self.has(block, field) {
             return Ok(());
