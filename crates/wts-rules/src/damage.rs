@@ -49,11 +49,20 @@ fn add(v: &mut f32, x: f32) {
 }
 
 impl DamageState {
+    /// The truck's core value (damage-effects.md 1.2): the worst of cabin, chassis, engine and transmission,
+    /// damage plus unfixable. Wheels are not in it. The HUD bar shows it.
     pub fn truck_total(&self) -> f32 {
-        (0..5).map(|n| self.truck[n] + self.truck_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        [CABIN, CHASSIS, ENGINE, TRANSMISSION].iter().map(|&n| (self.truck[n] + self.truck_unfixable[n]).min(1.0)).fold(0.0, f32::max)
     }
+    /// The trailer's core value (9.1): the worse of body and chassis.
     pub fn trailer_total(&self) -> f32 {
-        (0..3).map(|n| self.trailer[n] + self.trailer_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        [T_BODY, T_CHASSIS].iter().map(|&n| (self.trailer[n] + self.trailer_unfixable[n]).min(1.0)).fold(0.0, f32::max)
+    }
+    /// Quick travel with a trailer (9.1, measured check 16): refused when its core is above 0.2 or its wheels
+    /// (or core) above 0.6; otherwise the trailer comes along coupled at the truck-only price.
+    pub fn trailer_may_quick_travel(&self) -> bool {
+        let wheels = (self.trailer[T_WHEELS] + self.trailer_unfixable[T_WHEELS]).min(1.0);
+        self.trailer_total() <= 0.2 && wheels.max(self.trailer_total()) <= 0.6
     }
 
     /// Every increment grows with the odometer (spec 3.1).
@@ -284,6 +293,15 @@ mod tests {
         assert_eq!(ev, vec![RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: 1000 }]);
         assert!(s.restore_truck(&[100_000.0, 50_000.0], price, &mut ev));
         assert_eq!((s.truck_unfixable, s.odometer_km), ([0.0; 5], 0.0));
+    }
+
+    #[test]
+    fn a_damaged_trailer_cannot_quick_travel() {
+        let t = |chassis, body, wheels| DamageState { trailer: [body, chassis, wheels], ..Default::default() }.trailer_may_quick_travel();
+        assert!(!t(0.21, 0.0, 0.0));
+        assert!(!t(0.0, 0.21, 0.0));
+        assert!(t(0.19, 0.0, 0.59));
+        assert!(!t(0.19, 0.0, 0.61));
     }
 
     #[test]
