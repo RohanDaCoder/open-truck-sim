@@ -905,12 +905,9 @@ impl GameSave {
         let job = self.block_of(&job_id)?;
         let opt_id = |s: &Self, f: &'static str| if s.has(job, f) { s.id(job, f) } else { Ok(None) };
         let trailer = opt_id(self, "company_trailer")?;
-        let truck = opt_id(self, "company_truck")?;
         let target = opt_id(self, "target_company")?;
         // A special-transport job keeps its own branch (save-delivery.md 1.3 step 1): no handover.
         let special = self.has(job, "special") && self.text(job, "special").map(|t| !t.is_empty() && t != "null").unwrap_or(false);
-        let null = || Value::Id(Id::Named(vec![]));
-        let poses = self.poses()?;
 
         if !trailer_coupled && !special {
             if let (Some(t), Some(c)) = (&trailer, target.as_ref().and_then(|c| self.block_of(c).ok())) {
@@ -923,6 +920,77 @@ impl GameSave {
                 self.add_visited_city(&city)?;
             }
         }
+        let player = self.first("player")?;
+        if self.has(player, "flags") {
+            let f = (self.int(player, "flags")? | 8) & !(1 << 23);
+            let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            self.set(player, "flags", nv)?;
+        }
+        self.clear_job(trailer_coupled)?;
+        Ok(true)
+    }
+
+    /// Cancels the current truck job (save-delivery.md 7, economy.md 11.1): the bank pays `fine`
+    /// (stock `abandoned_job_fine` 12000, or a special transport's own cost), even below 0, which
+    /// sets `bank.overdraft` and restarts `overdraft_timer` when the balance crosses 0; one profit
+    /// entry of -`fine` over the whole-km `job_distance`; the job cleared as at a delivery (1.3 step
+    /// 3) but the trailer is not handed to the target company; `economy.cancelled_job_count` + 1.
+    ///
+    /// Not done here: the debt mail (`mail.bank_debt0`; mail units are not specced) and the source
+    /// company's offer release, which writes no save field (12.4). No delivery log entry, XP or
+    /// visited city, as stock. Returns false without a current job, and for the first job
+    /// (`player.flags` bit 3 clear), which stock refuses (`no_cancel_first_job`).
+    pub fn cancel_job(&mut self, fine: i64, trailer_coupled: bool) -> Result<bool, Error> {
+        let player = self.first("player")?;
+        let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
+        if self.has(player, "flags") && self.int(player, "flags")? & 8 == 0 {
+            return Ok(false);
+        }
+        let job = self.block_of(&job_id)?;
+        let km = if self.has(job, "job_distance") {
+            match self.get(job, "job_distance")? {
+                Value::F32(b) => f32::from_bits(*b).max(0.0) as u32,
+                _ => self.int(job, "job_distance")?.max(0) as u32,
+            }
+        } else {
+            0
+        };
+        let bank = self.bank()?;
+        let before = self.int(bank, "money_account")?;
+        let after = before - fine;
+        self.set_money(after)?;
+        if before >= 0 && after < 0 && self.has(bank, "overdraft") {
+            self.set(bank, "overdraft", Value::Bool(1))?;
+            if self.has(bank, "overdraft_timer") {
+                let z = like(self.get(bank, "overdraft_timer")?, 0).unwrap_or(Value::F32(0));
+                self.set(bank, "overdraft_timer", z)?;
+            }
+        }
+        self.add_profit_entry(ProfitEntry { revenue: -fine, distance: km, on_job: true, cargo_count: 0 })?;
+        if trailer_coupled {
+            self.empty_coupled_cargo()?;
+        }
+        self.clear_job(trailer_coupled)?;
+        let econ = self.first("economy")?;
+        if self.has(econ, "cancelled_job_count") {
+            let n = self.int(econ, "cancelled_job_count")? + 1;
+            let nv = like(self.get(econ, "cancelled_job_count")?, n).ok_or(Error::Type("economy".into(), "cancelled_job_count"))?;
+            self.set(econ, "cancelled_job_count", nv)?;
+        }
+        Ok(true)
+    }
+
+    /// Clears the current job (save-delivery.md 1.3 step 3, save-format.md 8.3 step 3 and 9.4): the
+    /// player's record drops the trailer unless it stays coupled, and on a quick job also the
+    /// company truck, which leaves the save with its accessories (`assigned_vehicles_mode` none, the
+    /// stored cab and camera state reset); `current_job` null and the `player_job` unit removed.
+    fn clear_job(&mut self, trailer_coupled: bool) -> Result<(), Error> {
+        let player = self.first("player")?;
+        let Some(job_id) = self.id(player, "current_job")? else { return Ok(()) };
+        let job = self.block_of(&job_id)?;
+        let truck = if self.has(job, "company_truck") { self.id(job, "company_truck")? } else { None };
+        let null = || Value::Id(Id::Named(vec![]));
+        let poses = self.poses()?;
         // The record drops the trailer when it stays behind, and both vehicles on a quick job.
         if !trailer_coupled || truck.is_some() {
             match poses {
@@ -974,14 +1042,9 @@ impl GameSave {
             self.remove_units(&gone);
         }
         let player = self.first("player")?;
-        if self.has(player, "flags") {
-            let f = (self.int(player, "flags")? | 8) & !(1 << 23);
-            let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
-            self.set(player, "flags", nv)?;
-        }
         self.set(player, "current_job", null())?;
         self.remove_units(&[job_id]);
-        Ok(true)
+        Ok(())
     }
 
     /// The job ends with its trailer still coupled (save-delivery.md 10.1): when the job says the
