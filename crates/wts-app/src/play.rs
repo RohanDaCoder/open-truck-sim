@@ -100,6 +100,8 @@ mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, o
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "rules_hook.rs"]
 mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel, damage, fines and fatigue behind --rules
+#[path = "econ_hook.rs"]
+pub(crate) mod econ_hook; // econ hook (econ_hook.rs, crates/wts-economy): pay, bank and XP behind --econ
 #[path = "trailer_model.rs"]
 mod trailer_model; // trailer hook (trailer_model.rs, docs/trailer.md)
 #[path = "cab_anim.rs"]
@@ -1029,6 +1031,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
+    let econ_on = flag(&mut args, "--econ"); // econ hook
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
@@ -1181,6 +1184,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             None => (None, false),
         },
     };
+    if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced
     let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
     if let Some(j) = job.as_mut() {
@@ -1192,6 +1196,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (lane, heading) = j.start;
         }
     }
+    if econ_on && !job_from_save && job.is_some() && save_hook.stock.is_some() { save_hook.loaded = None; } // econ hook: --job with --profile starts at the job's yard with its trailer; the save gives the money
     let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
     let mut menu = job_menu::Menu::new(menu_args, job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none(), script, &c.map); // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
@@ -2073,6 +2078,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 break;
             }
         }
+        if let Some(j) = job.as_mut() { let done = j.progress().0 == wts_freight::delivery::Stage::Delivered; econ_hook::frame(j.econ.as_mut(), done, day.hours()); } // econ hook: a delivery is paid
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
             // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.
