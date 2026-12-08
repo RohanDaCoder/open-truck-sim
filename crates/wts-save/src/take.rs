@@ -640,6 +640,16 @@ impl GameSave {
             };
             self.set(ob, f, v)?;
         }
+        // A job made for a company drops the trailer it holds as delivered (save-delivery.md 12.1 3a).
+        let tc = format!("company.volatile.{target}");
+        if let Some(c) = self.by_id.keys().find(|i| i.to_string() == tc).cloned().and_then(|i| self.block_of(&i).ok()) {
+            if self.has(c, "delivered_trailer") {
+                self.set(c, "delivered_trailer", Value::Id(Id::Named(vec![])))?;
+            }
+            if self.has(c, "delivered_pos") {
+                self.clear_array(c, "delivered_pos")?;
+            }
+        }
         Ok(job_id)
     }
 
