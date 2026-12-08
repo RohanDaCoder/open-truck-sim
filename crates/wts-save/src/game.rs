@@ -837,6 +837,15 @@ impl GameSave {
 
     /// The unit of the truck the player drives: `player_vehicles.vehicle`, or `player.assigned_truck`
     /// in saves that keep the pose on `player`.
+    /// The `license_plate` of the player's trailer (`"<text>|<country>"`), if the player has one
+    /// with a plate. Job trailer plates must differ from it (save-job-take.md 13.3).
+    pub fn driven_trailer_plate(&self) -> Result<Option<String>, Error> {
+        Ok(match self.driven_trailer()? {
+            Some(t) if self.has(t, "license_plate") => Some(self.text(t, "license_plate")?).filter(|p| !p.is_empty()),
+            _ => None,
+        })
+    }
+
     /// The trailer unit in the player's record, if any.
     fn driven_trailer(&self) -> Result<Option<usize>, Error> {
         let (b, f) = match self.poses()? {
