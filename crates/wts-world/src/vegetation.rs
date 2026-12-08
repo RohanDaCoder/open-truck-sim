@@ -188,6 +188,8 @@ struct Band<'a> {
     /// vertices (spec yard-rows-14-17 7.1: plant height is the surface of the terrain grid's own vertices).
     nodes: (&'a Node, &'a Node),
     section: crate::build::Section<'a>,
+    /// Sphere inclusion mode (spec world-content-2 18.4.3): only points inside some sphere are kept.
+    inclusion: bool,
 }
 
 /// The nine (min, max) scale pairs, indexed by `scale_type`.
@@ -200,6 +202,29 @@ const NO_DISTANCE: u32 = 0x4000_0000;
 const FORCE_DISTANCE: u32 = 0x6000_0000;
 /// Item flag bit 13: no distance hi-poly for the whole item.
 const ITEM_NO_DISTANCE: u32 = 1 << 13;
+
+/// Sphere inclusion mode (spec world-content-2 18.4.3): on only for a curve item (type 0x27, our `BezierPatch`) whose
+/// header flags have bit 8 (0x100) set; any other item kind with that bit stays in normal mode.
+fn inclusion_mode(type_id: u32, flags: u32) -> bool {
+    type_id == 0x27 && flags & 0x100 != 0
+}
+
+/// The item's spheres against one plant point (spec world-content-2 18.4.1): the first sphere in list order that holds
+/// the point (edge inside) decides. `None`: the point is removed (normal mode: kind 1; inclusion mode: no sphere holds
+/// it). `Some(kind)`: kept, with the kind of the sphere that holds it, if any (2 forces the sprite, 3 the hi model).
+fn sphere_test(spheres: &[([f64; 3], f64, u32)], pos: DVec3, inclusion: bool) -> Option<Option<u32>> {
+    let kind = spheres
+        .iter()
+        .find(|(c, rad, _)| {
+            let (ex, ey, ez) = (pos.x - c[0], pos.y - c[1], pos.z - c[2]);
+            ex * ex + ey * ey + ez * ez <= rad * rad
+        })
+        .map(|s| s.2);
+    match (inclusion, kind) {
+        (true, None) | (false, Some(1)) => None,
+        _ => Some(kind),
+    }
+}
 
 /// A distribution map (`.dmd`): one 8-bit channel, row-major, repeating every `tex_gen` metres.
 pub struct DistMap {
@@ -361,14 +386,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         };
                         let pos = DVec3::new(p.0, y, p.1);
-                        // The first sphere that holds the point decides: kind 1 removes it, kind 2 forces the sprite, kind 3 forces hi-poly.
-                        let held = spheres.iter().find(|(c, rad, _)| {
-                            let (ex, ey, ez) = (pos.x - c[0], pos.y - c[1], pos.z - c[2]);
-                            ex * ex + ey * ey + ez * ez <= rad * rad
-                        });
-                        if held.is_some_and(|s| s.2 == 1) {
-                            continue;
-                        }
+                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
                         // A distribution map picks the model from its byte (0 drops the point before any draw).
                         let plant = if let Some(m) = band.dmap {
@@ -396,7 +414,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         }
                         // Hi or sprite, decided once: inside the hi-poly distance of the row's reference point (3D); kinds 2 and 3 override.
                         let inside = (pos - mid).length_squared() < hi_d2;
-                        let low = match held.map(|s| s.2) {
+                        let low = match held {
                             Some(2) => true,
                             Some(3) => false,
                             _ => !(distance_rule && inside),
@@ -731,8 +749,8 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             .flat_map(|(_, width, bands, ..)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
             + base[0].max(base[1]);
-        // Spheres: only this item's own list (spec world-content-2 18.4), centres moved to world by the item origin
-        // (taken as node 0's position: the spec does not name the origin; the one item with spheres near b28 fits its bounds).
+        // Spheres: only this item's own list (spec world-content-2 18.4), centres moved to world by the item's stored
+        // position, never its box (18.4.3): node 0 (for roads node 0 against the node midpoint is still open; node 0 until a still settles it).
         let mut spheres = Vec::new();
         match (&item.data, map.data.get(&item.header.uid)) {
             (ItemData::Road(_), Some(DataPayload::Road(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
@@ -790,7 +808,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -857,7 +875,7 @@ mod tests {
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -909,6 +927,20 @@ mod tests {
         let gone = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 1)], 1).len();
         let kept = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1).len();
         assert_eq!((gone, kept), (0, all));
+    }
+
+    #[test]
+    fn inclusion_mode_keeps_only_points_inside_a_sphere() {
+        // Only a curve item (0x27) with flag bit 8 turns it on.
+        assert!(inclusion_mode(0x27, 0x100) && inclusion_mode(0x27, 0x101));
+        assert!(!inclusion_mode(0x27, 0x80) && !inclusion_mode(0x03, 0x100) && !inclusion_mode(0x04, 0x100) && !inclusion_mode(0x01, 0x100));
+        let s = [([0.0, 0.0, 0.0], 2.0, 1), ([10.0, 0.0, 0.0], 2.0, 2)];
+        let (inside1, inside2, edge, out) = (DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(2.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 0.0));
+        // Normal mode: kind 1 removes, the edge counts as inside, outside keeps.
+        assert_eq!((sphere_test(&s, inside1, false), sphere_test(&s, edge, false)), (None, None));
+        assert_eq!((sphere_test(&s, inside2, false), sphere_test(&s, out, false)), (Some(Some(2)), Some(None)));
+        // Inclusion mode: inside any sphere (kind 1 too) keeps, outside all removes.
+        assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
     }
 
     #[test]
