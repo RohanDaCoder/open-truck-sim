@@ -110,9 +110,8 @@ fn s1_offer_facts() {
     }
 
     // 3.6 and 3.3 step 13: offers filled at minute 600 (urgency 0, no sleep) carry the expiry
-    // clamped to their earliest start. The spec quotes 5169 of 6353; its own rule
-    // (600 + trunc(km / 62 * 60) + ferry_time - 100) holds for 5384 offers of this save, in f32
-    // and in exact arithmetic alike (asked of the spec writer, 2026-12-08).
+    // clamped to their earliest start: 600 + trunc(km / 62 * 60) +
+    // ferry_time - 100 holds for 5384 of 6353 (the spec's count since 2026-12-08).
     let clamped = offers.iter().filter(|o| o.4 == 0 && i64::from(o.3) == market::earliest_start(&rules, 600, o.1, o.2, 0, 0)).count();
     assert_eq!(clamped, 5384);
     // The rest were refilled later (floor now + 5) or are not clamped; none expires before 605.
