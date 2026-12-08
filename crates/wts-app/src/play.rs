@@ -1373,6 +1373,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
     let mut rules_hook = rules_on.then(|| rules_hook::Hook::new(&vfs, &spec)); // rules hook
+    if let (Some(h), Some((dir, slot))) = (rules_hook.as_mut(), save_hook.stock.as_ref()) { h.load_save(dir, slot); } // rules hook
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
             day.set_clock(s.clock.hours, s.clock.rate);
