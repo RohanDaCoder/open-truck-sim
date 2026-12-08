@@ -145,3 +145,26 @@ fn cancel_on_stock_saves() {
         }
     }
 }
+
+/// Job fuel sampling (save-delivery.md 11.2) on the stock job: burning fuel grows `fuel_consumed`
+/// by the drop, a refuel only raises `last_reported_fuel`; the truck's `fuel_relative` follows.
+#[test]
+fn fuel_sample_on_the_stock_job() {
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else { return };
+    let mut g: GameSave = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave").unwrap();
+    let player = g.first("player").unwrap();
+    let Some(job) = g.id(player, "current_job").unwrap() else { return };
+    let job = g.block_of(&job).unwrap();
+    let f = |g: &GameSave, b: usize, n: &'static str| match g.get(b, n).unwrap() { Value::F32(x) => f32::from_bits(*x), v => panic!("{n} {v:?}") };
+    let (used0, last0) = (f(&g, job, "fuel_consumed"), f(&g, job, "last_reported_fuel"));
+    // p2's tank sum is 833 litres in every save of this job (11.2 measured).
+    assert!((used0 + last0 - 833.0).abs() < 0.01, "{used0} + {last0}");
+    assert!(g.set_fuel(0.5, 833.0).unwrap());
+    let job = g.block_of(&g.id(g.first("player").unwrap(), "current_job").unwrap().unwrap()).unwrap();
+    assert!((f(&g, job, "last_reported_fuel") - 416.5).abs() < 1e-3);
+    assert!((f(&g, job, "fuel_consumed") - (used0 + last0 - 416.5)).abs() < 1e-3);
+    let used = f(&g, job, "fuel_consumed");
+    assert!(g.set_fuel(1.0, 833.0).unwrap());
+    assert_eq!(f(&g, job, "fuel_consumed"), used);
+    assert!((f(&g, job, "last_reported_fuel") - 833.0).abs() < 1e-3);
+}
