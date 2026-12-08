@@ -327,3 +327,8 @@ fn type_code(v: &Value) -> u32 {
         IdArr(_) => 0x3a,
     }
 }
+
+/// One raw SII value as text spells it (no field hint): what `take.rs` converts to a field's type.
+pub(crate) fn scalar_value(s: &str) -> Value {
+    scalar(s, None)
+}
