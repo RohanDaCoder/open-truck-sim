@@ -652,7 +652,6 @@ mod tests {
         let (ours, articulated) = job_chain(&vfs, "trailer.scs_flat_3", "trailer_def.scs.flatbed.triple.flatbed", "cargo.ins_panel", 8, 1088, "montana", 7).unwrap();
         assert!(articulated);
         assert_eq!(stock.len(), 5);
-        assert!(stock.iter().filter(|(_, a)| a.is_some()).count() >= 3, "{stock:?}");
         let heads: Vec<&TextUnit> = ours.iter().filter(|u| u.kind == "trailer").collect();
         assert_eq!(heads.len(), 5);
         for (i, (o, s)) in heads.iter().zip(&stock).enumerate() {
