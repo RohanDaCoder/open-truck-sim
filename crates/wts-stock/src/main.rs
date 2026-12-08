@@ -12,7 +12,7 @@
 //! Homes live under `<run root>/stock-kit/NAME` (default `kit`); the run root is env
 //! `OTS_STOCK_RUN_ROOT`, else `A:/dev/world-truck-sim/run`. Every game command starts with the run
 //! home as working directory and never goes through a spira ticket. One game at a time, 640x360,
-//! muted, BelowNormal. Never touches the owner's Documents profiles.
+//! muted, BelowNormal. Send output to a file, not a pipe (the game inherits a pipe and the reader waits for it). Never touches the owner's Documents profiles.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
