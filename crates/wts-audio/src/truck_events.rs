@@ -147,6 +147,8 @@ pub struct EventTruck {
     load: f32,
     /// The smoothed normalized torque the `load` parameter is made from (`sound-rules` section 7).
     torque_smooth: f32,
+    /// Fraction of a 60 Hz load step carried to the next update.
+    load_step_carry: f32,
     last_throttle: f32,
     cab: f32,
     spool: f32,
@@ -173,6 +175,7 @@ impl EventTruck {
             oneshots: OneShots::new(synth, real),
             load: 0.0,
             torque_smooth: 0.0,
+            load_step_carry: 0.0,
             last_throttle: 0.0,
             cab: 0.0,
             spool: 0.0,
@@ -235,7 +238,7 @@ impl TruckSound for EventTruck {
             let (keep, take) = if s.engine_on || s.cranking { (0.8, 0.2) } else { (0.93, 0.07) };
             let x = s.torque_x.clamp(0.0, 1.0);
             let a = s.torque_zero.clamp(0.001, 0.999);
-            for _ in 0..((dt * 60.0).round() as usize).clamp(1, 15) {
+            for _ in 0..load_steps(&mut self.load_step_carry, dt) {
                 self.torque_smooth = keep * self.torque_smooth + take * x;
             }
             let t = self.torque_smooth;
@@ -414,10 +417,28 @@ pub fn make_truck(synth: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>, event
     }
 }
 
+/// Whole 60 Hz steps of the `load` smoother inside a frame of `dt` seconds; the remainder carries to the next frame,
+/// so the step rate is 60 Hz at any frame rate (rounding each frame on its own ran one step per frame above 120 fps).
+fn load_steps(carry: &mut f32, dt: f32) -> usize {
+    let total = *carry + dt.max(0.0) * 60.0;
+    let n = total.floor().min(15.0);
+    *carry = (total - n).min(1.0);
+    n as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fev::{Bus, BusKind, Guid, Routing};
+
+    #[test]
+    fn load_smoother_steps_at_60_hz_at_any_frame_rate() {
+        for fps in [30.0f32, 60.0, 90.0, 144.0, 240.0] {
+            let mut carry = 0.0;
+            let steps: usize = (0..(fps as usize * 10)).map(|_| load_steps(&mut carry, 1.0 / fps)).sum();
+            assert!((steps as i64 - 600).abs() <= 1, "{fps} fps: {steps} steps in 10 s");
+        }
+    }
 
     #[test]
     fn bus_chain_sums_parent_volumes() {

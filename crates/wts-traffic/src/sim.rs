@@ -391,7 +391,9 @@ fn idm(v: f32, v0: f32, accel: f32, gap: f32, lead_speed: f32, standstill: f32) 
 
 impl Sim {
     /// `kinds[i]` describes the model of pool slot `i`; `target` vehicles are kept alive.
-    pub fn new(graph: Arc<Graph>, signals: Arc<SignalSet>, kinds: Vec<Kind>, target: usize, stop_params: Option<(f32, f32)>) -> Sim {
+    pub fn new(graph: Arc<Graph>, signals: Arc<SignalSet>, mut kinds: Vec<Kind>, target: usize, stop_params: Option<(f32, f32)>) -> Sim {
+        // One kind per pool slot: `spawn` picks slots among the kinds.
+        kinds.truncate(MAX_VEHICLES);
         let stop_rule = graph.names.iter().position(|n| n == "stop").map_or(u16::MAX, |i| i as u16);
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
@@ -960,6 +962,21 @@ mod tests {
         assert!(v < 0.05, "expected stop in blocked lane, v={v}");
         let car_box = Part { position: [0.0, 0.0, -f64::from(s)], forward: [0.0, -1.0], front: suv.front, back: suv.back, half_width: suv.half_width };
         assert!(!car_box.overlaps(&trailer), "car overlapped trailer at s={s}");
+    }
+
+    #[test]
+    fn more_kinds_than_pool_slots_never_index_past_the_pool() {
+        // One straight 1 km main-network road lane through the player's spot.
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }], points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]], edges: vec![edge], ..Graph::default() };
+        let car = Kind { front: 2.3, back: 2.3, half_width: 1.0, truck: false, max_speed: 30.0, accel: 1.5 };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; MAX_VEHICLES + 8], MAX_VEHICLES, None);
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..120 {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert!(sim.stats.spawned > 0);
     }
 
     #[test]

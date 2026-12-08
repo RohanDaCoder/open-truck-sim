@@ -56,7 +56,7 @@ mod mesh;
 pub use mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, MeshVertex};
 
 /// Atlases an overlay can hold: the font atlas and the pictures.
-pub const MAX_ATLASES: usize = 48;
+pub const MAX_ATLASES: usize = 160;
 /// Quads a frame can draw, all atlases together.
 pub const MAX_QUADS: usize = 8192;
 /// Draws a frame can hold: a run of quads of one atlas, or one [`Overlay::lines`] call.

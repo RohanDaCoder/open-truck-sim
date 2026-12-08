@@ -118,7 +118,9 @@ impl Weather {
         }
         let (day, state) = bad.at(h, self.time_s, self.rain_tex);
         self.intensity = state.rain_intensity;
-        if self.last_hours.is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0) {
+        // Also when the clear light was set this frame (daynight.rs does that every frame while a sky picture loads).
+        let overwritten = crate::daynight::take_clear_light_set();
+        if overwritten || self.last_hours.is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0) {
             self.last_hours = Some(h);
             r.set_daylight(Some(day));
         }

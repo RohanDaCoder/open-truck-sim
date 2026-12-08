@@ -152,17 +152,54 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
     }
     game.set_money(crate::ui::status::balance()).map_err(err)?;
-    if let (Some(h), Ok(s)) = (state.clock.hours, game.summary()) {
-        let day = s.game_time_min - s.game_time_min % 1440;
-        let mut minutes = day + (h.rem_euclid(24.0) * 60.0) as u32;
-        if minutes < s.game_time_min {
-            minutes += 1440; // the clock passed midnight
-        }
-        game.set_game_time(minutes).map_err(err)?;
+    if let Some(h) = state.clock.hours {
+        // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
+        let saved_min = game.game_time().map_err(err)?;
+        game.set_game_time(stock_minutes(saved_min, h)).map_err(err)?;
     }
+    crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     profile.write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(dir.join("save").join(STOCK_QUICKSAVE))
+}
+
+/// The save's game time (minutes) for the clock at `hours`, on the day of `saved_min`, or the next
+/// day when the clock passed midnight. The hour is rounded to the minute: `load_stock` gives
+/// `minute / 60` as an `f32`, and truncating its product with 60 can land one minute short
+/// (26 of the 1440 minutes of a day), which read as "passed midnight" and added a whole day.
+fn stock_minutes(saved_min: u32, hours: f32) -> u32 {
+    let day = saved_min - saved_min % 1440;
+    let mut minutes = day + (f64::from(hours).rem_euclid(24.0) * 60.0).round() as u32;
+    if minutes < saved_min {
+        minutes += 1440; // the clock passed midnight
+    }
+    minutes
+}
+
+/// The newest quick-save writer. Each new writer first waits for the one before it, so F6 pressed
+/// twice, or just before quitting, never has two threads on one temp file (the frame loop never waits).
+static LAST_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+fn queue_write(name: &str, job: impl FnOnce() + Send + 'static) {
+    let mut last = LAST_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let before = last.take();
+    *last = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            if let Some(b) = before {
+                let _ = b.join();
+            }
+            job();
+        })
+        .ok();
+}
+
+/// Waits for the quick-save writers still running.
+fn finish_quick_saves() {
+    let last = LAST_WRITER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = last {
+        let _ = h.join();
+    }
 }
 
 impl SaveHook {
@@ -197,6 +234,7 @@ impl SaveHook {
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
+        finish_quick_saves(); // an F6 write in flight finishes first: two writers must not share a temp file
         if let Some((dir, slot)) = &self.stock {
             match write_stock(dir, slot, state) {
                 Ok(p) => println!("save: wrote stock save {}", p.display()),
@@ -214,13 +252,13 @@ impl SaveHook {
     pub fn spawn_quick_save(&self, state: SaveState) {
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
-            let _ = std::thread::Builder::new().name("play-save-stock".into()).spawn(move || match write_stock(&dir, &slot, &st) {
+            queue_write("play-save-stock", move || match write_stock(&dir, &slot, &st) {
                 Ok(p) => println!("save: quick-saved stock {}", p.display()),
                 Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
             });
         }
         let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
-        let _ = std::thread::Builder::new().name("play-save".into()).spawn(move || match write_atomic(&path, &state) {
+        queue_write("play-save", move || match write_atomic(&path, &state) {
             Ok(()) => println!("save: quick-saved {}", path.display()),
             Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
         });
@@ -390,13 +428,19 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    // One temporary file per write: F6 quick-saves run on detached threads and can overlap each
+    // other or the exit save; a shared `.json.tmp` let one writer rename (or truncate) the file
+    // another was still writing. The rename replaces the old save in one step (no delete first,
+    // which left no save at all if the process died between the two).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     let json = serde_json::to_vec_pretty(state)?;
     std::fs::write(&tmp, &json).with_context(|| format!("write {}", tmp.display()))?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())
 }
 
@@ -513,6 +557,23 @@ mod tests {
     }
 
     #[test]
+    fn quick_save_writers_run_one_after_another() {
+        use std::sync::{Arc, Mutex};
+        let log = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..4u32 {
+            let log = log.clone();
+            queue_write("test-save", move || {
+                log.lock().unwrap().push((i, 'a'));
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(4 - i)));
+                log.lock().unwrap().push((i, 'b'));
+            });
+        }
+        finish_quick_saves();
+        let want: Vec<_> = (0..4).flat_map(|i| [(i, 'a'), (i, 'b')]).collect();
+        assert_eq!(*log.lock().unwrap(), want);
+    }
+
+    #[test]
     fn heading_matches_yaw_convention() {
         // Heading (0.903, -0.430) -> standing yaw = (-hx).atan2(-hz)
         let hx = 0.903_f64;
@@ -523,6 +584,44 @@ mod tests {
         let q = Quat::from_rotation_y(yaw).to_array();
         let out = heading_from_orientation(q);
         assert!((out[0] - ux).abs() < 1e-5 && (out[1] - uz).abs() < 1e-5);
+    }
+
+    /// A stock save read and written back with the clock not moved keeps its day: every minute of
+    /// the day goes through `load_stock`'s `minute / 60` and back.
+    #[test]
+    fn stock_clock_round_trip_keeps_the_day() {
+        let day = 3 * 1440;
+        let mut old_wrong = 0;
+        for m in 0..1440u32 {
+            let saved = day + m;
+            let hours = (saved % 1440) as f32 / 60.0;
+            assert_eq!(stock_minutes(saved, hours), saved, "minute {m}");
+            // The formula before the fix (truncation), for the record of how many minutes it moved a day on.
+            let mut old = day + (hours.rem_euclid(24.0) * 60.0) as u32;
+            if old < saved {
+                old += 1440;
+            }
+            old_wrong += u32::from(old != saved);
+        }
+        println!("stock clock: the truncating formula moved {old_wrong} of 1440 minutes");
+        // Past midnight goes to the next day.
+        assert_eq!(stock_minutes(day + 1430, 0.5), day + 1440 + 30);
+    }
+
+    /// Quick-saves overlap (each F6 is its own thread, the exit save runs beside them): every write
+    /// must succeed and leave a whole save.
+    #[test]
+    fn overlapping_writes_all_succeed() {
+        let p = temp_path("overlap");
+        let cur = TruckState::default();
+        let s = snapshot("usa", "kenworth.w900", &cur, &ResumeState::default(), 0.0, None, Some(13.0), 0.1, false, false, "clear", None);
+        let errors: usize = std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..8).map(|_| sc.spawn(|| (0..25).filter(|_| write_atomic(&p, &s).is_err()).count())).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        assert_eq!(errors, 0, "failed writes");
+        assert_eq!(load_file(&p).unwrap(), s);
+        let _ = std::fs::remove_file(&p);
     }
 }
 

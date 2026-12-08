@@ -36,6 +36,13 @@ pub struct Cargo {
     /// `adr_class` (0 = not dangerous goods).
     pub adr_class: u32,
     pub body_types: Vec<String>,
+    /// `prob_coef`: the weight of the offer cargo draw; no base-game cargo sets it, so 1.
+    pub prob_coef: f32,
+    /// `minimum_distance` and `maximum_distance`, km; 0 for none.
+    pub min_km: u32,
+    pub max_km: u32,
+    /// `overweight` or `oversize`: offers get a heavy company truck (`job-offers.md` 3.3 step 11).
+    pub heavy: bool,
 }
 
 /// One `trailer_def` unit.
@@ -128,7 +135,7 @@ impl Defs {
         let cargoes = definitions(vfs, "/def", "cargo")
             .into_iter()
             .filter(|(_, u)| u.kind == "cargo_data")
-            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect() }))
+            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect(), prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")), min_km: number(&u, "minimum_distance") as u32, max_km: number(&u, "maximum_distance") as u32, heavy: ["overweight", "oversize"].iter().any(|k| u.get(k).is_some_and(|v| word(v) == "true")) }))
             .collect();
 
         let mut trailers = Vec::new();
@@ -206,11 +213,44 @@ impl Defs {
         (n as u32, n * cargo.mass)
     }
 
-    /// Pay for `units` of `cargo` over `km` map kilometres:
-    /// `fixed_revenue + km * units * unit_reward_per_km * revenue_coef_per_km`.
-    /// The terms are the game's own values; how the game combines them is not
-    /// written in a public source, so this sum is ours (see `docs/jobs.md`).
+    /// Pay for `units` of `cargo` over `km` map kilometres, in whole dollars, by the
+    /// clean-room spec `economy.md` section 1.3 for a freight-market job (kind 1) of a
+    /// level-0 driver without skills, no ferry, `g_income_factor` 1:
+    /// `trunc(fixed_revenue) + trunc(units * 1 * unit_reward_per_km * D * revenue_coef_per_km)`,
+    /// 32-bit floats multiplied in that order, `D` the distance in whole kilometres.
+    /// The level and skill parts (P2 to P6) need the player's state and are not added here.
     pub fn pay(&self, cargo: &Cargo, units: u32, km: f64) -> f64 {
-        self.economy.fixed_revenue + km * f64::from(units) * f64::from(cargo.unit_reward_per_km) * self.economy.revenue_coef_per_km
+        let f = 1.0f32;
+        let p0 = (self.economy.fixed_revenue as f32 * f).trunc();
+        // Whole km: the game keeps distances as whole km plus a remainder (`rules.md` 1.6 trip counters); truncation of the planned route is not stated for `D` itself.
+        let d = km.max(0.0).trunc() as f32;
+        let p1 = (units as f32 * f * cargo.unit_reward_per_km * d * self.economy.revenue_coef_per_km as f32).trunc();
+        f64::from(p0) + f64::from(p1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defs() -> Defs {
+        let economy = Economy { fixed_revenue: 600.0, revenue_coef_per_km: 0.9, revenue_per_km_base: 15.0, avg_speed_kph: 62.0, from_game: false };
+        Defs { cargoes: BTreeMap::new(), trailers: Vec::new(), assets: Vec::new(), stock: None, companies: BTreeMap::new(), economy }
+    }
+
+    fn cargo(unit_reward_per_km: f32) -> Cargo {
+        Cargo { token: String::new(), volume: 1.0, mass: 1.0, unit_reward_per_km, fragility: 0.0, body_types: Vec::new(), valuable: false, adr_class: 0, prob_coef: 1.0, min_km: 0, max_km: 0, heavy: false }
+    }
+
+    #[test]
+    fn pay_is_whole_dollars_over_whole_km() {
+        // economy.md 1.3, freight market (kind 1), level 0, no skills, no ferry:
+        // P0 = trunc(600), P1 = trunc(16 * 1 * 0.7 * 500 * 0.9) = 5040 over D = 500 whole km.
+        let d = defs();
+        assert_eq!(d.pay(&cargo(0.7), 16, 500.7), 5640.0);
+        // A fraction of a dollar is cut, not kept: 3 * 0.33 * 7 * 0.9 = 6.237 -> 6.
+        assert_eq!(d.pay(&cargo(0.33), 3, 7.9), 606.0);
+        // Under one whole kilometre the distance part is zero.
+        assert_eq!(d.pay(&cargo(0.7), 16, 0.6), 600.0);
     }
 }
