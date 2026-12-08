@@ -150,6 +150,18 @@ pub fn time_text(hours: &str, minutes: &str, total_min: u32) -> String {
     format!("{} {hours}. {} {minutes}.", total_min / 60, total_min % 60)
 }
 
+/// Where Continue goes: the skills screen when the level rose, else the desktop (`screen.index`, spec
+/// `first-job.md` 4.3). The caller adds the XP first and passes the levels before and after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Desktop,
+    Skills,
+}
+
+pub fn next_screen(level_before: u32, level_after: u32) -> Next {
+    if level_after > level_before { Next::Skills } else { Next::Desktop }
+}
+
 /// The press the screen reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -203,7 +215,9 @@ impl Results {
         }
         let green = "<color value=@@clr_green@@>";
         screen.set_args(TOTAL_MONEY, &[&format!("{green}{}", money_cell(v.result.payout.max(0)))]);
-        screen.set_args(TOTAL_XP, &[&format!("{green}+ {}", xp_cell(v.result.xp.gained(), &xp_word))]);
+        let gained = v.result.xp.gained();
+        let xp_color = if gained < 0 { "<color value=@@clr_red@@>" } else { green };
+        screen.set_args(TOTAL_XP, &[&format!("{xp_color}{}{}", if gained < 0 { "" } else { "+ " }, xp_cell(gained, &xp_word))]);
 
         let level_word = locale.get("profile_level").unwrap_or("Level").to_string();
         let now = v.level;
@@ -212,7 +226,7 @@ impl Results {
         screen.set_args(NAME_LOW, &[v.level_name]);
         screen.set_args(NAME_HIGH, &[v.next_level_name]);
         let (frac, _, cost) = bar_fraction(&v.defs.level_xp, v.level, v.xp);
-        let (frac_after, into_after, _) = bar_fraction(&v.defs.level_xp, v.level, v.xp + v.result.xp.gained() as u64);
+        let (frac_after, into_after, _) = bar_fraction(&v.defs.level_xp, v.level, (v.xp as i64 + v.result.xp.gained()).max(0) as u64);
         screen.set_args(BAR_TEXT, &[&format!("{}/{} {xp_word}", grouped(into_after as i64), grouped(cost as i64))]);
         // The blue bar (id 416) is the XP this job adds on top of the full bar's colour: it spans the level's
         // progress after the job; the 415 bar underneath is the empty-track colour.
@@ -348,6 +362,12 @@ mod tests {
     fn the_bar_counts_xp_into_the_level() {
         assert_eq!(bar_fraction(&[200, 500], 0, 88), (0.44, 88, 200));
         assert_eq!(bar_fraction(&[200, 500], 1, 250).1, 50);
+    }
+
+    #[test]
+    fn continue_goes_to_the_skills_screen_only_on_a_level_up() {
+        assert_eq!(next_screen(0, 0), Next::Desktop);
+        assert_eq!(next_screen(0, 1), Next::Skills);
     }
 
     #[test]
