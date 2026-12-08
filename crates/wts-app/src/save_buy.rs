@@ -234,4 +234,15 @@ mod tests {
         let stock_def = tree(&post, &defs(&post).last().unwrap().to_string());
         assert_eq!(ours_def[0].fields, stock_def[0].fields);
     }
+
+    /// A dealer trailer in use (save-dealer.md 8b) loads cargo through its def copy (12.5).
+    #[test]
+    fn used_dealer_trailer_takes_a_load() {
+        let Ok(dir) = std::env::var("OTS_TRAILER_ASSIGN") else { return };
+        let Ok(vfs) = Vfs::open(Path::new(GAME)) else { return };
+        let g = load_game_file(&Path::new(&dir).join("assigned.sii")).unwrap();
+        let loads = super::super::pickup_loads(&vfs, &g, "cargo.battery", 10, 3).unwrap();
+        assert_eq!(loads.len(), 1);
+        assert!(loads[0].0 > 0.0, "{loads:?}");
+    }
 }

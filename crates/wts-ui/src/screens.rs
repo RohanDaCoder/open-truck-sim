@@ -290,7 +290,7 @@ impl State {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.selected.is_some_and(|i| i < rows.len()), egui::Button::new("Take job")).clicked()
+                if ui.add_enabled(self.selected.is_some_and(|i| i < rows.len()), egui::Button::new("Set as GPS Destination")).clicked()
                     && let Some(i) = self.selected
                 {
                     req.push(Request::TakeJob(i));
