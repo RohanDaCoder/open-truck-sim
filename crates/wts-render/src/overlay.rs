@@ -1039,10 +1039,14 @@ impl Overlay {
                             d.cmd_draw_indexed(cb, count * 6, 1, first * 6, 0, 0);
                         }
                         Batch::Mesh { atlas, first_index, count, base_vertex, clip } => {
-                            let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
-                            let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
-                            let x1 = ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32);
-                            let y1 = ((clip[1] + clip[3]) * sy).ceil().clamp(y0, extent.height as f32);
+                            // `NO_CLIP` (a negative width) is "no cut": the whole window, as for quads.
+                            let (x0, y0, x1, y1) = if clip[2] < 0.0 {
+                                (0.0, 0.0, extent.width as f32, extent.height as f32)
+                            } else {
+                                let x0 = (clip[0] * sx).floor().clamp(0.0, extent.width as f32);
+                                let y0 = (clip[1] * sy).floor().clamp(0.0, extent.height as f32);
+                                (x0, y0, ((clip[0] + clip[2]) * sx).ceil().clamp(x0, extent.width as f32), ((clip[1] + clip[3]) * sy).ceil().clamp(y0, extent.height as f32))
+                            };
                             if x1 <= x0 || y1 <= y0 {
                                 continue;
                             }
