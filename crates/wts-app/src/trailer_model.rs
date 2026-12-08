@@ -464,16 +464,25 @@ impl TrailerDraw {
             r.set_dynamic_instance(*i, (pos + rot * *center).to_array(), if shown { turn * *basis } else { Mat3::ZERO }.to_cols_array_2d());
         }
         for (i, w) in self.wheels.iter().enumerate() {
-            self.spin[i] = (self.spin[i] + state.wheel_speed[i] * dt).rem_euclid(std::f32::consts::TAU);
-            let roll = Mat3::from_rotation_x(-self.spin[i]);
-            // Uncoupled, the trailer has no physics: its wheels stay where the model puts them.
-            let lift = if coupled { (state.suspension[i] - w.rest).clamp(-0.25, 0.25) + super::lift_axle::raised(i / 2) * super::lift_axle::RAISE } else { 0.0 };
+            let (spin, lift) = wheel_motion(&mut self.spin, i, state, w.rest, coupled, dt);
+            let roll = Mat3::from_rotation_x(-spin);
             let center = pos + rot * (w.center + Vec3::Y * lift);
             for (instance, basis) in &w.parts {
                 r.set_dynamic_instance(*instance, center.to_array(), (turn * roll * *basis).to_cols_array_2d());
             }
         }
     }
+}
+
+/// Wheel `i`'s turn (radians) and its lift above its place this frame. The simulation keeps
+/// [`MAX_WHEELS`] wheels (four axles); a trailer model with more axles draws the rest unturned at
+/// their place instead of indexing past the state's arrays (a panic every frame).
+fn wheel_motion(spin: &mut [f32; MAX_WHEELS], i: usize, state: &TrailerState, rest: f32, coupled: bool, dt: f32) -> (f32, f32) {
+    let (Some(s), Some(&speed), Some(&travel)) = (spin.get_mut(i), state.wheel_speed.get(i), state.suspension.get(i)) else { return (0.0, 0.0) };
+    *s = (*s + speed * dt).rem_euclid(std::f32::consts::TAU);
+    // Uncoupled, the trailer has no physics: its wheels stay where the model puts them.
+    let lift = if coupled { (travel - rest).clamp(-0.25, 0.25) + super::lift_axle::raised(i / 2) * super::lift_axle::RAISE } else { 0.0 };
+    (*s, lift)
 }
 
 // ---- the coupling, on the simulation thread ---------------------------------
@@ -521,7 +530,7 @@ impl Hitch {
                 self.parked = TrailerState {
                     position: pos,
                     orientation: orient,
-                    wheel_count: (self.spec.axles.len() * 2) as u32,
+                    wheel_count: (self.spec.axles.len() * 2).min(MAX_WHEELS) as u32,
                     ..TrailerState::default()
                 };
             }
@@ -570,9 +579,9 @@ impl Hitch {
             println!("ots play: trailer uncoupled at {:.1}, {:.1}, {:.1} (truck {:.2} m/s, gear {}, brake {:.2}, throttle {:.2})", self.parked.position[0], self.parked.position[1], self.parked.position[2], state.speed, state.gear, state.brake, state.throttle);
         } else if toggle {
             let rot = Quat::from_array(state.orientation);
-            let fifth = DVec3::from(state.position) + (rot * Vec3::from(truck.spec().fifth_wheel)).as_dvec3();
+            let fifth = DVec3::from(state.position) + (rot * Vec3::new(0.0, truck.spec().fifth_wheel[1], truck.spec().fifth_wheel[2])).as_dvec3();
             let trailer_rot = Quat::from_array(self.parked.orientation);
-            let pin = DVec3::from(self.parked.position) + (trailer_rot * Vec3::from(self.spec.kingpin)).as_dvec3();
+            let pin = DVec3::from(self.parked.position) + (trailer_rot * Vec3::new(0.0, self.spec.kingpin[1], self.spec.kingpin[2])).as_dvec3();
             let gap = (pin - fifth).as_vec3();
             let level = Vec3::new(gap.x, 0.0, gap.z).length();
             let facing = (rot * Vec3::NEG_Z).dot(trailer_rot * Vec3::NEG_Z);
@@ -872,5 +881,23 @@ mod tests {
         // An unaligned heading 40 deg off lane returns None instead of over-articulating.
         let bad = (40.0_f64).to_radians();
         assert!(lane_start_orientation(&g, start, [-bad.sin(), -bad.cos()], 3.25, 10.5).is_none());
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// A five-axle trailer has ten wheels; the state keeps eight. The ninth and tenth are drawn at their place, no panic.
+    #[test]
+    fn wheels_past_the_state_do_not_panic() {
+        let mut spin = [0.0; MAX_WHEELS];
+        let mut state = TrailerState::default();
+        state.wheel_speed[0] = 2.0;
+        state.suspension[0] = 0.15;
+        let (s, lift) = wheel_motion(&mut spin, 0, &state, 0.1, true, 0.5);
+        assert!((s - 1.0).abs() < 1e-6 && (lift - 0.05).abs() < 1e-6, "{s} {lift}");
+        assert_eq!(wheel_motion(&mut spin, 8, &state, 0.1, true, 0.5), (0.0, 0.0));
+        assert_eq!(wheel_motion(&mut spin, 9, &state, 0.1, false, 0.5), (0.0, 0.0));
     }
 }

@@ -87,8 +87,14 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
     let plain = cbc::Decryptor::<aes::Aes256>::new(&KEY.into(), &iv.into())
         .decrypt_padded_mut::<NoPadding>(&mut data)
         .map_err(|_| Error::Blocks)?;
-    let mut out = Vec::with_capacity(want);
-    flate2::read::ZlibDecoder::new(plain).read_to_end(&mut out).map_err(Error::Inflate)?;
+    // `want` comes from the file: reserve no more than a deflate stream of this size can give
+    // (1032:1 is zlib's best ratio) and stop one byte past it, so a bad header or a bomb
+    // cannot ask for gigabytes.
+    let mut out = Vec::with_capacity(want.min(plain.len().saturating_mul(1032)));
+    flate2::read::ZlibDecoder::new(plain)
+        .take(want as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(Error::Inflate)?;
     if out.len() != want {
         return Err(Error::Size { got: out.len(), want });
     }

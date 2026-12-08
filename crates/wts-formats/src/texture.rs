@@ -148,12 +148,13 @@ pub fn gdeflate_stream(b: &[u8]) -> Result<Vec<u8>> {
     let tiles: Vec<gdeflate::Tile> = (0..n)
         .map(|i| {
             let start = if i > 0 { offs[i] } else { 0 };
-            gdeflate::Tile {
-                compressed_size: if i + 1 < n { offs[i + 1] - start } else { offs[0] },
-                uncompressed_size: if i + 1 < n || last == 0 { 65536 } else { last },
-            }
+            let compressed_size = if i + 1 < n { offs[i + 1].checked_sub(start).ok_or_else(|| anyhow!("GDeflate tile {i} offsets go backwards"))? } else { offs[0] };
+            Ok(gdeflate::Tile { compressed_size, uncompressed_size: if i + 1 < n || last == 0 { 65536 } else { last } })
         })
-        .collect();
+        .collect::<Result<_>>()?;
+    // The gdeflate crate walks the tiles with raw pointers and checks nothing: the tiles must fit the data.
+    let total = tiles.iter().try_fold(0u64, |s, t| s.checked_add(u64::from(t.compressed_size)));
+    ensure!(total.is_some_and(|t| t <= data.len() as u64), "GDeflate tiles run past the stream ({} bytes)", data.len());
     let mut d = gdeflate::Decompressor::new().map_err(|e| anyhow!("gdeflate init {e:?}"))?;
     d.decompress(gdeflate::CompressionResult::new(data, &tiles, 65536)).map_err(|e| anyhow!("gdeflate {e:?}"))
 }
@@ -315,13 +316,12 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
     };
     let mut levels = Vec::new();
     let mut rg16 = Vec::new();
-    for m in 0..mips {
+    for m in 0..mips.min(32) {
         let (w, h) = ((width >> m).max(1), (height >> m).max(1));
         let (row, rows) = source_level_size(format, widen, w, h);
-        let size = row * rows;
-        if at + size > b.len() {
+        let Some(size) = row.checked_mul(rows).filter(|&s| s <= b.len() - at) else {
             break;
-        }
+        };
         if widen == Some(4) {
             rg16.push(b[at..at + size].to_vec());
         }
@@ -365,4 +365,55 @@ pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<Cube
         faces.push(mips);
     }
     Ok(CubeTexture { size: (meta.width >> first_mip).max(1), format, srgb, faces })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tile offsets that go backwards (tile 2 starts before tile 1) must be an error, not a wrapped
+    /// size handed to the unchecked decompressor.
+    #[test]
+    fn gdeflate_backward_offsets_are_an_error() {
+        let mut b = vec![4, 0xfb, 3, 0];
+        b.extend(0u32.to_le_bytes());
+        for o in [4u32, 8, 2] {
+            b.extend(o.to_le_bytes());
+        }
+        b.extend([0u8; 16]);
+        assert!(gdeflate_stream(&b).is_err());
+    }
+
+    /// A last-tile size past the end of the stream must be an error.
+    #[test]
+    fn gdeflate_tiles_past_the_stream_are_an_error() {
+        let mut b = vec![4, 0xfb, 1, 0];
+        b.extend(0u32.to_le_bytes());
+        b.extend(0x7fff_0000u32.to_le_bytes());
+        b.extend([0u8; 8]);
+        assert!(gdeflate_stream(&b).is_err());
+    }
+
+    /// A DDS whose sizes overflow `row * rows` must not pass the length check.
+    #[test]
+    fn dds_with_huge_size_is_an_error() {
+        let mut b = vec![0u8; 256];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[12..16].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        b[16..20].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        b[88..92].copy_from_slice(&32u32.to_le_bytes());
+        assert!(dds(&b).is_err());
+    }
+
+    /// More mip levels than a 32-bit size has halvings: stops instead of shifting past 31 bits.
+    #[test]
+    fn dds_with_too_many_mips_stops() {
+        let mut b = vec![0u8; 128 + 4 * 40];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[12..16].copy_from_slice(&1u32.to_le_bytes());
+        b[16..20].copy_from_slice(&1u32.to_le_bytes());
+        b[28..32].copy_from_slice(&40u32.to_le_bytes());
+        b[88..92].copy_from_slice(&32u32.to_le_bytes());
+        assert_eq!(dds(&b).unwrap().mips.len(), 32);
+    }
 }
