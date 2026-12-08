@@ -643,6 +643,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
         crate::controls::device_event(&event); // controls hook: mouse look in the cab
+        chase_cam::device_event(&event); // chase camera hook
     }
 }
 
@@ -1663,6 +1664,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             view_mode = View::Interior; // cab instruments hook: OTS_CAB_TEST=view, for still pictures
         }
         crate::controls::set_looking(view_mode == View::Interior && app.active);
+        chase.input(view_mode == View::Chase, app.active); // chase camera hook: mouse look and zoom
         latched = (latched.0 | controls.gear_up, latched.1 | controls.gear_down);
 
         lap(0, &mut part_sum, &mut part_max);
