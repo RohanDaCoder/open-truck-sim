@@ -135,6 +135,8 @@ pub struct Driven {
     pub exp_free_roam: f32,
     /// Free-roam km that trigger a report (`free_roam_report_limit`, `def/economy_data.sii`).
     pub free_roam_limit: u32,
+    /// Game km the player's trailer moved (coupled); its own odometer (save-delivery.md 8.1).
+    pub trailer_km: f64,
 }
 
 impl Driven {
@@ -150,6 +152,26 @@ pub struct DrivenResult {
     pub km: u32,
     /// XP paid by free-roam reports.
     pub free_roam_xp: u64,
+}
+
+/// The 24 `params` of a `delivery_log_entry` (save-delivery.md 2), as the save's strings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogEntry(pub Vec<String>);
+
+impl LogEntry {
+    /// A free-roam report (save-delivery.md 2, "other writers"): game time, XP, km, #11 1, #22 -1.0,
+    /// the rest 0 or "".
+    pub fn free_roam(game_min: u32, xp: u64, km: u32) -> Self {
+        let mut p: Vec<String> = (0..24).map(|i| if [1, 2, 3, 16, 19, 20].contains(&i) { String::new() } else { "0".into() }).collect();
+        p[0] = game_min.to_string();
+        p[4] = xp.to_string();
+        p[6] = km.to_string();
+        p[7] = "0.000".into();
+        p[11] = "1".into();
+        p[18] = "freerm".into();
+        p[22] = "-1.000".into();
+        LogEntry(p)
+    }
 }
 
 /// `v` in the integer type of `like_this`; `None` for a non-integer field or a value it cannot hold.
@@ -558,6 +580,9 @@ impl GameSave {
             Some(t) => self.add_odometer(t, d.distance_km.max(0.0))?,
             None => d.distance_km.max(0.0) as u32,
         };
+        if let Some(t) = self.driven_trailer()?.filter(|&t| self.has(t, "odometer") && self.has(t, "odometer_float_part")) {
+            self.add_odometer(t, d.trailer_km.max(0.0))?;
+        }
         let job = match self.has(player, "current_job") {
             true => self.id(player, "current_job")?.map(|j| self.block_of(&j)).transpose()?,
             false => None,
@@ -590,6 +615,19 @@ impl GameSave {
 
     /// The unit of the truck the player drives: `player_vehicles.vehicle`, or `player.assigned_truck`
     /// in saves that keep the pose on `player`.
+    /// The trailer unit in the player's record, if any.
+    fn driven_trailer(&self) -> Result<Option<usize>, Error> {
+        let (b, f) = match self.poses()? {
+            Some(Poses::Stored(pv)) => (pv, "trailer"),
+            Some(Poses::Player(p)) => (p, "assigned_trailer"),
+            None => return Ok(None),
+        };
+        if !self.has(b, f) {
+            return Ok(None);
+        }
+        self.id(b, f)?.map(|v| self.block_of(&v)).transpose()
+    }
+
     fn driven_truck(&self) -> Result<Option<usize>, Error> {
         let (b, f) = match self.poses()? {
             Some(Poses::Stored(pv)) => (pv, "vehicle"),
@@ -647,10 +685,13 @@ impl GameSave {
     fn add_free_roam(&mut self, econ: usize, player: usize, km: u32, d: &Driven) -> Result<u64, Error> {
         let mut dist = self.int(player, "free_roam_distance")?.max(0);
         let mut xp = 0u64;
+        let mut reports = vec![];
         for _ in 0..km {
             dist += 1;
             if d.free_roam_limit > 0 && dist >= i64::from(d.free_roam_limit) {
-                xp += ((dist as f32) * d.exp_free_roam) as u64;
+                let each = ((dist as f32) * d.exp_free_roam) as u64;
+                xp += each;
+                reports.push((dist, each));
                 dist = 0;
             }
         }
@@ -660,6 +701,11 @@ impl GameSave {
             let v = self.int(econ, "experience_points")?.saturating_add(xp as i64);
             let nv = like(self.get(econ, "experience_points")?, v).ok_or(Error::Type("economy".into(), "experience_points"))?;
             self.set(econ, "experience_points", nv)?;
+        }
+        // Each report is a `freerm` delivery log entry that does not count as a job (save-delivery.md 2).
+        let now = self.game_time().unwrap_or(0);
+        for (km, each) in reports {
+            self.add_delivery_log_entry(LogEntry::free_roam(now, each, km as u32).0, false)?;
         }
         Ok(xp)
     }
@@ -793,6 +839,54 @@ impl GameSave {
         self.set(player, "current_job", null())?;
         self.remove_units(&[job_id]);
         Ok(true)
+    }
+
+    /// Appends a `delivery_log_entry` with `params` to `delivery_log.entries` (save-delivery.md 2);
+    /// `counts` (a real delivery: quick, compn, on_compn, spec_oversize) also adds 1 to
+    /// `cached_jobs_count`. The entry unit goes right after the log's last entry (or the log), and
+    /// the `delivery_log_entry` structure is defined first when the save has none. False when the
+    /// save has no delivery log.
+    pub fn add_delivery_log_entry(&mut self, params: Vec<String>, counts: bool) -> Result<bool, Error> {
+        let Ok(log) = self.first("delivery_log") else { return Ok(false) };
+        if !self.has(log, "entries") {
+            return Ok(false);
+        }
+        let mut entries = self.ids(log, "entries")?;
+        let at = entries.last().and_then(|e| self.block_of(e).ok()).unwrap_or(log) + 1;
+        let sid = match self.struct_ids.get("delivery_log_entry") {
+            Some(&s) => s,
+            None => {
+                let s = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
+                let def = bsii::Struct { id: s, name: "delivery_log_entry".into(), fields: vec![bsii::Field { ty: 0x02, name: "params".into(), ordinals: vec![] }] };
+                // Before the first unit, with the other definitions.
+                let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+                self.doc.blocks.insert(first_unit, Block::Struct(def));
+                s
+            }
+        };
+        if self.field_index(sid, "params").is_none() {
+            return Err(Error::NoField("delivery_log_entry".into(), "params"));
+        }
+        let fresh = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let id = Id::Nameless(fresh);
+        let at = if self.struct_ids.contains_key("delivery_log_entry") { at } else { at + 1 };
+        self.doc.blocks.insert(at, Block::Unit(bsii::Unit { struct_id: sid, id: id.clone(), values: vec![Value::StrArr(params)] }));
+        self.reindex();
+        entries.push(id);
+        let log = self.first("delivery_log")?;
+        self.set(log, "entries", Value::IdArr(entries))?;
+        if counts && self.has(log, "cached_jobs_count") {
+            let n = self.int(log, "cached_jobs_count")? + 1;
+            let nv = like(self.get(log, "cached_jobs_count")?, n).ok_or(Error::Type("delivery_log".into(), "cached_jobs_count"))?;
+            self.set(log, "cached_jobs_count", nv)?;
+        }
+        Ok(true)
+    }
+
+    /// Rebuilds the id and structure indices after blocks were added or removed.
+    fn reindex(&mut self) {
+        let doc = std::mem::replace(&mut self.doc, Document { version: 0, blocks: vec![], trailer: vec![] });
+        *self = GameSave::new(doc);
     }
 
     /// Empties an array field, keeping its type.

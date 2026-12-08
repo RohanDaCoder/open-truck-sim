@@ -203,17 +203,19 @@ fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
         blocks: vec![
             s(1, "economy", vec![f(0x27, "game_time"), f(0x27, "experience_points"), f(0x28, "total_distances_by_mode"), f(0x28, "total_game_times_by_mode")]),
             s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "free_roam_distance")]),
-            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement")]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement"), f(0x3b, "trailer")]),
             s(4, "vehicle", vec![f(0x27, "odometer"), f(0x05, "odometer_float_part"), f(0x27, "integrity_odometer"), f(0x05, "integrity_odometer_float_part")]),
+            s(5, "trailer", vec![f(0x27, "odometer"), f(0x05, "odometer_float_part")]),
             u(1, Id::Nameless(1), vec![Value::U32(700), Value::U32(5), Value::U32Arr(vec![42]), Value::U32Arr(vec![93, 0, 0])]),
             u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(Id::Named(vec![])), Value::U32(150)]),
-            u(3, pv, vec![Value::Id(veh.clone()), Value::Place(bsii::encode_placement([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]))]),
+            u(3, pv, vec![Value::Id(veh.clone()), Value::Place(bsii::encode_placement([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])), Value::Id(Id::Nameless(0x12))]),
+            u(5, Id::Nameless(0x12), vec![Value::U32(41), Value::F32(fl(0.5))]),
             u(4, veh, vec![Value::U32(42), Value::F32(fl(0.6)), Value::U32(42), Value::F32(fl(0.6))]),
         ],
         trailer: vec![],
     };
     let mut g = GameSave::new(doc);
-    let d = Driven { distance_km: 12.5, game_min: 30, real_min: 2, exp_free_roam: Driven::EXP_FREE_ROAM, free_roam_limit: Driven::FREE_ROAM_LIMIT };
+    let d = Driven { distance_km: 12.5, game_min: 30, real_min: 2, exp_free_roam: Driven::EXP_FREE_ROAM, free_roam_limit: Driven::FREE_ROAM_LIMIT, trailer_km: 2.0 };
     assert_eq!(g.add_driven(d).unwrap(), DrivenResult { km: 13, free_roam_xp: 80 });
     let econ = g.first("economy").unwrap();
     let player = g.first("player").unwrap();
@@ -226,6 +228,8 @@ fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
     assert_eq!(g.get(veh, "integrity_odometer").unwrap(), &Value::U32(55));
     let Value::F32(b) = g.get(veh, "odometer_float_part").unwrap() else { panic!() };
     assert!((f32::from_bits(*b) - 0.1).abs() < 1e-4);
+    let trl = g.first("trailer").unwrap();
+    assert_eq!(g.get(trl, "odometer").unwrap(), &Value::U32(43)); // 41 + 0.5 + 2 km: 2 whole km carried, 0.5 left
 }
 
 #[test]
@@ -283,4 +287,36 @@ fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     // Written and read back, the document still parses.
     assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
     assert!(!g.finish_delivered_job(false).unwrap());
+}
+
+#[test]
+fn delivery_log_entries_append_and_define_their_structure() {
+    use wts_save::game::LogEntry;
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time")]),
+            s(2, "delivery_log", vec![f(0x27, "version"), f(0x3a, "entries"), f(0x27, "cached_jobs_count")]),
+            u(1, Id::Nameless(0x20), vec![Value::U32(900)]),
+            u(2, Id::Nameless(0x30), vec![Value::U32(1), Value::IdArr(vec![]), Value::U32(0)]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    let quick = LogEntry(vec!["1".to_string(); 24]);
+    assert!(g.add_delivery_log_entry(quick.0.clone(), true).unwrap());
+    assert!(g.add_delivery_log_entry(LogEntry::free_roam(900, 80, 161).0, false).unwrap());
+    let back = GameSave::new(Document::parse(&g.doc.to_bytes()).unwrap());
+    let log = back.first("delivery_log").unwrap();
+    let Value::IdArr(e) = back.get(log, "entries").unwrap() else { panic!() };
+    assert_eq!(e.len(), 2);
+    assert_eq!(back.get(log, "cached_jobs_count").unwrap(), &Value::U32(1));
+    let entries = back.all("delivery_log_entry");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(back.get(entries[0], "params").unwrap(), &Value::StrArr(quick.0));
+    let Value::StrArr(p) = back.get(entries[1], "params").unwrap() else { panic!() };
+    assert_eq!((p[0].as_str(), p[4].as_str(), p[6].as_str(), p[18].as_str(), p[22].as_str()), ("900", "80", "161", "freerm", "-1.000"));
+    assert_eq!(back.doc.structs().filter(|s| s.name == "delivery_log_entry").count(), 1);
 }
