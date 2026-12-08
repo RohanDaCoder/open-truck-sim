@@ -111,6 +111,7 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[cfg(test)]
 #[path = "freight_yard.rs"]
 mod freight_yard;
+mod stock_jobs; // job-offers hook (stock_jobs.rs): the stock generator's job list behind OTS_STOCK_OFFERS=1
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen

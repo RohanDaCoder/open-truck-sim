@@ -1,0 +1,139 @@
+//! Road km between yards for the offer generator (job-offers.md 3.10): one search from each yard
+//! over the whole lane graph, each lane's length times the time compression of its map item
+//! (3 where the item's first node is a city node, 19 elsewhere: `wts_nav::time_compression`).
+//! km = floor(scaled metres / 1000), at least 1. Ferries are not in the lane graph, so no ferry
+//! metres are taken off.
+
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use wts_jobs::Jobs;
+use wts_nav::query::{Hit, LANE_CHANGE_COST};
+use wts_nav::{Graph, link, time_compression};
+
+use crate::offers::{arrive, leave};
+use crate::sites::Site;
+
+/// No road from one yard to the other.
+pub const NONE: u32 = u32::MAX;
+/// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
+const START_TRAILER_M: f32 = 16.2;
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x01";
+
+/// km from every yard to every yard, a row a source.
+pub struct KmTable {
+    pub n: usize,
+    pub km: Vec<u32>,
+}
+
+impl KmTable {
+    pub fn get(&self, a: usize, b: usize) -> Option<u32> {
+        let k = *self.km.get(a * self.n + b)?;
+        (k != NONE).then_some(k)
+    }
+
+    /// Scaled road metres as the generator counts them: floor(m / 1000), at least 1.
+    pub fn km_of(scaled_m: f64) -> u32 {
+        ((scaled_m * 0.001).floor() as u32).max(1)
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<(Vec<f32>, BinaryHeap<Reverse<(u32, u32)>>)> = RefCell::new((Vec::new(), BinaryHeap::new()));
+}
+
+/// Scaled metres from `from` to every target lane position (`f64::INFINITY` where none leads).
+pub fn scaled_from(graph: &Graph, from: Hit, targets: &[Option<Hit>]) -> Vec<f64> {
+    let tc = |e: u32| time_compression(graph.edges[e as usize].flags) as f32;
+    SCRATCH.with(|s| {
+        let (dist, heap) = &mut *s.borrow_mut();
+        dist.clear();
+        dist.resize(graph.edges.len(), f32::INFINITY);
+        heap.clear();
+        // Costs are kept from the start of `from`'s lane (never negative, so their f32 bits order as the
+        // numbers do); `off` is how far along it the truck starts.
+        let off = tc(from.edge) * from.s;
+        dist[from.edge as usize] = 0.0;
+        heap.push(Reverse((0f32.to_bits(), from.edge)));
+        while let Some(Reverse((bits, e))) = heap.pop() {
+            let g = f32::from_bits(bits);
+            if g > dist[e as usize] {
+                continue;
+            }
+            let edge = &graph.edges[e as usize];
+            let len = tc(e) * edge.length;
+            for &v in &graph.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
+                let t = link::edge(v);
+                let ng = g + if link::kind(v) == link::CONTINUE { len } else { LANE_CHANGE_COST };
+                if ng < dist[t as usize] {
+                    dist[t as usize] = ng;
+                    heap.push(Reverse((ng.to_bits(), t)));
+                }
+            }
+        }
+        targets
+            .iter()
+            .map(|t| match t {
+                Some(t) if t.edge == from.edge && t.s >= from.s => f64::from(tc(t.edge) * (t.s - from.s)),
+                Some(t) => f64::from(dist[t.edge as usize] - off) + f64::from(tc(t.edge) * t.s),
+                None => f64::INFINITY,
+            })
+            .collect()
+    })
+}
+
+/// The table for every yard, one search a yard on the pool.
+pub fn build(graph: &Graph, sites: &[Site], jobs: &Jobs) -> KmTable {
+    let targets: Vec<Option<Hit>> = sites.iter().map(|s| arrive(graph, s).map(|a| a.0)).collect();
+    let ids: Vec<usize> = (0..sites.len()).collect();
+    let rows = jobs.map(&ids, 1, &|&a: &usize| {
+        let Some((from, _)) = leave(graph, &sites[a], START_TRAILER_M, 0) else { return vec![NONE; sites.len()] };
+        scaled_from(graph, from, &targets).into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>()
+    });
+    KmTable { n: sites.len(), km: rows.concat() }
+}
+
+/// The table cached at `path` (next to the lane graph's file), else built and saved.
+pub fn load_or_build(graph: &Graph, sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+    if let Ok(t) = load(path, sites.len()) {
+        return Ok(t);
+    }
+    let t = build(graph, sites, jobs);
+    let mut bytes = Vec::with_capacity(16 + t.km.len() * 4);
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&(t.n as u64).to_le_bytes());
+    for k in &t.km {
+        bytes.extend_from_slice(&k.to_le_bytes());
+    }
+    let part = path.with_extension("part");
+    if std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, path)).is_err() {
+        eprintln!("yard km table not cached at {}", path.display());
+    }
+    Ok(t)
+}
+
+fn load(path: &Path, n: usize) -> Result<KmTable> {
+    let b = std::fs::read(path).with_context(|| path.display().to_string())?;
+    ensure!(b.len() >= 16 && &b[..8] == MAGIC, "not a yard km table");
+    let stored = u64::from_le_bytes(b[8..16].try_into()?) as usize;
+    ensure!(stored == n && b.len() == 16 + n * n * 4, "yard km table for {stored} yards, the map has {n}");
+    let km = b[16..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    Ok(KmTable { n, km })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn km_floor_and_minimum() {
+        assert_eq!(KmTable::km_of(0.0), 1);
+        assert_eq!(KmTable::km_of(1999.9), 1);
+        assert_eq!(KmTable::km_of(66_000.0), 66);
+        let t = KmTable { n: 2, km: vec![NONE, 5, 7, NONE] };
+        assert_eq!((t.get(0, 1), t.get(1, 0), t.get(0, 0)), (Some(5), Some(7), None));
+    }
+}

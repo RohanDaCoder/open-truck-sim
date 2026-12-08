@@ -74,6 +74,14 @@ pub mod eflag {
     /// Stock's route planner never enters this lane: its road is hidden from the UI map (item flag bit 25) or
     /// secret (bit 16), or its prefab is hidden (bit 17) or secret (bit 5). Spec world-content-2.md section 22.1.
     pub const HIDDEN: u16 = 2048;
+    /// The lane's map item is slow-time: its node 0 has flag bit 25 (cities). Spec route-advisor.md 1.5.
+    pub const SLOW_TIME: u16 = 4096;
+}
+
+/// The time compression of a lane by its flags (route-advisor.md): 3 on slow-time items, else 19.
+/// A length shown to the player (and the job distance) is this times the map metres.
+pub fn time_compression(edge_flags: u16) -> f64 {
+    if edge_flags & eflag::SLOW_TIME != 0 { 3.0 } else { 19.0 }
 }
 
 /// Successor entries pack an edge id (low 30 bits) with how it is reached.
