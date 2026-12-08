@@ -423,3 +423,41 @@ fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
     // A second fine while already below 0 keeps the overdraft state as it is.
     assert!(!g.cancel_job(12000, false).unwrap());
 }
+
+#[test]
+fn truck_profit_logs_fold_entries_older_than_eight_days() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (log, e) = (Id::Nameless(0x20), |i: u64| Id::Nameless(0x30 + i));
+    let doc = |minutes: u32| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time")]),
+            s(2, "player", vec![f(0x3c, "truck_profit_logs")]),
+            s(3, "profit_log", vec![f(0x3c, "stats_data"), f(0x27, "acc_distance_free"), f(0x27, "acc_distance_on_job"), f(0x27, "history_age")]),
+            s(4, "profit_log_entry", vec![f(0x31, "revenue"), f(0x27, "distance"), f(0x35, "distance_on_job"), f(0x27, "timestamp_day")]),
+            u(1, Id::Nameless(1), vec![Value::U32(minutes)]),
+            u(2, Id::Nameless(2), vec![Value::IdArr(vec![log.clone()])]),
+            u(3, log.clone(), vec![Value::IdArr((0..4).map(e).collect()), Value::U32(5), Value::U32(100), Value::U32(u32::MAX)]),
+            u(4, e(0), vec![Value::I64(900), Value::U32(300), Value::Bool(1), Value::U32(0)]),
+            u(4, e(1), vec![Value::I64(0), Value::U32(170), Value::Bool(0), Value::U32(1)]),
+            u(4, e(2), vec![Value::I64(500), Value::U32(200), Value::Bool(1), Value::U32(2)]),
+            u(4, e(3), vec![Value::I64(700), Value::U32(250), Value::Bool(1), Value::U32(3)]),
+        ],
+        trailer: vec![],
+    };
+    // Before day 8 nothing moves.
+    let mut early = GameSave::new(doc(11519));
+    assert_eq!(early.fold_truck_profit_logs().unwrap(), 0);
+    // Day 9 (13000 min): entries of days 0 and 1 (<= 9 - 8) fold, days 2 and 3 stay in order.
+    let mut g = GameSave::new(doc(13000));
+    assert_eq!(g.fold_truck_profit_logs().unwrap(), 2);
+    let l = g.first("profit_log").unwrap();
+    assert_eq!(g.get(l, "stats_data").unwrap(), &Value::IdArr(vec![e(2), e(3)]));
+    assert_eq!(g.get(l, "acc_distance_on_job").unwrap(), &Value::U32(400));
+    assert_eq!(g.get(l, "acc_distance_free").unwrap(), &Value::U32(175));
+    assert_eq!(g.all("profit_log_entry").len(), 2);
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+    // A second load folds nothing more.
+    assert_eq!(g.fold_truck_profit_logs().unwrap(), 0);
+}
