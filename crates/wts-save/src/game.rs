@@ -850,6 +850,25 @@ impl GameSave {
         self.id(b, f)?.map(|v| self.block_of(&v)).transpose()
     }
 
+    /// The truck the player drives: its `fuel_relative` and the `data_path` of each accessory (the
+    /// caller reads the tank size from the tank part's def). `None` with no driven truck.
+    pub fn driven_truck_fuel(&self) -> Result<Option<(f32, Vec<String>)>, Error> {
+        let Some(t) = self.driven_truck()? else { return Ok(None) };
+        let rel = match self.get(t, "fuel_relative") {
+            Ok(Value::F32(b)) => f32::from_bits(*b),
+            _ => return Ok(None),
+        };
+        let mut paths = vec![];
+        for a in self.ids(t, "accessories").unwrap_or_default() {
+            if let Ok(b) = self.block_of(&a) {
+                if let Ok(p) = self.text(b, "data_path") {
+                    paths.push(p);
+                }
+            }
+        }
+        Ok(Some((rel, paths)))
+    }
+
     fn driven_truck(&self) -> Result<Option<usize>, Error> {
         let (b, f) = match self.poses()? {
             Some(Poses::Stored(pv)) => (pv, "vehicle"),

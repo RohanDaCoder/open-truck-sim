@@ -31,6 +31,9 @@ pub struct TakeIn<'a> {
     /// Litres the truck's tank holds when its parts name no tank (`fuel_tank_size`); `last_reported_fuel`
     /// = tank x `fuel_relative`.
     pub tank_liters: f32,
+    /// 12.2 Freight Market: the player's own truck pulls the offer's trailer; no truck is built,
+    /// the trailer stays uncoupled where it stands.
+    pub freight_market: bool,
 }
 
 /// Builds the take of `t.slot` of `t.company`.
@@ -59,7 +62,50 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     let lower = earliest_start(rules, t.now, km, ferry, urgency, driving).max(0) as u32;
     let upper = lower + rules.delivery_window[usize::from(urgency)];
 
-    // 4: the company truck.
+    // 12.2: a Freight Market take builds no truck; the player keeps driving their own.
+    let truck = if t.freight_market { None } else { Some(company_truck(vfs, g, ob, t, h, &state)?) };
+
+    // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
+    // 11.2: the offer's unclamped expiry minute. The save keeps only the clamped `expiration_time`,
+    // exact whenever the clamp did not lower it. The first job's writer is not traced: a value in
+    // its measured range, now + validity (p2: 2377 at minute 600), from h.
+    let seed = match t.first_job_truck {
+        None => g.int(ob, "expiration_time")? as u32,
+        Some(_) => t.now + rules.validity.0 + h % (rules.validity.1 - rules.validity.0).max(1),
+    };
+    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
+    let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
+    apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
+
+    // Litres in the truck the player drives after the take: tank x `fuel_relative` (6 step 5).
+    let last_reported_fuel = match &truck {
+        Some((units, rel)) => tank_size(vfs, units.iter().filter_map(|u| field(u, "data_path"))).unwrap_or(t.tank_liters) * rel,
+        None => match g.driven_truck_fuel()? {
+            Some((rel, paths)) => tank_size(vfs, paths.iter().map(String::as_str)).unwrap_or(t.tank_liters) * rel,
+            None => 0.0,
+        },
+    };
+    Ok(Take {
+        company: t.company.to_string(),
+        slot: t.slot,
+        now: t.now,
+        time_lower_limit: lower,
+        time_upper_limit: upper,
+        cargo_model_index: seed,
+        is_articulated,
+        truck: truck.map(|(u, _)| u),
+        trailer,
+        last_reported_fuel,
+        targets: t.targets,
+        truck_pose: if t.freight_market { None } else { t.truck_pose },
+        trailer_pose: t.trailer_pose,
+        // 12.2: the truck step that couples the trailer does not run.
+        trailer_attached: t.trailer_attached && !t.freight_market,
+    })
+}
+
+/// 4: the company truck's units (the `vehicle` first) and its `fuel_relative`.
+fn company_truck(vfs: &Vfs, g: &GameSave, ob: usize, t: &TakeIn, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
     let quick = t.first_job_truck.is_none();
     let path = match t.first_job_truck {
         Some(name) => format!("def/vehicle/truck_desktop/{name}.sii"),
@@ -79,36 +125,7 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     root.set("license_plate_type", "truck");
     root.set_arr("wheels_wear", vec!["0".into(); wheels]);
     root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
-
-    // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
-    // 11.2: the offer's unclamped expiry minute. The save keeps only the clamped `expiration_time`,
-    // exact whenever the clamp did not lower it. The first job's writer is not traced: a value in
-    // its measured range, now + validity (p2: 2377 at minute 600), from h.
-    let seed = match t.first_job_truck {
-        None => g.int(ob, "expiration_time")? as u32,
-        Some(_) => t.now + rules.validity.0 + h % (rules.validity.1 - rules.validity.0).max(1),
-    };
-    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
-    let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
-    apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
-
-    let last_reported_fuel = tank_size(vfs, &truck).unwrap_or(t.tank_liters) * wear.fuel_relative;
-    Ok(Take {
-        company: t.company.to_string(),
-        slot: t.slot,
-        now: t.now,
-        time_lower_limit: lower,
-        time_upper_limit: upper,
-        cargo_model_index: seed,
-        is_articulated,
-        truck: Some(truck),
-        trailer,
-        last_reported_fuel,
-        targets: t.targets,
-        truck_pose: t.truck_pose,
-        trailer_pose: t.trailer_pose,
-        trailer_attached: t.trailer_attached,
-    })
+    Ok((truck, wear.fuel_relative))
 }
 
 /// 3, 7.2, 7.3: the variant's chain in save order, each member loaded, plated and given its load
@@ -413,8 +430,8 @@ fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32,
     Some(acc)
 }
 /// The truck's tank in litres: `fuel_tank_size` of its tank part (kenworth t680 `short_165`: 624.6).
-fn tank_size(vfs: &Vfs, truck: &[TextUnit]) -> Option<f32> {
-    truck.iter().filter_map(|u| field(u, "data_path")).filter(|p| p.contains("/tank/")).find_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "fuel_tank_size")))
+fn tank_size<'a>(vfs: &Vfs, paths: impl Iterator<Item = &'a str>) -> Option<f32> {
+    paths.filter(|p| p.contains("/tank/")).find_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "fuel_tank_size")))
 }
 /// The city's `country` (the plate state), from `/def/city.sii`.
 fn country_of(vfs: &Vfs, city: &str) -> Option<String> {
@@ -486,7 +503,7 @@ mod tests {
         let Value::PlaceArr(tps) = after.get(ab, "stored_trailer_placements").unwrap().clone() else { panic!() };
         let (pos, rot) = wts_save::bsii::placement(&tps[0]);
         let medium = after.place(jb, "target_placement_medium").ok().filter(|p| p.pos[1] < 1e19);
-        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: Some("volvo_vnl"), targets: [Some(after.place(jb, "target_placement").unwrap()), medium, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 831.77 };
+        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: Some("volvo_vnl"), targets: [Some(after.place(jb, "target_placement").unwrap()), medium, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 831.77, freight_market: false };
         let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
         assert_eq!((take.time_lower_limit, take.time_upper_limit), (after.int(jb, "time_lower_limit").unwrap() as u32, after.int(jb, "time_upper_limit").unwrap() as u32));
         assert_eq!(take.trailer.len(), 6, "{:?}", take.trailer.iter().map(|u| (&u.kind, u.get("data_path"))).collect::<Vec<_>>());
@@ -657,7 +674,7 @@ mod tests {
         let ab = after.block_of(&after.id(player, "assigned_vehicles").unwrap().unwrap()).unwrap();
         let Value::PlaceArr(tps) = after.get(ab, "stored_trailer_placements").unwrap().clone() else { panic!() };
         let (pos, rot) = wts_save::bsii::placement(&tps[0]);
-        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 800.0 };
+        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 800.0, freight_market: false };
         let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
         println!("quick job: {} trailer units, articulated {}, truck units {}", take.trailer.len(), take.is_articulated, take.truck.as_ref().unwrap().len());
         g.take_job(&take).unwrap();
@@ -690,7 +707,7 @@ mod tests {
         }).expect("the stock slot");
         let player = after.first("player").unwrap();
         let tp = after.place(player, "trailer_placement").unwrap_or(Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] });
-        let t = TakeIn { company: &company, slot, now: num(pj, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: after.place(player, "truck_placement").ok(), trailer_pose: tp, trailer_attached: false, tank_liters: 800.0 };
+        let t = TakeIn { company: &company, slot, now: num(pj, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: after.place(player, "truck_placement").ok(), trailer_pose: tp, trailer_attached: false, tank_liters: 800.0, freight_market: false };
         let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
         let stock_truck = unit(field(pj, "company_truck").unwrap());
         let stock_trailer = unit(field(pj, "company_trailer").unwrap());
@@ -727,6 +744,44 @@ mod tests {
             }).collect()
         };
         assert_eq!(rgb(ours_paint), rgb(&stock_paint), "11.3 A paint");
+    }
+
+    /// 12.2 on p1's `autosave_job` (no job): a Freight Market take adds the job and the
+    /// offer's trailer but no truck; the record keeps its truck, gets the trailer uncoupled, and
+    /// `driving_time` and `assigned_vehicles_mode` stay.
+    #[test]
+    fn freight_market_take_keeps_the_own_truck() {
+        let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let Ok(mut g) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave_job") else { return };
+        // No profile in reach owns a truck (p1, p2: `trucks: 0`); the fuel rule is checked only when one drives.
+        let own = g.driven_truck_fuel().unwrap();
+        let player = g.first("player").unwrap();
+        let before = (g.all("vehicle").len(), g.get(player, "driving_time").unwrap().clone(), g.get(player, "assigned_vehicles_mode").ok().cloned());
+        // The first offer that builds from the base install (p1 is modded: some cargo is not in it).
+        let take = g
+            .all("company")
+            .into_iter()
+            .flat_map(|cb| (0..g.ids(cb, "job_offer").map_or(0, |o| o.len())).map(move |s| (cb, s)))
+            .find_map(|(cb, slot)| {
+                let wts_save::bsii::Block::Unit(u) = &g.doc.blocks[cb] else { return None };
+                let company = u.id.to_string();
+                let pose = Placement { pos: [1.0, 2.0, 3.0], rot: [1.0, 0.0, 0.0, 0.0] };
+                let t = TakeIn { company: &company, slot, now: g.game_time().unwrap(), first_job_truck: None, targets: [None, None, None], truck_pose: Some(pose), trailer_pose: pose, trailer_attached: true, tank_liters: 500.0, freight_market: true };
+                build(&vfs, &Rules::default(), &g, &t).ok()
+            })
+            .expect("an offer that builds");
+        assert!(take.truck.is_none() && take.truck_pose.is_none() && !take.trailer_attached);
+        match own {
+            Some((rel, _)) => assert!(take.last_reported_fuel > 0.0 && take.last_reported_fuel <= 2000.0 * rel + 1e-3, "{}", take.last_reported_fuel),
+            None => assert_eq!(take.last_reported_fuel, 0.0),
+        }
+        let job = g.take_job(&take).unwrap();
+        let player = g.first("player").unwrap();
+        assert_eq!((g.all("vehicle").len(), g.get(player, "driving_time").unwrap().clone(), g.get(player, "assigned_vehicles_mode").ok().cloned()), before);
+        let jb = g.block_of(&job).unwrap();
+        assert_eq!(g.text(jb, "company_truck").unwrap_or_default(), "null");
+        assert_eq!(g.driven_truck_fuel().unwrap().is_some(), own.is_some(), "the record keeps its truck");
     }
 
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
