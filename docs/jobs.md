@@ -764,12 +764,14 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
   (most of sg_whs, cm_brx_pln and ed_mkt, every Oxnard job of ed_mkt). How stock routes from inside a yard is not in the specs.
 - `market_km.rs` (the stock generator's km) goes from snap node to snap node (job-offers-answers 11.7 (3)): the map
   nodes whose joined items are all visible roads or prefabs, open to trucks (node flag bits 5 and 28 clear) and on a
-  lane that is not hidden (`Graph::snap_nodes`, `edge_snap`, nav FORMAT 8). Each company snaps to the nearest such
-  node in a 200.125 m box around its company item; it starts on every open lane leaving that node and ends on any
-  lane reaching the target's node. It never drives a HIDDEN or truck-closed lane. Stock first moves the point to the
-  company prefab's nearest "prefab exit" map point; not done, because the map point record layout is not in the specs
-  (asked the RE lane). Against S1 (6313 pairs): 70 with no road (265 before), 4119 exact, 303 off by one; 1766 come out
-  2+ km shorter than stock (slow-time question with the spec writer), 55 longer.
+  lane that is not hidden (`Graph::snap_nodes`, `edge_snap`, nav FORMAT 10). Each company first moves its point to
+  its prefab's nearest "prefab exit" map point (nav flag 0x400, `Graph::exits`, 11.9), or with none (gas depots,
+  roadworks, a few warehouses: 165 of 2186 yards) to the prefab's nearest joined node, then snaps to the nearest such
+  node in a 200.125 m box around that point; it starts on every open lane leaving that node and ends on any
+  lane reaching the target's node. It never drives a HIDDEN or truck-closed lane. Costs follow route-advisor 2.2-2.3
+  with the in-city speed column and the roundabout x2 (11.8). Against S1 (6313 pairs): 65 with no road (265 before
+  snapping), 4162 exact, 285 off by one; 1750 come out 2+ km shorter than stock (our path leaves the interstate for
+  town streets; being traced), 51 longer.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since

@@ -111,6 +111,8 @@ pub struct Site {
     /// map item (a road or a crossing) joins it. A yard's lot is reached
     /// through these; a street that only passes the fence is not a way in.
     pub gates: Vec<[f64; 3]>,
+    /// Uid of the company item's prefab (0 when unknown).
+    pub prefab: u64,
 }
 
 impl Site {
@@ -121,7 +123,7 @@ impl Site {
 }
 
 fn list_path(nav_cache: &Path, map: &str) -> PathBuf {
-    nav_cache.with_extension(format!("{map}.sites3"))
+    nav_cache.with_extension(format!("{map}.sites4"))
 }
 
 /// The list kept from an earlier start, if there is one for this game version and map.
@@ -134,7 +136,7 @@ pub fn cached(nav_cache: &Path, map: &str) -> Option<Vec<Site>> {
         match p.next()? {
             "S" => {
                 let (company, city) = (p.next()?.to_string(), p.next()?.to_string());
-                out.push(Site { company, city, position: [num(&mut p)?, num(&mut p)?, num(&mut p)?], spots: Vec::new(), gates: Vec::new() });
+                out.push(Site { company, city, position: [num(&mut p)?, num(&mut p)?, num(&mut p)?], spots: Vec::new(), gates: Vec::new(), prefab: p.next()?.parse().ok()? });
             }
             "G" => {
                 let at = [num(&mut p)?, num(&mut p)?, num(&mut p)?];
@@ -178,12 +180,12 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
                 }
             }
         }
-        out.push(Site { company: c.company.to_string(), city: c.city.to_string(), position, spots, gates });
+        out.push(Site { company: c.company.to_string(), city: c.city.to_string(), position, spots, gates, prefab: c.prefab_uid });
     }
     out.sort_by(|a, b| (&a.city, &a.company).cmp(&(&b.city, &b.company)).then(a.position[0].total_cmp(&b.position[0])));
     let mut text = String::new();
     for s in &out {
-        text += &format!("S\t{}\t{}\t{}\t{}\t{}\n", s.company, s.city, s.position[0], s.position[1], s.position[2]);
+        text += &format!("S\t{}\t{}\t{}\t{}\t{}\t{}\n", s.company, s.city, s.position[0], s.position[1], s.position[2], s.prefab);
         for p in &s.spots {
             text += &format!("P\t{}\t{}\t{}\t{}\t{}\t{}\n", p.flags, p.position[0], p.position[1], p.position[2], p.heading[0], p.heading[1]);
         }

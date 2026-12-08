@@ -393,6 +393,8 @@ struct Chunk {
     origin_misfit: usize,
     /// Sum and count of |polyline length / stored length - 1| over prefab curves.
     length_error: (f64, usize),
+    /// Prefab exit points placed in world space.
+    exits: Vec<crate::Exit>,
 }
 
 struct Ctx<'a> {
@@ -488,7 +490,8 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         return;
     };
     let n = def.desc.nodes.len();
-    if def.desc.curves.is_empty() || n == 0 {
+    // A prefab with no curves is still placed: its exit points count (11.9).
+    if n == 0 {
         return;
     }
     let (Some(origin), Some(&node0)) = (def.desc.nodes.get(usize::from(p.origin)), p.nodes.first().and_then(|u| ctx.node_index.get(u))) else {
@@ -560,6 +563,11 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         add(q, mul(sum, 1.0 / total))
     };
     let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
+    // job-offers-answers.md 11.9: exits map back to world as placement + q * p, no mirroring.
+    out.exits.extend(def.desc.exits.iter().map(|&v| crate::Exit { prefab: p.uid, pos: world(v) }));
+    if def.desc.curves.is_empty() {
+        return;
+    }
     let map_node = |desc_node: usize| -> u32 {
         let slot = (desc_node + n - origin_used) % n;
         p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)).copied().unwrap_or(NONE)
@@ -787,6 +795,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         landmarks: String::new(),
     };
     let mut length_error = (0.0, 0usize);
+    let mut exits: Vec<crate::Exit> = Vec::new();
     for c in chunks {
         let (e0, p0) = (edges.len() as u32, pts.len() as u32);
         edges.extend(c.edges.into_iter().map(|mut e| {
@@ -805,6 +814,17 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             let node0 = if road { Some(raw.roads[e.item as usize].n0) } else { raw.prefabs.get(e.item as usize - raw.roads.len()).and_then(|p| p.nodes.first().copied()) };
             if node0.and_then(|u| node_index.get(&u)).is_some_and(|&i| slow_time(nodes[i as usize].flags)) {
                 e.flags |= eflag::SLOW_TIME;
+                // job-offers-answers.md 11.8 (1): in city = slow-time and (node bit 24 at either end,
+                // or the item's city bit: road header bit 23, prefab header bit 20).
+                let bit24 = |n: u32| nodes.get(n as usize).is_some_and(|n| n.flags >> 24 & 1 != 0);
+                let city_bit = if road { raw.roads[e.item as usize].hflags >> 23 & 1 != 0 } else { raw.prefabs.get(e.item as usize - raw.roads.len()).is_some_and(|p| p.hflags >> 20 & 1 != 0) };
+                if bit24(e.start_node) || bit24(e.end_node) || city_bit {
+                    e.flags |= eflag::IN_CITY;
+                }
+            }
+            // 11.8 (4): a roundabout prefab (header bit 3) costs x2 in every mode.
+            if !road && raw.prefabs.get(e.item as usize - raw.roads.len()).is_some_and(|p| p.hflags >> 3 & 1 != 0) {
+                e.flags |= eflag::ROUNDABOUT;
             }
             // Spec job-offers-answers.md 11.2: closed to trucks when the start node's restriction field
             // (flag bits 5-7 leaving along its forward item, 28-30 along its backward item) has bit 0.
@@ -826,7 +846,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         counts.origin_misfit += c.origin_misfit;
         length_error.0 += c.length_error.0;
         length_error.1 += c.length_error.1;
+        exits.extend(c.exits);
     }
+    exits.sort_by_key(|x| x.prefab);
     counts.curve_length_error = length_error.0 / length_error.1.max(1) as f64;
 
     link_at_nodes(&mut edges, &pts, &mut links, &mut counts);
@@ -932,6 +954,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index);
     graph.snap_nodes = snap_pos;
+    graph.exits = exits;
     mark_main(&mut graph);
     let landmark_start = std::time::Instant::now();
     let landmarks = crate::alt::build(&mut graph);
