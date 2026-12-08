@@ -125,12 +125,31 @@ pub struct Summary {
 /// Driving since a save was written, for [`GameSave::add_driven`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Driven {
-    /// Whole km driven.
-    pub km: u32,
+    /// Game km the truck drove.
+    pub distance_km: f64,
     /// Game minutes passed.
     pub game_min: u32,
     /// Real minutes played.
     pub real_min: u32,
+    /// XP per free-roam km (`exp_free_roam`, `def/economy_data.sii`).
+    pub exp_free_roam: f32,
+    /// Free-roam km that trigger a report (`free_roam_report_limit`, `def/economy_data.sii`).
+    pub free_roam_limit: u32,
+}
+
+impl Driven {
+    /// The stock values of `def/economy_data.sii` (economy.md 2: 0.4969 XP per km, 161 km).
+    pub const EXP_FREE_ROAM: f32 = 0.4969;
+    pub const FREE_ROAM_LIMIT: u32 = 161;
+}
+
+/// What [`GameSave::add_driven`] changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrivenResult {
+    /// Whole km the truck's odometer counted (the km the career counters got).
+    pub km: u32,
+    /// XP paid by free-roam reports.
+    pub free_roam_xp: u64,
 }
 
 /// `v` in the integer type of `like_this`; `None` for a non-integer field or a value it cannot hold.
@@ -530,34 +549,119 @@ impl GameSave {
     /// the current job's `job_distance`; game and real minutes to `total_game_times_by_mode[0]` and
     /// `total_real_times_by_mode[0]`. A field the save does not have is left out. Free-roam km
     /// (`player.free_roam_distance`, paid as XP at 161 km) are not added: that rule is not read yet.
-    pub fn add_driven(&mut self, d: Driven) -> Result<(), Error> {
+    pub fn add_driven(&mut self, d: Driven) -> Result<DrivenResult, Error> {
         let econ = self.first("economy")?;
         let player = self.first("player")?;
+        // The truck's odometers first: each km its odometer counts is one km for the career
+        // (save-delivery.md 8.1). A save without a truck odometer counts whole km of the distance.
+        let km = match self.driven_truck()? {
+            Some(t) => self.add_odometer(t, d.distance_km.max(0.0))?,
+            None => d.distance_km.max(0.0) as u32,
+        };
         let job = match self.has(player, "current_job") {
             true => self.id(player, "current_job")?.map(|j| self.block_of(&j)).transpose()?,
             false => None,
         };
         let online = job.is_some_and(|j| self.has(j, "online_job_id") && self.int(j, "online_job_id").is_ok_and(|v| v != -1));
         if !online && self.has(econ, "total_distances_by_mode") {
-            self.add_to_mode(econ, "total_distances_by_mode", d.km)?;
+            self.add_to_mode(econ, "total_distances_by_mode", km)?;
         } else if !online && self.has(econ, "total_distance") {
             // Older saves keep one legacy counter; the game moves it into
             // `total_distances_by_mode[0]` when it loads them (save-format.md 9.2).
-            let v = self.int(econ, "total_distance")? + i64::from(d.km);
+            let v = self.int(econ, "total_distance")? + i64::from(km);
             let nv = like(self.get(econ, "total_distance")?, v).ok_or(Error::Type("economy".into(), "total_distance"))?;
             self.set(econ, "total_distance", nv)?;
         }
         self.add_to_mode(econ, "total_game_times_by_mode", d.game_min)?;
         self.add_to_mode(econ, "total_real_times_by_mode", d.real_min)?;
+        let mut out = DrivenResult { km, free_roam_xp: 0 };
         if let Some(j) = job.filter(|&j| self.has(j, "job_distance")) {
             // A float in game-written saves (42.0 after 42 km); integer types are taken too.
             let nv = match self.get(j, "job_distance")? {
-                Value::F32(b) => Some(Value::F32((f32::from_bits(*b) + d.km as f32).to_bits())),
-                other => like(other, self.int(j, "job_distance")? + i64::from(d.km)),
+                Value::F32(b) => Some(Value::F32((f32::from_bits(*b) + km as f32).to_bits())),
+                other => like(other, self.int(j, "job_distance")? + i64::from(km)),
             };
             self.set(j, "job_distance", nv.ok_or(Error::Type("player_job".into(), "job_distance"))?)?;
+        } else if job.is_none() && !self.other_job(player)? && self.has(player, "free_roam_distance") {
+            out.free_roam_xp = self.add_free_roam(econ, player, km, &d)?;
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// The unit of the truck the player drives: `player_vehicles.vehicle`, or `player.assigned_truck`
+    /// in saves that keep the pose on `player`.
+    fn driven_truck(&self) -> Result<Option<usize>, Error> {
+        let (b, f) = match self.poses()? {
+            Some(Poses::Stored(pv)) => (pv, "vehicle"),
+            Some(Poses::Player(p)) => (p, "assigned_truck"),
+            None => return Ok(None),
+        };
+        if !self.has(b, f) {
+            return Ok(None);
+        }
+        self.id(b, f)?.map(|v| self.block_of(&v)).transpose()
+    }
+
+    /// Adds `km` to a vehicle's odometers (save-delivery.md 8.1): `integrity_odometer` carries by
+    /// truncation; `odometer` carries 1 km each time its fraction is strictly above 1.0. Returns the
+    /// whole km `odometer` counted.
+    fn add_odometer(&mut self, v: usize, km: f64) -> Result<u32, Error> {
+        let flt = |s: &Self, f: &'static str| match s.get(v, f) {
+            Ok(Value::F32(b)) => Ok(f64::from(f32::from_bits(*b))),
+            Ok(_) => Err(Error::Type("vehicle".into(), f)),
+            Err(e) => Err(e),
+        };
+        let add_int = |s: &mut Self, f: &'static str, n: i64| -> Result<(), Error> {
+            let nv = like(s.get(v, f)?, s.int(v, f)? + n).ok_or(Error::Type("vehicle".into(), f))?;
+            s.set(v, f, nv)
+        };
+        if !(self.has(v, "odometer") && self.has(v, "odometer_float_part")) {
+            return Ok(km as u32);
+        }
+        if self.has(v, "integrity_odometer") && self.has(v, "integrity_odometer_float_part") {
+            let f = flt(self, "integrity_odometer_float_part")? + km;
+            add_int(self, "integrity_odometer", f.trunc() as i64)?;
+            self.set(v, "integrity_odometer_float_part", Value::F32((f.fract() as f32).to_bits()))?;
+        }
+        let mut f = flt(self, "odometer_float_part")? + km;
+        let carried = if f > 1.0 { f.ceil() - 1.0 } else { 0.0 };
+        f -= carried;
+        add_int(self, "odometer", carried as i64)?;
+        self.set(v, "odometer_float_part", Value::F32((f as f32).to_bits()))?;
+        Ok(carried as u32)
+    }
+
+    /// Whether the player has a bus or car job (`current_bus_job`, `current_car_job`).
+    fn other_job(&self, player: usize) -> Result<bool, Error> {
+        for f in ["current_bus_job", "current_car_job"] {
+            if self.has(player, f) && self.id(player, f)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Free-roam km, one at a time (save-delivery.md 8.2): at `free_roam_limit` the report pays
+    /// `trunc(distance * exp_free_roam)` XP (32-bit float) and the counter goes back to 0. Returns the
+    /// XP paid. Not written: the report's profit-log and `freerm` delivery-log entries.
+    fn add_free_roam(&mut self, econ: usize, player: usize, km: u32, d: &Driven) -> Result<u64, Error> {
+        let mut dist = self.int(player, "free_roam_distance")?.max(0);
+        let mut xp = 0u64;
+        for _ in 0..km {
+            dist += 1;
+            if d.free_roam_limit > 0 && dist >= i64::from(d.free_roam_limit) {
+                xp += ((dist as f32) * d.exp_free_roam) as u64;
+                dist = 0;
+            }
+        }
+        let nv = like(self.get(player, "free_roam_distance")?, dist).ok_or(Error::Type("player".into(), "free_roam_distance"))?;
+        self.set(player, "free_roam_distance", nv)?;
+        if xp > 0 && self.has(econ, "experience_points") {
+            let v = self.int(econ, "experience_points")?.saturating_add(xp as i64);
+            let nv = like(self.get(econ, "experience_points")?, v).ok_or(Error::Type("economy".into(), "experience_points"))?;
+            self.set(econ, "experience_points", nv)?;
+        }
+        Ok(xp)
     }
 
     /// Adds `n` to entry 0 (truck mode) of a `*_by_mode` array, grown to 3 entries as the game

@@ -209,10 +209,15 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     }
     // The career counters grow by what was driven since the load (save-format.md 9.2). A stock
     // load starts the odometer at 0, so it is the distance since the load.
+    // Game km are map metres times the map scale, as job distances are (freight.rs `map_units`:
+    // 1:20 ATS, 1:19 ETS2); save-delivery.md 8.1 infers the odometer uses the same scale.
+    let scale = if state.map == "usa" { 20.0 } else { 19.0 };
     let driven = wts_save::game::Driven {
-        km: (state.truck.odometer_m.max(0.0) / 1000.0) as u32,
+        distance_km: state.truck.odometer_m.max(0.0) * scale / 1000.0,
         game_min: game.game_time().map_err(err)?.saturating_sub(saved_min),
         real_min: (state.real_s.max(0.0) / 60.0) as u32,
+        exp_free_roam: wts_save::game::Driven::EXP_FREE_ROAM,
+        free_roam_limit: wts_save::game::Driven::FREE_ROAM_LIMIT,
     };
     game.add_driven(driven).map_err(err)?;
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
@@ -583,7 +588,7 @@ mod tests {
         assert_ne!(profile.next_rotating_slot("autosave_drive"), expect);
         let back = load_stock(&dir, &expect).unwrap();
         assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
-        // 2.5 km and 130 s since the load: the career and its profile mirror gain 2 km, 2 real minutes.
+        // 2.5 km of map (50 game km) and 130 s since the load: the career gains 50 km, 2 real minutes.
         let km_before = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
         // Older saves have no `*_by_mode` totals, so no mirror (the profile keeps its values).
         let mirrors = |slot: &str| profile.load_game(slot).unwrap().profile_mirror().ok();
@@ -594,7 +599,7 @@ mod tests {
         assert_eq!(profile.saves()[0].slot, "autosave");
         let km_after = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
         if let (Some(b), Some(a)) = (before, mirrors("autosave")) {
-            assert_eq!(a.distance, b.distance + 2);
+            assert_eq!(a.distance, b.distance + 50); // 2.5 km of map at 1:20
             assert_eq!(a.real_minutes, b.real_minutes + 2);
             assert_eq!(km_after, a.distance);
         }
