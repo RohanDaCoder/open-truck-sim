@@ -14,6 +14,19 @@ pub const MPH: f32 = 1.0 / 1.609_344;
 pub const WHITE: [u8; 4] = [255, 255, 255, 255];
 pub const RED: [u8; 4] = [0xFC, 0x4C, 0x4C, 255];
 
+/// Options a fresh profile starts with (`options.md`); no options screen feeds them to the HUD yet.
+/// `g_hud_speed_warning`: 0, the warning on with no tolerance.
+pub const SPEED_WARNING: i32 = 0;
+/// `g_time_zones`: 0, base time and no zone name (2.5).
+pub const TIME_ZONES: u8 = 0;
+/// `g_adviser_eta`: 1, to the final destination (2.4).
+pub const ETA_MODE: u8 = 1;
+/// `g_gps_navigation` ("Show navigation line"): 3.
+pub const GPS_NAVIGATION: u8 = 3;
+/// 2.9: whether the tachometer's gear names write "A<n>" for forward gears. OPEN in the spec (which stock transmission
+/// class writes the prefix); the tachometer passes the automatic flag as true, so the prefix is written. re-questions.md.
+pub const AUTO_PREFIX: bool = true;
+
 /// The display unit factor of 2.6: 1 for km/h, the mph factor for mph.
 pub fn unit_factor(metric: bool) -> f32 {
     if metric { 1.0 } else { MPH }
@@ -22,29 +35,6 @@ pub fn unit_factor(metric: bool) -> f32 {
 /// 2.6: a speed in m/s as the readout shows it: |v| x 3.6 x factor + 0.5, floored.
 pub fn display_speed(mps: f32, factor: f32) -> u32 {
     (mps.abs() * 3.6 * factor + 0.5).floor().max(0.0) as u32
-}
-
-/// 2.6: the limit sign's cache. Starts at -1 (nothing known); a negative raw limit or an unchanged number leaves it.
-#[derive(Clone, Copy, Debug)]
-pub struct LimitSign(pub i64);
-
-impl Default for LimitSign {
-    fn default() -> Self {
-        LimitSign(-1)
-    }
-}
-
-impl LimitSign {
-    /// A road limit in m/s (negative when the road has none).
-    pub fn update(&mut self, raw_mps: f32, factor: f32) {
-        if raw_mps >= 0.0 {
-            self.0 = i64::from(display_speed(raw_mps, factor));
-        }
-    }
-    /// The number on the sign, while it is drawn (not 0, not -1).
-    pub fn shown(&self) -> Option<u32> {
-        (self.0 > 0).then_some(self.0 as u32)
-    }
 }
 
 /// 2.6: the byte of a weight: floor(x x 255 + 0.5) in 0..255, then at most 127 below one half and at least 128 from it.
@@ -121,6 +111,7 @@ pub fn round_minutes(seconds: f64) -> u64 {
 }
 
 /// 2.4: `g_adviser_eta`: 0 hidden, 1 final destination, 2 next checkpoint. The key steps 0 -> 1, 1 -> 2, 2 -> 1.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
 pub fn next_eta_mode(mode: u8) -> u8 {
     if mode == 1 { 2 } else { 1 }
 }
@@ -171,6 +162,7 @@ pub fn dial(rpm_limit: f32) -> (f32, f32, f32) {
 }
 
 /// 2.8: the fuel warning: v below 0.15, or the AdBlue left below 0.15 of its tank (only with an AdBlue tank).
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
 pub fn fuel_warning(v: f32, tank_l: f32, adblue_tank_l: f32, adblue_consumption: f32) -> bool {
     let adblue = adblue_tank_l > 0.0 && {
         let left = (adblue_tank_l - (tank_l - tank_l * v) * adblue_consumption).max(0.0);
@@ -232,6 +224,7 @@ pub fn damage_percent(fraction: f32) -> u32 {
 }
 
 /// 2.2: the truck's value: the largest of chassis, cabin, engine and transmission (wheels not counted).
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
 pub fn truck_damage(chassis: f32, cabin: f32, engine: f32, transmission: f32) -> f32 {
     chassis.max(cabin).max(engine).max(transmission)
 }
@@ -257,6 +250,7 @@ impl DamageBar {
     const HOLD: f32 = 3.0;
 
     /// A damage-changed event with its old and new percent.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn event(&mut self, old: u32, new: u32) {
         *self = DamageBar { value: new, red: old, from: old, clock: 0.0, event: true, pending: true };
     }
@@ -308,12 +302,25 @@ pub mod feed {
     static FATIGUE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
     static BREAK_MIN: AtomicI32 = AtomicI32::new(i32::MIN);
     static JOB_MIN: AtomicI32 = AtomicI32::new(i32::MIN);
+    /// Reverse gear count, forward and reverse crawler counts, 8 bits each.
+    static GEARBOX: AtomicU32 = AtomicU32::new(1);
+
+    /// hud.rs at start: the transmission's reverse count and crawler counts (2.9). The crawler counts are not read
+    /// from the transmission files yet (the spec does not name the attributes), so callers pass 0.
+    pub fn gearbox(reverse: u32, crawl_f: u32, crawl_r: u32) {
+        GEARBOX.store(reverse.min(255) | crawl_f.min(255) << 8 | crawl_r.min(255) << 16, Relaxed);
+    }
+    pub fn gearbox_now() -> (u32, u32, u32) {
+        let g = GEARBOX.load(Relaxed);
+        (g & 255, g >> 8 & 255, g >> 16 & 255)
+    }
 
     fn get(a: &AtomicU32) -> Option<f32> {
         Some(f32::from_bits(a.load(Relaxed))).filter(|v| !v.is_nan())
     }
 
     /// Rules hook: fuel fraction v (1 = full) and the warning of 2.8.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn fuel(v: f32, warning: bool) {
         FUEL.store(v.to_bits(), Relaxed);
         FUEL_WARN.store(u32::from(warning), Relaxed);
@@ -323,6 +330,7 @@ pub mod feed {
     }
 
     /// Rules hook: truck (already the max of 2.2), trailer and cargo damage fractions.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn damage(truck: f32, trailer: f32, cargo: f32) {
         for (a, v) in DAMAGE.iter().zip([truck, trailer, cargo]) {
             a.store(v.to_bits(), Relaxed);
@@ -334,6 +342,7 @@ pub mod feed {
     }
 
     /// Rules hook, 2.10: x = fatigue / max driving time, y = minutes to the mandatory break.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn fatigue(x: f32, y: i32) {
         FATIGUE.store(x.to_bits(), Relaxed);
         BREAK_MIN.store(y, Relaxed);
@@ -343,6 +352,7 @@ pub mod feed {
     }
 
     /// Job lane, 2.3: the job's signed whole minutes left (negative: late); `None` when the job has no deadline.
+#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn job_minutes(m: Option<i32>) {
         JOB_MIN.store(m.unwrap_or(i32::MIN), Relaxed);
     }
@@ -369,20 +379,6 @@ mod tests {
         assert_eq!(display_speed(-26.8224, MPH), 60);
         assert_eq!(display_speed(0.6 / 3.6, 1.0), 1); // 0.6 km/h rounds up
         assert_eq!(display_speed(0.1, 1.0), 0);
-    }
-
-    #[test]
-    fn limit_sign_keeps_the_last_known_limit() {
-        let mut s = LimitSign::default();
-        assert_eq!(s.shown(), None);
-        s.update(-1.0, MPH);
-        assert_eq!(s.shown(), None);
-        s.update(65.0 * 1.609_344 / 3.6, MPH);
-        assert_eq!(s.shown(), Some(65));
-        s.update(-1.0, MPH);
-        assert_eq!(s.shown(), Some(65));
-        s.update(0.0, MPH);
-        assert_eq!(s.shown(), None);
     }
 
     #[test]
