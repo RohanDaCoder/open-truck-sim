@@ -26,6 +26,9 @@ pub const RELOCKED_ON_LOAD: [&str; 12] = [
 /// the first job (5a.3 rule 7).
 pub const FLAG_FIRST_JOB_PAST: u32 = 8;
 
+/// Deliveries before the bank screen opens.
+pub const BANK_AFTER_DELIVERIES: u32 = 2;
+
 /// `player.flags` bit 2 (value 4): set at the end of the intro cutscene.
 pub const FLAG_INTRO_DONE: u32 = 4;
 
@@ -109,9 +112,23 @@ impl Access {
         self.own_vehicles(own);
     }
 
-    /// The player got an own truck: its manager screens open too (rule 8).
+    /// The player got an own truck: Truck Manager and the recruitment map open (rule 8). The Garage and Driver
+    /// Managers open on `player.flags` bit 5 instead ([`Access::garage_intro_done`]).
     pub fn truck_acquired(&mut self) {
-        self.set(&["screen.garageman", "screen.truckman", "screen.driverman", "screen.recruit_map"], false);
+        self.set(&["screen.truckman", "screen.recruit_map"], false);
+    }
+
+    /// `player.flags` bit 5 was set (the garage intro after Company Branding): Garage and Driver Managers open
+    /// (spec `truck-dealer.md` 7).
+    pub fn garage_intro_done(&mut self) {
+        self.set(&["screen.garageman", "screen.driverman"], false);
+    }
+
+    /// The bank opens after exactly this many deliveries (spec `truck-dealer.md` 7, `economy.md` 7.4a).
+    pub fn deliveries_done(&mut self, count: u32) {
+        if count >= BANK_AFTER_DELIVERIES {
+            self.unlock("screen.bank");
+        }
     }
 
     /// The results screen after a delivery was closed: Quick Jobs open (rule 6).
@@ -192,7 +209,14 @@ mod tests {
         assert!(!a.is_locked("jobs.quick"));
         a.truck_acquired();
         assert!(!a.is_locked("screen.truckman") && !a.is_locked("screen.recruit_map") && a.is_locked("screen.bank"));
-        assert_eq!(a.saved().len(), 38 - 5);
+        assert!(a.is_locked("screen.garageman") && a.is_locked("screen.driverman"), "those wait for flag bit 5");
+        a.garage_intro_done();
+        assert!(!a.is_locked("screen.garageman") && !a.is_locked("screen.driverman"));
+        a.deliveries_done(1);
+        assert!(a.is_locked("screen.bank"));
+        a.deliveries_done(2);
+        assert!(!a.is_locked("screen.bank"));
+        assert_eq!(a.saved().len(), 38 - 6);
     }
 
     #[test]
