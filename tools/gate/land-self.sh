@@ -12,8 +12,10 @@
 # The commit to gate is checked out there, so git rewrites only the files that differ from the slot's last
 # gate (mtime now, so cargo rebuilds exactly those crates) and every landing starts warm: no cold per-branch
 # build, no time-cap retries. Build and both job simulations run in one queue job.
-# Exit 0 pass, 1 a real failure (code, lint, delivery, conflict), 3 the PC (killed at the cap, out of memory):
-# a 3 prints GATE KILLED or GATE OUT OF MEMORY with the last 20 lines and means run it again.
+# The last line is always LANDED <main hash> (exit 0) or FAILED <step> (a dry run: PASSED or FAILED). Exit 1 a real
+# failure (code, lint, delivery, conflict), 3 the PC (killed at the cap, out of memory: GATE KILLED or GATE OUT OF
+# MEMORY with the last 20 lines, run it again). A run whose branch tip is not on main at the end never exits 0.
+# Locks (run/land.lock, the slots) carry PID and boot time; a dead or pre-reboot holder is taken over (lib.sh).
 set -euo pipefail
 mode=land
 case "${1:-}" in --dry-run) mode=dry; shift ;; --batch) mode=batch; shift ;; --batch-dry) mode=batchdry; shift ;; esac
@@ -23,8 +25,12 @@ M=${OTS_MAIN:-A:/dev/world-truck-sim}
 G=${OTS_GATE_DIR:-A:/dev/wts-gate}
 nslots=${OTS_GATE_SLOTS:-3}
 export GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe}
+. "$(dirname "$0")/lib.sh"
+export LOCK_LOG="$M/run/land-lock.log"
 infra=0
 fail_exit() { [ $infra -eq 1 ] && exit 3; exit 1; }
+# What runs now (named in the FAILED line), the commits that must end on main, and what to clean up on exit.
+step=start; tips=(); held_land=0; W=""
 IDENT='^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'
 
 # Paths the window drive check watches (drawing, streaming, the frame loop, content lookup). A landing that
@@ -56,26 +62,16 @@ land_scope() {
     for p in $set; do printf -- '-p %s ' "$p"; done
 }
 
-# Take a free gate slot. A lock whose gate is gone (killed tool call) or older than 45 min is taken over.
+# Take a free gate slot (tools/gate/lib.sh: a slot whose holder died or predates this boot is taken over).
 slot=""; S=""; L=""
 open_slot() {
-    local i o pid t
     mkdir -p "$G"
-    while [ -z "$slot" ]; do
-        for i in $(seq 1 "$nslots"); do
-            if mkdir "$G/slot$i.lock" 2>/dev/null; then echo "$$ $(date +%s) ${b:-batch}" > "$G/slot$i.lock/owner"; slot=$i; break; fi
-            o=$(cat "$G/slot$i.lock/owner" 2>/dev/null || true); pid=${o%% *}; t=$(echo "$o" | awk '{print $2}')
-            if [ -n "$pid" ] && { ! kill -0 "$pid" 2>/dev/null || [ $(( $(date +%s) - ${t:-0} )) -gt 2700 ]; }; then
-                echo "gate slot $i: lock of a gone gate ($o), taking it over"; rm -rf "$G/slot$i.lock"
-            fi
-        done
-        [ -n "$slot" ] || sleep 10
-    done
+    slot=$(take_any_lock "$G/slot" "$nslots" "${b:-batch}")
     S="$G/slot$slot"; L="$G/slot$slot.lock"
     export CARGO_TARGET_DIR=${OTS_GATE_TARGET:-A:/dev/wts-targets/gate-slot$slot}
     echo "gate slot $slot: $S, target $CARGO_TARGET_DIR"
 }
-release_slot() { [ -n "$L" ] || return 0; rm -rf "$G/slot$slot.last"; mv "$L" "$G/slot$slot.last" 2>/dev/null || rm -rf "$L"; }
+release_slot() { [ -n "$L" ] || return 0; rm -rf "$G/slot$slot.last"; mv "$L" "$G/slot$slot.last" 2>/dev/null || rm -rf "$L"; L=""; }
 
 # Put the branch commit into the slot. Only files that differ get rewritten, so cargo's mtime check
 # rebuilds exactly the crates that changed since this slot's last landing.
@@ -159,12 +155,12 @@ gate_jobs="${OTS_SIM_JOBS:-chm_che_str@barstow/soda_ash/sb_whs@mojave:34,aml_rai
 
 # The whole gate on the commit checked out in the current directory, against main.
 run_gate() {
-    scope=$(land_scope) || return 1; echo "gate scope: $scope"
-    slot_checkout "$(git rev-parse HEAD)" || return 1
+    step=scope; scope=$(land_scope) || return 1; echo "gate scope: $scope"
+    step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
     gate_mark slot-checkout
-    gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
+    step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
     gate_mark lint-bvcheck
-    gate_job land-gate 1 || return 1
+    step=build-and-simulations; gate_job land-gate 1 || return 1
 }
 
 # After a landing at $h: the desktop build (the gate already built the land ots.exe of this tree), then the
@@ -173,8 +169,10 @@ run_gate() {
 # reported and left for the next landing; it is not recorded as a failure.
 after_land() {
     local h=$1 last now lasth drawn shots rc out
+    step=desktop-copy
     cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
-    gate_mark landed
+    gate_mark desktop-copy
+    step=main-watch
     echo "GATE TOTAL before main watch: $((SECONDS - gate_start)) s"
     last=$(cat "$M/run/main-watch.stamp" 2>/dev/null || echo 0); now=$(date +%s)
     lasth=$(awk '{print $4}' "$M/run/main-watch.log" 2>/dev/null | tail -n 1)
@@ -202,39 +200,65 @@ after_land() {
     fi
 }
 
-take_land_lock() { until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done; }
+# run/land.lock (tools/gate/lib.sh): one landing at a time; a lock left by a dead holder or a reboot is taken over.
+take_land_lock() {
+    step=land-lock-wait
+    take_lock "$M/run/land.lock" "${b:-batch}" 10 || exit 1
+    held_land=1; gate_mark land-lock-wait
+}
+release_land() { if [ $held_land -eq 1 ]; then rm -rf "$M/run/land.lock"; held_land=0; fi; }
+
+# Every run ends here: clean up, then the last line is LANDED <hash> (exit 0) or FAILED <step> (non-zero);
+# a run that leaves a tip off main never returns 0.
+on_exit() {
+    local rc=$? v=0
+    trap - EXIT
+    if [ -n "$W" ]; then cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || rm -rf "$W"; git -C "$M" worktree prune; fi
+    release_land; release_slot
+    case "$mode" in dry|batchdry) gate_verdict "$M" "$rc" "$step" dry "${tips[@]+"${tips[@]}"}" || v=$? ;;
+        *) gate_verdict "$M" "$rc" "$step" land "${tips[@]+"${tips[@]}"}" || v=$? ;; esac
+    exit $v
+}
+trap on_exit EXIT
 
 # ---------------------------------------------------------------- one branch (land-self, land-gate)
 if [ "$mode" = land ] || [ "$mode" = dry ]; then
+    step=checks
     msg="${1:-}"; [ "$mode" = dry ] || [ -n "$msg" ] || { echo "usage: just land-self \"<one line: what this adds>\""; exit 1; }
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
+    tips=("$(git rev-parse HEAD)")
     echo "gate jobs: $gate_jobs"
-    open_slot; trap release_slot EXIT
+    step=slot-wait; open_slot
     run_gate || fail_exit
     if [ "$mode" = dry ]; then echo "GATE PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
     take_land_lock
-    trap 'rmdir "$M/run/land.lock"; release_slot' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
+        step=recheck
         echo "main moved while you checked: merging it under the lock and re-running the build check only"
         git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
+        tips=("$(git rev-parse HEAD)")
         scope=$(land_scope); slot_checkout "$(git rev-parse HEAD)"
         gate_job land-recheck 0 || fail_exit
         gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
+        gate_mark recheck
     fi
+    step=identity-scan
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev "$IDENT"; then echo "identity scan failed"; exit 1; fi
     if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
+    step=merge
     test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
     git -C "$M" merge --no-ff "$b" -m "$msg" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
     git -C "$M" log --oneline -1
-    rmdir "$M/run/land.lock"; trap release_slot EXIT
+    release_land; gate_mark merge
     after_land "$(git -C "$M" log -1 --format=%h)"
     exit 0
 fi
 
 # ---------------------------------------------------------------- several branches (land-batch, coordinator)
+step=checks
 [ $# -ge 1 ] || { echo "usage: just land-batch <branch>[=message] <branch>[=message] ..."; exit 1; }
 test "$(git -C "$M" branch --show-current)" = main || { echo "the main checkout is not on main: tell the coordinator"; exit 1; }
 test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean"; exit 1; }
@@ -249,14 +273,12 @@ for a in "$@"; do
     names+=("$n"); msgs+=("$m")
 done
 echo "gate jobs: $gate_jobs"
-held=0; [ "$mode" = batchdry ] || { take_land_lock; held=1; }
-open_slot
-W="$G/batch-$$"
-trap 'cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || rm -rf "$W"; git -C "$M" worktree prune; [ $held -eq 0 ] || rmdir "$M/run/land.lock"; release_slot' EXIT
+[ "$mode" = batchdry ] || take_land_lock
+step=slot-wait; open_slot
 base=$(git -C "$M" rev-parse main)
+W="$G/batch-$$"
 git -C "$M" worktree add -q --detach "$W" "$base"
 cd "$W"
-
 # Merge the listed branches (indices into names) onto main in the throwaway worktree. A branch that conflicts
 # with main or the ones before it is dropped from names (and the merge starts over without it).
 conflicted=""
@@ -303,13 +325,14 @@ while [ ${#keep[@]} -gt 0 ]; do
 done
 echo "=== batch result"
 for d in "${dropped[@]+"${dropped[@]}"}"; do echo "NOT LANDED $d"; done
-if [ ${#keep[@]} -eq 0 ]; then echo "nothing to land"; exit 1; fi
-for i in "${keep[@]}"; do echo "PASSES ${names[$i]}"; done
+[ ${#keep[@]} -gt 0 ] || { step="batch (no branch passes)"; exit 1; }
+for i in "${keep[@]}"; do echo "PASSES ${names[$i]}"; tips+=("$(git -C "$M" rev-parse "${names[$i]}")"); done
 if [ "$mode" = batchdry ]; then echo "BATCH PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
+step=merge
 test "$(git -C "$M" rev-parse main)" = "$base" || { echo "main moved while the batch held the land lock: tell the coordinator"; exit 1; }
 git -C "$M" merge -q --ff-only "$(git rev-parse HEAD)"
 git -C "$M" log --oneline -1
-cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || true
-rmdir "$M/run/land.lock"; held=0
+cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || true; W=""
+release_land; gate_mark merge
 after_land "$(git -C "$M" log -1 --format=%h)"
-[ ${#dropped[@]} -eq 0 ]
+exit 0
