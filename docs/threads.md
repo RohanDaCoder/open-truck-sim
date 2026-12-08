@@ -527,8 +527,8 @@ percentiles from 3%-wide buckets), CPU per frame, and share of the main thread's
 Zones are the same `zone!`/`span!`/job zones as `--thread-report`; scope `main` is the frame
 thread, `other` sums the worker threads by zone name. Off: one relaxed atomic load per zone, as
 before. On: two cycle reads and a bucket increment per zone, buffers made at start, none in a
-frame. Code: `crates/wts-trace/src/cost.rs` (hook `crates/wts-app/src/cost_hook.rs`). Not in
-the headless sim (it has no frame thread zones).
+frame. Code: `crates/wts-trace/src/cost.rs` (hook `crates/wts-app/src/cost_hook.rs`). Not wired into
+the headless sim.
 
 Compare: `ots cost-diff A.tsv B.tsv [--pct 10] [--floor-pp 0.3]` compares **share**, flags main
 systems that moved over `--pct` percent and `--floor-pp` points of the frame, and prints the
