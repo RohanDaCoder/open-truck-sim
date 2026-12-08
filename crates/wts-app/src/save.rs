@@ -201,16 +201,18 @@ impl StockSlot {
 /// write is "the loaded save plus everything since the load", so a write into the source slot
 /// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
 fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str) -> Result<wts_save::game::GameSave> {
-    type Cache = std::collections::HashMap<PathBuf, wts_save::bsii::Document>;
+    // The document and whether it was a text save (written back the same way).
+    type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
     static SOURCES: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
     let key = dir.join("save").join(slot);
     let mut c = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     let c = c.get_or_insert_with(Cache::new);
-    if let Some(d) = c.get(&key) {
-        return Ok(wts_save::game::GameSave::new(d.clone()));
+    if let Some((d, text)) = c.get(&key) {
+        use wts_save::game::GameSave;
+        return Ok(if *text { GameSave::from_text(d.clone()) } else { GameSave::new(d.clone()) });
     }
     let g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
-    c.insert(key, g.doc.clone());
+    c.insert(key, (g.doc.clone(), g.is_text()));
     Ok(g)
 }
 
@@ -620,6 +622,37 @@ mod tests {
         assert_eq!(fired.len(), 2); // 40,000 frames at 60 fps = 667 s
     }
 
+    fn copy_dir(a: &Path, b: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(b)?;
+        for e in std::fs::read_dir(a)? {
+            let e = e?;
+            if e.file_type()?.is_dir() { copy_dir(&e.path(), &b.join(e.file_name()))? } else { std::fs::copy(e.path(), b.join(e.file_name())).map(|_| ())? }
+        }
+        Ok(())
+    }
+
+    /// A profile whose saves are text (`g_save_format 2`): ots reads the slot and writes text back.
+    /// `OTS_TEST_PROFILE` as above; its `autosave` is turned into text in a temp copy first.
+    #[test]
+    fn text_saves_are_read_and_written_as_text() {
+        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
+        let dir = temp_path("text-slots");
+        let _ = std::fs::remove_dir_all(&dir);
+        copy_dir(Path::new(&src), &dir).unwrap();
+        let profile = wts_save::profile::Profile::open(&dir).unwrap();
+        let bin = profile.load_game("autosave").unwrap();
+        std::fs::write(dir.join("save/autosave/game.sii"), wts_save::text::to_text(&bin.doc)).unwrap();
+        assert!(profile.load_game("autosave").unwrap().is_text());
+        let state = load_stock(&dir, "autosave").unwrap();
+        let p = write_stock(&dir, "autosave", &state, StockSlot::Drive).unwrap();
+        let written = std::fs::read(p.join("game.sii")).unwrap();
+        assert!(written.starts_with(b"SiiNunit"), "written save is not text");
+        let back = load_stock(&dir, p.file_name().unwrap().to_str().unwrap()).unwrap();
+        assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
+        assert_eq!(back.stock_job.is_some(), state.stock_job.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Needs a stock profile copied from a player's install: `OTS_TEST_PROFILE=<folder>`
     /// (skipped when unset). Writes into a temp copy, never into the folder itself.
     #[test]
@@ -627,18 +660,7 @@ mod tests {
         let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
         let dir = temp_path("stock-slots");
         let _ = std::fs::remove_dir_all(&dir);
-        let copy = |from: &Path, to: &Path| -> std::io::Result<()> {
-            fn rec(a: &Path, b: &Path) -> std::io::Result<()> {
-                std::fs::create_dir_all(b)?;
-                for e in std::fs::read_dir(a)? {
-                    let e = e?;
-                    if e.file_type()?.is_dir() { rec(&e.path(), &b.join(e.file_name()))? } else { std::fs::copy(e.path(), b.join(e.file_name())).map(|_| ())? }
-                }
-                Ok(())
-            }
-            rec(from, to)
-        };
-        copy(Path::new(&src), &dir).unwrap();
+        copy_dir(Path::new(&src), &dir).unwrap();
         let profile = wts_save::profile::Profile::open(&dir).unwrap();
         let expect = profile.next_rotating_slot("autosave_drive");
         println!("next autosave_drive slot: {expect}");

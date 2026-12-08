@@ -192,6 +192,9 @@ pub struct GameSave {
     by_id: HashMap<Id, usize>,
     /// Structure name -> structure id.
     struct_ids: HashMap<String, u32>,
+    /// Read from a text save (from_text.rs): values carry the type their spelling gave, so a
+    /// set may change a value's type (an integral float printed as an integer).
+    text: bool,
 }
 
 impl GameSave {
@@ -208,7 +211,16 @@ impl GameSave {
                 }
             }
         }
-        GameSave { doc, by_id, struct_ids }
+        GameSave { doc, by_id, struct_ids, text: false }
+    }
+
+    /// A save read from SII text; written back as text.
+    pub fn from_text(doc: Document) -> Self {
+        GameSave { text: true, ..GameSave::new(doc) }
+    }
+
+    pub fn is_text(&self) -> bool {
+        self.text
     }
 
     fn field_index(&self, struct_id: u32, name: &str) -> Option<usize> {
@@ -257,7 +269,7 @@ impl GameSave {
         };
         let i = self.field_index(sid, field).ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
         let Block::Unit(u) = &mut self.doc.blocks[block] else { unreachable!() };
-        if std::mem::discriminant(&u.values[i]) != std::mem::discriminant(&v) {
+        if !self.text && std::mem::discriminant(&u.values[i]) != std::mem::discriminant(&v) {
             return Err(Error::Type(self.kind_name(sid), field));
         }
         u.values[i] = v;
@@ -275,6 +287,8 @@ impl GameSave {
     fn ids(&self, block: usize, field: &'static str) -> Result<Vec<Id>, Error> {
         match self.get(block, field)? {
             Value::IdArr(a) => Ok(a.clone()),
+            // Text spells an empty array `key: 0`.
+            Value::U32(0) if self.text => Ok(vec![]),
             _ => Err(Error::Type(String::new(), field)),
         }
     }
@@ -646,6 +660,8 @@ impl GameSave {
     fn add_odometer(&mut self, v: usize, km: f64) -> Result<u32, Error> {
         let flt = |s: &Self, f: &'static str| match s.get(v, f) {
             Ok(Value::F32(b)) => Ok(f64::from(f32::from_bits(*b))),
+            Ok(Value::U32(x)) if s.text => Ok(f64::from(*x)),
+            Ok(Value::I32(x)) if s.text => Ok(f64::from(*x)),
             Ok(_) => Err(Error::Type("vehicle".into(), f)),
             Err(e) => Err(e),
         };
@@ -885,8 +901,10 @@ impl GameSave {
 
     /// Rebuilds the id and structure indices after blocks were added or removed.
     fn reindex(&mut self) {
+        let text = self.text;
         let doc = std::mem::replace(&mut self.doc, Document { version: 0, blocks: vec![], trailer: vec![] });
         *self = GameSave::new(doc);
+        self.text = text;
     }
 
     /// Empties an array field, keeping its type.
@@ -897,6 +915,7 @@ impl GameSave {
             Value::V4Arr(_) => Value::V4Arr(vec![]),
             Value::IdArr(_) => Value::IdArr(vec![]),
             Value::F32Arr(_) => Value::F32Arr(vec![]),
+            Value::U32(0) if self.text => return Ok(()),
             _ => return Err(Error::Type(String::new(), field)),
         };
         self.set(block, field, empty)
@@ -918,6 +937,11 @@ impl GameSave {
         let ord = self.doc.structs().find(|s| s.id == sid).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|o| o.1 == text)).map(|o| o.0);
         match ord {
             Some(o) => self.set(block, field, Value::Ordinal(o)),
+            // Text has no ordinal tables: the value is the word itself.
+            None if self.text => match bsii::token_from_str(text) {
+                Some(t) => self.set(block, field, Value::Token(t)),
+                None => Ok(()),
+            },
             None => Ok(()),
         }
     }
