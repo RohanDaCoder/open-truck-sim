@@ -144,6 +144,7 @@ fn comment_at(l: &str) -> Option<usize> {
         match b[i] {
             b'"' => quoted = !quoted,
             b'/' if !quoted && b.get(i + 1) == Some(&b'/') => return Some(i),
+            b'#' if !quoted => return Some(i),
             _ => {}
         }
     }
