@@ -1,20 +1,60 @@
-//! Prefab descriptor (`.ppd`) reader, version 0x19.
+//! Prefab descriptor (`.ppd`) reader, versions 0x16 and 0x19.
 //!
-//! Table offsets and the node, spawn point and trigger point block sizes
-//! follow the MIT-licensed ts-map; the navigation curve block was worked out
-//! from stock files. Positions are in the prefab model's space, in metres.
-//! Words whose meaning is not established are not exposed.
+//! Version 0x16 is ETS2 1.48 (the BSN pack's prefabs); 0x19 is what the 1.5x
+//! and 1.6x games write. Table offsets and the node, spawn point and trigger
+//! point block sizes follow the MIT-licensed ts-map; the navigation curve
+//! block was worked out from stock files. Positions are in the prefab model's
+//! space, in metres. Words whose meaning is not established are not exposed.
 
 use serde::Serialize;
 
 use crate::Error;
 
+/// Newest descriptor version this reader lays out.
 pub const SUPPORTED_VERSION: u32 = 0x19;
+/// Oldest descriptor version this reader lays out: ETS2 1.48 (the BSN pack).
+pub const OLDEST_VERSION: u32 = 0x16;
 const NODE_SIZE: usize = 0x68;
 const CURVE_SIZE: usize = 0x84;
-const SPAWN_SIZE: usize = 0x24;
 const TRIGGER_SIZE: usize = 0x30;
-const SEMAPHORE_SIZE: usize = 0x54;
+
+/// The parts of the record layout that differ between descriptor versions.
+///
+/// Everything else — the 96-byte header, the node (104), nav curve (132),
+/// sign (52), map point (48), trigger point (48), intersection (16) and
+/// terrain point variant (8) records — is laid out the same from 0x16 on
+/// (ConverterPIX `structs/ppd_0x16.h` to `ppd_0x19.h`, LGPL-3.0, described in
+/// our own words; TruckLib at tag `898-last` reads 0x16 with the same
+/// tables). What changed between the two versions we read:
+/// - 0x17: the nav node record grows from 96 to 188 bytes (not exposed);
+/// - 0x18: the spawn point gains a trailing flag word;
+/// - 0x19: the semaphore record gains four trailing unknown words.
+///
+/// 0x17 and 0x18 exist (ConverterPIX reads them) but nothing known ships
+/// them that we need, so they stay rejected rather than guessed at.
+#[derive(Clone, Copy)]
+struct Layout {
+    spawn_size: usize,
+    semaphore_size: usize,
+    /// Whether a spawn point ends with the flag word added in 0x18.
+    spawn_flags: bool,
+}
+
+fn layout(version: u32) -> Result<Layout, Error> {
+    match version {
+        0x16 => Ok(Layout {
+            spawn_size: 0x20,
+            semaphore_size: 0x44,
+            spawn_flags: false,
+        }),
+        0x19 => Ok(Layout {
+            spawn_size: 0x24,
+            semaphore_size: 0x54,
+            spawn_flags: true,
+        }),
+        other => Err(Error::PrefabVersion(other)),
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PrefabNode {
@@ -65,7 +105,8 @@ pub struct SpawnPoint {
     pub rotation: [f32; 4],
     pub kind: u32,
     pub kind_name: &'static str,
-    /// Extra flag word added in descriptor version 0x18.
+    /// Extra flag word added in descriptor version 0x18; zero in a 0x16
+    /// file, which stores none.
     pub flags: u32,
 }
 
@@ -211,9 +252,7 @@ pub struct CurveExtra {
 pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
     let b = Bytes(data);
     let version = b.u32(0)?;
-    if version != SUPPORTED_VERSION {
-        return Err(Error::PrefabVersion(version));
-    }
+    layout(version)?; // the curve record is the same from 0x16 on
     let token = |at: usize| -> Result<String, Error> {
         Ok(crate::token_text(
             u64::from(b.u32(at)?) | u64::from(b.u32(at + 4)?) << 32,
@@ -236,9 +275,7 @@ pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
 pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let b = Bytes(data);
     let version = b.u32(0)?;
-    if version != SUPPORTED_VERSION {
-        return Err(Error::PrefabVersion(version));
-    }
+    let layout = layout(version)?;
     let node_count = b.u32(0x04)?;
     let curve_count = b.u32(0x08)?;
     let sign_count = b.u32(0x0c)?;
@@ -258,7 +295,7 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         b.u32(0x4c)? as usize,
     );
     let semaphores = b
-        .table(semaphore_offset, semaphore_count, SEMAPHORE_SIZE)?
+        .table(semaphore_offset, semaphore_count, layout.semaphore_size)?
         .into_iter()
         .map(|at| {
             let profile = u64::from(b.u32(at + 56)?) | u64::from(b.u32(at + 60)?) << 32;
@@ -337,7 +374,7 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         })
         .collect::<Result<_, Error>>()?;
     let spawn_points = b
-        .table(spawn_offset, spawn_count, SPAWN_SIZE)?
+        .table(spawn_offset, spawn_count, layout.spawn_size)?
         .into_iter()
         .map(|at| {
             let kind = b.u32(at + 0x1c)?;
@@ -346,7 +383,11 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
                 rotation: b.floats(at + 0x0c)?,
                 kind,
                 kind_name: spawn_kind_name(kind),
-                flags: b.u32(at + 0x20)?,
+                flags: if layout.spawn_flags {
+                    b.u32(at + 0x20)?
+                } else {
+                    0
+                },
             })
         })
         .collect::<Result<_, Error>>()?;
