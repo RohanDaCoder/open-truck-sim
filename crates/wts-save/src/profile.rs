@@ -17,7 +17,9 @@ pub enum Error {
     Container(PathBuf, container::Error),
     #[error("{0}: {1}")]
     Bsii(PathBuf, crate::bsii::Error),
-    #[error("{0}: not a binary save (text game.sii is read-only for now)")]
+    #[error("{0}: {1}")]
+    Text(PathBuf, String),
+    #[error("{0}: not a SII save (neither BSII nor SiiNunit text)")]
     NotBinary(PathBuf),
     #[error("{0}: {1}")]
     Game(PathBuf, crate::game::Error),
@@ -273,6 +275,11 @@ impl Profile {
     pub fn load_game(&self, slot: &str) -> Result<GameSave, Error> {
         let p = self.dir.join("save").join(slot).join("game.sii");
         let d = read(&p)?;
+        if crate::from_text::is_text(&d.bytes) {
+            // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
+            let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.clone(), e.to_string()))?;
+            return Ok(GameSave::from_text(doc));
+        }
         if !d.bytes.starts_with(b"BSII") {
             return Err(Error::NotBinary(p));
         }
@@ -304,7 +311,8 @@ impl Profile {
             info.set(ui, "info_money_account", &s.money.to_string());
             info.set(ui, "info_players_experience", &s.xp.to_string());
         }
-        write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
+        let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
+        write_atomic(&dir.join("game.sii"), &bytes)?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
         if let Ok(m) = game.profile_mirror() {
