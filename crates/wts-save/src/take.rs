@@ -915,7 +915,7 @@ impl GameSave {
 
     /// A save unit of `u`'s kind with id `id`; names in `map` (the group's `.local` names) become
     /// the new ids.
-    fn make_unit(&self, u: &TextUnit, map: &HashMap<String, Id>, id: Id, new_structs: &mut Vec<Struct>) -> Result<Unit, Error> {
+    pub(super) fn make_unit(&self, u: &TextUnit, map: &HashMap<String, Id>, id: Id, new_structs: &mut Vec<Struct>) -> Result<Unit, Error> {
         let place = |p: [f64; 3], r: [f32; 4]| self.encode_place(p, r);
         let (sid, fields) = match self.struct_ids.get(&u.kind).and_then(|v| v.first()) {
             Some(&s) => (s, self.doc.structs().find(|x| x.id == s).map(|x| x.fields.clone()).unwrap_or_default()),
@@ -956,6 +956,15 @@ impl GameSave {
                     return Ok(default_value(f.ty, &f.ordinals, &place));
                 };
                 let items: Vec<String> = items.iter().map(local).collect();
+                // A text save types a field from the kind's first unit: `nil` there makes an
+                // integer field a token (job_info.urgency of an empty offer). Each unit's values
+                // are typed on their own when read, so type a new unit's text the same way.
+                if self.text && matches!(f.ty, 0x03 | 0x04) {
+                    let v = crate::from_text::text_value(&f.name, &items, *arr);
+                    if !matches!(v, Value::Token(_) | Value::TokenArr(_)) {
+                        return Ok(v);
+                    }
+                }
                 value_as(&items, *arr, f.ty, &f.ordinals, &place)
                     .or_else(|| self.text.then(|| crate::from_text::text_value(&f.name, &items, *arr)))
                     .ok_or_else(|| Error::Take(format!("{} {}: {:?} does not read as type {:#x}", u.kind, f.name, items, f.ty)))
