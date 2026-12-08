@@ -275,7 +275,8 @@ fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     assert_eq!(g.get(pv, "stored_trailer_placements").unwrap(), &Value::PlaceArr(vec![]));
     assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(0));
     assert_eq!(g.get(co, "delivered_trailer").unwrap(), &Value::Id(trl));
-    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![]));
+    // The dropped trailer's pose (save-delivery.md 12.1: 1 entry in the save right after a delivery).
+    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![one(6.0)]));
     assert_eq!(g.get(econ, "visited_cities").unwrap(), &Value::TokenArr(vec![tok("sacramento"), tok("bakersfield")]));
     assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(2));
     assert_eq!(g.get(econ, "stored_camera_mode").unwrap(), &Value::U32(2));
@@ -319,4 +320,190 @@ fn delivery_log_entries_append_and_define_their_structure() {
     let Value::StrArr(p) = back.get(entries[1], "params").unwrap() else { panic!() };
     assert_eq!((p[0].as_str(), p[4].as_str(), p[6].as_str(), p[18].as_str(), p[22].as_str()), ("900", "80", "161", "freerm", "-1.000"));
     assert_eq!(back.doc.structs().filter(|s| s.name == "delivery_log_entry").count(), 1);
+}
+
+/// An own-truck job delivered with the loaded trailer still coupled (save-delivery.md 10.1): the
+/// trailer chain empties (mass, damage, cargo accessory unit deleted) and stays the player's.
+#[test]
+fn delivered_job_with_the_trailer_coupled_empties_the_trailer() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, job, trl, slave, chassis, cargo, cargo2) =
+        (Id::Nameless(0x10), Id::Nameless(0x13), Id::Nameless(0x14), Id::Nameless(0x15), Id::Nameless(0x16), Id::Nameless(0x17), Id::Nameless(0x18));
+    let null = || Value::Id(Id::Named(vec![]));
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "stored_camera_mode")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job")]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x3b, "trailer"), f(0x35, "stored_trailer_attached")]),
+            s(4, "player_job", vec![f(0x3b, "company_trailer"), f(0x35, "is_trailer_loaded")]),
+            s(5, "trailer", vec![f(0x05, "cargo_mass"), f(0x05, "cargo_damage"), f(0x3c, "accessories"), f(0x3b, "slave_trailer")]),
+            s(6, "vehicle_accessory", vec![f(0x01, "data_path")]),
+            s(7, "vehicle_cargo_accessory", vec![f(0x01, "data_path")]),
+            u(1, Id::Nameless(1), vec![Value::U32(1)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(job.clone())]),
+            u(3, pv, vec![null(), Value::Id(trl.clone()), Value::Bool(1)]),
+            u(4, job, vec![null(), Value::Bool(1)]),
+            u(5, trl.clone(), vec![Value::F32(fl(16100.0)), Value::F32(fl(0.02)), Value::IdArr(vec![chassis.clone(), cargo.clone()]), Value::Id(slave.clone())]),
+            u(6, chassis.clone(), vec![Value::Str("/def/vehicle/trailer/x/chassis.sii".into())]),
+            u(7, cargo.clone(), vec![Value::Str("/def/cargo/x.sii".into())]),
+            u(5, slave.clone(), vec![Value::F32(fl(9000.0)), Value::F32(0), Value::IdArr(vec![cargo2.clone()]), null()]),
+            u(7, cargo2.clone(), vec![Value::Str("/def/cargo/x.sii".into())]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    assert!(g.finish_delivered_job(true).unwrap());
+    let pv = g.first("player_vehicles").unwrap();
+    assert_eq!(g.get(pv, "trailer").unwrap(), &Value::Id(trl.clone()));
+    assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(1));
+    for (t, acc) in [(&trl, vec![chassis.clone()]), (&slave, vec![])] {
+        let b = g.block_of(t).unwrap();
+        assert_eq!(g.get(b, "cargo_mass").unwrap(), &Value::F32(0));
+        assert_eq!(g.get(b, "cargo_damage").unwrap(), &Value::F32(0));
+        assert_eq!(g.get(b, "accessories").unwrap(), &Value::IdArr(acc));
+    }
+    assert!(g.block_of(&cargo).is_err() && g.block_of(&cargo2).is_err(), "cargo accessory units still in the file");
+    assert!(g.block_of(&chassis).is_ok());
+    assert!(g.first("player_job").is_err());
+}
+
+#[test]
+fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, job, trl) = (Id::Nameless(0x10), Id::Nameless(0x13), Id::Nameless(0x14));
+    let target = named("company.volatile.re_train.bakersfield");
+    let one = |x: f64| bsii::encode_placement([x, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+    let doc = |flags: u32| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x04, "visited_cities"), f(0x27, "visited_cities_count"), f(0x27, "cancelled_job_count"), f(0x27, "game_time")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "flags")]),
+            s(3, "player_vehicles", vec![f(0x3b, "trailer"), f(0x1a, "stored_trailer_placements"), f(0x35, "stored_trailer_attached")]),
+            s(4, "bank", vec![f(0x31, "money_account"), f(0x35, "overdraft"), f(0x27, "overdraft_timer")]),
+            s(6, "player_job", vec![f(0x3b, "company_trailer"), f(0x3d, "target_company"), f(0x05, "job_distance")]),
+            s(7, "trailer", vec![f(0x03, "trailer_definition")]),
+            s(8, "company", vec![f(0x3b, "delivered_trailer"), f(0x1a, "delivered_pos")]),
+            u(1, Id::Nameless(1), vec![Value::TokenArr(vec![tok("sacramento")]), Value::U32(1), Value::U32(0), Value::U32(3000)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(job.clone()), Value::U32(flags)]),
+            u(3, pv.clone(), vec![Value::Id(trl.clone()), Value::PlaceArr(vec![one(6.0)]), Value::Bool(1)]),
+            u(4, Id::Nameless(4), vec![Value::I64(5000), Value::Bool(0), Value::U32(77)]),
+            u(6, job.clone(), vec![Value::Id(trl.clone()), Value::Id(target.clone()), Value::F32(212.7f32.to_bits())]),
+            u(7, trl.clone(), vec![Value::Token(tok("bottomdumper"))]),
+            u(8, target.clone(), vec![Value::Id(Id::Named(vec![])), Value::PlaceArr(vec![one(7.0)])]),
+        ],
+        trailer: vec![],
+    };
+    // The first job (flags bit 3 clear) cannot be cancelled: nothing changes.
+    let mut first = GameSave::new(doc(0));
+    let before = first.doc.to_bytes();
+    assert!(!first.cancel_job(12000, false).unwrap());
+    assert_eq!(first.doc.to_bytes(), before);
+
+    let mut g = GameSave::new(doc(8));
+    assert!(g.cancel_job(12000, false).unwrap());
+    let (econ, player, pv, co, bank) = (g.first("economy").unwrap(), g.first("player").unwrap(), g.first("player_vehicles").unwrap(), g.first("company").unwrap(), g.first("bank").unwrap());
+    let null = Value::Id(Id::Named(vec![]));
+    assert_eq!(g.get(bank, "money_account").unwrap(), &Value::I64(-7000));
+    assert_eq!(g.get(bank, "overdraft").unwrap(), &Value::Bool(1));
+    assert_eq!(g.get(bank, "overdraft_timer").unwrap(), &Value::U32(0));
+    assert_eq!(g.get(econ, "cancelled_job_count").unwrap(), &Value::U32(1));
+    assert_eq!(g.get(player, "current_job").unwrap(), &null);
+    assert_eq!(g.get(player, "flags").unwrap(), &Value::U32(8));
+    assert_eq!(g.get(pv, "trailer").unwrap(), &null);
+    assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(0));
+    // No handover, no visited city: the target company and the city list are untouched.
+    assert_eq!(g.get(co, "delivered_trailer").unwrap(), &null);
+    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![one(7.0)]));
+    assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(1));
+    assert!(g.first("player_job").is_err());
+    assert!(g.first("trailer").is_ok());
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+    // A second fine while already below 0 keeps the overdraft state as it is.
+    assert!(!g.cancel_job(12000, false).unwrap());
+}
+
+#[test]
+fn truck_profit_logs_fold_entries_older_than_eight_days() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (log, e) = (Id::Nameless(0x20), |i: u64| Id::Nameless(0x30 + i));
+    let doc = |minutes: u32| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time")]),
+            s(2, "player", vec![f(0x3c, "truck_profit_logs")]),
+            s(3, "profit_log", vec![f(0x3c, "stats_data"), f(0x27, "acc_distance_free"), f(0x27, "acc_distance_on_job"), f(0x27, "history_age")]),
+            s(4, "profit_log_entry", vec![f(0x31, "revenue"), f(0x27, "distance"), f(0x35, "distance_on_job"), f(0x27, "timestamp_day")]),
+            u(1, Id::Nameless(1), vec![Value::U32(minutes)]),
+            u(2, Id::Nameless(2), vec![Value::IdArr(vec![log.clone()])]),
+            u(3, log.clone(), vec![Value::IdArr((0..4).map(e).collect()), Value::U32(5), Value::U32(100), Value::U32(u32::MAX)]),
+            u(4, e(0), vec![Value::I64(900), Value::U32(300), Value::Bool(1), Value::U32(0)]),
+            u(4, e(1), vec![Value::I64(0), Value::U32(170), Value::Bool(0), Value::U32(1)]),
+            u(4, e(2), vec![Value::I64(500), Value::U32(200), Value::Bool(1), Value::U32(2)]),
+            u(4, e(3), vec![Value::I64(700), Value::U32(250), Value::Bool(1), Value::U32(3)]),
+        ],
+        trailer: vec![],
+    };
+    // Before day 8 nothing moves.
+    let mut early = GameSave::new(doc(11519));
+    assert_eq!(early.fold_truck_profit_logs().unwrap(), 0);
+    // Day 9 (13000 min): entries of days 0 and 1 (<= 9 - 8) fold, days 2 and 3 stay in order.
+    let mut g = GameSave::new(doc(13000));
+    assert_eq!(g.fold_truck_profit_logs().unwrap(), 2);
+    let l = g.first("profit_log").unwrap();
+    assert_eq!(g.get(l, "stats_data").unwrap(), &Value::IdArr(vec![e(2), e(3)]));
+    assert_eq!(g.get(l, "acc_distance_on_job").unwrap(), &Value::U32(400));
+    assert_eq!(g.get(l, "acc_distance_free").unwrap(), &Value::U32(175));
+    assert_eq!(g.all("profit_log_entry").len(), 2);
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+    // A second load folds nothing more.
+    assert_eq!(g.fold_truck_profit_logs().unwrap(), 0);
+}
+
+#[test]
+fn paid_refuel_of_an_owned_truck() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let mut mode = f(0x37, "assigned_vehicles_mode");
+    mode.ordinals = vec![(0, "none".into()), (1, "truck".into())];
+    let (pv, veh, log) = (Id::Nameless(0x10), Id::Nameless(0x11), Id::Nameless(0x20));
+    let doc = |owned: bool| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time"), f(0x27, "total_fuel_litres"), f(0x27, "total_fuel_price")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x03, "hq_city"), f(0x3c, "trucks"), mode.clone()]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle")]),
+            s(4, "vehicle", vec![f(0x05, "fuel_relative")]),
+            s(5, "bank", vec![f(0x31, "money_account"), f(0x35, "overdraft")]),
+            s(6, "garage", vec![f(0x3b, "profit_log")]),
+            s(7, "profit_log", vec![f(0x3c, "stats_data"), f(0x27, "history_age")]),
+            u(1, Id::Nameless(1), vec![Value::U32(3000), Value::U32(10), Value::U32(40)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(Id::Named(vec![])), Value::Token(tok("reno")), Value::IdArr(if owned { vec![veh.clone()] } else { vec![] }), Value::Ordinal(1)]),
+            u(3, pv.clone(), vec![Value::Id(veh.clone())]),
+            u(4, veh.clone(), vec![Value::F32(0.5f32.to_bits())]),
+            u(5, Id::Nameless(5), vec![Value::I64(100), Value::Bool(0)]),
+            u(6, named("garage.reno"), vec![Value::Id(log.clone())]),
+            u(7, log.clone(), vec![Value::IdArr(vec![]), Value::U32(14)]),
+        ],
+        trailer: vec![],
+    };
+    // A truck the player does not own: the employer pays, nothing changes.
+    let mut quick = GameSave::new(doc(false));
+    let before = quick.doc.to_bytes();
+    assert_eq!(quick.pay_refuel(120.4, 500.5).unwrap(), 0);
+    assert_eq!(quick.doc.to_bytes(), before);
+
+    let mut g = GameSave::new(doc(true));
+    assert_eq!(g.pay_refuel(120.4, 500.5).unwrap(), 501);
+    let (econ, bank, l) = (g.first("economy").unwrap(), g.first("bank").unwrap(), g.first("profit_log").unwrap());
+    assert_eq!(g.get(bank, "money_account").unwrap(), &Value::I64(-401));
+    assert_eq!(g.get(bank, "overdraft").unwrap(), &Value::Bool(1));
+    assert_eq!(g.get(econ, "total_fuel_litres").unwrap(), &Value::U32(130));
+    assert_eq!(g.get(econ, "total_fuel_price").unwrap(), &Value::U32(541));
+    let e = g.block_of(&g.ids(l, "stats_data").unwrap()[0]).unwrap();
+    assert_eq!((g.int(e, "fuel").unwrap(), g.int(e, "revenue").unwrap(), g.int(e, "distance").unwrap(), g.int(e, "timestamp_day").unwrap()), (501, 0, 0, 2));
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
 }

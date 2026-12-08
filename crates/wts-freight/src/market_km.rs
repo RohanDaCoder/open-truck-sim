@@ -23,7 +23,7 @@ pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
 /// Bump the last byte when the search changes.
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x06";
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x0a";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {
@@ -112,13 +112,165 @@ fn start(graph: &Graph, site: &Site) -> Option<Hit> {
     gate.and_then(|g| graph.nearest_with(*g, 1.0, eflag::TO_MAIN).filter(|h| h.distance < 8.0)).or_else(|| leave(graph, site, START_TRAILER_M, 0).map(|l| l.0))
 }
 
-/// The table for every yard, one search a yard on the pool.
+/// P of 11.7 (3) steps 1-2 and 11.9: the company item's node, moved to the company prefab's nearest
+/// exit map point by 3D distance (the first in file order on a tie); a prefab with no exit point uses
+/// its nearest map node with an item on both sides (the site's gates); with neither, P stays.
+pub fn start_point(graph: &Graph, site: &Site) -> [f64; 3] {
+    let p = site.position;
+    let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
+    let from = graph.exits.partition_point(|x| x.prefab < site.prefab);
+    let exits = graph.exits[from..].iter().take_while(|x| x.prefab == site.prefab && site.prefab != 0).map(|x| &x.pos);
+    // min_by keeps the first of equal elements.
+    let nearest = |it: &mut dyn Iterator<Item = &[f64; 3]>| it.min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    nearest(&mut exits.into_iter()).or_else(|| nearest(&mut site.gates.iter())).unwrap_or(p)
+}
+
+/// Half the side of the box a company record snaps in (job-offers-answers.md 11.7 (3) step 3).
+const SNAP_BOX_M: f64 = 200.125;
+
+/// The snap node of a company record (11.7 (3)): the nearest [`Graph::snap_nodes`] entry by 3D
+/// distance in a box of 200 m (+0.125) around P (see [`start_point`]).
+pub fn snap(graph: &Graph, site: &Site) -> Option<u32> {
+    let p = start_point(graph, site);
+    let inside = |q: &[f64; 3]| (0..3).all(|i| (q[i] - p[i]).abs() <= SNAP_BOX_M);
+    let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
+    graph.snap_nodes.iter().enumerate().filter(|(_, q)| inside(q)).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).map(|(i, _)| i as u32)
+}
+
+/// The lanes leaving (side 0) or reaching (side 1) each snap node, compressed: `starts[n]..starts[n + 1]` index `lanes`.
+pub struct Leaving {
+    starts: Vec<u32>,
+    lanes: Vec<u32>,
+}
+
+impl Leaving {
+    pub fn new(graph: &Graph, side: usize) -> Leaving {
+        let mut pairs: Vec<(u32, u32)> = graph.edge_snap.iter().enumerate().filter(|(_, s)| s[side] != u32::MAX).map(|(e, s)| (s[side], e as u32)).collect();
+        pairs.sort_unstable();
+        let mut starts = vec![0u32; graph.snap_nodes.len() + 1];
+        for &(n, _) in &pairs {
+            starts[n as usize + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        Leaving { starts, lanes: pairs.into_iter().map(|p| p.1).collect() }
+    }
+
+    pub fn of(&self, n: u32) -> &[u32] {
+        let n = n as usize;
+        self.starts.get(n..n + 2).map_or(&[], |s| &self.lanes[s[0] as usize..s[1] as usize])
+    }
+}
+
+/// Scaled metres from snap node `from` to each target snap node by the cheapest mode-0 route
+/// (11.2: every lane leaving `from` starts at cost 0, whichever direction; a target is reached at the end
+/// of any lane ending at its node, the cheapest such arrival counting). Hidden and
+/// truck-closed lanes are never driven.
+pub fn scaled_between(graph: &Graph, cost: &[(f32, f32)], leaving: &Leaving, arriving: &Leaving, from: u32, targets: &[Option<u32>]) -> Vec<f64> {
+    SCRATCH.with(|sc| {
+        let (best, heap) = &mut *sc.borrow_mut();
+        best.clear();
+        best.resize(graph.edges.len(), (f32::INFINITY, 0.0));
+        heap.clear();
+        let blocked = |e: u32| graph.edges[e as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) != 0;
+        for &e in leaving.of(from) {
+            if !blocked(e) {
+                best[e as usize] = (0.0, 0.0);
+                heap.push(Reverse((0f32.to_bits(), e)));
+            }
+        }
+        while let Some(Reverse((bits, e))) = heap.pop() {
+            let g = f32::from_bits(bits);
+            let (have, len) = best[e as usize];
+            if g > have {
+                continue;
+            }
+            let edge = &graph.edges[e as usize];
+            let (c, d) = cost[e as usize];
+            for &v in &graph.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
+                let t = link::edge(v);
+                let (ng, nd) = if link::kind(v) == link::CONTINUE { (g + c, len + d) } else { (g, len) };
+                if ng < best[t as usize].0 {
+                    best[t as usize] = (ng, nd);
+                    if !blocked(t) {
+                        heap.push(Reverse((ng.to_bits(), t)));
+                    }
+                }
+            }
+        }
+        targets
+            .iter()
+            .map(|t| match t {
+                Some(t) if *t == from => 0.0,
+                Some(t) => arriving.of(*t).iter().map(|&e| (best[e as usize].0 + cost[e as usize].0, best[e as usize].1 + cost[e as usize].1)).filter(|b| b.0.is_finite()).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(f64::INFINITY, |b| f64::from(b.1)),
+                None => f64::INFINITY,
+            })
+            .collect()
+    })
+}
+
+/// The lanes of the cheapest way from snap node `from` to snap node `to`, as [`scaled_between`] finds
+/// it (for tracing a km difference).
+pub fn path_between(graph: &Graph, cost: &[(f32, f32)], leaving: &Leaving, arriving: &Leaving, from: u32, to: u32) -> Vec<u32> {
+    let mut best = vec![f32::INFINITY; graph.edges.len()];
+    let mut prev = vec![u32::MAX; graph.edges.len()];
+    let mut heap = std::collections::BinaryHeap::new();
+    let blocked = |e: u32| graph.edges[e as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) != 0;
+    for &e in leaving.of(from) {
+        if !blocked(e) {
+            best[e as usize] = 0.0;
+            heap.push(Reverse((0f32.to_bits(), e)));
+        }
+    }
+    while let Some(Reverse((bits, e))) = heap.pop() {
+        let g = f32::from_bits(bits);
+        if g > best[e as usize] {
+            continue;
+        }
+        let edge = &graph.edges[e as usize];
+        for &v in &graph.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
+            let t = link::edge(v);
+            let ng = if link::kind(v) == link::CONTINUE { g + cost[e as usize].0 } else { g };
+            if ng < best[t as usize] {
+                best[t as usize] = ng;
+                prev[t as usize] = e;
+                if !blocked(t) {
+                    heap.push(Reverse((ng.to_bits(), t)));
+                }
+            }
+        }
+    }
+    let Some(mut e) = arriving.of(to).iter().copied().filter(|&e| best[e as usize].is_finite()).min_by(|&a, &b| (best[a as usize] + cost[a as usize].0).total_cmp(&(best[b as usize] + cost[b as usize].0))) else {
+        return Vec::new();
+    };
+    let mut out = vec![e];
+    while prev[e as usize] != u32::MAX && out.len() < 1_000_000 {
+        e = prev[e as usize];
+        out.push(e);
+    }
+    out.reverse();
+    out
+}
+
+/// The table for every yard, one search a yard on the pool: snap node to snap node (11.7 (3)). A graph
+/// without snap nodes (an old cache) falls back to gate-lane starts and arrive targets.
 pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) -> KmTable {
-    let targets: Vec<Option<Hit>> = sites.iter().map(|s| arrive(graph, s).map(|a| a.0)).collect();
     let ids: Vec<usize> = (0..sites.len()).collect();
+    let row = |m: Vec<f64>| m.into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>();
+    if !graph.snap_nodes.is_empty() {
+        let (leaving, arriving) = (Leaving::new(graph, 0), Leaving::new(graph, 1));
+        let nodes: Vec<Option<u32>> = sites.iter().map(|s| snap(graph, s)).collect();
+        let rows = jobs.map(&ids, 1, &|&a: &usize| match nodes[a] {
+            Some(from) => row(scaled_between(graph, cost, &leaving, &arriving, from, &nodes)),
+            None => vec![NONE; sites.len()],
+        });
+        return KmTable { n: sites.len(), km: rows.concat() };
+    }
+    let targets: Vec<Option<Hit>> = sites.iter().map(|s| arrive(graph, s).map(|a| a.0)).collect();
     let rows = jobs.map(&ids, 1, &|&a: &usize| {
         let Some(from) = start(graph, &sites[a]) else { return vec![NONE; sites.len()] };
-        scaled_from(graph, cost, from, &targets).into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>()
+        row(scaled_from(graph, cost, from, &targets))
     });
     KmTable { n: sites.len(), km: rows.concat() }
 }

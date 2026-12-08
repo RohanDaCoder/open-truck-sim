@@ -13413,6 +13413,7 @@ dependencies = [
  "rerun",
  "serde",
  "serde_json",
+ "sha1",
  "winit",
  "winresource",
  "wts-audio",
