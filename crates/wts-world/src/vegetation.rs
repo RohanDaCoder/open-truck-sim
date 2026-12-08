@@ -366,6 +366,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
             if d3 > e2 && d3 > d1 {
                 v3 = o1.lerp(o3, (e2 - d1) / (d3 - d1));
             }
+            // A cell whose four corners all sit inside one kind-1 sphere is dropped before any draw (spec yard-rows-14-17 7.3).
+            if !band.inclusion && spheres.iter().any(|(c, rad, k)| *k == 1 && [v0, v1, v2, v3].iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
+                continue;
+            }
             let corners = [v0, v1, v2, v3];
             let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
             let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
@@ -386,7 +390,6 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         };
                         let pos = DVec3::new(p.0, y, p.1);
-                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
                         // A distribution map picks the model from its byte (0 drops the point before any draw).
                         let plant = if let Some(m) = band.dmap {
@@ -402,6 +405,8 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
                         let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
+                        // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
+                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         if out.len() >= cap {
                             return;
                         }
