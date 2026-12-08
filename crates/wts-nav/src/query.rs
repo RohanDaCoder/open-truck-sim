@@ -16,6 +16,10 @@ use crate::{CELL_SIZE, CELLS, Graph, NONE, SECTOR_SIZE, kind, link};
 pub const LANE_CHANGE_COST: f32 = 5.0;
 /// Rings of grid cells searched around a position (2 km).
 const MAX_RING: i32 = 32;
+/// Lanes beside the start a route search tracks (reached by lane changes alone).
+const BESIDE: usize = 16;
+/// A parent entry with this bit names lane `parent & !BESIDE_TAG` beside the start.
+const BESIDE_TAG: u32 = 1 << 31;
 
 /// A position on a lane.
 #[derive(Clone, Copy, Debug)]
@@ -250,6 +254,11 @@ impl Graph {
     /// estimate is the landmark bound of [`crate::alt`], or the straight-line
     /// distance for a graph without landmark tables). `path` receives the edges in
     /// driving order, both ends included.
+    ///
+    /// A lane change keeps the distance along the lane, so a lane reached from
+    /// the start by lane changes alone is entered at `from.s` or later. A target
+    /// on such a lane but behind `from.s` (the start lane included) is reached by
+    /// driving on and coming back, never by changing lanes backward.
     pub fn route(&self, from: Hit, to: Hit, scratch: &mut RouteScratch, path: &mut Vec<u32>) -> Option<RouteInfo> {
         wts_trace::zone!("nav route");
         path.clear();
@@ -272,8 +281,29 @@ impl Graph {
         let visits = &mut scratch.visits;
         let heap = &mut scratch.heap;
         heap.clear();
+        // Spec world-content-2.md section 22.1: the planner never enters a hidden or secret item (offers set allow_hidden).
+        let hidden = |t: u32| self.edges[t as usize].flags & crate::eflag::HIDDEN != 0 && t != to.edge && !allow_hidden;
+        // The lanes the start reaches by lane changes alone: (edge, cost at its start, index of the lane changed from).
+        let mut beside = [(NONE, 0.0f32, NONE); BESIDE];
+        beside[0] = (from.edge, -from.s, NONE);
+        let mut beside_len = 1;
+        let mut i = 0;
+        while i < beside_len {
+            let (e, cost, _) = beside[i];
+            for &v in self.successors(e) {
+                let t = link::edge(v);
+                if link::kind(v) != link::CONTINUE && beside_len < BESIDE && !hidden(t) && !beside[..beside_len].iter().any(|b| b.0 == t) {
+                    beside[beside_len] = (t, cost + LANE_CHANGE_COST, i as u32);
+                    beside_len += 1;
+                }
+            }
+            i += 1;
+        }
+        let behind = to.s < from.s && beside[..beside_len].iter().any(|b| b.0 == to.edge);
         let goal = self.point(to.edge, 0);
-        let pack = |f: f32, e: u32| u64::from(f.max(0.0).to_bits()) << 32 | u64::from(e);
+        // Every cost is at least `-from.s`; the shift keeps the queue keys non-negative, so their bits sort like the floats.
+        let shift = from.s.max(0.0);
+        let pack = |f: f32, e: u32| u64::from((f + shift).max(0.0).to_bits()) << 32 | u64::from(e);
         // Landmark bounds when the graph carries them, else the straight line.
         let landmarks = self.alt.len() == n * WIDTH;
         let mut goal_row = [0.0f32; WIDTH];
@@ -281,66 +311,122 @@ impl Graph {
             goal_row.copy_from_slice(&self.alt[to.edge as usize * WIDTH..to.edge as usize * WIDTH + WIDTH]);
         }
         let estimate = |e: u32| if landmarks { bound(&self.alt, e as usize, &goal_row) } else { self.start_distance(e, goal) };
-        let src = from.edge as usize;
-        visits[src] = Visit { cost: -from.s, estimate: estimate(from.edge), parent: NONE, state: run << 1 };
-        heap.push(Reverse(pack(visits[src].cost + visits[src].estimate, from.edge)));
+        let relax = |visits: &mut [Visit], heap: &mut BinaryHeap<Reverse<u64>>, t: u32, ng: f32, parent: u32| {
+            let ti = t as usize;
+            if hidden(t) {
+                return;
+            }
+            let seen = visits[ti].state >> 1 == run;
+            if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
+                return;
+            }
+            if !seen {
+                let h = estimate(t);
+                if h == f32::INFINITY {
+                    // No route from there to the goal.
+                    return;
+                }
+                visits[ti].estimate = h;
+            }
+            visits[ti].state = run << 1;
+            visits[ti].cost = ng;
+            visits[ti].parent = parent;
+            heap.push(Reverse(pack(ng + visits[ti].estimate, t)));
+        };
+        if behind {
+            // Leave the start's lanes forward; the lanes themselves stay open to be entered again.
+            for (k, &(e, cost, _)) in beside[..beside_len].iter().enumerate() {
+                let length = self.edges[e as usize].length;
+                for &v in self.successors(e) {
+                    if link::kind(v) == link::CONTINUE {
+                        relax(visits, heap, link::edge(v), cost + length, BESIDE_TAG | k as u32);
+                    }
+                }
+            }
+        } else {
+            relax(visits, heap, from.edge, -from.s, NONE);
+        }
         let mut expanded = 0;
-        // The start edge may be entered again by going around the block.
-        let mut first = true;
         while let Some(Reverse(top)) = heap.pop() {
             let e = top as u32;
             let ei = e as usize;
             if visits[ei].state == (run << 1 | 1) {
                 continue;
             }
-            if e == to.edge && !first {
+            if e == to.edge {
                 path.push(e);
                 let mut at = visits[ei].parent;
-                while at != NONE && path.len() <= n {
-                    path.push(at);
-                    if at == from.edge {
+                while at != NONE && path.len() <= n + BESIDE {
+                    if at & BESIDE_TAG != 0 {
+                        // Back through the lane changes to the start.
+                        let mut k = (at & !BESIDE_TAG) as usize;
+                        loop {
+                            path.push(beside[k].0);
+                            if beside[k].2 == NONE {
+                                break;
+                            }
+                            k = beside[k].2 as usize;
+                        }
                         break;
                     }
+                    path.push(at);
                     at = visits[at as usize].parent;
                 }
                 path.reverse();
                 return Some(RouteInfo { length: f64::from(visits[ei].cost) + f64::from(to.s), expanded });
             }
-            let g = visits[ei].cost;
-            if first && e == to.edge {
-                visits[ei].cost = f32::INFINITY;
-            } else {
-                visits[ei].state = run << 1 | 1;
-            }
-            first = false;
+            visits[ei].state = run << 1 | 1;
             expanded += 1;
+            let g = visits[ei].cost;
             let edge = &self.edges[ei];
             for &v in &self.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
-                let t = link::edge(v);
-                let ti = t as usize;
-                if self.edges[ti].flags & crate::eflag::HIDDEN != 0 && t != to.edge && !allow_hidden {
-                    // Spec world-content-2.md section 22.1: the planner never enters a hidden or secret item (offers set allow_hidden).
-                    continue;
-                }
-                let ng = g + if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
-                let seen = visits[ti].state >> 1 == run;
-                if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
-                    continue;
-                }
-                if !seen {
-                    let h = estimate(t);
-                    if h == f32::INFINITY {
-                        // No route from there to the goal.
-                        continue;
-                    }
-                    visits[ti].estimate = h;
-                }
-                visits[ti].state = run << 1;
-                visits[ti].cost = ng;
-                visits[ti].parent = e;
-                heap.push(Reverse(pack(ng + visits[ti].estimate, t)));
+                let step = if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
+                relax(visits, heap, link::edge(v), g + step, e);
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Edge, SectorInfo};
+
+    /// Two parallel lanes A (z 0) and B (z 4), 100 m along +x, joined by lane
+    /// changes both ways; a loop lane L runs from the end of A back to the start of B.
+    fn two_lanes() -> Graph {
+        let lane = |first_point: u32, succ_start: u32, succ_count: u8, length: f32| Edge { first_point, succ_start, succ_count, length, point_count: 2, ..bytemuck::Zeroable::zeroed() };
+        let loop_len = (100.0f32 * 100.0 + 16.0).sqrt();
+        Graph {
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }],
+            points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0]],
+            edges: vec![lane(0, 0, 2, 100.0), lane(2, 2, 1, 100.0), lane(4, 3, 1, loop_len)],
+            succ: vec![2, link::CHANGE_LEFT << link::SHIFT | 1, link::CHANGE_RIGHT << link::SHIFT, 1],
+            ..Graph::default()
+        }
+    }
+
+    fn hit(edge: u32, s: f32) -> Hit {
+        Hit { edge, s, distance: 0.0, position: [0.0; 3] }
+    }
+
+    #[test]
+    fn route_never_drives_backward_through_a_lane_change() {
+        let g = two_lanes();
+        let loop_len = f64::from((100.0f32 * 100.0 + 16.0).sqrt());
+        let (mut scratch, mut path) = (RouteScratch::default(), Vec::new());
+        // Changing lanes ahead of the start is fine.
+        let r = g.route(hit(0, 10.0), hit(1, 80.0), &mut scratch, &mut path).expect("route");
+        assert_eq!(path, [0, 1]);
+        assert!((r.length - 75.0).abs() < 1e-3, "{}", r.length);
+        // The target lies beside and behind the start: around the loop, not 70 m backward.
+        let r = g.route(hit(0, 80.0), hit(1, 10.0), &mut scratch, &mut path).expect("route");
+        assert_eq!(path, [0, 2, 1]);
+        assert!((r.length - (20.0 + loop_len + 10.0)).abs() < 1e-3, "{}", r.length);
+        // Behind on the start lane itself: around the loop and back over, not A -> B -> A in place.
+        let r = g.route(hit(0, 80.0), hit(0, 10.0), &mut scratch, &mut path).expect("route");
+        assert_eq!(path, [0, 2, 1, 0]);
+        assert!((r.length - (20.0 + loop_len + 5.0 + 10.0)).abs() < 1e-3, "{}", r.length);
     }
 }

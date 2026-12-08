@@ -196,8 +196,10 @@ impl Cache {
             .collect();
         let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
         let mesh = cook_mesh_ex(&inputs, &extras);
-        write_atomic(&file, &mesh.to_bytes(stamp))?;
+        // The meta file carries no stamp: the stamped mesh file is what makes the pair valid, so it is written
+        // last. Written first, a failed or interrupted meta write left a fresh mesh beside the old source's meta.
         write_atomic(&meta_file, &meta_bytes(&model))?;
+        write_atomic(&file, &mesh.to_bytes(stamp))?;
         self.models_cooked.fetch_add(1, Ordering::Relaxed);
         Ok(parse_meta(&String::from_utf8_lossy(&meta_bytes(&model)), mesh))
     }
