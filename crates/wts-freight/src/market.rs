@@ -135,6 +135,14 @@ pub struct CompanyIn {
     pub keeps_trailer: bool,
     /// A two-state item (save `state` 1 or 2, 1.3 step 2): the switch duration of each state, minutes.
     pub switch: Option<(u8, [u32; 2])>,
+    /// Map-item uid of the company item (the walk order of 12.13.1).
+    pub uid: u64,
+    /// The prefab has a `disabled_depot` link (a road-works site).
+    pub timed: bool,
+    /// Road-works state: 0 no timer, 1 running, 2 disabled (`roadworks::assign`).
+    pub state: u8,
+    /// Game minute of the first flip of a timed company.
+    pub first_flip: u32,
 }
 
 /// The job unit calculator (spec 3.3 step 10; its detail is not specified yet).
@@ -672,13 +680,13 @@ impl Market {
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
-        if co.city != hq_city || !co.live || co.nodes.is_empty() {
+        if co.city != hq_city || !co.live || co.state == 2 || co.nodes.is_empty() {
             continue;
         }
         for (s, slot) in market.slots[c].iter().enumerate() {
             let Some(o) = &slot.offer else { continue };
             let to = &world.companies[o.target];
-            if o.expiry <= market.now || !to.live || to.nodes.is_empty() {
+            if o.expiry <= market.now || !to.live || to.state == 2 || to.nodes.is_empty() {
                 continue;
             }
             let (a, b) = (co.position, to.position);
@@ -839,6 +847,28 @@ mod tests {
         assert_eq!(b.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>(), a.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>());
         b.advance(&w, first);
         assert!(b.slots.iter().flatten().all(|s| s.due > first));
+    }
+
+    #[test]
+    fn first_job_skips_state_2_companies() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let pick = |cos: &[CompanyIn]| {
+            let w = World { companies: cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+            let mut m = Market::new(&w, 5, 600);
+            m.start(&w);
+            first_job(&w, &m, "hq").map(|(c, s)| (c, m.slots[c][s].offer.as_ref().unwrap().target))
+        };
+        let (c, t) = pick(&cos).unwrap();
+        cos[c].state = 2;
+        assert!(pick(&cos).is_none_or(|(c2, _)| c2 != c));
+        cos[c].state = 0;
+        cos[t].state = 2;
+        assert!(pick(&cos).is_none_or(|(_, t2)| t2 != t));
     }
 
     #[test]
