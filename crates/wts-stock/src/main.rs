@@ -5,6 +5,8 @@
 //! ots-stock import <src> [--home NAME] [--slot N|LABEL] [--launch]   fresh run home with that profile
 //! ots-stock up [--home NAME]                                         launch, Continue, wait for the world
 //! ots-stock teleport "x;y;z[;yaw]" [--home NAME] [--settle S] [--road-m M] [--quit]
+//!   --exact: no road check, no retry; reports the offset between the target and the pose read back
+//! ots-stock fps [--home NAME] [--secs S]                              frame rate over S s (default 10); `up` sets t_limit_fps=30 (MEASURED: the game stays at about 60 fps anyway, see run/done/claude-stockkit2.md)
 //! ots-stock save <label> [--home NAME] [--no-verify]                 next free slot, manifest, reload check
 //! ots-stock export <label> <dest> [--home NAME] [--all]              profile under <dest>/<hex id> + manifest
 //! ots-stock state | down [--home NAME]
@@ -24,6 +26,8 @@ use serde_json::{Value, json};
 const ATS_DIR: &str = "American Truck Simulator";
 const MANIFEST: &str = "ots-stock.json";
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+/// The game's own frame cap, listed in its config.cfg (`uset t_limit_fps "300"`); the runner rewrites config.cfg at every launch from `--cfg`.
+const FPS_CFG: &str = "t_limit_fps=30";
 
 // ---------- small pure helpers (unit tested below) ----------
 
@@ -98,7 +102,7 @@ struct Args {
 
 impl Args {
     fn parse(raw: &[String]) -> Self {
-        const FLAGS: [&str; 6] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck"];
+        const FLAGS: [&str; 7] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact"];
         let (mut pos, mut opts) = (vec![], vec![]);
         let mut i = 0;
         while i < raw.len() {
@@ -299,7 +303,13 @@ impl Game {
             std::fs::create_dir_all(&self.home)?;
             // 30 fps and the low look when the runner supports it; ignored by older runners.
             let _ = std::fs::write(self.home.join("gpu-profile.txt"), "low");
-            let l = self.call(&["launch", "--menu", "--no-queue", "--secs", "570", "--wait", "300", "--cfg", "r_mode_width=640", "--cfg", "r_mode_height=360"])?;
+            let mut la: Vec<String> = ["launch", "--menu", "--no-queue", "--secs", "570", "--wait", "300", "--cfg", "r_mode_width=640", "--cfg", "r_mode_height=360", "--cfg", FPS_CFG].map(String::from).to_vec();
+            if let Ok(x) = std::env::var("OTS_STOCK_CFG_EXTRA") {
+                for kv in x.split(',').filter(|s| !s.is_empty()) {
+                    la.extend(["--cfg".to_string(), kv.to_string()]);
+                }
+            }
+            let l = self.call(&la.iter().map(String::as_str).collect::<Vec<_>>())?;
             if let Some(pid) = l.pointer("/state/pid").and_then(Value::as_u64) {
                 below_normal(pid);
             }
@@ -418,6 +428,23 @@ fn cmd_teleport(a: &Args) -> Result<Value> {
     g.up()?;
     let need = a.num("--settle", 5.0);
     let road_m = a.num("--road-m", 4.0);
+    if a.flag("--exact") {
+        // One teleport, no road check, no retry; read the pose back and report the error.
+        g.cheat(&target_line(&v))?;
+        let at = g.settle(need, 120)?;
+        let s = g.state()?;
+        let heading_turns = s.get("heading_turns").and_then(Value::as_f64);
+        let horiz = ((at[0] - want[0]).powi(2) + (at[2] - want[2]).powi(2)).sqrt();
+        let mut out = json!({ "target": v, "settled_at": at, "offset_m": dist3(at, want), "offset_horizontal_m": horiz, "offset_xyz": [at[0] - want[0], at[1] - want[1], at[2] - want[2]], "heading_turns": heading_turns, "seconds": t0.elapsed().as_secs_f64() });
+        if let Some(yaw) = v.get(3) {
+            // The state heading is in turns (0..1, counter-clockwise from north); target yaw is radians.
+            out["target_yaw_turns"] = json!(yaw / std::f64::consts::TAU);
+        }
+        if a.flag("--quit") {
+            g.down();
+        }
+        return Ok(out);
+    }
     let road = if a.flag("--no-roadcheck") { None } else { Road::open().map_err(|e| eprintln!("road check unavailable: {e:#}")).ok() };
 
     let before = g.in_world().map(|(p, _)| p);
@@ -456,6 +483,22 @@ fn cmd_teleport(a: &Args) -> Result<Value> {
         g.down();
     }
     Ok(out)
+}
+
+/// `fps [--secs S]`: frame rate from the state `frame` counter over S seconds (default 10).
+fn cmd_fps(a: &Args) -> Result<Value> {
+    let g = Game::new(&home_dir(a));
+    g.up()?;
+    let secs = a.num("--secs", 10.0);
+    let frame_of = |s: &Value| s.get("frame").and_then(Value::as_f64);
+    let t0 = Instant::now();
+    let f0 = frame_of(&g.state()?).ok_or_else(|| anyhow!("state has no frame counter"))?;
+    std::thread::sleep(Duration::from_secs_f64(secs));
+    let s1 = g.state()?;
+    let t1 = Instant::now();
+    let f1 = frame_of(&s1).ok_or_else(|| anyhow!("state has no frame counter"))?;
+    let dt = t1.duration_since(t0).as_secs_f64();
+    Ok(json!({ "frames": f1 - f0, "seconds": dt, "fps": (f1 - f0) / dt, "cap_cfg": FPS_CFG }))
 }
 
 /// A save source the game just wrote: a folder under save/ whose files changed.
@@ -665,6 +708,7 @@ fn main() {
     let a = Args::parse(&raw);
     let r = match a.pos.first().map(String::as_str) {
         Some("teleport") => cmd_teleport(&a),
+        Some("fps") => cmd_fps(&a),
         Some("save") => cmd_save(&a),
         Some("export") => cmd_export(&a),
         Some("import") => cmd_import(&a),
