@@ -62,20 +62,25 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     let lower = earliest_start(rules, t.now, km, ferry, urgency, driving).max(0) as u32;
     let upper = lower + rules.delivery_window[usize::from(urgency)];
 
-    // 12.2: a Freight Market take builds no truck; the player keeps driving their own.
-    let truck = if t.freight_market { None } else { Some(company_truck(vfs, g, ob, t, h, &state)?) };
-
     // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
     // 11.2: the offer's unclamped expiry minute. The save keeps only the clamped `expiration_time`,
-    // exact whenever the clamp did not lower it. The first job's writer is not traced: a value in
-    // its measured range, now + validity (p2: 2377 at minute 600), from h.
+    // exact whenever the clamp did not lower it. The first job takes an existing HQ offer the same way
+    // (13.5), but offers filled at career start are clamped, so the save cannot give it: a value in
+    // the slot fill's range, now + validity (p2: 2377 at minute 600), from h.
     let seed = match t.first_job_truck {
         None => g.int(ob, "expiration_time")? as u32,
         Some(_) => t.now + rules.validity.0 + h % (rules.validity.1 - rules.validity.0).max(1),
     };
-    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
+    // 13.3: stock plates the slot trailer when it builds the slot, before the take; ots builds no slot
+    // trailers, so they are drawn here, still before the truck's plate. A plate differs from the
+    // player's own trailer plate in the same country.
+    let own = g.driven_trailer_plate()?.and_then(|p| p.split_once('|').filter(|(_, c)| *c == state).map(|(t, _)| t.to_string()));
+    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, own.as_deref())?;
     let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
     apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
+
+    // 12.2: a Freight Market take builds no truck; the player keeps driving their own.
+    let truck = if t.freight_market { None } else { Some(company_truck(vfs, g, ob, t, h, &state)?) };
 
     // Litres in the truck the player drives after the take: tank x `fuel_relative` (6 step 5).
     let last_reported_fuel = match &truck {
@@ -121,7 +126,9 @@ fn company_truck(vfs: &Vfs, g: &GameSave, ob: usize, t: &TakeIn, h: u32, state: 
     let wheels = wheel_count(vfs, &truck);
     let Some(root) = truck.first_mut().filter(|u| u.kind == "vehicle") else { bail!("{path}: no vehicle unit first") };
     wear.apply(root);
-    root.set("license_plate", format!("\"{}|{state}\"", plate(vfs, &state, "truck", h)));
+    // 13.4: drawn after the truck is built. ots keeps no traffic plates in the save path, so there is
+    // no live plate to avoid.
+    root.set("license_plate", format!("\"{}|{state}\"", plate(vfs, state, "truck", |_| false)));
     root.set("license_plate_type", "truck");
     root.set_arr("wheels_wear", vec!["0".into(); wheels]);
     root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
@@ -130,7 +137,7 @@ fn company_truck(vfs: &Vfs, g: &GameSave, ob: usize, t: &TakeIn, h: u32, state: 
 
 /// 3, 7.2, 7.3: the variant's chain in save order, each member loaded, plated and given its load
 /// model; and whether the job is articulated (the trailer def has more than one mass ratio).
-fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32, seed: u32, state: &str, h: u32) -> Result<(Vec<TextUnit>, bool)> {
+fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32, seed: u32, state: &str, own_plate: Option<&str>) -> Result<(Vec<TextUnit>, bool)> {
     let cdef = cargo_def(vfs, cargo).with_context(|| format!("no def for {cargo}"))?;
     let mass = num(&cdef, "mass").with_context(|| format!("no mass for {cargo}"))?;
     let (def_volume, ratios) = trailer_def(vfs, tdef_name)?;
@@ -142,8 +149,7 @@ fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32,
     let jobs: Vec<MemberJob> = members
         .iter()
         .zip(&ratios)
-        .enumerate()
-        .map(|(i, (m, r))| MemberJob { cargo_mass: units as f32 * mass * r, plate: format!("{}|{state}", plate(vfs, state, "trailer", h.rotate_left(16 + i as u32))), wheels: wheel_count(vfs, m) })
+        .map(|(m, r)| MemberJob { cargo_mass: units as f32 * mass * r, plate: format!("{}|{state}", plate(vfs, state, "trailer", |p| Some(p) == own_plate)), wheels: wheel_count(vfs, m) })
         .collect();
     fill_chain(&mut members, tdef_name, &jobs).map_err(anyhow::Error::msg)?;
     for (i, m) in members.iter_mut().enumerate() {
@@ -462,29 +468,111 @@ fn country_of(vfs: &Vfs, city: &str) -> Option<String> {
     wts_formats::defs::units(vfs, "/def/city.sii").into_iter().find(|u| u.name == name).and_then(|u| u.get("country").map(|c| c.trim().to_string()))
 }
 
-/// A plate of `kind` from the state's `license_plates.sii` templates: a digit `N` in a template
-/// picks an entry of `defN[]`, other characters stay (the same reading as `plates.rs`), drawn from `h`.
-fn plate(vfs: &Vfs, state: &str, kind: &str, h: u32) -> String {
-    let units = wts_formats::defs::units(vfs, &format!("/def/country/{state}/license_plates.sii"));
-    let Some(u) = units.iter().find(|u| u.get("type").is_some_and(|t| t.trim() == kind)) else { return "AP12345".into() };
-    let templates: Vec<&str> = u.all("templates").map(|t| t.trim().trim_matches('"')).collect();
-    let mut rng = u64::from(h) | 1;
-    let mut next = move || {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (rng >> 33) as usize
-    };
-    let Some(template) = (!templates.is_empty()).then(|| templates[next() % templates.len()]) else { return "AP12345".into() };
-    template
-        .chars()
-        .map(|c| match c.to_digit(10) {
-            Some(d) => {
-                let key = format!("def{d}");
-                let list: Vec<&str> = u.all(&key).map(|s| s.trim().trim_matches('"')).collect();
-                if list.is_empty() { c.to_string() } else { list[next() % list.len()].to_string() }
+/// The program-wide plate generator (save-job-take.md 13.2): the 128-bit xorshift of traffic.md
+/// 18.14.3, seeded once and advanced by every company trailer and truck plate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlateRng([u32; 4]);
+
+impl PlateRng {
+    /// x = s, y = s + s/8, z = s + s/32, w = 129 s; a seed of 0 becomes 0x2E35D5FF.
+    pub fn seeded(s: u32) -> Self {
+        let s = if s == 0 { 0x2E35_D5FF } else { s };
+        Self([s, s.wrapping_add(s >> 3), s.wrapping_add(s >> 5), s.wrapping_mul(129)])
+    }
+    /// Stock's seed: the first 4 bytes (little-endian) of SHA-1 over the start time's 4 bytes (little-endian Unix seconds).
+    pub fn from_start_time(unix_s: u32) -> Self {
+        use sha1::Digest;
+        let d = sha1::Sha1::digest(unix_s.to_le_bytes());
+        Self::seeded(u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
+    }
+    pub fn next(&mut self) -> u32 {
+        let [x, y, z, w] = self.0;
+        let t = x ^ (x << 11);
+        let w2 = w ^ (w >> 19) ^ t ^ (t >> 8);
+        self.0 = [y, z, w, w2];
+        w2
+    }
+    /// An index into a list of `k`: floor(k x w / 2^32).
+    fn pick(&mut self, k: usize) -> usize {
+        ((k as u64 * u64::from(self.next())) >> 32) as usize
+    }
+}
+
+/// The generator for this run, seeded from the clock at its first plate (stock seeds at program start;
+/// either way a stock plate cannot be rebuilt from a save, 13.2).
+fn with_plate_rng<R>(f: impl FnOnce(&mut PlateRng) -> R) -> R {
+    static RNG: std::sync::Mutex<Option<PlateRng>> = std::sync::Mutex::new(None);
+    let mut g = RNG.lock().unwrap_or_else(|e| e.into_inner());
+    let rng = g.get_or_insert_with(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+        PlateRng::from_start_time(now)
+    });
+    f(rng)
+}
+
+/// One `license_plate_data` unit (traffic.md 18.14.3): its templates, `def0[]`..`def5[]` and blacklist.
+struct PlateUnit {
+    templates: Vec<String>,
+    defs: [Vec<String>; 6],
+    blacklist: Vec<String>,
+}
+
+impl PlateUnit {
+    /// The first unit of `country` with `type` = `kind`, else the country's first unit.
+    fn of(vfs: &Vfs, country: &str, kind: &str) -> Option<Self> {
+        let units = wts_formats::defs::units(vfs, &format!("/def/country/{country}/license_plates.sii"));
+        let u = units.iter().find(|u| u.get("type").is_some_and(|t| t.trim().trim_matches('"') == kind)).or(units.first())?;
+        let list = |k: &str| u.all(k).map(|s| s.trim().trim_matches('"').to_string()).collect::<Vec<_>>();
+        Some(Self { templates: list("templates"), defs: std::array::from_fn(|i| list(&format!("def{i}"))), blacklist: list("blacklist") })
+    }
+
+    /// 18.14.3 "Text from a unit": a template draw only with 2 or more; '0'..'5' draw from their list
+    /// (an empty list adds nothing); a blacklisted text redraws the characters, at most 4 tries.
+    fn text(&self, rng: &mut PlateRng) -> String {
+        let template = match self.templates.len() {
+            0 => return String::new(),
+            1 => &self.templates[0],
+            k => &self.templates[rng.pick(k)],
+        };
+        let mut out = String::new();
+        for _ in 0..4 {
+            out.clear();
+            for c in template.chars() {
+                match c {
+                    '0'..='5' => {
+                        let list = &self.defs[c as usize - '0' as usize];
+                        if !list.is_empty() {
+                            out.push_str(&list[rng.pick(list.len())]);
+                        }
+                    }
+                    _ => out.push(c),
+                }
             }
-            None => c.to_string(),
-        })
-        .collect()
+            if !self.blacklist.iter().any(|b| !b.is_empty() && out.contains(b.as_str())) {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// A plate text of `kind` (`trailer` or `truck`) for `country` from the run's generator, redrawn whole
+/// while `taken` says another plate in that country has it (13.3, 13.4).
+fn plate(vfs: &Vfs, country: &str, kind: &str, taken: impl Fn(&str) -> bool) -> String {
+    let Some(unit) = PlateUnit::of(vfs, country, kind) else { return String::new() };
+    with_plate_rng(|rng| plate_from(&unit, rng, taken))
+}
+
+fn plate_from(unit: &PlateUnit, rng: &mut PlateRng, taken: impl Fn(&str) -> bool) -> String {
+    // Stock has no try limit; a list too small to give a free text would loop forever.
+    let mut text = unit.text(rng);
+    for _ in 0..10_000 {
+        if !taken(&text) {
+            break;
+        }
+        text = unit.text(rng);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -581,7 +669,7 @@ mod tests {
     #[test]
     fn log_trailer_shows_its_logs() {
         let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
-        let (units, _) = job_chain(&vfs, "trailer.scs_log", "trailer_def.scs.log.single_40r.log_4", "cargo.logs", 20, 5, "california", 9).unwrap();
+        let (units, _) = job_chain(&vfs, "trailer.scs_log", "trailer_def.scs.log.single_40r.log_4", "cargo.logs", 20, 5, "california", None).unwrap();
         let acc = units.iter().find(|u| u.kind == "vehicle_cargo_accessory").expect("a load model");
         assert_eq!(field(acc, "loading_method"), Some("area_cylinder"));
         assert_eq!(field(acc, "models_count"), field(acc, "units_to_visualize"));
@@ -649,7 +737,7 @@ mod tests {
             next = field(&t, "slave_trailer").map(str::to_string);
             stock.push(m);
         }
-        let (ours, articulated) = job_chain(&vfs, "trailer.scs_flat_3", "trailer_def.scs.flatbed.triple.flatbed", "cargo.ins_panel", 8, 1088, "montana", 7).unwrap();
+        let (ours, articulated) = job_chain(&vfs, "trailer.scs_flat_3", "trailer_def.scs.flatbed.triple.flatbed", "cargo.ins_panel", 8, 1088, "montana", None).unwrap();
         assert!(articulated);
         assert_eq!(stock.len(), 5);
         let heads: Vec<&TextUnit> = ours.iter().filter(|u| u.kind == "trailer").collect();
@@ -705,6 +793,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&w);
         copy_dir(std::path::Path::new(&dir), &w);
         Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots quick take", 1796700000).unwrap();
+    }
+
+    /// 13.2: stock qj1 started at Unix second 1796724322 (seed 0xB362C1C0). Its generator made 12
+    /// California trailer plates, then the job trailer `1GL8722`, two more trailers, then the company
+    /// truck `VP07621`. Needs the install (`GAME`).
+    #[test]
+    fn plate_stream_matches_stock_qj1() {
+        assert_eq!(PlateRng::from_start_time(1_796_724_322), PlateRng::seeded(0xB362_C1C0));
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let trailer = PlateUnit::of(&vfs, "california", "trailer").unwrap();
+        let truck = PlateUnit::of(&vfs, "california", "truck").unwrap();
+        let mut rng = PlateRng::from_start_time(1_796_724_322);
+        let trailers: Vec<String> = (0..15).map(|_| plate_from(&trailer, &mut rng, |_| false)).collect();
+        assert_eq!(trailers[12], "1GL8722", "{trailers:?}");
+        assert_eq!(plate_from(&truck, &mut rng, |_| false), "VP07621");
+        // A clash redraws the whole text from the continuing stream.
+        let mut a = PlateRng::seeded(7);
+        let first = plate_from(&trailer, &mut a.clone(), |_| false);
+        assert_ne!(plate_from(&trailer, &mut a, |p| p == first), first);
     }
 
     /// OTS_TEST_QJ1 (the qj1 check profile): stock took the Bakersfield gal_oil_svc frac_tank
