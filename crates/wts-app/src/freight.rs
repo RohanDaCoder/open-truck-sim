@@ -313,6 +313,8 @@ pub(super) struct Job {
     dt: f64,
     /// The trailer's tail (x, z) and nose direction, as of this frame.
     tail: [f64; 2],
+    /// Frames the way out has waited for the trailer to be read (its tail is 0, 0 until it is).
+    tail_wait: u16,
     nose: [f64; 2],
     /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
     yard_m: f64,
@@ -867,6 +869,7 @@ impl Job {
             front_m: f64::from(-truck.body_min[2]).max(1.0),
             dt: 0.016,
             tail: [0.0; 2],
+            tail_wait: 0,
             nose: [0.0, -1.0],
             yard_m: 0.0,
             scale,
@@ -1104,6 +1107,12 @@ impl Job {
                         }
                     }
                     LeaveGround::Done => {}
+                }
+                // The rig's trailer is read a frame or more after the first frame: its tail is (0, 0) until then, and a way
+                // planned from that fails ("no way out", Bakersfield's American Lines yard, 2026-12-08). Stand until it is read.
+                if self.tail == [0.0; 2] && self.tail_wait < 300 {
+                    self.tail_wait += 1;
+                    return Some(stand);
                 }
                 let grid = self.leave_grid.get_or_insert_with(|| None);
                 if let Some(g) = grid.as_ref() {
