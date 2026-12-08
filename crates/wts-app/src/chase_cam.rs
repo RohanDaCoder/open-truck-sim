@@ -18,9 +18,9 @@
 //! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
 //! (`TrailerDraw::length`).
 //!
-//! Mouse and wheel (sections 5 and 6.8): 0.12 degrees a mouse count, pitch 0 to 50 degrees down, one
-//! 0.6 m zoom step a wheel notch. Not in the spec: the mouse's up and down sense (here as in the cab,
-//! forward looks up) and the wheel as the zoom input.
+//! Mouse and wheel (spec sections 5, 6.8 and the RE answers on mouse and zoom): 0.0396 degrees a mouse
+//! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
+//! step a wheel notch (up zooms in). The recenter button is ours, unmeasured.
 //!
 //! The pull-in (section 6): from the truck's `cam_cabin` point (the driver's head without one) to the
 //! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
@@ -58,7 +58,7 @@ const ZOOM_STEP: f64 = 0.6;
 const ELEVATION_DEFAULT: (f64, f64) = (18.0, 12.5);
 const ELEVATION: (f64, f64) = (0.0, 50.0);
 /// Degrees per mouse unit.
-const MOUSE_DEG: f64 = 0.12;
+const MOUSE_DEG: f64 = 0.33 * 0.12;
 /// Smoothing rates per second: distance, follow heading, speed pull-back.
 const RATE_DISTANCE: f64 = 3.0;
 const RATE_AZIMUTH: f64 = 1.0;
@@ -563,13 +563,13 @@ mod tests {
         assert_eq!((p.mouse, p.wheel), ((100.0, -50.0), 2.0));
         let mut c = Chase::default();
         c.place(&truck(None, 0.0));
-        // 100 counts right and 50 forward: 12 degrees right, 6 degrees less down.
+        // 100 counts right and 50 forward: 3.96 degrees right, 1.98 degrees less down (0.33 x 0.12 a count).
         c.turn(100.0, -50.0);
         let (_, yaw, down, _) = c.place(&truck(None, 0.0));
-        assert!((yaw - 12.0).abs() < 1e-9 && (down - 12.0).abs() < 1e-9, "{yaw} {down}");
+        assert!((yaw - 3.96).abs() < 1e-9 && (down - 16.02).abs() < 1e-9, "{yaw} {down}");
         // The turn stays, and goes all the way round.
-        c.turn(3000.0, 0.0);
-        assert!((c.manual - 12.0).abs() < 1e-9);
+        c.turn(360.0 / MOUSE_DEG, 0.0);
+        assert!((c.manual - 3.96).abs() < 1e-9);
         c.zoom_by(1.0);
         c.place(&truck(None, 0.0));
         assert!((c.zoom - 9.6).abs() < 1e-9);
@@ -595,9 +595,9 @@ mod tests {
         assert!(((before - 6.5) * (1.0 - 0.016 * 3.0) - (c.dist - 6.5)).abs() < 1e-9);
         assert!((Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9 && Chase::dynamic_target(10.0 / 3.6) == 0.0);
         assert!((Chase::dynamic_target(27.5 / 3.6) - 0.5).abs() < 1e-9);
-        c.turn(0.0, 1000.0);
+        c.turn(0.0, 10000.0);
         assert_eq!(c.elevation, 50.0);
-        c.turn(0.0, -1000.0);
+        c.turn(0.0, -10000.0);
         assert_eq!(c.elevation, 0.0);
     }
 }
