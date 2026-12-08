@@ -58,5 +58,9 @@ pub(super) fn job(s: &SaveState, c: &Common, vfs: &Vfs, jobs: &Jobs, graph: &Arc
     };
     println!("save job: {} from {} ({}) to {} ({}), {:.0} km, trailer {}", sj.cargo, sj.source.0, sj.source.1, sj.target.0, sj.target.1, map_km, l.defs.trailers[trailer].name);
     l.offers = vec![offer];
-    Job::from_loaded(&l, Args::from_save(city.clone(), 0, 1), &c.map, vfs, jobs, graph, truck, script).map(Some)
+    let mut job = Job::from_loaded(&l, Args::from_save(city.clone(), 0, 1), &c.map, vfs, jobs, graph, truck, script)?;
+    if let (Some(t), Some(left)) = (job.econ.as_mut(), sj.minutes_left) {
+        t.set_minutes_left(left);
+    }
+    Ok(Some(job))
 }

@@ -91,6 +91,8 @@ pub struct FrontEnd {
     locale: Locale,
     templates: Templates,
     main: MainMenu,
+    /// The still pictures behind the menus (new-game spec 1.5).
+    background: super::menu_background::Background,
     /// The new-career steps.
     wizard: Wizard,
     controls: Controls,
@@ -113,6 +115,7 @@ pub struct FrontEnd {
     pressed: Option<i32>,
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
+    card_dirty: bool,
     pub log: Vec<String>,
 }
 
@@ -128,10 +131,29 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
+        fe.profile_card(o, r);
         Ok(fe)
+    }
+
+    /// The profile card of the title screen (id 1088): picture, name, level and XP bar of the chosen profile
+    /// (the card's `%0`..`%9`, `button.sii` btn.widget.profile.launcher). No profile: no card.
+    fn profile_card(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        let Some(p) = &self.current else {
+            self.main.screen.show(1088, false);
+            return;
+        };
+        let defs = wts_economy::EconomyDefs::load(&self.vfs);
+        let level = wts_economy::level::level(&defs.level_xp, p.experience);
+        let (base, next) = (wts_economy::level::xp_for(&defs.level_xp, level), wts_economy::level::xp_for(&defs.level_xp, level + 1));
+        let bar = 192.0;
+        let fill = if next > base { (p.experience.saturating_sub(base) as f32 / (next - base) as f32).clamp(0.0, 1.0) * bar } else { 0.0 };
+        let face = if p.face.is_empty() { "empty".to_string() } else { p.face.clone() };
+        let v = format!("/material/ui/driver/{face}|{}|@@clr_sel@@|Level {level}|{bar}|{fill}|@@clr_txt_d@@|@@clr_txt_d@@|@@clr_txt_d@@|", p.name);
+        self.main.screen.show(1088, true);
+        self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
     }
 
     /// "Start Career" until the chosen profile has a save, then "Continue Career".
@@ -210,6 +232,9 @@ impl FrontEnd {
     }
 
     fn go(&mut self, page: Page) {
+        if self.page != page {
+            self.background.next();
+        }
         self.page = page;
         self.selected = None;
     }
@@ -353,6 +378,7 @@ impl FrontEnd {
             menu_career::Event::Select(i) => {
                 self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
                 self.continue_label();
+                self.card_dirty = true;
                 self.go(Page::Main);
             }
             menu_career::Event::None => {}
@@ -380,6 +406,7 @@ impl FrontEnd {
                 if let Some(p) = self.wizard.created.clone() {
                     self.current = Some(p);
                     self.continue_label();
+                    self.card_dirty = true;
                     self.mods_label();
                 }
                 self.go(Page::Main);
@@ -413,6 +440,7 @@ impl FrontEnd {
 
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
+        if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
         let hover = self.hit(at);
@@ -516,6 +544,9 @@ impl FrontEnd {
         }
         o.begin(window.0, window.1);
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
+        if !(self.page == Page::Wizard && self.wizard.solid()) {
+            self.background.draw(o, r, &self.vfs, fit);
+        }
         if self.page == Page::Input
             && let Some(under) = self.controls.behind()
         {
