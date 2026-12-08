@@ -305,6 +305,10 @@ pub struct Sim {
     edge_rules: Vec<u32>,
     /// Per rule: spawn timer, seconds, and tokens by lane count 1..=8.
     rule_state: Vec<(f32, [u8; 9])>,
+    /// Per spawn candidate: lane and area density rules.
+    cand_rules: Vec<u32>,
+    /// Per Traffic Area of the signal set: its density rules and urban flag.
+    area_masks: Vec<(u32, bool)>,
     /// Game hour (0..24) for the rule tables; ours: 12:00 until the game clock is handed in.
     hour: f32,
     pub stats: Stats,
@@ -432,11 +436,35 @@ impl Sim {
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), rule_state: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), rule_state: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
         self.signals = signals;
+        self.refresh_areas();
+    }
+
+    /// The density rules and urban flag of each Traffic Area in the signal set; the
+    /// spawn candidates are read again so they pick up the new areas.
+    fn refresh_areas(&mut self) {
+        let by_area = self.density.as_ref().map(|d| &d.by_area);
+        self.area_masks.clear();
+        for a in &self.signals.areas {
+            let m = by_area.and_then(|b| b.get(&a.rule)).map_or((0u32, false), |(l, u)| (l.iter().filter(|&&r| r < 32).fold(0, |m, &r| m | 1 << r), *u));
+            self.area_masks.push(m);
+        }
+        self.candidates_at = [f64::NAN; 2];
+    }
+
+    /// The area density rules and the urban flag at a ground point.
+    fn area_cover(&self, p: [f64; 2]) -> (u32, bool) {
+        let mut out = (0, false);
+        for (a, m) in self.signals.areas.iter().zip(&self.area_masks) {
+            if (m.0 != 0 || m.1) && a.covers(p) {
+                out = (out.0 | m.0, out.1 || m.1);
+            }
+        }
+        out
     }
 
     /// The country speed-limit tables (`Limits::load`): urban and max limits for the speed bands.
@@ -459,6 +487,7 @@ impl Sim {
         self.edge_rules = g.edges.iter().map(|e| if e.lane_type == u16::MAX { 0 } else { by_name.get(usize::from(e.lane_type)).copied().unwrap_or(0) }).collect();
         self.rule_state = vec![(0.0, [0; 9]); density.rules.len()];
         self.density = (!density.is_empty()).then_some(density);
+        self.refresh_areas();
     }
 
     /// The game hour for the density tables, 0..24.
@@ -491,8 +520,9 @@ impl Sim {
                 (lim(car), lim(own))
             }
         };
-        // Urban lanes come from Traffic Area rules, which the graph does not carry yet.
-        let urban = false;
+        // Urban: a covering Traffic Area whose rules include `urban_area` (spec 3.4).
+        let first = at(g, edge, 0.0).0;
+        let urban = self.area_cover([first[0], first[2]]).1;
         Some(LaneLimits { posted_default: car.posted(urban), cap_default: car.max, posted_own: own.posted(urban), cap_own: own.max, urban, k, n, no_speed_class: false })
     }
 
@@ -516,6 +546,7 @@ impl Sim {
         wts_trace::zone!("traffic candidates");
         self.candidates_at = p;
         self.candidates.clear();
+        self.cand_rules.clear();
         let g = &*self.graph;
         let reach = REACH;
         for (si, sector) in g.sectors.iter().enumerate() {
@@ -532,6 +563,9 @@ impl Sim {
                 let first = g.points[e.first_point as usize];
                 if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < reach && self.candidates.len() < CANDIDATES {
                     self.candidates.push(edge);
+                    let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
+                    let area = if self.density.is_some() { self.area_cover([x0 + f64::from(first[0]), z0 + f64::from(first[2])]).0 } else { 0 };
+                    self.cand_rules.push(lane | area);
                 }
             }
         }
@@ -582,8 +616,8 @@ impl Sim {
             self.rule_state[r].0 += crate::params::lerp(k::SPAWN_FREQUENCY_BIAS[0], k::SPAWN_FREQUENCY_BIAS[1], u) / rate;
             let bit = 1u32 << r;
             if self.rule_state[r].1.iter().all(|&t| t == 0) {
-                for c in &self.candidates {
-                    if self.edge_rules.get(*c as usize).is_some_and(|m| m & bit != 0) {
+                for (c, m) in self.candidates.iter().zip(&self.cand_rules) {
+                    if m & bit != 0 {
                         let n = usize::from(self.slots[*c as usize].1).clamp(1, 8);
                         self.rule_state[r].1[n] = n as u8;
                     }
@@ -609,8 +643,9 @@ impl Sim {
         let mut tries = 0;
         for j in 0..len {
             let edge = self.candidates[(start + j) % len];
+            let rules = self.cand_rules[(start + j) % len];
             let (slot, n) = self.slots[edge as usize];
-            if self.edge_rules[edge as usize] & bit == 0 || n.clamp(1, 8) != group || slot != want {
+            if rules & bit == 0 || n.clamp(1, 8) != group || slot != want {
                 continue;
             }
             if self.try_spawn_at(player, edge, Some(rule.truck)) {
