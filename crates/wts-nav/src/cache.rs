@@ -14,7 +14,7 @@ use bytemuck::Pod;
 use crate::Graph;
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 10;
+pub const FORMAT_VERSION: u32 = 11;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 const DEFAULT_DIR: &str = "A:/dev/cache/wts-nav";
 

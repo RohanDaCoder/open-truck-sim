@@ -57,6 +57,7 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)
 mod hud_stock; // stock driving-HUD rules (specs/hud-driving.md)

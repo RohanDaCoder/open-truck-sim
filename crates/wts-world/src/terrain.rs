@@ -353,13 +353,32 @@ impl SideNoise {
     }
 }
 
+/// The ground's noise grey at world `x`, `z` as a multiplier on the stored vertex colour (spec terrain-vertex-colour.md 2):
+/// the game stores `b = min(1, 0.5 + 0.2 * Tc)` and the shader draws twice the stored colour, so the stored colour of a
+/// vertex with no palette tint (0.5) becomes `b`, that is, the factor on our half-scale colour is `2b`. Tc is read at the
+/// nearest whole metre, wrapped at 256, row from x.
+pub fn grey_factor(x: f64, z: f64) -> f32 {
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(colour_table);
+    let (ix, iz) = (((x as f32 + 0.5).floor() as i32 & 255) as usize, ((z as f32 + 0.5).floor() as i32 & 255) as usize);
+    // The stored byte is rounded to 1/255 (`floor(b * 255 + 0.5)`).
+    let b = (0.5 + 0.2 * t[ix << 8 | iz]).min(1.0);
+    2.0 * ((b * 255.0 + 0.5).floor().clamp(0.0, 255.0) / 255.0)
+}
+
+/// `colour` (stored half-scale rgb, alpha) with the noise grey of the world point applied to rgb; alpha unchanged.
+pub fn with_grey(colour: [u8; 4], x: f64, z: f64) -> [u8; 4] {
+    let f = grey_factor(x, z);
+    let m = |c: u8| (f32::from(c) * f + 0.5).floor().clamp(0.0, 255.0) as u8;
+    [m(colour[0]), m(colour[1]), m(colour[2]), colour[3]]
+}
+
 /// The table of [`noise`] (spec terrain-noise.md 1.2), row i (from x) high byte, column j (from z) low byte.
 fn noise_table() -> Box<[f32]> {
     build_table(false)
 }
 
 /// The colour table (spec terrain-vertex-colour.md 2): the same base noise on the index maps (i, j), (i/2, j/2), (2i, 2j) with weights 0.25, 1, 0.0625.
-#[allow(dead_code)]
 fn colour_table() -> Box<[f32]> {
     build_table(true)
 }
@@ -511,6 +530,14 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grey_factor_stays_near_one_and_applies_to_rgb_only() {
+        let (lo, hi) = (0..256).flat_map(|x| (0..256).map(move |z| grey_factor(f64::from(x), f64::from(z)))).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        assert!((0.69..0.71).contains(&lo) && (1.29..1.31).contains(&hi), "{lo} {hi}");
+        let c = with_grey([100, 50, 200, 77], 12.0, 34.0);
+        assert_eq!(c[3], 77);
+    }
 
     #[test]
     fn colour_table_range() {
