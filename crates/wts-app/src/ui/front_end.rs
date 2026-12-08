@@ -206,7 +206,7 @@ impl FrontEnd {
         match &self.current {
             Some(p) => match p.saves().first() {
                 Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.settings.play_args())),
-                None if self.settings.input_mode == 0 => {
+                None if !p.input_configured() => {
                     // The first career start: the Input Wizard comes before the loading steps.
                     self.controls.begin();
                     self.go(Page::Input);
@@ -273,6 +273,11 @@ impl FrontEnd {
                     self.settings.gearbox = gearbox;
                     if let Err(e) = self.settings.save(&self.settings_path) {
                         self.log.push(format!("settings not saved: {e}"));
+                    }
+                    if let Some(p) = &self.current {
+                        if let Err(e) = p.set_input_configured() {
+                            self.log.push(format!("input flag not saved: {e}"));
+                        }
                     }
                     self.drive();
                 }
@@ -401,6 +406,10 @@ impl FrontEnd {
                 (KeyCode::Escape, Page::Main) => {}
                 (KeyCode::Escape, Page::Mods) => self.mods.as_mut().map_or((), |m| m.escape()),
                 (KeyCode::Backspace, Page::Mods) => self.mods.as_mut().map_or((), |m| m.backspace()),
+                (KeyCode::Escape, Page::Wizard) => {
+                    let ev = self.wizard.escape();
+                    self.wizard_event(ev);
+                }
                 (KeyCode::Escape, _) => self.take(back, o, r),
                 (KeyCode::ArrowDown, Page::Load) => {
                     if let Some(l) = self.load.as_mut() {

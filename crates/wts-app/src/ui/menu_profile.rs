@@ -171,9 +171,6 @@ impl Wizard {
         boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, OK, "btn.normal", "@@ok@@", [585.0, 855.0, 372.0, 342.0], 30);
-        for s in [&mut hq, &mut truck] {
-            s.add_button(vfs, assets, &locale, &templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
-        }
         create.add_button(vfs, assets, &locale, &templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
 
         let (files, _) = vfs.list("/def/city");
@@ -484,6 +481,16 @@ impl Wizard {
             _ => {}
         }
         Event::None
+    }
+
+    /// Escape: HQ selection and Truck Preference ignore it; boxes close; the first page backs out.
+    pub fn escape(&mut self) -> Event {
+        match self.step {
+            Step::Hq | Step::Truck | Step::Settings | Step::Connect => Event::None,
+            Step::Driver => self.act(BACK),
+            Step::Notice => self.act(OK),
+            Step::Ready => self.act(NO),
+        }
     }
 
     /// Enter on the keyboard: the step's own confirm.
