@@ -1135,6 +1135,32 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
     let table = wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
+    let snapped: Vec<f64> = fsites
+        .iter()
+        .filter_map(|s| wts_freight::market_km::snap(&graph, s).map(|n| graph.snap_nodes[n as usize]).map(|q| (0..3).map(|i| (q[i] - s.position[i]).powi(2)).sum::<f64>().sqrt()))
+        .collect();
+    {
+        use wts_nav::eflag;
+        let leaving = wts_freight::market_km::Leaving::new(&graph, 0);
+        let (mut none, mut main, mut sample) = (0, 0, 0);
+        for s in &fsites {
+            let Some(n) = wts_freight::market_km::snap(&graph, s) else { continue };
+            let lanes = leaving.of(n);
+            let open: Vec<&u32> = lanes.iter().filter(|&&e| graph.edges[e as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) == 0).collect();
+            none += usize::from(open.is_empty());
+            main += usize::from(open.iter().any(|&&e| graph.edges[e as usize].flags & eflag::MAIN != 0));
+            if sample < 6 {
+                sample += 1;
+                let q = graph.snap_nodes[n as usize];
+                let desc: Vec<String> = lanes.iter().map(|&e| { let x = &graph.edges[e as usize]; format!("{}k{}f{:#x}", e, x.kind, x.flags) }).collect();
+                println!("  snap {}@{} at {:.1},{:.1} (company {:.1},{:.1}): leaving {desc:?}", s.company, s.city, q[0], q[2], s.position[0], s.position[2]);
+            }
+        }
+        println!("snapped yards with no open lane out {none}, with a MAIN lane out {main}");
+    }
+    let mut sorted = snapped.clone();
+    sorted.sort_by(f64::total_cmp);
+    println!("snap nodes {}; yards snapped {} of {}, distance median {:.1} m, 90% {:.1} m", graph.snap_nodes.len(), sorted.len(), fsites.len(), sorted.get(sorted.len() / 2).copied().unwrap_or(0.0), sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0));
     let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
     let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;
     let (mut same, mut one, mut n, mut missing) = (0, 0, 0, 0);

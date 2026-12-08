@@ -262,6 +262,10 @@ pub struct Graph {
     /// Per edge: the item curve length the route advisor sums (route-advisor 2.2): road, the
     /// centre line node to node; prefab, the stored nav-curve length. Empty: use [`Edge::length`].
     pub curve_len: Vec<f32>,
+    /// Map nodes an offer route may start or end at (job-offers-answers.md 11.7 (3)), world position.
+    pub snap_nodes: Vec<[f64; 3]>,
+    /// Per edge: index into [`Graph::snap_nodes`] of its start and end map node, `u32::MAX` for none.
+    pub edge_snap: Vec<[u32; 2]>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }
