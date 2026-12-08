@@ -193,20 +193,24 @@ pub(super) struct Args {
     n: usize,
     city: String,
     seed: u64,
+    /// `--first-job`: the stock market's first job of a new career in `city` (first-job.md 2.2), not offer `n`.
+    first: bool,
 }
 
 impl Args {
     /// Builds job selection from a loaded save file (`save` hook).
     pub fn from_save(city: String, seed: u64, offer: usize) -> Self {
-        Self { n: offer, city: city_token(&city), seed }
+        Self { n: offer, city: city_token(&city), seed, first: false }
     }
 
     /// Takes `--job N` and `--seed S`. With a job, `--city` names whose
     /// offers `N` counts in (Barstow without it) and no longer where the truck starts.
     pub fn take(args: &mut Vec<String>, city: Option<String>) -> Result<(Option<Args>, Option<String>)> {
+        let first = crate::fly::flag(args, "--first-job");
         let seed: u64 = take(args, "--seed").map(|s| s.parse()).transpose().context("--seed")?.unwrap_or(0);
         match take(args, "--job").map(|s| s.parse::<usize>()).transpose().context("--job N")? {
-            Some(n) => Ok((Some(Args { n, city: city_token(city.as_deref().unwrap_or("barstow")), seed }), None)),
+            Some(n) => Ok((Some(Args { n, city: city_token(city.as_deref().unwrap_or("barstow")), seed, first: false }), None)),
+            None if first => Ok((Some(Args { n: 0, city: city_token(city.as_deref().unwrap_or("barstow")), seed, first: true }), None)),
             None => Ok((None, city)),
         }
     }
@@ -749,7 +753,18 @@ type TurnEnd = ([f64; 2], bool);
 impl Job {
     /// Reads the definitions, makes the city's offers, takes number `n` and starts the route search.
     pub fn setup(a: Args, c: &Common, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
-        let l = load(c, vfs, jobs, Some(graph.clone()), &a.city, a.seed)?;
+        let mut l = load(c, vfs, jobs, Some(graph.clone()), &a.city, a.seed)?;
+        let mut a = a;
+        if a.first {
+            // first-job.md 2.2-2.3: the stock market at minute 600, the HQ offer with the nearest
+            // destination, taken as a quick job (company truck and trailer, pay kind 0).
+            let nav_path = wts_nav::cache::path_for(&c.game)?;
+            let list = super::stock_jobs::stock_offers(vfs, jobs, graph, &l.defs, &l.sites, &nav_path, &a.city, a.seed)?;
+            let n = list.iter().position(|o| o.2).with_context(|| format!("No valid offers found for player's HQ city '{}'; Error generating first job!", a.city))?;
+            println!("First job selected from: {}", list[n].1);
+            l.offers = list.into_iter().map(|o| o.0).collect();
+            a.n = n + 1;
+        }
         Self::from_loaded(&l, a, &c.map, vfs, jobs, graph, truck, script)
     }
 

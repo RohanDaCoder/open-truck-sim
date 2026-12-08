@@ -365,8 +365,16 @@ impl FrontEnd {
         let career = self.wizard.choices.clone();
         // The first save is the economy lane's: the choices are only logged here.
         self.log.push(career.save());
+        // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
+        // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
+        // minute 600 (10:00, the career start, 2.3).
+        let mut args = self.settings.play_args();
+        if !career.hq_city.is_empty() {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
+            args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
+        }
         self.career = Some(career);
-        self.outcome = Some(Outcome::Drive(None, self.settings.play_args()));
+        self.outcome = Some(Outcome::Drive(None, args));
     }
 
     /// Mouse and keys for one frame, then the frame's quads.
