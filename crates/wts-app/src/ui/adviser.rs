@@ -684,7 +684,7 @@ mod dest_tests {
 
     #[test]
     fn card_shows_the_cargo_definitions_name() {
-        let card = JobCard { cargo: "util_pole".into(), name: "Utility Poles".into(), ..JobCard::default() };
-        assert_eq!(CardText::of(1, Some(&card), false, &Default::default()).name, "Utility Poles");
+        let card = crate::ui::route::JobCard { cargo: "util_pole".into(), name: "Utility Poles".into(), ..Default::default() };
+        assert_eq!(super::CardText::of(1, Some(&card), false, &Default::default()).name, "Utility Poles");
     }
 }
