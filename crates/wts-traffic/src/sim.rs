@@ -1,29 +1,35 @@
-//! Simple traffic on the lane graph.
+//! Traffic on the lane graph.
 //!
-//! A fixed pool of vehicles. Each one follows its lane at the lane's speed
-//! limit, picks a continuation at random where the lane splits, keeps a gap to
-//! whatever is ahead on its path (other vehicles, vehicles merging into its
-//! lane, the player), stops at red signals and at `stop` rules, and is taken
-//! out when it is far from the player or its lane ends. There are no lane
-//! changes, no overtaking, no right of way at unsignalled junctions and no
-//! reaction to being hit.
+//! A fixed pool of vehicles. Each one drives its lane in the stock way
+//! (`A:/dev/wts-re/specs/traffic.md` 5 and 6): a per-driver safety and
+//! patience, the lane's speed band ([`crate::speed::lane_speed`]), speed
+//! requests for bends, lights, `stop` rules and lane ends, the stock following
+//! rule for vehicles and the player ahead ([`crate::follow`]), and the stock
+//! mover with its jerk limits. It picks a continuation at random where the
+//! lane splits, and is taken out when it is far from the player or its lane
+//! ends. There are no lane changes, no overtaking, no right of way at
+//! unsignalled junctions and no reaction to being hit.
 //!
 //! [`Sim::step`] allocates nothing: every buffer is sized in [`Sim::new`].
 //!
-//! Numbers that are ours, not measured from the stock game (see
-//! `docs/traffic.md`): the car-following law (the Intelligent Driver Model,
-//! Treiber, Hennecke and Helbing 2000) and its constants, the lateral
-//! acceleration limit in bends, the spawn and despawn distances, and the
-//! vehicle count. Read from the game's files: the lane speed limits (through
-//! `wts-nav`), each vehicle's `max_speed`, the signal programs, and the `stop`
-//! rule's two parameters in `def/world/traffic_rules.sii`.
+//! Ours, not stock (see `docs/traffic.md`): the spawn and despawn distances
+//! and the vehicle count; a hard stop within 0.2 m of an obstacle (a guard
+//! the stock mover does not have); lanes without speed-limit data keep the
+//! last limit seen. Read from the game's files: the lane speed limits, each
+//! vehicle's mover fields, the signal programs, and the `stop` rule's two
+//! parameters in `def/world/traffic_rules.sii`.
 
 use std::sync::Arc;
 
 use wts_nav::query::LanePoint;
 use wts_nav::{Graph, NONE, curve, eflag, kind, link};
 
-use crate::signals::{Lamp, SignalSet};
+use crate::character::{Character, unit};
+use crate::follow::{Lead, follow};
+use crate::limits::Limits;
+use crate::params::TypeDefaults;
+use crate::signals::SignalSet;
+use crate::speed::{Drive, Env, LaneLimits, Mover, Plan, curve_speed, grip, lane_speed};
 
 /// Size of the vehicle pool.
 pub const MAX_VEHICLES: usize = 32;
@@ -33,18 +39,12 @@ const PATH: usize = 8;
 const AHEAD_POINTS: usize = 40;
 const CANDIDATES: usize = 4096;
 
-/// Standstill gap to a vehicle ahead, meters.
-const GAP: f32 = 2.5;
-/// Time headway, seconds.
-const HEADWAY: f32 = 1.5;
-/// Comfortable braking, m/s2.
-const BRAKE: f32 = 2.5;
-/// Hardest braking, m/s2.
-const BRAKE_MAX: f32 = 8.0;
-/// Sideways acceleration taken in a bend, m/s2.
-const LATERAL: f32 = 2.0;
-/// Front bumper to a red signal's lane start, meters.
-const STOP_MARGIN: f32 = 1.0;
+/// Braking the spawn speed is chosen for (ours: the spawn rules are not stock yet), m/s2.
+const SPAWN_BRAKE: f32 = 2.5;
+/// Front bumper to a red signal's stop point before the driver's own
+/// `ai_stop_distance`: the profile's `stop_distance`, 0.5 m in every stock
+/// profile (spec 11).
+const STOP_MARGIN: f32 = 0.5;
 /// Farther than this from the player a vehicle is taken out, meters.
 pub const DESPAWN: f64 = 500.0;
 /// Vehicles appear between these distances from the player, meters.
@@ -80,8 +80,26 @@ pub struct Kind {
     pub truck: bool,
     /// `max_speed` of the vehicle's definition, m/s.
     pub max_speed: f32,
-    /// Full-throttle acceleration, m/s2.
-    pub accel: f32,
+    /// `engine_power`, `vehicle_mass` (plus trailers) and `deceleration_limit`.
+    pub drive: Drive,
+    /// `safe_distance`: room followers keep behind it, meters.
+    pub safe_distance: f32,
+    /// It pulls trailers (patience +0.2, bend grip x0.4).
+    pub trailer: bool,
+}
+
+impl Kind {
+    /// A car or truck of this size with its type's stock mover defaults.
+    pub fn sized(front: f32, back: f32, half_width: f32, truck: bool) -> Kind {
+        let d = if truck { TypeDefaults::TRUCK } else { TypeDefaults::OTHER };
+        Kind { front, back, half_width, truck, max_speed: d.max_speed, drive: Drive { engine_power: d.engine_power, mass: d.mass, deceleration_limit: d.deceleration_limit }, safe_distance: d.safe_distance, trailer: false }
+    }
+
+    /// The mover fields of a vehicle definition. `trailer` stays as it is: it
+    /// holds only when the caller spawns the trailer chain (and adds its mass).
+    pub fn with_def(self, def: &crate::vehicles::VehicleDef) -> Kind {
+        Kind { max_speed: def.max_speed_kph / 3.6, drive: Drive { engine_power: def.engine_power, mass: def.mass, deceleration_limit: def.deceleration_limit }, safe_distance: def.safe_distance, ..self }
+    }
 }
 
 /// The player's vehicle, as traffic sees it.
@@ -194,7 +212,13 @@ struct Car {
     /// The lane ends after the planned path.
     dead_end: bool,
     rng: u32,
-    /// Last speed limit seen, m/s.
+    /// Speed-limit inputs of the last lane that had them.
+    lanes: LaneLimits,
+    /// Safety and patience.
+    ch: Character,
+    /// The mover's stored acceleration, m/s2.
+    a: f32,
+    /// Last lane speed `ls`, m/s.
     limit: f32,
     travelled: f32,
     /// Seconds standing at the `stop` rule ahead; the edge whose rule was served.
@@ -209,7 +233,9 @@ struct Car {
     forward: [f32; 3],
 }
 
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
+/// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
+const NO_LIMITS: LaneLimits = LaneLimits { posted_default: 13.9, cap_default: f32::INFINITY, posted_own: 13.9, cap_own: f32::INFINITY, urban: false, k: 1, n: 1, no_speed_class: false };
+const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -263,6 +289,10 @@ pub struct Sim {
     player_still: f32,
     /// Bit per pool slot: its rectangle overlaps the player's now.
     touching: u32,
+    /// Each edge's lane index and lane count in its direction (`lanes::lane_slots`).
+    slots: Vec<(u8, u8)>,
+    /// Country speed limits, when the caller gave them ([`Sim::set_limits`]); else the graph's rural limits.
+    limits: Option<Limits>,
     pub stats: Stats,
 }
 
@@ -379,16 +409,6 @@ fn player_along(part: &Part, pts: &[LanePoint], kind: Kind, away: f32) -> Option
     }
 }
 
-/// Acceleration of the Intelligent Driver Model toward one obstacle.
-fn idm(v: f32, v0: f32, accel: f32, gap: f32, lead_speed: f32, standstill: f32) -> f32 {
-    let free = 1.0 - (v / v0.max(0.1)).powi(4);
-    if !gap.is_finite() {
-        return accel * free;
-    }
-    let want = standstill + (v * HEADWAY + v * (v - lead_speed) / (2.0 * (accel * BRAKE).sqrt())).max(0.0);
-    accel * (free - (want / gap.max(0.05)).powi(2))
-}
-
 impl Sim {
     /// `kinds[i]` describes the model of pool slot `i`; `target` vehicles are kept alive.
     pub fn new(graph: Arc<Graph>, signals: Arc<SignalSet>, mut kinds: Vec<Kind>, target: usize, stop_params: Option<(f32, f32)>) -> Sim {
@@ -397,11 +417,47 @@ impl Sim {
         let stop_rule = graph.names.iter().position(|n| n == "stop").map_or(u16::MAX, |i| i as u16);
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        let slots = crate::lanes::lane_slots(&graph);
+        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
         self.signals = signals;
+    }
+
+    /// The country speed-limit tables (`Limits::load`): urban and max limits for the speed bands.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = (!limits.is_empty()).then_some(limits);
+    }
+
+    /// The speed-limit inputs of a road lane; `None` for lanes without them
+    /// (prefab curves), where the vehicle keeps the last lane's.
+    fn lane_limits(&self, edge: u32, truck: bool) -> Option<LaneLimits> {
+        let g = &*self.graph;
+        let e = &g.edges[edge as usize];
+        if e.kind != kind::ROAD {
+            return None;
+        }
+        let (k, n) = self.slots[edge as usize];
+        let class = (e.lane_type != u16::MAX).then(|| wts_nav::build::speed_class(&g.names[usize::from(e.lane_type)]));
+        let (car, own) = match (&self.limits, class) {
+            (Some(l), Some(class)) if e.country != 0 => {
+                let (c, t) = l.get(e.country, class);
+                (c, if truck { t } else { c })
+            }
+            _ => {
+                if e.speed_kph == 0 {
+                    return None;
+                }
+                let car = f32::from(e.speed_kph) / 3.6;
+                let own = if truck && e.truck_kph > 0 { f32::from(e.truck_kph) / 3.6 } else { car };
+                let lim = |v: f32| crate::limits::Limit { rural: v, urban: v, max: f32::INFINITY };
+                (lim(car), lim(own))
+            }
+        };
+        // Urban lanes come from Traffic Area rules, which the graph does not carry yet.
+        let urban = false;
+        Some(LaneLimits { posted_default: car.posted(urban), cap_default: car.max, posted_own: own.posted(urban), cap_own: own.max, urban, k, n, no_speed_class: false })
     }
 
     pub fn time(&self) -> f64 {
@@ -475,11 +531,18 @@ impl Sim {
             let kph = if self.kinds[slot].truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { 13.9 };
             let seed = self.random() | 1;
-            // Never faster than comfortable braking stops it 15 m short of the player or of
-            // the nearest vehicle (it may stand at the end of a queue on this lane).
+            let kind = self.kinds[slot];
+            let ch = Character::new(unit(self.random()), unit(self.random()), kind.trailer);
+            let lanes = self.lane_limits(edge, kind.truck).unwrap_or(NO_LIMITS);
+            // Stock starts at the lane speed (spec 3.7); ours until spawning is stock: never
+            // faster than braking at 2.5 m/s2 stops it 15 m short of the player or of the
+            // nearest vehicle (it may stand at the end of a queue on this lane).
+            let ls = lane_speed(&lanes, None, kind.max_speed, ch.p);
             let nearest = self.cars.iter().filter(|c| c.alive).map(|c| (c.position[0] - position[0]).hypot(c.position[2] - position[2])).fold(to_player, f64::min);
-            let speed = (limit.min(self.kinds[slot].max_speed) * 0.7).min((2.0 * BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, position, forward, ..NO_CAR };
+            let speed = ls.min((2.0 * SPAWN_BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
+            // Start acceleration -0.3 x deceleration_limit: it starts gently braking (spec 3.7).
+            let a = -0.3 * kind.drive.deceleration_limit;
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, ch, a, position, forward, ..NO_CAR };
             self.stats.spawned += 1;
         }
     }
@@ -532,18 +595,18 @@ impl Sim {
             let kph = if kind_i.truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { car.limit };
             let reach = (car.speed * 8.0).max(60.0);
+            let lanes = self.lane_limits(car.edge, kind_i.truck).unwrap_or(car.lanes);
+            let ls = lane_speed(&lanes, None, kind_i.max_speed, car.ch.p);
 
             // ---- what is ahead on the path
-            // (gap from the front bumper, the obstacle's speed, standstill distance)
-            let mut worst = f32::INFINITY;
-            let mut desired = limit.min(kind_i.max_speed);
+            // (gap from the front bumper to the obstacle's rear clearance line, its speed and acceleration)
             let mut holds_red = false;
             let mut by_player = false;
             let mut stop_ahead = false;
-            let mut obstacles = [(f32::INFINITY, 0.0f32, GAP, 0u8); 4];
-            let consider = |gap: f32, speed: f32, standstill: f32, what: u8, obstacles: &mut [(f32, f32, f32, u8); 4]| {
+            let mut obstacles = [(f32::INFINITY, 0.0f32, 0.0f32, 0u8); 4];
+            let consider = |gap: f32, speed: f32, accel: f32, what: u8, obstacles: &mut [(f32, f32, f32, u8); 4]| {
                 // Keep the four nearest; the acceleration is taken over all of them below.
-                let mut entry = (gap, speed, standstill, what);
+                let mut entry = (gap, speed, accel, what);
                 for o in obstacles.iter_mut() {
                     if entry.0 < o.0 {
                         std::mem::swap(o, &mut entry);
@@ -587,13 +650,13 @@ impl Sim {
                         if d > 0.0 || (d == 0.0 && j < i) {
                             let gap = d - kj.back - kind_i.front;
                             self.stats.min_gap = self.stats.min_gap.min(gap);
-                            consider(gap, other.speed, GAP, CAR + j as u8, &mut obstacles);
+                            consider(gap - kj.safe_distance, other.speed, other.a, CAR + j as u8, &mut obstacles);
                         }
                     } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge {
                         // Merging into a lane of this path from another lane: whoever is nearer goes first.
                         let theirs = g.edges[other.edge as usize].length - other.s;
                         if theirs < start || (theirs == start && j < i) {
-                            consider(start - theirs - kj.back - kind_i.front, other.speed, GAP, CAR + j as u8, &mut obstacles);
+                            consider(start - theirs - kj.back - kind_i.front - kj.safe_distance, other.speed, other.a, CAR + j as u8, &mut obstacles);
                         }
                     }
                 }
@@ -629,19 +692,16 @@ impl Sim {
                                 }
                             }
                             let room = at_stop - kind_i.front - STOP_MARGIN;
-                            let stop = !entered && match signals.lamp(sig, self.time) {
-                                Lamp::Green => false,
-                                Lamp::Red | Lamp::RedYellow => true,
-                                // Yellow: stop if comfortable braking still does it.
-                                Lamp::Yellow => car.speed * car.speed / (2.0 * BRAKE) <= room,
-                            };
+                            // Yellow blocks like red: no "can I stop" test; the stock braking
+                            // decides, and a vehicle too close overruns (spec 11).
+                            let stop = !entered && signals.blocks(sig, self.time);
                             if stop {
-                                consider(room, 0.0, 0.3, 2, &mut obstacles);
+                                consider(room, 0.0, 0.0, 2, &mut obstacles);
                             }
                         }
                     }
                     if ed.traffic_rule == self.stop_rule && self.stop_rule != u16::MAX && car.stop_served != edge {
-                        consider(start - kind_i.front - 0.5, 0.0, 0.3, 3, &mut obstacles);
+                        consider(start - kind_i.front - STOP_MARGIN, 0.0, 0.0, 3, &mut obstacles);
                         stop_ahead = start - kind_i.front < 3.0;
                         if stop_ahead && car.speed < self.stop_speed {
                             self.cars[i].stop_wait += dt;
@@ -657,11 +717,12 @@ impl Sim {
                 prev_edge = edge;
             }
             if car.dead_end && start <= reach {
-                consider(start - kind_i.front, 0.0, 0.3, 4, &mut obstacles);
+                consider(start - kind_i.front, 0.0, 0.0, 4, &mut obstacles);
             }
 
             // ---- bends, and the player in the way
-            let mut bend_speed = f32::INFINITY;
+            let mut plan = Plan::new(ls, car.speed, &car.ch, kind_i.drive.deceleration_limit);
+            let mu = grip(&Env::DAY, false, kind_i.trailer);
             for w in pts.windows(3) {
                 let a = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
                 let b = [(w[2].position[0] - w[1].position[0]) as f32, (w[2].position[2] - w[1].position[2]) as f32];
@@ -672,13 +733,11 @@ impl Sim {
                 let turn = ((a[0] * b[1] - a[1] * b[0]) / (la * lb)).clamp(-1.0, 1.0).asin().abs();
                 let curvature = turn / (0.5 * (la + lb));
                 if curvature > 1e-4 {
-                    // The speed for the bend, reached by comfortable braking over the distance to it.
-                    let there = (LATERAL / curvature).sqrt();
-                    let room = (w[1].distance - kind_i.front).max(0.0);
-                    bend_speed = bend_speed.min((there * there + 2.0 * BRAKE * room).sqrt());
+                    // The bend speed sqrt(mu g / kappa) x lerp(1.1, 0.9, s), requested at the
+                    // point (spec 5.3; our lane points stand for the stock start, apex and end).
+                    plan.req(curve_speed(mu, curvature, &car.ch), w[1].distance - kind_i.front);
                 }
             }
-            desired = desired.min(bend_speed).max(1.0);
             // The player's tractor and trailer: rectangles that block the lane where its
             // centre line passes closer than this vehicle's half width plus some room.
             for part in parts {
@@ -689,7 +748,7 @@ impl Sim {
                 if let Some(along) = player_along(part, pts, kind_i, away) {
                     let gap = along - kind_i.front;
                     let with = player.speed * (part.forward[0] * car.forward[0] + part.forward[1] * car.forward[2]);
-                    consider(gap, with.max(0.0), GAP, 5, &mut obstacles);
+                    consider(gap, with.max(0.0), 0.0, 5, &mut obstacles);
                     if parked {
                         self.stats.min_player_gap = self.stats.min_player_gap.min(gap);
                     }
@@ -697,20 +756,23 @@ impl Sim {
             }
 
             // ---- speed
+            // Every obstacle goes through the stock following rule (spec 6): vehicles and the
+            // player with their speed, lights, stop rules and lane ends as standing leaders.
             let mut nearest = (f32::INFINITY, 0u8);
-            for &(gap, speed, standstill, what) in &obstacles {
+            for &(gap, speed, accel, what) in &obstacles {
                 if what == 0 {
                     continue;
                 }
-                let a = idm(car.speed, desired, kind_i.accel, gap, speed, standstill);
-                worst = worst.min(a);
+                follow(&mut plan, &car.ch, car.a, &Lead { gap, v: speed, a: accel }, 0.0, 0.0);
                 if gap < nearest.0 {
                     nearest = (gap, what);
                 }
             }
-            let free = idm(car.speed, desired, kind_i.accel, f32::INFINITY, 0.0, 0.0);
-            let accel = if obstacles[0].3 == 0 { free } else { worst.min(free) }.clamp(-BRAKE_MAX, kind_i.accel);
-            let mut speed = (car.speed + accel * dt).max(0.0);
+            let grade = car.forward[1];
+            let mut mover = Mover { v: car.speed, a: car.a };
+            mover.step(&plan, &kind_i.drive, grade, dt);
+            let mut speed = mover.v;
+            // Ours, not stock: a hard stop right at an obstacle (the stock mover has none).
             if nearest.0 < 0.2 {
                 speed = 0.0;
             }
@@ -724,6 +786,8 @@ impl Sim {
             // ---- move
             let c = &mut self.cars[i];
             c.speed = speed;
+            c.a = if speed == mover.v { mover.a } else { 0.0 };
+            c.lanes = lanes;
             c.limit = limit;
             let step = speed * dt;
             c.s += step;
@@ -894,44 +958,56 @@ mod tests {
         assert!(!a.overlaps(&part(6.0, 2.0, [-s, -s])));
     }
 
+    const MID: Character = Character { s: 0.5, p: 0.5 };
+    const SUV: fn() -> Kind = || Kind::sized(2.3, 2.3, 1.05, false);
+
+    /// One stock driving tick: lane speed `ls`, at most one lead.
+    fn tick(m: &mut Mover, kind: &Kind, ls: f32, lead: Option<Lead>, dt: f32) {
+        let mut plan = Plan::new(ls, m.v, &MID, kind.drive.deceleration_limit);
+        if let Some(lead) = lead {
+            follow(&mut plan, &MID, m.a, &lead, 0.0, 0.0);
+        }
+        m.step(&plan, &kind.drive, 0.0, dt);
+    }
+
     #[test]
     fn free_road_reaches_the_limit_and_holds_it() {
-        let mut v = 0.0f32;
+        let mut m = Mover { v: 0.0, a: 0.0 };
         for _ in 0..3000 {
-            v = (v + idm(v, 20.0, 1.5, f32::INFINITY, 0.0, 0.0) * (1.0 / 30.0)).max(0.0);
+            tick(&mut m, &SUV(), 20.0, None, 1.0 / 30.0);
         }
-        assert!((v - 20.0).abs() < 0.2, "{v}");
+        assert!((m.v - 20.0).abs() < 0.2, "{}", m.v);
     }
 
     #[test]
     fn stops_short_of_a_standing_obstacle() {
-        let (mut v, mut gap) = (20.0f32, 150.0f32);
+        let (mut m, mut gap) = (Mover { v: 20.0, a: 0.0 }, 150.0f32);
         for _ in 0..3000 {
-            let a = idm(v, 20.0, 1.5, gap, 0.0, 0.3).clamp(-BRAKE_MAX, 1.5);
-            v = (v + a / 30.0).max(0.0);
-            gap -= v / 30.0;
+            tick(&mut m, &SUV(), 20.0, Some(Lead { gap, v: 0.0, a: 0.0 }), 1.0 / 30.0);
+            gap -= m.v / 30.0;
         }
-        assert!(v < 0.05, "still moving at {v}");
-        assert!(gap > 0.0 && gap < 3.0, "gap {gap}");
+        assert!(m.v < 0.05, "still moving at {}", m.v);
+        assert!(gap > 0.0 && gap < MID.stop_distance() + 3.0, "gap {gap}");
     }
 
     #[test]
     fn follows_a_slower_vehicle_at_its_speed() {
-        let (mut v, mut gap) = (25.0f32, 60.0f32);
+        let (mut m, mut gap) = (Mover { v: 25.0, a: 0.0 }, 60.0f32);
         for _ in 0..6000 {
-            let a = idm(v, 25.0, 1.5, gap, 10.0, GAP).clamp(-BRAKE_MAX, 1.5);
-            v = (v + a / 30.0).max(0.0);
-            gap += (10.0 - v) / 30.0;
+            tick(&mut m, &SUV(), 25.0, Some(Lead { gap, v: 10.0, a: 0.0 }), 1.0 / 30.0);
+            gap += (10.0 - m.v) / 30.0;
         }
-        assert!((v - 10.0).abs() < 0.3, "{v}");
-        assert!(gap > GAP && gap < GAP + 10.0 * HEADWAY + 5.0, "gap {gap}");
+        assert!((m.v - 10.0).abs() < 0.3, "{}", m.v);
+        // Settles between 0.8 and 1.3 spacing times behind (spec 6).
+        let dg = MID.spacing_time() * 10.0;
+        assert!(gap > MID.stop_distance() + 0.7 * dg && gap < MID.stop_distance() + 1.4 * dg, "gap {gap}");
     }
 
     #[test]
     fn free_adjacent_lane_passes_beside_trailer() {
         // SUV (half_width 1.05 m) in an adjacent lane 2.55 m from trailer center (0.20 m side clearance).
         let trailer = Part { position: [0.0, 0.0, -30.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
-        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let suv = SUV();
         let pts: Vec<LanePoint> = (0..=12).map(|k| LanePoint { position: [2.55, 0.0, -5.0 * f64::from(k)], edge: 0, distance: 5.0 * k as f32 }).collect();
         assert!(player_along(&trailer, &pts, suv, 30.0).is_none());
 
@@ -948,18 +1024,17 @@ mod tests {
     #[test]
     fn blocked_lane_stops_behind_trailer_without_overlap() {
         let trailer = Part { position: [0.0, 0.0, -40.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
-        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let suv = SUV();
         let mut s = 0.0f32;
-        let mut v = 18.0f32;
+        let mut m = Mover { v: 18.0, a: 0.0 };
         for _ in 0..600 {
             let pts: Vec<LanePoint> = (0..=14).map(|k| LanePoint { position: [0.0, 0.0, -f64::from(s) - 5.0 * f64::from(k)], edge: 0, distance: 5.0 * k as f32 }).collect();
             let away = (-40.0 + f64::from(s)).abs() as f32;
             let gap = player_along(&trailer, &pts, suv, away).map_or(f32::INFINITY, |a| a - suv.front);
-            let a = idm(v, 20.0, suv.accel, gap, 0.0, GAP).clamp(-BRAKE_MAX, suv.accel);
-            v = (v + a / 30.0).max(0.0);
-            s += v / 30.0;
+            tick(&mut m, &suv, 20.0, Some(Lead { gap, v: 0.0, a: 0.0 }), 1.0 / 30.0);
+            s += m.v / 30.0;
         }
-        assert!(v < 0.05, "expected stop in blocked lane, v={v}");
+        assert!(m.v < 0.05, "expected stop in blocked lane, v={}", m.v);
         let car_box = Part { position: [0.0, 0.0, -f64::from(s)], forward: [0.0, -1.0], front: suv.front, back: suv.back, half_width: suv.half_width };
         assert!(!car_box.overlaps(&trailer), "car overlapped trailer at s={s}");
     }
@@ -969,7 +1044,7 @@ mod tests {
         // One straight 1 km main-network road lane through the player's spot.
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }], points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]], edges: vec![edge], ..Graph::default() };
-        let car = Kind { front: 2.3, back: 2.3, half_width: 1.0, truck: false, max_speed: 30.0, accel: 1.5 };
+        let car = Kind::sized(2.3, 2.3, 1.0, false);
         let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; MAX_VEHICLES + 8], MAX_VEHICLES, None);
         let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
@@ -982,7 +1057,7 @@ mod tests {
     #[test]
     fn encroaching_curve_stops_before_corner_clip() {
         let trailer = Part { position: [0.0, 0.0, -25.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
-        let suv = Kind { front: 2.3, back: 2.3, half_width: 1.05, truck: false, max_speed: 30.0, accel: 1.5 };
+        let suv = SUV();
         let pts: Vec<LanePoint> = (0..=10).map(|k| {
             let z = -4.0 * f64::from(k);
             // Starts 2.60 m to the right, then sweeps inward to 2.00 m beside the trailer (< 2.35 m contact).
