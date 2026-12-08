@@ -107,6 +107,58 @@ impl RedLights {
     }
 }
 
+/// A `park_check` trigger (national parks, enforcement.md 9.7, 9.12): in truck mode, with a trailer coupled (that is
+/// the qualify test) and no special transport job, offence 13. A bobtail is never fined.
+pub fn park_check(truck_mode: bool, trailer_coupled: bool, special_transport: bool) -> Option<OffenceKind> {
+    (truck_mode && trailer_coupled && !special_transport).then_some(OffenceKind::IllegalTrailerAtScale)
+}
+
+/// What a `park_toll` trigger does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParkToll {
+    /// `@@trucking_prohibited@@`, nothing paid.
+    Prohibited,
+    /// Any other vehicle pays the toll (`trig_action.park_toll` number, 20).
+    Pay(i64),
+}
+
+pub fn park_toll(truck_mode: bool, trailer_coupled: bool, toll: i64) -> ParkToll {
+    if truck_mode && trailer_coupled { ParkToll::Prohibited } else { ParkToll::Pay(toll) }
+}
+
+/// The agri-inspection booth (enforcement.md 9.11): its gate trigger adds the state `agri_check` when the player
+/// is inside the 3 m circle at 4 km/h or less; the 15 inspection triggers fine offence 9 when the state is absent;
+/// the other side (`state remove agri_check`) clears it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AgriCheck {
+    count: u32,
+    inside: bool,
+}
+
+impl AgriCheck {
+    pub const TRIGGER_DISTANCE_M: f32 = 3.0;
+    pub const MAX_SPEED_MPS: f32 = 4.0 / 3.6;
+
+    /// One frame near a booth: `distance_m` to its hookup point. Adds 1 once per entry that is slow enough.
+    pub fn booth(&mut self, distance_m: f32, speed_mps: f32) {
+        let inside = if self.inside { distance_m <= Self::TRIGGER_DISTANCE_M + 2.0 } else { distance_m < Self::TRIGGER_DISTANCE_M };
+        if inside && !self.inside && speed_mps.abs() <= Self::MAX_SPEED_MPS {
+            self.count += 1;
+        }
+        self.inside = inside;
+    }
+
+    /// An inspection trigger: offence 9 when the booth was not used.
+    pub fn inspect(&self) -> Option<OffenceKind> {
+        (self.count == 0).then_some(OffenceKind::SkippedInspection)
+    }
+
+    /// `state remove agri_check` without a number clears the entry whatever its count.
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+}
+
 /// A weigh station's two flags (spec 6): "at a weigh station" and "weigh required".
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WeighStation {
@@ -173,7 +225,7 @@ pub fn damage_values(truck: &VehicleDamage, trailers: &[VehicleDamage]) -> (f32,
 
 impl WeighStation {
     /// `weigh_req` on the approach: `roll` is uniform in 0..1, `weigh_chance` the trigger's 0.6. Returns whether
-    /// the player must stop to weigh. `qualifies` is the vehicle test (a truck).
+    /// the player must stop to weigh. `qualifies` is the vehicle test: a trailer is coupled, so a bobtail is never asked (enforcement.md 9.12).
     pub fn approach(&mut self, roll: f32, weigh_chance: f32, qualifies: bool) -> bool {
         self.at_station = true;
         self.required = qualifies && roll < weigh_chance;
@@ -277,6 +329,28 @@ mod tests {
         r.frame(&gate(RED, 5.0), 10.0, 0.0, 0.0);
         assert!(!r.frame(&gate(1, 0.5), 10.0, 0.0, 0.0));
         assert!(!r.frame(&gate(RED, 0.5), 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn national_parks_fine_trucks_and_toll_the_rest() {
+        assert_eq!(park_check(true, true, false), Some(OffenceKind::IllegalTrailerAtScale));
+        assert_eq!(park_check(true, true, true), None);
+        assert_eq!(park_check(true, false, false), None);
+        assert_eq!(park_toll(true, true, 20), ParkToll::Prohibited);
+        assert_eq!(park_toll(true, false, 20), ParkToll::Pay(20));
+    }
+
+    #[test]
+    fn a_truck_that_skips_the_booth_is_fined_nine() {
+        let mut a = AgriCheck::default();
+        assert_eq!(a.inspect(), Some(OffenceKind::SkippedInspection));
+        a.booth(2.0, 5.0);
+        assert_eq!(a.inspect(), Some(OffenceKind::SkippedInspection), "too fast past it");
+        a.booth(10.0, 1.0);
+        a.booth(2.0, 1.0);
+        assert_eq!(a.inspect(), None);
+        a.clear();
+        assert!(a.inspect().is_some());
     }
 
     #[test]

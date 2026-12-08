@@ -753,3 +753,6 @@ its truck stands against and open out a hitch folded past 55 degrees, but not fo
 Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the rig folded 116 degrees off the
 axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
 search.
+
+### Hidden-road rule for the route planner: tried, taken out (2026-12-08)
+Spec W (world-content-2 22.1) says stock's route planner never enters roads with item flag bit 25 or 16 and prefabs with bit 17 or 5. Implemented in `wts-nav/src/query.rs` (never entering such an edge from an ordinary one). It did not change the starter job's route (2.38 km), and it made job 45 seed 34 end `Ok(Driving)` where main delivers, so it was reverted. Open: which edge on that route carries the flag, and whether the rule applies to the scripted run's guidance route or only to the in-game advisor. Question for the specs lane; nothing is lost by leaving the planner as it was.

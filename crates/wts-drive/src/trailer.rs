@@ -229,7 +229,8 @@ impl Trailer {
         let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
 
         // Static loads, spec paint-and-lift-axle 8.7: a lever about the centre of mass, the kingpin a front support.
-        let kingpin = Vec3::from(spec.kingpin);
+        // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
+        let kingpin = Vec3::new(0.0, spec.kingpin[1], spec.kingpin[2]);
         let axle_count = spec.axles.len().min(MAX_WHEELS / 2);
         let (loads_kg, pin_load_kg) = static_loads(&spec, axle_count, &[false; MAX_WHEELS / 2], com.z, mass);
 

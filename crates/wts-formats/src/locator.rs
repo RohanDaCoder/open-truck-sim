@@ -39,6 +39,7 @@ pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
     let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
     let (part_off, off) = (u32_at(pmg, 0x4c)?, u32_at(pmg, 0x50)?);
+    ensure!(count <= pmg.len() / LOCATOR, "locator count {count} does not fit the file");
     let mut owner = vec![0usize; count];
     for part in 0..part_count {
         let p = part_off + part * PART;
@@ -84,6 +85,15 @@ pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A locator count no file could hold is an error, not a giant allocation.
+    #[test]
+    fn huge_locator_count_is_an_error() {
+        let mut b = vec![0u8; 0x70];
+        b[0..4].copy_from_slice(&super::PMG_MAGIC.to_le_bytes());
+        b[0x14..0x18].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(super::parse(&b).is_err());
+    }
 
     fn fixture() -> Vec<u8> {
         let mut b = vec![0u8; 0xb1];

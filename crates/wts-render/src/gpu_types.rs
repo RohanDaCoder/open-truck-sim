@@ -70,6 +70,11 @@ pub const FX_GRASS: u32 = 8;
 
 /// `dif.spec.weight.weight.dif.spec.weight...tg0.tg1`: both layers tiled from the world position (`k[1]`, `k[2]` hold the tile sizes in metres as f32 bits), mixed by vertex alpha.
 pub const FX_WEIGHT_TG: u32 = 15;
+/// Generated two-layer ground, for a terrain quad whose materials A and B differ (spec format-unknowns, answers
+/// 2026-12-07 (b); terrain-transition-placeholder.md 4): A's base to B's base (`m[2]`), both on UV 0, mixed by vertex
+/// alpha. `k[1]` B's diffuse, `k[2]` B's specular (both `pack_paint`), `k[3]` B's shininess (f32 bits). See
+/// `scene::ground_pair_info`.
+pub const FX_GROUND2: u32 = 16;
 /// `glass`: see-through, tinted, with the environment reflection (always has `ENV_ON`).
 pub const FX_GLASS: u32 = 9;
 /// `truckpaint`: base times vertex colour times the paint colour (already in `tint`).

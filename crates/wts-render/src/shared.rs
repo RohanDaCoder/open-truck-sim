@@ -326,7 +326,9 @@ impl SharedChunk {
             item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
             item.lod_error[l] = lod.error;
         }
-        item.b[3] = lods.len() as u32;
+        // Bits 0..3 hold the LOD count; the vertex extras bits that `draw` set stay
+        // (draw.vert and draw.mesh fetch them for bent copies too).
+        item.b[3] = (item.b[3] & !7) | lods.len() as u32;
         true
     }
 
@@ -1059,5 +1061,28 @@ mod tests {
         assert_eq!(max_base(&t(16, 5)), 0);
         assert_eq!(max_base(&t(2048, 3)), 2);
         assert_eq!(mip_bytes(&t(64, 4), 1), 24);
+    }
+
+    #[test]
+    fn bent_draws_keep_their_vertex_extras() {
+        let sub = wts_cook::mesh::Submesh { vertex_count: 4, lod_count: 1, ..Default::default() };
+        let mesh = CookedMesh {
+            vertices: vec![wts_cook::mesh::Vertex::default(); 4],
+            extras: vec![bytemuck::Zeroable::zeroed(); 4],
+            submeshes: vec![sub],
+            ..Default::default()
+        };
+        let material = SharedMaterial { key: 1, flags: 0, tint: [1.0; 3], texture: None, hidden: false, shading: SharedShading::default() };
+        let mut c = SharedChunk::new(vec![SharedMesh { key: 1, data: Arc::new(mesh) }], vec![material], 4, 2);
+        let inst = c.bend_mesh([0.0; 3]);
+        c.bend_curve(&BendCurve { copies: 3, ..Default::default() });
+        let bounds = c.bend_bounds(inst, [0.0; 3]);
+        assert!(c.draw(0, 0, inst, 0));
+        let lods = [wts_cook::Lod::default(); 2];
+        assert!(c.draw_bent(&BentDraw { mesh: 0, submesh: 0, bounds, material: 0, first_copy: 0, copies: 3, radius: 1.0, batch: 1, lods: &lods }));
+        let (plain, bent) = (c.flat.draws[0].b[3], c.flat.draws[1].b[3]);
+        // The extras start 4 elements after the vertices (one per vertex): bits 3.. hold 4.
+        assert_eq!(plain >> 3, 4);
+        assert_eq!((bent & 7, bent >> 3), (2, 4), "a bent draw lost its extras offset");
     }
 }
