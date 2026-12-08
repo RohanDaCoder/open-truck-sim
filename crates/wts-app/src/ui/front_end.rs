@@ -62,6 +62,10 @@ struct Input {
     wheel: i32,
     quit: bool,
     resized: bool,
+    /// The right button is down.
+    right: bool,
+    /// The cursor at the last frame, for the map drag.
+    last: [f32; 2],
 }
 
 /// Which screen is up.
@@ -107,14 +111,14 @@ pub struct FrontEnd {
 }
 
 impl FrontEnd {
-    pub fn new(vfs: &Arc<Vfs>, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>, settings_path: PathBuf) -> Result<FrontEnd> {
+    pub fn new(vfs: &Arc<Vfs>, game: PathBuf, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>, settings_path: PathBuf) -> Result<FrontEnd> {
         let mut assets = Assets::new(vfs)?;
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
         let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
-        let wizard = Wizard::new(vfs, &mut assets, o, r, profiles.clone())?;
+        let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
@@ -383,6 +387,11 @@ impl FrontEnd {
             self.wizard.type_text(&t);
         }
         if self.page == Page::Wizard {
+            let drag = if input.right { [(input.cursor[0] - input.last[0]) / fit.u, (input.cursor[1] - input.last[1]) / fit.u] } else { [0.0, 0.0] };
+            self.wizard.tick(at, drag);
+        }
+        input.last = input.cursor;
+        if self.page == Page::Wizard {
             self.wizard.wheel(std::mem::take(&mut input.wheel));
             if input.clicked && self.wizard.click(at) {
                 input.clicked = false;
@@ -469,7 +478,7 @@ impl FrontEnd {
             && let Some(under) = self.wizard.behind()
         {
             under.draw(o, &self.assets, fit, None, None);
-            self.wizard.draw_extra(o, fit);
+            self.wizard.draw_extra(o, fit, &self.assets);
             o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
         }
         match (&self.page, &self.mods) {
@@ -477,7 +486,7 @@ impl FrontEnd {
             _ => self.current().draw(o, &self.assets, fit, self.selected, self.pressed),
         }
         if self.page == Page::Wizard && self.wizard.behind().is_none() {
-            self.wizard.draw_extra(o, fit);
+            self.wizard.draw_extra(o, fit, &self.assets);
         }
         if self.page == Page::Main {
             // Our own small mark, in our own text: this is Open Truck Sim, not the stock game.
@@ -518,6 +527,7 @@ impl ApplicationHandler for App {
                 };
                 self.input.wheel -= rows.round() as i32;
             }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => self.input.right = state == ElementState::Pressed,
             WindowEvent::CursorMoved { position, .. } => self.input.cursor = [position.x as f32, position.y as f32],
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.input.down = state == ElementState::Pressed;
@@ -564,7 +574,7 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
     let profiles = take(&mut args, "--profiles").map(PathBuf::from);
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
-    let mut fe = FrontEnd::new(&vfs, &mut o, &mut r, profiles, settings_path)?;
+    let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
         // The in-game pause menu over black, row `row` highlighted (ui/menu_pause.rs): a picture without the world.
@@ -588,6 +598,11 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
             match verb {
                 "type" => {
                     input.text = id.to_string();
+                    fe.frame(&mut o, &mut r, window, &mut input);
+                    continue;
+                }
+                "wait" => {
+                    std::thread::sleep(Duration::from_millis(id.parse().context("--do wait:MS")?));
                     fe.frame(&mut o, &mut r, window, &mut input);
                     continue;
                 }
