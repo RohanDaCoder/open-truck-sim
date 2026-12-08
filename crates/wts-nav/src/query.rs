@@ -53,6 +53,15 @@ pub struct RouteScratch {
     visits: Vec<Visit>,
     run: u32,
     heap: BinaryHeap<Reverse<u64>>,
+    /// Plan through hidden and secret items too (job offers need a road distance, not the GPS rule).
+    allow_hidden: bool,
+}
+
+impl RouteScratch {
+    /// Working memory for a search that may also use hidden and secret items.
+    pub fn allowing_hidden() -> Self {
+        Self { allow_hidden: true, ..Self::default() }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -259,6 +268,7 @@ impl Graph {
             scratch.run = 1;
         }
         let run = scratch.run;
+        let allow_hidden = scratch.allow_hidden;
         let visits = &mut scratch.visits;
         let heap = &mut scratch.heap;
         heap.clear();
@@ -308,6 +318,10 @@ impl Graph {
             for &v in &self.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
                 let t = link::edge(v);
                 let ti = t as usize;
+                if self.edges[ti].flags & crate::eflag::HIDDEN != 0 && t != to.edge && !allow_hidden {
+                    // Spec world-content-2.md section 22.1: the planner never enters a hidden or secret item (offers set allow_hidden).
+                    continue;
+                }
                 let ng = g + if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
                 let seen = visits[ti].state >> 1 == run;
                 if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {

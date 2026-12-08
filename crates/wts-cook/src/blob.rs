@@ -443,6 +443,8 @@ impl<'a> MaterialView<'a> {
                 .iter()
                 .map(|a| (self.text(a.name).to_string(), values.get(a.first_value as usize..(a.first_value + a.value_count) as usize).unwrap_or(&[]).to_vec()))
                 .collect(),
+            // Not cooked: collision reads a `coll` piece's substance from the `.mat` itself.
+            substance: None,
         }
     }
     pub fn attribute(&self, key: &str) -> Option<&'a [f32]> {
