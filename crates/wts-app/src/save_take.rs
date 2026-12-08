@@ -12,6 +12,7 @@ use wts_freight::market::{earliest_start, Rules};
 use wts_save::game::{job_trailer, read_units, take_seed, unit_tree, GameSave, Placement, Take, TextUnit, TruckWear};
 
 /// What the caller knows that the save does not.
+#[derive(Clone)]
 pub struct TakeIn<'a> {
     /// The company holding the offer, `company.volatile.<company>.<city>`.
     pub company: &'a str,
@@ -56,22 +57,35 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     let upper = lower + rules.delivery_window[usize::from(urgency)];
 
     // 4: the company truck.
-    let (path, wear) = match t.first_job_truck {
-        Some(name) => (format!("def/vehicle/truck_desktop/{name}.sii"), TruckWear::NEW),
-        None => (format!("def/vehicle/truck_company/{}.sii", g.text(ob, "company_truck")?), TruckWear::quick_job(h, false)),
+    let quick = t.first_job_truck.is_none();
+    let path = match t.first_job_truck {
+        Some(name) => format!("def/vehicle/truck_desktop/{name}.sii"),
+        None => format!("def/vehicle/truck_company/{}.sii", g.text(ob, "company_truck")?),
     };
     let mut truck = read_units(&read_text(vfs, &path)?).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
+    // 7.5: an engine def of `type: electric` makes the truck electric.
+    let electric = truck.iter().filter_map(|u| def_unit(vfs, u)).any(|d| d.kind == "accessory_engine_data" && d.get("type").is_some_and(|v| v.first().is_some_and(|t| t.trim().trim_matches('"') == "electric")));
+    let wear = if quick { TruckWear::quick_job(h, electric) } else { TruckWear::NEW };
+    if quick {
+        paint_from_list(vfs, &mut truck, h);
+    }
+    let wheels = wheel_count(vfs, &truck);
     let Some(root) = truck.first_mut().filter(|u| u.kind == "vehicle") else { bail!("{path}: no vehicle unit first") };
     wear.apply(root);
     root.set("license_plate", format!("\"{}|{state}\"", plate(vfs, &state, "truck", h)));
     root.set("license_plate_type", "truck");
+    root.set_arr("wheels_wear", vec!["0".into(); wheels]);
+    root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
 
     // 3: the trailer variant, loaded.
     let mass = cargo_unit_mass(vfs, &cargo).with_context(|| format!("no mass for {cargo}"))?;
-    let trailer = job_trailer(variant_units(vfs, &variant)?, mass * units as f32, &format!("{}|{state}", plate(vfs, &state, "trailer", h.rotate_left(16)))).map_err(anyhow::Error::msg)?;
+    let mut trailer = job_trailer(variant_units(vfs, &variant)?, mass * units as f32, &format!("{}|{state}", plate(vfs, &state, "trailer", h.rotate_left(16)))).map_err(anyhow::Error::msg)?;
     if trailer.iter().any(|u| u.kind == "vehicle_cargo_accessory") {
         bail!("{variant}: a trailer with a visible load is not built yet");
     }
+    let wheels = wheel_count(vfs, &trailer);
+    trailer[0].set_arr("wheels_wear", vec!["0".into(); wheels]);
+    trailer[0].set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
 
     Ok(Take {
         company: t.company.to_string(),
@@ -96,6 +110,33 @@ fn read_text(vfs: &Vfs, path: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&vfs.read(path).with_context(|| path.to_string())?).into_owned())
 }
 
+/// The first unit of the def an accessory's `data_path` names (`None` when it has none or the
+/// file does not read).
+fn def_unit(vfs: &Vfs, acc: &TextUnit) -> Option<TextUnit> {
+    let path = acc.get("data_path")?.first()?.trim().trim_matches('"').trim_start_matches('/').to_string();
+    read_units(&read_text(vfs, &path).ok()?).ok()?.into_iter().next()
+}
+
+/// 7.1: one `wheels_wear` entry per wheel accessory whose def is a tire or wheel
+/// (`accessory_wheel_data`); discs, hubs, nuts, covers and rims do not count.
+fn wheel_count(vfs: &Vfs, units: &[TextUnit]) -> usize {
+    units.iter().filter(|u| u.kind == "vehicle_wheel_accessory").filter(|u| def_unit(vfs, u).is_some_and(|d| d.kind == "accessory_wheel_data")).count()
+}
+
+/// 7.4: a quick-job truck's paint takes `color[h mod len]` of `/def/car_colors.sii`, unless the
+/// paint def locks its colour (`base_color_locked: true` keeps the def colour).
+fn paint_from_list(vfs: &Vfs, truck: &mut [TextUnit], h: u32) {
+    let Some(colors) = read_text(vfs, "def/car_colors.sii").ok().and_then(|t| read_units(&t).ok()).and_then(|u| u.into_iter().find(|u| u.kind == "color_array")).and_then(|u| u.get("color").map(<[String]>::to_vec)) else { return };
+    if colors.is_empty() {
+        return;
+    }
+    for acc in truck.iter_mut().filter(|u| u.kind == "vehicle_paint_job_accessory") {
+        let locked = def_unit(vfs, acc).is_some_and(|d| d.get("base_color_locked").is_some_and(|v| v.first().is_some_and(|l| l.trim() == "true")));
+        if !locked {
+            acc.set("base_color", colors[h as usize % colors.len()].clone());
+        }
+    }
+}
 /// The variant's `trailer` unit and its accessories: in one of the files the
 /// `def/vehicle/trailer_storage*.sii` lists include.
 fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
@@ -204,6 +245,14 @@ mod tests {
         let plate = &take.trailer[0].get("license_plate").unwrap()[0];
         assert!(plate.ends_with("|california\""), "{plate}");
         assert_eq!(take.truck.as_ref().unwrap()[0].get("odometer").unwrap(), &["0".to_string()]);
+        assert_eq!(take.truck.as_ref().unwrap()[0].get("wheels_wear").unwrap().len(), 3, "7.1: volvo_vnl has 3 tires");
+        assert_eq!(take.trailer[0].get("wheels_wear").unwrap().len(), 3);
+        // The same slot as a quick job: the offer's company truck, used, with the 7.4 paint.
+        let q = build(&vfs, &Rules::default(), &g, &TakeIn { first_job_truck: None, ..t.clone() }).unwrap();
+        let qt = q.truck.as_ref().unwrap();
+        let odo: u32 = qt[0].get("odometer").unwrap()[0].parse().unwrap();
+        assert!((60_000..960_000).contains(&odo), "{odo}");
+        assert!(!qt[0].get("wheels_wear").unwrap().is_empty());
         let id = g.take_job(&take).unwrap();
         assert!(matches!(g.get(g.first("player").unwrap(), "current_job").unwrap(), Value::Id(i) if *i == id));
         // OTS_TAKE_OUT=<dir>: a copy of the profile whose `quicksave` is this take, for the real game.
