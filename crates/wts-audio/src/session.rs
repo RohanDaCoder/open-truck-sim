@@ -40,7 +40,7 @@ pub struct Options {
     pub wav: Option<PathBuf>,
     /// Go quiet while the window is not in front.
     pub pause_unfocused: bool,
-    /// Use the game's authored FMOD events (`--sound events`) instead of the calibrated synth (`--sound synth`).
+    /// Use the game's authored FMOD events (`--sound events`, the default) instead of the synthesized loops (`--sound synth`).
     pub events: bool,
     /// Read the sound's own keys (M mute, H horn, [ and ] turn signals). `ots play` turns it off: its controls own those keys.
     pub keys: bool,
@@ -48,7 +48,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: false, keys: true }
+        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: true, keys: true }
     }
 }
 
@@ -57,7 +57,7 @@ impl Options {
     pub const HELP: &'static str = "\
 --mute           starts with the sound off (F11 turns it on and off)
 --volume X       master level, 0 to 2 (default 1)
---sound MODE     synth (default) or events (authored FMOD banks)
+--sound MODE     events (default: the truck's own FMOD banks) or synth (synthesized loops)
 --sound-wav FILE renders the run's sound (up to 130 s) to a WAV file and prints its measurements
 Sound keys when the session reads them itself: M mute, H horn, [ and ] turn signals. In ots play: F11 mute.
 ";
@@ -117,6 +117,8 @@ struct Tape {
     at: usize,
     carry: f64,
     rpm: Vec<RpmPoint>,
+    /// Per frame: seconds, the state's torque x and A (`sound-rules` section 7), then the sent engine event parameters.
+    params: Vec<[f32; 9]>,
 }
 
 pub struct Session {
@@ -154,13 +156,14 @@ impl Session {
             let real = real.clone();
             let events_slot = events.clone();
             let truck_bank = format!("sound/truck/{}.bank", truck.replace('.', "_"));
+            let truck_name = truck.to_string();
             let spawned = std::thread::Builder::new().name("sound-load".into()).spawn(move || {
                 let t = std::time::Instant::now();
                 let samples = RealSamples::load(&read, &truck_bank);
                 println!("sound: {} ({:.0} ms on the loader thread)", samples.summary, t.elapsed().as_secs_f64() * 1e3);
                 let _ = real.set(samples);
                 if let Some(slot) = events_slot {
-                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank) {
+                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank).map(|e| e.with_slots(&read, &truck_name)) {
                         println!("sound: FMOD events loaded ({:.0} ms total)", t.elapsed().as_secs_f64() * 1e3);
                         let _ = slot.set(ev);
                     } else {
@@ -191,7 +194,7 @@ impl Session {
         };
         let tape = options.wav.clone().map(|path| {
             let (audio, mixer) = mixer::new(Config { rate: RATE, ..Config::default() });
-            Tape { sink: Sink { audio, truck: make() }, mixer, path, pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2], at: 0, carry: 0.0, rpm: Vec::with_capacity(1 << 20) }
+            Tape { sink: Sink { audio, truck: make() }, mixer, path, pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2], at: 0, carry: 0.0, rpm: Vec::with_capacity(1 << 20), params: Vec::with_capacity(1 << 18) }
         });
         Session {
             muted: options.mute,
@@ -252,6 +255,12 @@ impl Session {
         }
         if let Some(tape) = self.tape.as_mut() {
             tape.sink.truck.update(&mut tape.sink.audio, &state, dt);
+            if let Some(p) = tape.sink.truck.params()
+                && tape.params.len() < tape.params.capacity()
+            {
+                let t = tape.at as f32 / 2.0 / RATE as f32;
+                tape.params.push([t, state.torque_x, state.torque_zero, p[0], p[1], p[2], p[3], p[4], p[5]]);
+            }
             if tape.rpm.len() < tape.rpm.capacity() {
                 tape.rpm.push(RpmPoint { frame: (tape.at / 2) as u64, rpm: state.rpm });
             }
@@ -285,11 +294,27 @@ impl Session {
             std::fs::write(&tape.path, crate::decode::wav_bytes(RATE, 2, pcm))?;
             // Measure the file, not the buffer.
             let back = crate::decode::wav(&std::fs::read(&tape.path)?)?;
-            Ok(measure::analyze(&back.data, back.rate, &tape.rpm, self.firings, tape.mixer.latency_frames(), 5))
+            // The pitch rows test the synth's rule (loudest partial at the firing rate). Recorded engine samples put
+            // their loudest partial elsewhere (stock idle in the cab peaks near 122 Hz), so the events mode has none;
+            // its pitch follows the bank's auto-pitch numbers, which `fev_engine` checks.
+            let checks = if tape.sink.truck.name() == "synth" { 5 } else { 0 };
+            Ok(measure::analyze(&back.data, back.rate, &tape.rpm, self.firings, tape.mixer.latency_frames(), checks))
         })();
         match result {
             Ok(report) => {
                 println!("sound: wrote {} ({})", tape.path.display(), tape.sink.truck.report());
+                if !tape.params.is_empty() {
+                    let mut csv = String::from("seconds,torque_x,torque_zero,rpm,load,brake,turbo,play,cab\n");
+                    for r in &tape.params {
+                        csv.push_str(&r.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(","));
+                        csv.push('\n');
+                    }
+                    let path = tape.path.with_extension("params.csv");
+                    match std::fs::write(&path, csv) {
+                        Ok(()) => println!("sound: engine event parameters per frame in {}", path.display()),
+                        Err(e) => println!("sound: {} not written: {e}", path.display()),
+                    }
+                }
                 println!("{report}");
                 Some(report.pass())
             }

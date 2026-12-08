@@ -178,3 +178,56 @@ measured with `wav_events` (same window of each run, 20 s to 22.5 s, the engine 
 table. A run with `OTS_KEYS` pressing the blinker, hazard, wiper, light, high beam and retarder keys played 44 real one-shots
 (17 without them). Not checked: nobody listened; the clicks' levels are not compared with a stock recording; the `--sound events`
 pitch check prints SOUND FAIL for the events mode after this change (the mode is documented as opt-in until it passes; the before-run result was not captured).
+
+## 2026-12-07 (worker ots-sound-fix): stock events by default, the truck's own slots
+
+Audit: `run/done/ots-sound-audit.md` (each difference from stock, by event and parameter). What changed:
+
+- `ots play` plays the truck's FMOD events by default (`--sound events`); `--sound synth` keeps the old synthesized loops.
+  The `--sound-wav` pitch rows test the synth's rule (loudest partial at the firing rate) and run for the synth only.
+- Engine, exhaust and turbo `play` is 1 while starting and running (spec 7 `[code]`). The events play their own start
+  and run-down; the bus no longer follows `play`, and no one-shot copies of `start` and `stop` play beside them. Each
+  start (`play` rising from 0) starts the instances from the top: before, the engine event ended at its stop command
+  after the first engine stop and the truck stayed silent for the rest of the run (`tests/engine_event.rs`).
+- No pitch change in the cab (the 0.95 factor was ours; where stock applies `interior_sound_pitch` is unknown).
+- `truck_slots.rs`: the truck's `sound.sui` lists name each sound's bank event. The W900 now plays its own horn
+  (`horn_02`) and air horn (`air_horn_04`) as events (start, loop while held, tail), `effects/air_brake` (not `_2`),
+  set and release parking brake events, blinker and stalk clicks from its own soundrefs, and no air-gear hiss on a
+  shift (its transmission lists none).
+- `--sound-wav FILE` also writes `FILE.params.csv`: per frame the state's torque x and A and the engine event's rpm,
+  load, brake, turbo, play and cab mix.
+
+Checked: `ots play --job 9 --script --seconds 45 --hidden --mute --vsync --sound-wav` with `OTS_KEYS` engine off at
+20 s and on at 25 s, horn, air horn, parking brake: SOUND PASS, 0 clipped, 0 gaps; the WAV shows the run-down (-17 to
+-45 dBFS over 2 s), silence, the start, idle at -28 dBFS in the cab; horn in the cab about -20 dBFS, air horn outside
+-0.2 dBFS peak (the bank render's level). PLAY FAIL in that run is the job not delivered (the script stops the engine).
+Not checked: nobody listened; no stock capture of driving. Pre-existing, both modes: the audio callback's worst time
+is 326 to 352 ms with 100+ late callbacks on the loaded machine (dropouts).
+
+### Cab view through the window returns (worker ots-sound-fix, 2026-12-07, `sound-rules` 1.2 to 3.3 and 7)
+- The mixer has a cab path: voices with `VoiceParams::cab` (every outside-bus sound of the truck) are summed and the
+  sum runs through three parallel filters (central `window_out`, left and right window returns), each a cascade of
+  RBJ biquads, then into the output. Outside the cab the path is `[PASS, OFF, OFF]`, so nothing changes there.
+- `cab_eq` reads the truck's `interior/sound_effects_units.sui` (unit names through `sound_effects.sui`): the central
+  sound's multiband EQ (which, per the file's header, bypasses the 3-band EQ when set up), the side windows' EQ, and
+  the cabin reverb's dry level (W900: -2 dB closed, 0 dB open). Closed and opened sets blend by window opening.
+- Levels: in the cab `cabin_out` is 0 while looking forward and rises on the measured head-turn ramp toward the
+  driver's window (w = -1.478 rad, t = 0.349 rad, times (1 + window opening) x 0.5). `window_out` is -6 dB at 0 and +4
+  dB at 1; each side return -7 dB at 0 and -42 dB at 1. No `interior_sound_volume` (0.25) or `interior_sound_pitch`
+  (0.8): stock applies neither to the player's truck.
+- Assumed, not in the spec (asked): each return receives the outside sum at 0 dB (the pre-fader send levels).
+  Not played: the side returns' `cabin_rot` pans, the reverbs' wet part, the 3-band EQ's 24 dB/oct crossover shape
+  (built as two shelves), FMOD's own filter curves (ours are RBJ), the 0.5 (-6 dB) default of every category bus.
+- Engine: the engine event's `turbo` is no longer driven (stays 0, 1.2). The turbo event's `turbo` follows the spec's
+  fit, target 0.075 + 0.592 x load, time constant 0.7 s rising, 0.6 s falling (1.3).
+- Park brake set also starts `effects/air_brake` at `air_pressure` 1 (3.3).
+- `interior/noise` (cab rolling noise, 3.3) is wired to start and stop with rolling, but our reader does not decode the
+  event's multi instrument (a weight-100 entry it cannot read, its three samples at weight 0), so it is not loaded.
+
+Checked: wts-audio tests (cab EQ from the W900 numbers: 20 Hz -12.5..-15 dB, 1500 Hz -19..-21 dB, side 30 Hz
+-12..-14 dB; the measured head-turn points; mixer cab path on DC; turbo steady values). `ots play --job 9 --script
+--seconds 45 --sound-wav` with the same keys as drive3: SOUND PASS, 0 clipped. Against drive3 (old 0.25 factor):
+outside idle unchanged (-16.4 dBFS RMS); cab idle -28.4 -> -20.6 dBFS RMS, +8.7 dB below 200 Hz, +4.4 dB around
+700 Hz, -1 dB around 2.5 kHz, -5.5 dB above 6 kHz; horn in the cab +10 dB. Most of the low-end rise is the two side
+returns adding to the central one, so it depends on the unconfirmed 0 dB send level.
+Not checked: nobody listened; no stock cab capture to compare against.
