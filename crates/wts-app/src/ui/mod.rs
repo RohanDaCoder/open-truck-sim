@@ -26,6 +26,7 @@ pub mod menu_main;
 pub mod menu_mods;
 pub mod front_end;
 pub mod menu_pause;
+pub mod menu_results;
 pub mod menu_profile;
 pub mod menu_career;
 pub mod menu_load;

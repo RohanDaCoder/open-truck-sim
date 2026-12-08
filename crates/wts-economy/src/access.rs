@@ -1,0 +1,195 @@
+//! Which desktop screens are locked: `economy.screen_access_list` of a save (spec `job-offers.md` 5a).
+//!
+//! The list holds the locked screen ids. A new profile starts with 38 locked ids; every save load locks
+//! 12 of them again and then reapplies the own-vehicle rules; closing the results screen after a
+//! delivery unlocks Quick Jobs. Nothing here draws: the menus read [`Access::is_locked`].
+
+/// Screen ids locked on a new profile, in the order the stock starter save lists them (5a.1).
+pub const NEW_PROFILE: [&str; 38] = [
+    "screen.bank", "screen.mail", "jobs.company", "jobs.quick", "screen.skills", "overview.compman_w", "screen.garageman",
+    "screen.truckman", "screen.trailerman", "screen.driverman", "screen.recruit", "screen.recruit_map", "screen.real_estate",
+    "truck.dealer_map", "truck.eshop", "truck.eshop.used_trucks", "trailer.dealer", "trailer.eshop", "jobs.online",
+    "screen.quick.travel", "jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online",
+    "jobs.external.market.online_s", "convoy.selector", "convoy.init.access", "convoy.sessions", "convoy.current.session",
+    "truck.upgrades", "trailer.upgrades", "jobs.bus.company", "jobs.bus.tourist.company", "jobs.car_dispatch", "bus.garage",
+    "car.garage", "trailer.config", "screen.bus_mode", "screen.car_mode",
+];
+
+/// The ids every save load locks again before the vehicle rules run (5a.3 rule 1).
+pub const RELOCKED_ON_LOAD: [&str; 12] = [
+    "jobs.online", "screen.quick.travel", "jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online",
+    "jobs.external.market.online_s", "convoy.selector", "convoy.init.access", "convoy.sessions", "convoy.current.session",
+    "truck.upgrades", "trailer.upgrades",
+];
+
+/// `player.flags` bit 3 (value 8): set once the first job is past; while clear and without a job, a load makes
+/// the first job (5a.3 rule 7).
+pub const FLAG_FIRST_JOB_PAST: u32 = 8;
+
+/// The player's own vehicle slots, `player.my_vehicles` (5a.2). Only what the lock rules read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnVehicles {
+    /// `my_vehicles[0].vehicle` is set (and carries its truck data).
+    pub truck: bool,
+    /// `my_vehicles[0].trailer` is set.
+    pub trailer: bool,
+    /// `my_vehicles[1].vehicle` (bus).
+    pub bus: bool,
+    /// `my_vehicles[2].vehicle` (car).
+    pub car: bool,
+}
+
+/// The locked screen ids, in save order, without duplicates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    locked: Vec<String>,
+}
+
+impl Access {
+    /// The state of a new profile: 38 ids locked.
+    pub fn new_profile() -> Access {
+        Access { locked: NEW_PROFILE.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// The list a save stored. Duplicates are dropped, order is kept.
+    pub fn from_saved(list: &[String]) -> Access {
+        let mut a = Access { locked: Vec::with_capacity(list.len()) };
+        for id in list {
+            a.lock(id);
+        }
+        a
+    }
+
+    /// The list to write back to `economy.screen_access_list`.
+    pub fn saved(&self) -> &[String] {
+        &self.locked
+    }
+
+    pub fn is_locked(&self, id: &str) -> bool {
+        self.locked.iter().any(|l| l == id)
+    }
+
+    pub fn lock(&mut self, id: &str) {
+        if !self.is_locked(id) {
+            self.locked.push(id.to_string());
+        }
+    }
+
+    pub fn unlock(&mut self, id: &str) {
+        self.locked.retain(|l| l != id);
+    }
+
+    fn set(&mut self, ids: &[&str], locked: bool) {
+        for id in ids {
+            if locked {
+                self.lock(id);
+            } else {
+                self.unlock(id);
+            }
+        }
+    }
+
+    /// Rules 2 and 3: the own truck opens Freight Market and External Contracts (bus and car slots their own
+    /// links), the own trailer opens Cargo Market and External Market. Runs on every load and whenever the own
+    /// vehicle changes (buying, "Drive it", swapping, selling).
+    pub fn own_vehicles(&mut self, own: OwnVehicles) {
+        self.set(&["jobs.company", "jobs.online"], !own.truck);
+        self.set(&["jobs.bus.company", "jobs.bus.tourist.company"], !own.bus);
+        self.set(&["jobs.car_dispatch"], !own.car);
+        self.set(&["jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online", "jobs.external.market.online_s", "trailer.config"], !own.trailer);
+    }
+
+    /// A save was loaded: re-lock the 12 ids, then run rules 2 and 3 (rule 1). Upgrades stay locked: the check that
+    /// opens them is not decoded (rule 4).
+    pub fn on_load(&mut self, own: OwnVehicles) {
+        self.set(&RELOCKED_ON_LOAD, true);
+        self.own_vehicles(own);
+    }
+
+    /// The player got an own truck: its manager screens open too (rule 8).
+    pub fn truck_acquired(&mut self) {
+        self.set(&["screen.garageman", "screen.truckman", "screen.driverman", "screen.recruit_map"], false);
+    }
+
+    /// The results screen after a delivery was closed: Quick Jobs open (rule 6).
+    pub fn results_closed(&mut self) {
+        self.unlock("jobs.quick");
+    }
+}
+
+/// Rule 7: a load makes the first job when the player has no job and the flag bit is clear.
+pub fn first_job_due(flags: u32, has_job: bool) -> bool {
+    !has_job && flags & FLAG_FIRST_JOB_PAST == 0
+}
+
+/// The flags after the first delivery (`[inferred]` in the spec: where stock sets the bit).
+pub fn first_job_past(flags: u32) -> u32 {
+    flags | FLAG_FIRST_JOB_PAST
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_profile_has_38_distinct_locked_ids() {
+        let a = Access::new_profile();
+        assert_eq!(a.saved().len(), 38);
+        assert_eq!(Access::from_saved(a.saved()), a, "no duplicates in the starter list");
+        assert!(a.is_locked("jobs.quick") && a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
+    }
+
+    #[test]
+    fn loading_without_a_truck_keeps_the_freight_screens_locked() {
+        let mut a = Access::new_profile();
+        a.on_load(OwnVehicles::default());
+        for id in ["jobs.company", "jobs.online", "jobs.cargo.market", "jobs.quick"] {
+            assert!(a.is_locked(id), "{id}");
+        }
+        assert_eq!(a.saved().len(), 38);
+    }
+
+    #[test]
+    fn own_truck_opens_freight_market_and_own_trailer_opens_cargo_market() {
+        let mut a = Access::new_profile();
+        a.on_load(OwnVehicles { truck: true, ..Default::default() });
+        assert!(!a.is_locked("jobs.company") && !a.is_locked("jobs.online"));
+        assert!(a.is_locked("jobs.cargo.market") && a.is_locked("trailer.config"));
+        a.on_load(OwnVehicles { truck: true, trailer: true, ..Default::default() });
+        for id in ["jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online", "jobs.external.market.online_s", "trailer.config"] {
+            assert!(!a.is_locked(id), "{id}");
+        }
+        // selling the truck locks them again
+        a.own_vehicles(OwnVehicles::default());
+        assert!(a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
+    }
+
+    #[test]
+    fn a_load_locks_the_twelve_again_but_leaves_other_ids_as_saved() {
+        let mut a = Access::new_profile();
+        a.results_closed();
+        a.unlock("screen.bank");
+        a.unlock("screen.quick.travel");
+        a.on_load(OwnVehicles::default());
+        assert!(a.is_locked("screen.quick.travel"), "re-locked on load");
+        assert!(!a.is_locked("screen.bank") && !a.is_locked("jobs.quick"), "kept as saved");
+    }
+
+    #[test]
+    fn results_unlock_quick_jobs_and_the_truck_opens_its_managers() {
+        let mut a = Access::new_profile();
+        a.results_closed();
+        assert!(!a.is_locked("jobs.quick"));
+        a.truck_acquired();
+        assert!(!a.is_locked("screen.truckman") && !a.is_locked("screen.recruit_map") && a.is_locked("screen.bank"));
+        assert_eq!(a.saved().len(), 38 - 5);
+    }
+
+    #[test]
+    fn the_first_job_starts_until_bit_three_is_set() {
+        assert!(first_job_due(0, false));
+        assert!(!first_job_due(0, true));
+        assert!(!first_job_due(first_job_past(0), false));
+        assert_eq!(first_job_past(3), 11);
+    }
+}

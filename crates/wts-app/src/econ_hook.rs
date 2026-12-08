@@ -162,7 +162,7 @@ mod tests {
     }
 
     fn save() -> EconomyState {
-        EconomyState { money: 1000, xp: 450, skills: Default::default(), game_time_min: 2 * 1440 + 600, loans: Vec::new(), loan_limit: 0, payment_timer_s: None, job: None, offers: Vec::new() }
+        EconomyState { money: 1000, xp: 450, skills: Default::default(), game_time_min: 2 * 1440 + 600, loans: Vec::new(), loan_limit: 0, payment_timer_s: None, screen_access: Vec::new(), flags: 0, job: None, offers: Vec::new() }
     }
 
     #[test]
