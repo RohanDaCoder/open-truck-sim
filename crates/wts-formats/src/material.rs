@@ -79,6 +79,8 @@ pub struct Material {
     pub textures: Vec<(String, String)>,
     /// Numeric attributes (`diffuse`, `shininess`, `aux[0]` ...).
     pub attributes: Vec<(String, Vec<f32>)>,
+    /// The `substance` line (a `game_substance` name; `invis` for a piece wheels never hit), none when absent.
+    pub substance: Option<String>,
 }
 
 impl Material {
@@ -143,6 +145,8 @@ impl Material {
                         flat_paths.push((index, resolve(&s)));
                     } else if base == "texture_name" {
                         flat_names.push((index, s));
+                    } else if base == "substance" {
+                        m.substance = Some(s);
                     }
                 }
                 Some(Tok::Num(v)) => {
@@ -160,6 +164,10 @@ impl Material {
                     }
                     i += 1;
                     m.attributes.push((key, vals));
+                }
+                Some(Tok::Word(w)) if base == "substance" => {
+                    m.substance = Some(w.clone());
+                    i += 1;
                 }
                 _ => i += 1,
             }
