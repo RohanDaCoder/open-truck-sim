@@ -549,13 +549,16 @@ impl Wizard {
                 if self.hq_map.chosen.is_some() {
                     // The start router: a profile that already has a brand skips Truck Preference (new-game.md 4.1).
                     let brand = self.created.as_ref().map(|p| p.brand.clone()).unwrap_or_default();
-                    match self.trucks.iter().position(|t| *t == brand) {
-                        Some(i) if !brand.is_empty() => {
-                            self.truck_at = i;
-                            self.sync();
+                    let seen = wts_economy::newgame::Profile { hq_city: self.choices.hq_city.clone(), brand: brand.clone(), ..Default::default() };
+                    match wts_economy::newgame::start_router(&seen) {
+                        wts_economy::newgame::Start::TruckPreference | wts_economy::newgame::Start::SelectHq => self.go(Step::Truck),
+                        _ => {
+                            if let Some(i) = self.trucks.iter().position(|t| *t == brand) {
+                                self.truck_at = i;
+                                self.sync();
+                            }
                             return Event::Done;
                         }
-                        _ => self.go(Step::Truck),
                     }
                 }
             }
