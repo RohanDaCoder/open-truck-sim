@@ -14,7 +14,8 @@ void main() {
         if (M.k.x == FX_LEAVES && M.m.z != 0xFFFFFFFFu) {
             // effects/leaves.md 6: vertices with the packed-mode shadow_off flag or with fade_in set are dropped, and a pixel
             // casts only if mask.a >= sat((0.5 N.toSun + 0.5)^2 + 0.001); the base alpha and the vertex alpha are not read.
-            if ((i_mat & HAS_EXTRAS) != 0u) {
+            // A detail tuft's vertex rgb is its palette tint, not the leaves flags: nothing to decode there.
+            if ((i_mat & HAS_EXTRAS) != 0u && (M.m.y & MAT_DETAIL) == 0u) {
                 vec3 b = floor(i_col.rgb * 255.0 + 0.5);
                 bool fade_in, shadow_off = false;
                 if (i_col.g >= 0.5 && i_col.b >= 0.5) {

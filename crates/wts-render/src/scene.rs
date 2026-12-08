@@ -14,7 +14,7 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, FX_WEIGHT_TG, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, FX_WEIGHT_TG, FX_GROUND2, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default, Clone)]
@@ -169,15 +169,44 @@ fn effect_slots(kind: u32) -> [&'static str; 2] {
         FX_MULT_IAMOD => ["texture_mult", "texture_iamod"],
         FX_MULT => ["texture_mult", ""],
         FX_WEIGHT | FX_WEIGHT_TG | FX_OVER_OPAC => ["texture_over", ""],
+        // The second layer is material B's base texture (`ground_pair_info`).
+        FX_GROUND2 => ["texture_base", ""],
         FX_OCLU => ["texture_oclu", ""],
         FX_LEAVES => ["texture_mask", ""],
         _ => ["", ""],
     }
 }
 
+/// Joins the two materials of a two-layer ground key: `A.mat` + this + `B.mat` ([`ground_pair`]).
+pub const GROUND_PAIR: char = '+';
+
+/// The two `.mat` paths of a generated two-layer ground material key (`/a.mat+/b.mat`), or `None` for any other
+/// key. Each half may carry its own `#rrggbb` suffix.
+pub fn ground_pair(key: &str) -> Option<(&str, &str)> {
+    key.split_once(GROUND_PAIR).filter(|(a, b)| a.contains(".mat") && b.starts_with('/'))
+}
+
+/// The generated two-layer ground material of a quad whose materials A and B differ (spec format-unknowns, answers
+/// 2026-12-07 (b)): a copy of A with B's base texture as the over layer and B's diffuse, specular and shininess as the
+/// secondary values (terrain-transition-placeholder.md 3, 4), mixed by vertex alpha ([`FX_GROUND2`]).
+/// Not done: the `heightmap` transition stock uses when the grounds have height maps (effects/heightmap.md 2-3: the
+/// curvature and projected feather limit are not decoded), and B's normal map. A hidden A stays hidden; a B that
+/// will not load leaves A alone.
+pub fn ground_pair_info(a: MaterialInfo, b: &MaterialInfo) -> MaterialInfo {
+    if a.hidden || b.hidden || b.texture.is_none() {
+        return a;
+    }
+    let pack = crate::gpu_types::pack_paint;
+    MaterialInfo { kind: FX_GROUND2, layers: [b.texture.clone(), None], k: [pack(b.tint), pack(b.specular), b.shininess.to_bits()], height: None, height_k: 0.0, ..a }
+}
+
 /// Reads a material file. `path` may carry a `#rrggbb` suffix (a terrain
-/// colour multiplied into the material). A material that will not load is hidden.
+/// colour multiplied into the material), or name a two-layer ground pair ([`ground_pair`]). A material that will not
+/// load is hidden.
 pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
+    if let Some((a, b)) = ground_pair(path) {
+        return ground_pair_info(material_info(vfs, a), &material_info(vfs, b));
+    }
     let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
     match Mat::load(vfs, file) {
         Ok(m) => material_info_of(&m, hex),
@@ -497,3 +526,24 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
     f
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(tex: &str) -> MaterialInfo {
+        MaterialInfo { hidden: false, texture: Some(tex.to_string()), tint: [0.25; 3], specular: [0.5; 3], shininess: 30.0, ..MaterialInfo::hidden() }
+    }
+
+    #[test]
+    fn a_ground_pair_takes_b_as_its_over_layer() {
+        assert_eq!(ground_pair("/umatlib/a.mat+/umatlib/b.mat"), Some(("/umatlib/a.mat", "/umatlib/b.mat")));
+        assert_eq!(ground_pair("/umatlib/a.mat#eccaca"), None);
+        let p = ground_pair_info(info("/a.tobj"), &info("/b.tobj"));
+        assert_eq!((p.kind, p.texture.as_deref(), p.layers[0].as_deref()), (FX_GROUND2, Some("/a.tobj"), Some("/b.tobj")));
+        assert_eq!(p.k, [crate::gpu_types::pack_paint([0.25; 3]), crate::gpu_types::pack_paint([0.5; 3]), 30.0f32.to_bits()]);
+        assert_eq!(MaterialInfo::settled(FX_GROUND2, false), FX_DIF);
+        // B that will not load: A alone.
+        assert_eq!(ground_pair_info(info("/a.tobj"), &MaterialInfo::hidden()).kind, FX_DIF);
+    }
+}
