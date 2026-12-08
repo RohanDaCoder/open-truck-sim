@@ -41,6 +41,14 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+        with:
+          # A failed run still saves what it compiled, so a retry or a
+          # fix-and-push does not pay for the same compile again.
+          cache-on-failure: true
+          # Cache the workspace crates too: between releases the workspace
+          # version is unchanged, so unchanged crates are restored from the
+          # cache and only changed crates recompile.
+          cache-workspace-crates: true
       - name: Install system libraries (udev, ALSA)
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
       - name: Install glslc (wts-render shaders)
@@ -60,6 +68,14 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+        with:
+          # A failed run still saves what it compiled, so a retry or a
+          # fix-and-push does not pay for the same compile again.
+          cache-on-failure: true
+          # Cache the workspace crates too: between releases the workspace
+          # version is unchanged, so unchanged crates are restored from the
+          # cache and only changed crates recompile.
+          cache-workspace-crates: true
       - name: Install system libraries (udev, ALSA)
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
       - name: Install glslc (wts-render shaders)
