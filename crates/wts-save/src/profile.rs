@@ -23,6 +23,8 @@ pub enum Error {
     Game(PathBuf, crate::game::Error),
     #[error("{0}: no `{1}` in the file")]
     Missing(PathBuf, &'static str),
+    #[error("a profile named {0:?} already exists")]
+    Exists(String),
 }
 
 fn read(p: &Path) -> Result<container::Decoded, Error> {
@@ -71,6 +73,17 @@ pub struct Profile {
     pub distance_km: u64,
 }
 
+/// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewProfile {
+    pub name: String,
+    /// File name of the chosen face picture (`/material/ui/driver/<face>.mat`).
+    pub face: u32,
+    pub male: bool,
+    /// `/map/usa.mbd`: the map module chosen on the settings page.
+    pub map_path: String,
+}
+
 /// One save slot for the load screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveSlot {
@@ -100,6 +113,20 @@ impl Profile {
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
         })
+    }
+
+    /// Creates the profile folder with the `profile.sii` stock writes on Confirm (new-game spec 2.5): no
+    /// brand, company or logo yet, empty `user_data`, `active_mods` 0, `version` 6. The folder name is the
+    /// hex of the name; a name that is already taken (compared byte for byte) is refused. Written as text,
+    /// which the game reads (`ScsC` needs a key that is not public).
+    pub fn create(profiles: &Path, new: &NewProfile, now_unix: u64) -> Result<Profile, Error> {
+        let dir = profiles.join(folder_name(&new.name));
+        if dir.exists() {
+            return Err(Error::Exists(new.name.clone()));
+        }
+        std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
+        write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
+        Profile::open(&dir)
     }
 
     /// Every profile folder under `<home>/profiles`.
@@ -227,6 +254,57 @@ fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
     found.then_some(out)
 }
 
+/// The text of a fresh `profile.sii`, in the order the game writes its fields.
+fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
+    let mut t = String::from("SiiNunit
+{
+");
+    // The unit name is a random 64-bit id in stock; the time and face make ours unique per profile.
+    let id = (now_unix << 16 ^ u64::from(n.face) << 1 ^ u64::from(n.male)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    t.push_str(&format!("user_profile : {} {{
+", crate::bsii::nameless_text(id)));
+    t.push_str(&format!(" face: {}
+ brand: \"\"
+ map_path: {}
+ logo: \"\"
+ company_name: \"\"
+ male: {}
+ cached_experience: 0
+ cached_distance: 0
+", n.face, crate::text::quote_str(&n.map_path), n.male));
+    t.push_str(" user_data: 22
+");
+    for i in 0..22 {
+        t.push_str(&format!(" user_data[{i}]: {}
+", if i == 20 { "0" } else { "\"\"" }));
+    }
+    t.push_str(" active_mods: 0
+ customization: 0
+ cached_stats: 20
+");
+    for i in 0..20 {
+        t.push_str(&format!(" cached_stats[{i}]: 0
+"));
+    }
+    t.push_str(" cached_discovery: 800
+");
+    for i in 0..800 {
+        t.push_str(&format!(" cached_discovery[{i}]: 0
+"));
+    }
+    t.push_str(&format!(" version: 6
+ online_user_name: \"\"
+ online_password: \"\"
+ profile_name: {}
+ creation_time: {now_unix}
+ save_time: {now_unix}
+}}
+
+}}
+", crate::text::quote_str(&n.name)));
+    t
+}
+
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
     let tmp = p.with_extension("sii.tmp");
     std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
@@ -241,6 +319,20 @@ pub fn folder_name(profile_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_profile_reads_back_and_refuses_a_second_one() {
+        let dir = std::env::temp_dir().join(format!("wts-save-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = NewProfile { name: "Test Driver".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let p = Profile::create(&dir, &new, 1_796_659_578).unwrap();
+        assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
+        assert!(p.dir.ends_with(folder_name("Test Driver")));
+        assert!(p.saves().is_empty());
+        assert_eq!(p.active_mods().unwrap(), vec![]);
+        assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn active_mods_replaced_in_place() {
